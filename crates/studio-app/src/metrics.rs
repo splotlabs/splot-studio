@@ -287,6 +287,12 @@ impl Metrics {
         self.selected
     }
 
+    /// The selected row: the output ordinals of its pair and its error.
+    #[must_use]
+    pub fn selected_row(&self) -> Option<&MetricRow> {
+        self.measurement.as_ref()?.rows.get(self.selected?)
+    }
+
     /// A message about the last action.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {

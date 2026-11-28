@@ -34,8 +34,8 @@ use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, CompareState, Comparison, Opening, QualityMetrics};
 use studio_app::{investigation, journal, present};
-use studio_domain::compare::Side;
 use studio_domain::compare::metrics::{MetricEnd, MetricReportFormat};
+use studio_domain::compare::{Position, Side};
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::BuildIdentity;
 
@@ -344,6 +344,14 @@ impl Rig {
 }
 
 /// A finite value of a report as the table shows it.
+/// The row of the alignment that pairs these outputs.
+const fn pair(a: u64, b: u64) -> Position {
+    Position {
+        a: Some(a),
+        b: Some(b),
+    }
+}
+
 fn two_decimals(value: &serde_json::Value) -> String {
     value
         .as_f64()
@@ -521,6 +529,8 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.settle("the table row", ANSWER_TIMEOUT, |_| true);
     assert_eq!(rig.metrics().get_selection(), by_graph);
     assert!(by_graph.contains("Picture 2 of side A and picture 2 of side B."));
+    // The picture views show the same aligned pair.
+    assert_eq!(rig.session.compare_position(), Some(pair(2, 2)));
     rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
@@ -651,6 +661,19 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.compared("the result pair");
     rig.measured("the result pair measured", &[Input::Measure]);
     assert_eq!(rig.metrics().get_status(), "Measured 5 pairs.");
+    // A row of side B only is not a pair. The pictures move there, and a
+    // pick of a measured row brings them back to that pair.
+    let tail = Position {
+        a: None,
+        b: Some(6),
+    };
+    assert!(rig.session.seek_comparison(tail).pictures);
+    assert_eq!(rig.session.compare_position(), Some(tail));
+    rig.send("the last pair", Input::Step(Step::End));
+    assert_eq!(rig.session.compare_position(), Some(pair(4, 4)));
+    rig.session.seek_comparison(tail);
+    rig.send("the same pair again", Input::Select(4));
+    assert_eq!(rig.session.compare_position(), Some(pair(4, 4)));
     assert_eq!(
         rig.metrics().get_scope(),
         "These values cover the matched pictures only: 5 pairs. Not measured, because they have \

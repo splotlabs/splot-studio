@@ -7,6 +7,7 @@
 
 use std::path::Path;
 
+use studio_domain::compare::Position;
 use studio_domain::protocol::{Command, Event};
 
 use super::{Delivery, Outcome, Role, Route, Session, UiEffect, ending_text};
@@ -35,6 +36,12 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
+        // A pick of a row moves the pictures to it, also when the row was
+        // selected before and the pictures moved since.
+        let picks = matches!(
+            input,
+            Input::Select(_) | Input::SelectAt(_) | Input::Step(_)
+        );
         let effects = match input {
             Input::Measure => {
                 let session = match self.compare.status() {
@@ -69,8 +76,24 @@ impl Session {
             }
         };
         self.run_metrics(effects);
+        if picks {
+            outcome.pictures = self.show_selected_pair();
+        }
         outcome.compare = self.metrics.take_dirty();
         outcome
+    }
+
+    /// The picture views of the comparison show the selected pair: its
+    /// output of side A and its output of side B. Returns whether they changed.
+    fn show_selected_pair(&mut self) -> bool {
+        let Some(row) = self.metrics.selected_row() else {
+            return false;
+        };
+        let position = Position {
+            a: Some(row.a),
+            b: Some(row.b),
+        };
+        self.seek_comparison(position).pictures
     }
 
     /// The Save dialog of a metric report closed. `None` means that it was cancelled.
