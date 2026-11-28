@@ -45,6 +45,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod export;
+mod investigation;
 mod metrics;
 mod preflight;
 mod related;
@@ -210,6 +211,7 @@ pub struct Session {
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
     metrics_workers_started: u64,
+    investigation: crate::investigation::Investigation,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
@@ -249,6 +251,7 @@ impl Session {
     ) -> Self {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
+        let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
             state,
@@ -281,6 +284,7 @@ impl Session {
             metrics: crate::metrics::Metrics::default(),
             metrics_worker: None,
             metrics_workers_started: 0,
+            investigation: crate::investigation::Investigation::restored(record),
             inspector: None,
             inspectors_started: 0,
             inspect_data_dir,
@@ -1203,6 +1207,7 @@ impl Session {
         let (saved, shown) = self.analysis.saved();
         JournalView {
             comparison: self.compare.saved(),
+            investigation: self.investigation.record().clone(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }

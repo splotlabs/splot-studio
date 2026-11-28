@@ -148,7 +148,7 @@ impl Session {
         }
     }
 
-    fn run_compare(&mut self, effects: Vec<Effect>) {
+    pub(super) fn run_compare(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             // Dropping the worker ends its input. It stops its read and exits.
             self.compare_worker = None;

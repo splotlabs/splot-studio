@@ -483,15 +483,14 @@ fn batch_reports_in_jobs_and_analyze(rig: &mut Rig) {
 
     let last = rig.session().jobs().len() - 1;
     rig.session().remove_job(last);
-    assert_eq!(
-        rig.states(),
-        [
-            State::Completed,
-            State::Completed,
-            State::Failed,
-            State::Failed
-        ]
-    );
+    // A changed file has no read in Jobs. On Windows the new read completed.
+    let read = if cfg!(windows) {
+        vec![State::Completed]
+    } else {
+        Vec::new()
+    };
+    let rest = [State::Completed, State::Failed, State::Failed];
+    assert_eq!(rig.states(), [read, rest.to_vec()].concat());
     rig.stop();
 }
 
@@ -544,18 +543,35 @@ fn batch_report_refuses_rewritten_source(rig: &mut Rig, source: &Path) {
         .and_then(|index| i32::try_from(index).ok())
         .unwrap_or_else(|| unreachable!("completed validation"));
     rig.window.invoke_job_show(validation);
+    // A new read (a new document id at the same place) hashes other content
+    // under the same size and time. The digest decides: the kept view and
+    // the report wait, as for a changed file. On Windows the document was
+    // closed, so a new one opens with no view to keep, and the report
+    // refuses it.
     rig.settle(
         "the source is checked again without revalidating it",
         |session| {
-            session
-                .analysis()
-                .documents()
-                .first()
-                .is_some_and(|doc| doc.id() > previous && matches!(doc.phase(), Phase::Open(_)))
+            session.analysis().documents().first().is_some_and(|doc| {
+                doc.id() > previous
+                    && if cfg!(windows) {
+                        matches!(doc.phase(), Phase::Open(_))
+                            && doc.notice().is_some_and(|n| n.contains("could not verify"))
+                    } else {
+                        matches!(doc.phase(), Phase::Changed { .. })
+                    }
+            })
         },
     );
     let analysis = rig.window.global::<studio_app::Analysis>();
-    assert_ne!(analysis.get_evidence_tab(), 2);
+    if cfg!(windows) {
+        assert_ne!(analysis.get_evidence_tab(), 2);
+        let status = analysis.get_findings_status();
+        assert!(!status.contains("1 OBU checked."), "{status}");
+    } else {
+        // The window says that the file changed. It draws no evidence pane.
+        assert_eq!(analysis.get_state(), AnalysisState::Attention);
+        assert_eq!(analysis.get_heading(), "This file changed");
+    }
 }
 
 /// Two files convert in one run; while the second converts, the first

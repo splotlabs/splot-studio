@@ -35,6 +35,8 @@ facts, bytes, observed syntax and validation findings. Compare pairs a result
 with the verified source of its encode job, or two AV2 streams. It shows
 sample-domain compatibility, output alignment and recorded setting differences.
 It measures the sample error and PSNR of matched pictures and exports reports.
+An investigation file saves notes, bookmarks and the view. It holds references
+to media and their identities, never media.
 Show Compare pictures and deeper Analyze features only when their
 workflows are available.
 Keep Analyze read-only. Preserve the source bitstream.

@@ -58,6 +58,7 @@ mod batch;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
+mod bookmark;
 pub(crate) mod stages;
 pub use stages::StageInput;
 mod bytes;
@@ -77,9 +78,10 @@ mod tests;
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
 pub use block_overlay::BlockOverlayInput;
+pub use bookmark::Place;
 pub use document::{
     Bytes, Document, Origin, Phase, Position, ReadEnd, Restore, ResultOf, Saved, Selected, extent,
-    parse_offset, same_file,
+    parse_offset, same_file, whole_digest,
 };
 use document::{in_window, line_of};
 pub use entropy::EntropyInput;
@@ -356,6 +358,26 @@ impl Analysis {
     /// not be read at all.
     #[must_use]
     pub fn restored(view: RestoredView) -> Self {
+        let mut analysis = Self::default();
+        analysis.set_documents(view, "the last session");
+        analysis
+    }
+
+    /// Closes every document and takes the documents of an opened
+    /// investigation in their place, not read yet. Request and document
+    /// ids go on counting, so an answer for a closed document reaches none
+    /// of the new ones.
+    pub(crate) fn replace(&mut self, view: RestoredView) -> Vec<Effect> {
+        let mut out = Vec::new();
+        while !self.documents.is_empty() {
+            self.shown = 0;
+            self.close(&mut out);
+        }
+        self.set_documents(view, "the investigation");
+        out
+    }
+
+    fn set_documents(&mut self, view: RestoredView, from: &str) {
         let RestoredView {
             documents: saved,
             shown,
@@ -377,35 +399,28 @@ impl Analysis {
         }
         let why = "a path written on another kind of system, a second copy of a document, or \
                    more than four";
-        let notice = match (unreadable, dropped) {
+        self.notice = match (unreadable, dropped) {
             (Some(copy), _) => Some(format!(
-                "The documents of the last session could not be read, so none was restored. \
+                "The documents of {from} could not be read, so none was restored. \
                  The saved list as it was is kept at {}.",
                 copy.display()
             )),
             (None, 0) => None,
-            (None, 1) => Some(format!(
-                "1 document of the last session was not restored ({why})."
-            )),
+            (None, 1) => Some(format!("1 document of {from} was not restored ({why}).")),
             (None, n) => Some(format!(
-                "{n} documents of the last session were not restored ({why})."
+                "{n} documents of {from} were not restored ({why})."
             )),
         };
         // The shown one, wherever it is in the list kept.
-        let shown = wanted
+        self.shown = wanted
             .and_then(|(path, origin)| {
                 documents
                     .iter()
                     .position(|d| d.path == path && d.origin == origin)
             })
             .unwrap_or(0);
-        Self {
-            shown,
-            documents,
-            notice,
-            dirty: true,
-            ..Self::default()
-        }
+        self.documents = documents;
+        self.dirty = true;
     }
 
     /// Every document as the journal keeps it, and the shown one's index.
@@ -436,8 +451,10 @@ impl Analysis {
             doc.phase = Phase::Missing;
         } else if let Some((restore, now)) = doc
             .restore
+            .as_ref()
             .and_then(|r| disk.fingerprint(&doc.path).map(|now| (r, now)))
             && !same_file(restore.fingerprint, now)
+            && !restore.needs_read(now)
         {
             doc.phase = Phase::Changed { now };
         } else {
@@ -937,7 +954,7 @@ impl Analysis {
         self.next_document += 1;
         let id = self.next_document;
         let old = &self.documents[at];
-        let (path, origin, restore) = (old.path.clone(), old.origin.clone(), old.restore);
+        let (path, origin, restore) = (old.path.clone(), old.origin.clone(), old.restore.clone());
         let source = WirePath::from_path(&path);
         let mut doc = Document::new(path, origin, restore);
         doc.id = id;
@@ -1072,6 +1089,7 @@ impl Analysis {
                 if doc.in_engine()
                     && doc
                         .restore
+                        .as_ref()
                         .is_none_or(|view| same_file(view.fingerprint, summary.fingerprint))
                 {
                     doc.update_partial(summary);
@@ -1194,7 +1212,7 @@ impl Analysis {
             ));
         }
         match doc.restore.take() {
-            Some(restore) if !same_file(restore.fingerprint, summary.fingerprint) => {
+            Some(restore) if !restore.applies_to(&summary) => {
                 // Never trust the path alone: the view waits. The
                 // engine gives the read back, so nothing of it
                 // outlives the change, an engine stop included.
