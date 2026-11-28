@@ -166,9 +166,7 @@ fn serve<'scope>(
                 schema,
                 first,
                 count,
-            } => {
-                outbox.reply_options(id, describe_options(schema, first, count));
-            }
+            } => outbox.reply_options(id, describe_options(schema, first, count)),
             Command::ResolveOptions {
                 schema,
                 source,

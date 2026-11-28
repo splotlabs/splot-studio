@@ -524,11 +524,11 @@ impl Controller {
         });
     }
 
-    fn handle(self: &Rc<Self>, outcome: Outcome) {
+    fn handle(self: &Rc<Self>, mut outcome: Outcome) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        for effect in outcome.ui {
+        for effect in std::mem::take(&mut outcome.ui) {
             match effect {
                 UiEffect::ShowOpenDialog => self.show_open_dialog(&window),
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
@@ -590,28 +590,7 @@ impl Controller {
                 self.cancel_deadline.stop();
             }
         }
-        let now = Instant::now();
-        match outcome.changed {
-            Changed::Nothing => {}
-            Changed::Counters => render_counters(&window, state, now),
-            Changed::Phase => trace::render_phase(&window, &session, now),
-        }
-        if outcome.advanced || outcome.changed == Changed::Phase {
-            self.render_advanced(&window, &session);
-        }
-        if outcome.preview.any() {
-            render_preview(&window, state, session.preview(), outcome.preview);
-        }
-        if outcome.analysis {
-            investigation::render_documents(&window, &session);
-        }
-        if outcome.compare {
-            render_compare(&window, session.compare());
-        }
-        // The inspector depends on the Analyze selection and the selected file.
-        if outcome.decisions || outcome.analysis || outcome.changed == Changed::Phase {
-            decisions::render(&window, &session);
-        }
+        self.redraw(&window, &session, &outcome);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
                 &window,
@@ -628,6 +607,32 @@ impl Controller {
         drop(session);
         if outcome.advanced || outcome.changed == Changed::Phase {
             self.check_preset_preview();
+        }
+    }
+
+    /// Draws the parts of the window that `outcome` changed.
+    fn redraw(self: &Rc<Self>, window: &AppWindow, session: &Session, outcome: &Outcome) {
+        let now = Instant::now();
+        match outcome.changed {
+            Changed::Nothing => {}
+            Changed::Counters => render_counters(window, session.state(), now),
+            Changed::Phase => trace::render_phase(window, session, now),
+        }
+        if outcome.advanced || outcome.changed == Changed::Phase {
+            self.render_advanced(window, session);
+        }
+        if outcome.preview.any() {
+            render_preview(window, session.state(), session.preview(), outcome.preview);
+        }
+        if outcome.analysis {
+            investigation::render_documents(window, session);
+        }
+        if outcome.compare {
+            render_compare(window, session.compare());
+        }
+        // The inspector depends on the Analyze selection and the selected file.
+        if outcome.decisions || outcome.analysis || outcome.changed == Changed::Phase {
+            decisions::render(window, session);
         }
     }
 

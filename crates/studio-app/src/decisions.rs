@@ -481,10 +481,10 @@ impl Decisions {
             List::Superblocks => self.superblocks.total,
             List::Events => self.events.total,
         };
-        let Some(last) = total.and_then(|total| total.checked_sub(1)) else {
+        let Some(end) = total.and_then(|total| total.checked_sub(1)) else {
             return Vec::new();
         };
-        let position = u64::try_from(position.max(0)).unwrap_or(0).min(last);
+        let position = u64::try_from(position.max(0)).unwrap_or(0).min(end);
         self.target = None;
         let listing_first = match list {
             List::Codings => {
@@ -645,14 +645,14 @@ impl Decisions {
                 }
                 Vec::new()
             }
-            (Asked::Locate, TracePage::Located(location)) => self.located_answer(location),
+            (Asked::Locate, TracePage::Located(location)) => self.located_answer(&location),
             _ => Vec::new(),
         };
         (true, out)
     }
 
-    fn located_answer(&mut self, location: TraceLocation) -> Vec<Effect> {
-        self.located = Some(location);
+    fn located_answer(&mut self, location: &TraceLocation) -> Vec<Effect> {
+        self.located = Some(*location);
         let Some(coding) = location.coding else {
             self.codings = Listing::default();
             self.forget(List::Codings);

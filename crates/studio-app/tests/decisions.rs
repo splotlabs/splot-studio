@@ -1,0 +1,664 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The Encoder Decisions inspector in the real compiled window, with the
+//! real engine and real traces: a verified trace opens from Encode, its
+//! lists answer the keyboard, a decoded block of Analyze leads to its
+//! recorded decisions and back to its bytes, a decision is bookmarked and
+//! explained in text, and a partial or untraced capture says what it lacks.
+//!
+//! Runs headless on Slint's software renderer: one test function, because a
+//! process has one Slint platform. The engine is looked up next to the app
+//! binary; build it first (`cargo build -p studio-engine`). Set
+//! `SPLOT_STUDIO_TEST_SNAPSHOTS` to a folder to keep renders of the states.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use studio_app::analysis::{BlockOverlayInput, Input as AnalysisInput};
+use studio_app::decisions::{Input, List};
+use studio_app::engine::{Delivery, ENGINE_NAME};
+use studio_app::investigation::{Input as InvestigationInput, Target};
+use studio_app::preview::{Input as PreviewInput, StageState};
+use studio_app::queue::ItemState;
+use studio_app::session::{Route, Session};
+use studio_app::state::{AppState, Intent, Startup};
+use studio_app::trace::{Input as TraceInput, Verdict};
+use studio_app::{EncoderDecisions, Opening};
+use studio_domain::preview::PictureBox;
+use studio_domain::protocol::BuildIdentity;
+use studio_domain::trace::record::TraceEvent;
+use studio_domain::trace::{MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TraceRefusal, TraceRequest};
+
+/// Long enough for a debug-build encode of a tiny clip.
+const JOB_TIMEOUT: Duration = Duration::from_secs(600);
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
+const SIZE: (u32, u32) = (1100, 900);
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+fn engine() -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
+        .with_file_name(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX));
+    assert!(
+        path.is_file(),
+        "build studio-engine first (`cargo build -p studio-engine`, same profile): no engine \
+         at {}",
+        path.display()
+    );
+    path
+}
+
+/// A fresh directory, removed afterwards: `media/` and the app's `data/`.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let dir = std::env::temp_dir().join(format!("studio-app-decisions-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        for sub in ["media", "data"] {
+            fs::create_dir_all(dir.join(sub)).unwrap_or_else(|e| unreachable!("{e}"));
+        }
+        Self(dir)
+    }
+
+    fn media(&self, name: &str) -> PathBuf {
+        self.0.join("media").join(name)
+    }
+
+    fn startup(&self) -> Startup {
+        match studio_app::prepare(Ok(self.0.join("data"))) {
+            Opening::Owner(prepared) => prepared.startup,
+            Opening::AlreadyOpen(dir) => unreachable!("{} is locked", dir.display()),
+        }
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A progressive 8-bit 4:2:0 Y4M with a moving pattern, at 25 frames per second.
+fn write_y4m(path: &Path, frames: usize) {
+    let (width, height) = (64_usize, 36_usize);
+    let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C420jpeg\n").into_bytes();
+    let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
+    for f in 0..frames {
+        bytes.extend_from_slice(b"FRAME\n");
+        for (w, h, offset) in [(width, height, 0), (cw, ch, 60), (cw, ch, 130)] {
+            for y in 0..h {
+                for x in 0..w {
+                    bytes.push(u8::try_from((x * 7 + y * 3 + f * 5 + offset) % 256).unwrap_or(0));
+                }
+            }
+        }
+    }
+    fs::write(path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
+}
+
+/// The window, the session behind it and the inputs the window sent.
+struct Rig {
+    platform: Rc<MinimalSoftwareWindow>,
+    window: AppWindowHandle,
+    session: Session,
+    rx: Receiver<(Route, Delivery)>,
+    inputs: Rc<RefCell<Vec<Input>>>,
+    traces: Rc<RefCell<Vec<TraceInput>>>,
+}
+
+type AppWindowHandle = studio_app::AppWindow;
+
+impl Rig {
+    fn open(
+        platform: &Rc<MinimalSoftwareWindow>,
+        window: &AppWindowHandle,
+        scratch: &Scratch,
+    ) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let post = Arc::new(move |route, delivery| {
+            let _ = tx.send((route, delivery));
+        });
+        let state = AppState::new(scratch.startup());
+        let session = Session::new(state, Ok(engine()), post, None);
+        let inputs: Rc<RefCell<Vec<Input>>> = Rc::default();
+        studio_app::bind_decisions(window, {
+            let inputs = inputs.clone();
+            move |input| inputs.borrow_mut().push(input)
+        });
+        let traces: Rc<RefCell<Vec<TraceInput>>> = Rc::default();
+        studio_app::bind_trace(window, {
+            let traces = traces.clone();
+            move |input| traces.borrow_mut().push(input)
+        });
+        let mut rig = Self {
+            platform: platform.clone(),
+            window: window.clone_strong(),
+            session,
+            rx,
+            inputs,
+            traces,
+        };
+        let client = BuildIdentity {
+            name: "studio-app-decisions-test".into(),
+            version: "0".into(),
+        };
+        rig.session.start_hello(client, Instant::now());
+        rig.settle("the engine answered", |s| {
+            s.state().capabilities().is_some()
+        });
+        rig
+    }
+
+    /// Hands the window's inputs to the session and delivers the engine's
+    /// answers until `done` holds and no read waits. Then redraws.
+    fn settle(&mut self, what: &str, done: impl Fn(&Session) -> bool) {
+        self.settle_for(what, ANSWER_TIMEOUT, done);
+    }
+
+    fn settle_for(&mut self, what: &str, timeout: Duration, done: impl Fn(&Session) -> bool) {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let inputs: Vec<Input> = self.inputs.borrow_mut().drain(..).collect();
+            for input in inputs {
+                self.session.decisions_input(input, Instant::now());
+            }
+            let traces: Vec<TraceInput> = self.traces.borrow_mut().drain(..).collect();
+            for input in traces {
+                self.session.trace_input(input, Instant::now());
+            }
+            while let Ok((route, delivery)) = self.rx.try_recv() {
+                self.session.deliver(route, delivery, Instant::now());
+            }
+            if done(&self.session)
+                && !self.session.decisions().busy()
+                && !self.session.analysis().waiting()
+                && self.inputs.borrow().is_empty()
+                && self.traces.borrow().is_empty()
+            {
+                break;
+            }
+            let left = deadline.saturating_duration_since(Instant::now());
+            assert!(!left.is_zero(), "waiting for {what}");
+            if let Ok((route, delivery)) = self.rx.recv_timeout(Duration::from_millis(20)) {
+                self.session.deliver(route, delivery, Instant::now());
+            }
+        }
+        self.draw();
+    }
+
+    fn draw(&self) {
+        studio_app::render(&self.window, self.session.state(), Instant::now());
+        studio_app::render_trace(&self.window, self.session.state(), self.session.trace());
+        studio_app::render_analysis(&self.window, self.session.analysis());
+        studio_app::render_decisions(&self.window, &self.session);
+        studio_app::render_investigation(&self.window, &self.session);
+    }
+
+    fn dispatch(&mut self, intent: Intent) {
+        self.session.dispatch(intent, Instant::now());
+    }
+
+    /// Converts `source` with `request` and selects its row.
+    fn convert(&mut self, source: &Path, request: TraceRequest) -> usize {
+        self.dispatch(Intent::FilesOpened(vec![source.to_path_buf()]));
+        self.settle("the file read", |s| {
+            s.state()
+                .items()
+                .iter()
+                .all(|i| i.state() != ItemState::Probing)
+        });
+        // The capture of a waiting file can be edited. A converted file shows its own.
+        let row = self.session.state().items().len() - 1;
+        self.dispatch(Intent::RowSelected(i32::try_from(row).unwrap_or(0)));
+        self.dispatch(Intent::TraceEdited(Some(request)));
+        assert_eq!(self.session.state().visible_trace(), Some(request));
+        self.dispatch(Intent::ConvertRequested);
+        self.settle_for("the encode", JOB_TIMEOUT, |s| !s.state().running());
+        let row = self.session.state().items().len() - 1;
+        assert_eq!(
+            self.session.state().items()[row].state(),
+            ItemState::Completed
+        );
+        self.dispatch(Intent::RowSelected(i32::try_from(row).unwrap_or(0)));
+        self.settle("the selected row", |_| true);
+        row
+    }
+
+    /// Presses Verify Trace and waits for the answer.
+    fn verify(&mut self, what: &str) -> Verdict {
+        self.window
+            .global::<studio_app::DecisionTraces>()
+            .invoke_verify();
+        self.settle(what, |s| {
+            s.trace()
+                .last_verdict()
+                .is_some_and(|verdict| *verdict != Verdict::Checking)
+        });
+        self.session
+            .trace()
+            .last_verdict()
+            .cloned()
+            .unwrap_or_else(|| unreachable!("{what}"))
+    }
+
+    fn global(&self) -> EncoderDecisions<'_> {
+        self.window.global::<EncoderDecisions>()
+    }
+
+    fn fact(facts: &slint::ModelRc<studio_app::DecisionFact>, label: &str) -> String {
+        facts
+            .iter()
+            .find(|fact| fact.label == label)
+            .map_or_default(|fact| fact.value.to_string())
+    }
+
+    fn labels(rows: &slint::ModelRc<studio_app::DecisionRow>) -> Vec<String> {
+        rows.iter().map(|row| row.label.to_string()).collect()
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Presses `key` and returns what the window sent, without sending it.
+    fn probe(&self, key: impl Into<SharedString>) -> Vec<Input> {
+        self.press(key);
+        self.inputs.borrow_mut().drain(..).collect()
+    }
+
+    /// Opens the selected converted file in Analyze, shows its first picture
+    /// with the partition overlay, and picks the block at `point`.
+    fn pick_block(&mut self, point: (i32, i32)) {
+        while self.session.analysis().shown().is_some() {
+            self.session.analysis_input(AnalysisInput::Close);
+        }
+        self.session.analyze_result(Instant::now());
+        self.settle("the output read to its end", |s| {
+            s.analysis()
+                .shown()
+                .is_some_and(|doc| doc.digest().is_some())
+        });
+        self.session.preview_input(PreviewInput::Resized {
+            stage: PictureBox::clamped(128, 72),
+            thumb: PictureBox::clamped(64, 36),
+        });
+        self.session.analysis_input(AnalysisInput::TogglePlayback);
+        self.settle("the paused picture", |s| {
+            s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
+        });
+        self.session.block_overlay_input(BlockOverlayInput::Mode(1));
+        self.settle("the partition map", |s| {
+            s.preview().view().viewer.can_sample
+        });
+        self.session.block_overlay_input(BlockOverlayInput::Pick {
+            x: point.0,
+            y: point.1,
+            width: 128,
+            height: 72,
+        });
+        self.settle("the picked block", |_| true);
+    }
+
+    fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        use std::io::Write;
+        let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
+        else {
+            return;
+        };
+        fs::create_dir_all(&folder).unwrap_or_else(|e| unreachable!("{e}"));
+        let native = self.window.window();
+        let size = native.size();
+        let palette = self.window.global::<studio_app::Palette>();
+        palette.set_color_scheme(scheme);
+        native.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        native.set_size(slint::LogicalSize::new(1100.0, 900.0));
+        native.request_redraw();
+        let (width, height) = (native.size().width, native.size().height);
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        assert!(self.platform.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        }));
+        let mut out =
+            fs::File::create(folder.join(file_name)).unwrap_or_else(|e| unreachable!("{e}"));
+        write!(out, "P6\n{width} {height}\n255\n").unwrap_or_else(|e| unreachable!("{e}"));
+        let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        out.write_all(&rgb).unwrap_or_else(|e| unreachable!("{e}"));
+        native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+        native.set_size(size);
+        palette.set_color_scheme(slint::language::ColorScheme::Light);
+    }
+}
+
+fn whole_frames(frame_count: u64) -> TraceRequest {
+    TraceRequest {
+        frame_count,
+        max_events: MAX_TRACE_EVENTS,
+        max_bytes: MAX_TRACE_BYTES,
+        ..TraceRequest::default()
+    }
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn real_traces_explain_decoded_blocks_in_the_running_window() {
+    let scratch = Scratch::new();
+    let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(platform.clone())))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+    window.show().unwrap_or_else(|e| unreachable!("{e}"));
+    let mut rig = Rig::open(&platform, &window, &scratch);
+    rig.dispatch(Intent::PresetEdited(10));
+    rig.dispatch(Intent::CrfEdited(40));
+
+    // A complete trace of both frames of a real encode.
+    let source = scratch.media("clip.y4m");
+    write_y4m(&source, 2);
+    rig.convert(&source, whole_frames(2));
+    assert!(!rig.global().get_can_open(), "no trace is verified yet");
+    assert!(matches!(rig.verify("the check"), Verdict::Attached(_)));
+    assert!(rig.global().get_can_open());
+
+    // Explore Decisions opens the inspector at the first coding.
+    rig.global().invoke_open();
+    rig.settle("the first lists", |s| s.decisions().events.total.is_some());
+    let global = rig.global();
+    assert!(global.get_shown() && global.get_attached());
+    assert_eq!(global.get_title(), "Encoder Decisions · clip.ivf");
+    assert!(
+        global.get_status().starts_with("Complete."),
+        "{}",
+        global.get_status()
+    );
+    assert_eq!(global.get_codings_range(), "Rows 1 to 2 of 2");
+    assert_eq!(
+        Rig::labels(&global.get_codings())[0],
+        "Input frame 0 · coding 0 · attempt 0"
+    );
+    assert!(global.get_superblocks_total() > 0 && global.get_events_total() > 0);
+    let coding = global.get_coding_facts();
+    assert!(
+        Rig::fact(&coding, "Measured bits").ends_with("bits: the measured size of this coding")
+    );
+    assert!(Rig::fact(&coding, "Outcome").contains("Output bytes "));
+    assert!(Rig::fact(&global.get_superblock_facts(), "λ").contains("(Q16 "));
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "decisions-light.ppm",
+    );
+
+    // The keyboard: the focus starts in the coding list. Down moves its
+    // selection, Tab goes to the next list, Escape closes the inspector.
+    assert_eq!(rig.probe(Key::DownArrow), [Input::Move(List::Codings, 1)]);
+    rig.press(Key::Tab);
+    assert_eq!(
+        rig.probe(Key::End),
+        [Input::Move(List::Superblocks, i64::from(i32::MAX))]
+    );
+    let mut stops = 0;
+    while !rig
+        .probe(Key::DownArrow)
+        .contains(&Input::Move(List::Events, 1))
+    {
+        rig.press(Key::Tab);
+        stops += 1;
+        assert!(stops < 12, "the event list is a Tab stop");
+    }
+    assert_eq!(rig.probe(Key::Escape), [Input::Close]);
+
+    // A filter hides rows. It changes no other list and no recorded outcome.
+    let events = rig.global().get_events_total();
+    let codings = rig.global().get_codings_total();
+    rig.global()
+        .invoke_set_kind("partition_trials".into(), false);
+    rig.global().invoke_set_kind("committed".into(), false);
+    rig.settle("the mode trials", |_| true);
+    let modes = rig.global().get_events_total();
+    assert!(modes > 0 && modes < events, "{modes} of {events}");
+    assert_eq!(rig.global().get_codings_total(), codings);
+    let event = rig.global().get_event_facts();
+    assert!(Rig::fact(&event, "Event").starts_with("Mode trial"));
+    assert!(Rig::fact(&event, "Rate").contains("estimated by the search. Not measured."));
+    assert!(Rig::fact(&event, "Compare with").contains("is not comparable."));
+    assert!(Rig::fact(&event, "Cost").contains("distortion × 2^24 + λ × rate"));
+    rig.global()
+        .invoke_set_kind("partition_trials".into(), true);
+    rig.global().invoke_set_kind("committed".into(), true);
+    rig.settle("all kinds", |_| true);
+    assert_eq!(rig.global().get_events_total(), events);
+    rig.global().invoke_close();
+    rig.settle("the closed inspector", |s| !s.decisions().is_open());
+    assert!(!rig.global().get_shown());
+
+    // Analyze: a decoded block leads to its committed node.
+    rig.pick_block((20, 20));
+    let (coded_offset, block) = rig
+        .session
+        .analysis()
+        .selected_block()
+        .unwrap_or_else(|| unreachable!("a picked block"));
+    assert!(rig.global().get_block_selected() && rig.global().get_can_explain());
+    let before = rig
+        .session
+        .analysis()
+        .shown()
+        .and_then(studio_app::analysis::Document::place);
+    rig.global().invoke_explain();
+    rig.settle("the decisions of the block", |s| {
+        s.decisions().located().is_some() && s.decisions().events.total.is_some()
+    });
+    let location = *rig
+        .session
+        .decisions()
+        .located()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        (location.coded_offset, location.block),
+        (coded_offset, block)
+    );
+    let coding = location.coding.unwrap_or_else(|| unreachable!("no coding"));
+    assert!(
+        coding
+            .bytes
+            .is_some_and(|bytes| bytes.contains(coded_offset))
+    );
+    assert!(location.committed.is_some(), "{location:?}");
+    assert!(
+        rig.global()
+            .get_located()
+            .contains("has its committed node")
+    );
+    assert!(rig.global().get_only_node());
+    let selected = rig.session.decisions().events.current().copied();
+    assert!(
+        matches!(selected, Some(row) if Some(row.index) == location.committed
+            && matches!(row.event, TraceEvent::Committed(node) if node.block == block)),
+        "{selected:?}"
+    );
+    assert!(Rig::fact(&rig.global().get_event_facts(), "Decoder").contains("same identity"));
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "decisions-block-dark-2x.ppm",
+    );
+
+    // A bookmark keeps the place, and an export explains it with names only.
+    rig.global().invoke_bookmark();
+    rig.settle("the bookmark", |_| true);
+    let marks = &rig.session.investigation().record().bookmarks;
+    let Some(mark) = marks.last() else {
+        unreachable!("no bookmark");
+    };
+    let place = rig.session.decisions().place();
+    assert_eq!(mark.target.decision(), place);
+    assert!(matches!(mark.target, Target::Decision { .. }));
+    let text = rig
+        .session
+        .decisions_explanation("test")
+        .unwrap_or_else(|| unreachable!("an explanation"));
+    assert!(text.contains("Output: clip.ivf") && text.contains("Not recorded"));
+    assert!(
+        !text.contains(&scratch.0.to_string_lossy().into_owned()),
+        "{text}"
+    );
+
+    // Show Bytes selects the first byte of the coding in Analyze, and Back
+    // returns to the earlier selection there.
+    rig.global().invoke_show_bytes();
+    rig.settle("the coding bytes", |s| !s.decisions().is_open());
+    let bytes = coding.bytes.unwrap_or_else(|| unreachable!());
+    let shown = rig
+        .session
+        .analysis()
+        .shown()
+        .and_then(studio_app::analysis::Document::place);
+    assert!(
+        shown
+            .as_ref()
+            .is_some_and(|place| place.offset <= bytes.offset),
+        "{shown:?}"
+    );
+    rig.session.analysis_input(AnalysisInput::Back);
+    rig.settle("the earlier selection", |_| true);
+    assert_eq!(
+        rig.session
+            .analysis()
+            .shown()
+            .and_then(studio_app::analysis::Document::place),
+        before
+    );
+
+    // Go to the bookmark opens the inspector at its place again.
+    let index = rig.session.investigation().record().bookmarks.len() - 1;
+    rig.session
+        .investigation_input(InvestigationInput::Go(index), Instant::now());
+    rig.settle("the bookmarked place", |s| {
+        s.decisions().events.total.is_some()
+    });
+    assert_eq!(rig.session.decisions().place(), place);
+
+    // A changed output: the check refuses it, and the trace is no longer
+    // evidence. The bookmark says so.
+    let output = scratch.media("clip.ivf");
+    let good = fs::read(&output).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut other = good.clone();
+    let last = other.len() - 1;
+    other[last] ^= 1;
+    fs::write(&output, &other).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        rig.verify("another output"),
+        Verdict::Refused(TraceRefusal::WrongOutput)
+    );
+    assert!(rig.session.decisions().attached().is_none());
+    assert!(!rig.global().get_can_open() && !rig.global().get_attached());
+    fs::write(&output, &good).unwrap_or_else(|e| unreachable!("{e}"));
+
+    // A partial trace says that it stopped, and where.
+    let partial = scratch.media("partial.y4m");
+    write_y4m(&partial, 2);
+    rig.convert(
+        &partial,
+        TraceRequest {
+            max_events: 200,
+            ..whole_frames(2)
+        },
+    );
+    assert!(matches!(
+        rig.verify("the partial check"),
+        Verdict::Attached(_)
+    ));
+    rig.global().invoke_open();
+    rig.settle("the partial lists", |s| {
+        s.decisions().codings.total.is_some()
+    });
+    assert!(
+        rig.global()
+            .get_status()
+            .starts_with("Partial. The capture stopped.")
+    );
+    assert!(rig.global().get_status_problem());
+    assert_eq!(rig.global().get_codings_range(), "Rows 1 to 1 of 1");
+    assert!(
+        Rig::fact(&rig.global().get_coding_facts(), "Events")
+            .contains("The capture stopped in this coding.")
+    );
+    rig.global().invoke_close();
+
+    // A frame outside the traced frames has no decision. Explain checks the
+    // trace of the converted file first, then says what is missing.
+    // Three frames: its output differs from the outputs of the other traces.
+    let late = scratch.media("late.y4m");
+    write_y4m(&late, 3);
+    rig.convert(
+        &late,
+        TraceRequest {
+            first_frame: 1,
+            ..whole_frames(1)
+        },
+    );
+    let late_item = rig.session.state().trace_outcome().map(|(item, _)| item);
+    rig.pick_block((20, 20));
+    assert_ne!(
+        rig.session.decisions().attached().map(|a| a.item),
+        late_item
+    );
+    assert!(
+        rig.global().get_can_explain(),
+        "{}",
+        rig.global().get_explain_hint()
+    );
+    rig.global().invoke_explain();
+    rig.settle("the check and the decisions", |s| {
+        s.decisions().located().is_some()
+    });
+    assert_eq!(
+        rig.session.decisions().attached().map(|a| a.item),
+        late_item
+    );
+    let location = rig
+        .session
+        .decisions()
+        .located()
+        .copied()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!((location.coding, location.committed), (None, None));
+    assert!(
+        rig.global()
+            .get_located()
+            .contains("no committed coding of the trace holds")
+    );
+    assert!(rig.global().get_located_problem());
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "decisions-untraced-light.ppm",
+    );
+
+    rig.session.shutdown();
+}

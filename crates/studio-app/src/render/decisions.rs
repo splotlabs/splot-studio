@@ -5,7 +5,7 @@
 //! `EncoderDecisions` global, as display strings.
 
 use slint::{ComponentHandle, ModelRc};
-use studio_domain::trace::TraceOutcome;
+use studio_domain::trace::{TraceOutcome, TraceSummary};
 
 use super::model;
 use crate::decisions::text::{self, Fact, Row};
@@ -16,15 +16,15 @@ use crate::ui::{AppWindow, DecisionFact, DecisionRow, EncoderDecisions};
 /// The rows that each list shows at once, as the window draws them.
 pub const SHOWN_ROWS: [usize; 3] = [7, 7, 9];
 
-/// The rows of `listing` that the list shows: the part of the page that
-/// holds the selection.
+/// The rows of `listing` that the list shows: a full window of the page
+/// that ends at the selection, or starts at the page when it can.
 fn shown<T>(listing: &Listing<T>, shown: usize, row: impl Fn(&T) -> Row) -> Vec<DecisionRow> {
     let at = listing
         .selected
         .and_then(|selected| selected.checked_sub(listing.first))
         .and_then(|at| usize::try_from(at).ok())
         .filter(|at| *at < listing.rows.len());
-    let start = at.map_or(0, |at| at - at % shown);
+    let start = at.map_or(0, |at| (at + 1).saturating_sub(shown));
     listing
         .rows
         .iter()
@@ -84,9 +84,31 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     global.set_notice_problem(problem);
     global.set_not_recorded(text::NOT_RECORDED.into());
     let Some(attached) = attached else {
+        clear(&global, decisions.waiting());
+        return;
+    };
+    let summary = &attached.summary;
+    global.set_title(format!("Encoder Decisions · {}", text::output_name(summary)).into());
+    let (status, problem) = text::status(summary);
+    global.set_status(status.into());
+    global.set_status_problem(problem);
+    let outcome = TraceOutcome::Written {
+        summary: summary.clone(),
+    };
+    global.set_identity(facts(crate::trace::result_view(&outcome, None).facts));
+    let (located, problem) = decisions.located().map_or_default(text::located);
+    global.set_located(located.into());
+    global.set_located_problem(problem);
+    lists(&global, decisions);
+    selection(&global, decisions, summary);
+}
+
+/// The inspector without an attached trace.
+fn clear(global: &EncoderDecisions<'_>, waiting: bool) {
+    {
         global.set_title("Encoder Decisions".into());
         global.set_status(
-            if decisions.waiting() {
+            if waiting {
                 "Studio checks the trace file, the output and the source…"
             } else {
                 "No decision trace is attached."
@@ -99,7 +121,7 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
             EncoderDecisions::set_superblocks,
             EncoderDecisions::set_events,
         ] {
-            set(&global, model(Vec::new()));
+            set(global, model(Vec::new()));
         }
         for set in [
             EncoderDecisions::set_identity,
@@ -107,27 +129,17 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
             EncoderDecisions::set_superblock_facts,
             EncoderDecisions::set_event_facts,
         ] {
-            set(&global, model(Vec::new()));
+            set(global, model(Vec::new()));
         }
         global.set_located("".into());
         global.set_can_show_bytes(false);
         global.set_can_bookmark(false);
         global.set_can_filter_node(false);
-        return;
-    };
-    let summary = &attached.summary;
-    global.set_title(format!("Encoder Decisions · {}", text::output_name(summary)).into());
-    let (status, problem) = text::status(summary);
-    global.set_status(status.into());
-    global.set_status_problem(problem);
-    let outcome = TraceOutcome::Written {
-        summary: summary.clone(),
-    };
-    global.set_identity(facts(crate::trace::result_view(&outcome, None).facts));
-    let (located, problem) = decisions.located().map(text::located).unwrap_or_default();
-    global.set_located(located.into());
-    global.set_located_problem(problem);
+    }
+}
 
+/// The three lists.
+fn lists(global: &EncoderDecisions<'_>, decisions: &Decisions) {
     global.set_codings(model(shown(
         &decisions.codings,
         SHOWN_ROWS[0],
@@ -147,7 +159,10 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     })));
     global.set_events_range(text::range(&decisions.events).into());
     global.set_events_total(total(&decisions.events));
+}
 
+/// The facts of the selection, the filter and the actions.
+fn selection(global: &EncoderDecisions<'_>, decisions: &Decisions, summary: &TraceSummary) {
     let coding = decisions.codings.current();
     let superblock = decisions
         .superblocks
@@ -182,8 +197,7 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     global.set_node(
         filter
             .block
-            .map(|node| text::block(&node))
-            .unwrap_or_default()
+            .map_or_default(|node| text::block(&node))
             .into(),
     );
     global.set_can_filter_node(

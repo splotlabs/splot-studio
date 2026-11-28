@@ -74,10 +74,10 @@ impl Controller {
                         }
                     });
                 });
-            if let Err(error) = worker {
-                if let Some(ctl) = current() {
-                    ctl.decision_exported(Err(format!("Cannot start the file task. {error}")));
-                }
+            if let Err(error) = worker
+                && let Some(ctl) = current()
+            {
+                ctl.decision_exported(Err(format!("Cannot start the file task. {error}")));
             }
         });
         if spawned.is_err() {

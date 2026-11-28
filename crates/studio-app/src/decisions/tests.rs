@@ -168,11 +168,7 @@ fn query(effect: &Effect) -> TraceQuery {
 /// Opens the inspector on two codings with two superblocks each.
 fn opened() -> (Decisions, Vec<Effect>) {
     let mut decisions = Decisions::default();
-    assert!(
-        decisions
-            .attach(7, summary(TraceStatus::Complete))
-            .is_empty()
-    );
+    assert_eq!(decisions.attach(7, summary(TraceStatus::Complete)).len(), 0);
     let out = decisions.input(Input::Open);
     assert_eq!(
         query(&out[0]),
@@ -322,14 +318,11 @@ fn a_filter_reads_the_event_list_again_and_keeps_the_other_lists() {
     assert_eq!(decisions.codings.total, Some(2));
     assert_eq!(decisions.superblocks.total, Some(2));
     assert_eq!(decisions.events.total, None);
-    assert!(
-        decisions
-            .input(Input::Kind("other".into(), false))
-            .is_empty()
-    );
+    assert_eq!(decisions.input(Input::Kind("other".into(), false)).len(), 0);
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_decoded_block_selects_its_coding_superblock_and_node() {
     let mut decisions = Decisions::default();
     decisions.wait(250, node(16));
@@ -350,7 +343,11 @@ fn a_decoded_block_selects_its_coding_superblock_and_node() {
         committed: Some(91),
         trials: 1,
     };
-    let out = answer(&mut decisions, &out[0], TracePage::Located(location));
+    let out = answer(
+        &mut decisions,
+        &out[0],
+        TracePage::Located(Box::new(location)),
+    );
     assert!(matches!(
         query(&out[0]),
         TraceQuery::Codings { first: 0, .. }
@@ -450,7 +447,7 @@ fn a_refused_check_keeps_the_inspector_open_to_say_why() {
         decisions.notice(),
         Some(("Studio did not attach the trace. It changed.", true))
     );
-    assert!(decisions.input(Input::Open).is_empty());
+    assert_eq!(decisions.input(Input::Open).len(), 0);
     decisions.input(Input::Close);
     assert!(!decisions.is_open());
 }
@@ -462,8 +459,7 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
         facts
             .iter()
             .find(|(name, _)| *name == label)
-            .map(|(_, value)| value.clone())
-            .unwrap_or_default()
+            .map_or_default(|(_, value)| value.clone())
     };
     let deadzone = facts(&mode(None, TraceStage::Deadzone));
     assert_eq!(

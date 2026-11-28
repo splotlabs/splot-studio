@@ -222,7 +222,7 @@ pub enum TracePage {
         rows: Vec<TraceEventRow>,
     },
     /// Answers [`TraceQuery::Locate`].
-    Located(TraceLocation),
+    Located(Box<TraceLocation>),
 }
 
 /// Whether the rectangle `superblock` holds the first sample of `block`.

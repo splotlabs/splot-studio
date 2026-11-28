@@ -434,7 +434,7 @@ pub fn coding_facts(coding: &TraceCoding, stopped: bool) -> Vec<Fact> {
                 ""
             };
             format!(
-                "Committed as a {} frame in packet {}, at byte {} of the packet. {bytes}{tip}",
+                "Committed. Frame type {}, in packet {} at byte {} of the packet. {bytes}{tip}",
                 frame_type(kind),
                 count(packet),
                 count(offset)
@@ -757,8 +757,7 @@ pub fn explanation(decisions: &Decisions, app_version: &str) -> Option<String> {
                 yes(filter.committed),
                 filter
                     .block
-                    .map(|node| format!(", only node {}", block(&node)))
-                    .unwrap_or_default()
+                    .map_or_default(|node| format!(", only node {}", block(&node)))
             ),
         )];
         for row in &decisions.events.rows {

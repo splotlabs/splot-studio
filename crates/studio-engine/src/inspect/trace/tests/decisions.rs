@@ -100,7 +100,7 @@ fn locate(decisions: &Decisions, coded_offset: u64, block: BlockId) -> TestResul
             block,
         },
     )? {
-        TracePage::Located(location) => Ok(location),
+        TracePage::Located(location) => Ok(*location),
         other => Err(format!("{other:?}").into()),
     }
 }
@@ -138,7 +138,7 @@ fn a_decoded_block_leads_to_its_committed_decision_at_both_depths() -> TestResul
             };
             // Each block that the decoder reads has its committed node in the trace.
             let blocks = decoded_blocks(&encode.output()?, coded_offset)?;
-            assert!(!blocks.is_empty());
+            assert_ne!(blocks.len(), 0);
             for block in blocks {
                 let location = locate(&decisions, coded_offset, block)?;
                 assert_eq!(location.coding.map(|c| c.index), Some(coding.index));
@@ -200,7 +200,7 @@ fn filters_and_pages_keep_totals_and_outcomes() -> TestResult {
         .next()
         .ok_or("no superblock")?;
     let all = events(&decisions, superblock.index, TraceEventFilter::default())?;
-    assert_eq!(all.len() as u32, superblock.events);
+    assert_eq!(u32::try_from(all.len())?, superblock.events);
     let only = |partition_trials, mode_trials, committed| TraceEventFilter {
         partition_trials,
         mode_trials,
@@ -269,7 +269,7 @@ fn a_replaced_coding_has_no_bytes_and_no_blocks() -> TestResult {
         .iter()
         .filter(|coding| coding.frame.outcome == TraceFrameOutcome::Recoded)
         .collect();
-    assert!(!replaced.is_empty());
+    assert_ne!(replaced.len(), 0);
     for coding in replaced {
         assert_eq!((coding.bytes, coding.superblocks), (None, 0));
         let TracePage::Superblocks { total, .. } = read(

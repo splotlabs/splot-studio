@@ -300,6 +300,6 @@ impl Decisions {
                 }
             }
         }
-        Ok(TracePage::Located(location))
+        Ok(TracePage::Located(Box::new(location)))
     }
 }

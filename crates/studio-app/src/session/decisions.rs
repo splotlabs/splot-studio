@@ -186,8 +186,7 @@ impl Session {
             .decisions
             .codings
             .current()
-            .map(|coding| text::coding_row(coding).label)
-            .unwrap_or_default();
+            .map_or_default(|coding| text::coding_row(coding).label);
         if let Some(superblock) = self.decisions.superblocks.current() {
             element = format!(
                 "{element} · superblock {}",

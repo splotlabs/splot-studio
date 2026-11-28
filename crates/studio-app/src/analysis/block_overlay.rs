@@ -290,7 +290,8 @@ impl Analysis {
 
     /// The selected decoder block of the shown document: the file offset of
     /// its coded frame and its identity. A transform names its coding block.
-    pub(crate) fn selected_block(&self) -> Option<(u64, BlockId)> {
+    #[must_use]
+    pub fn selected_block(&self) -> Option<(u64, BlockId)> {
         let selected = self.overlay.selected?;
         if self.shown()?.id() != selected.document || self.overlay.selected_record().is_none() {
             return None;

@@ -709,26 +709,26 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                 );
             }
         }
-        Command::TraceAssociate { job } => {
-            if requests.try_send((id, 0, Request::Trace(job))).is_err() {
-                shared.send(
-                    id,
-                    refusal(ErrorCode::Busy, "The inspection queue is full."),
-                );
-            }
-        }
+        Command::TraceAssociate { job } => queue_trace(shared, requests, id, Request::Trace(job)),
         Command::TraceRead { query } => {
-            if requests
-                .try_send((id, 0, Request::TraceRead(query)))
-                .is_err()
-            {
-                shared.send(
-                    id,
-                    refusal(ErrorCode::Busy, "The inspection queue is full."),
-                );
-            }
+            queue_trace(shared, requests, id, Request::TraceRead(query));
         }
         command => queue_query(shared, requests, id, &command),
+    }
+}
+
+/// Queues a decision trace request, or says that the queue is full.
+fn queue_trace<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+) {
+    if requests.try_send((id, 0, request)).is_err() {
+        shared.send(
+            id,
+            refusal(ErrorCode::Busy, "The inspection queue is full."),
+        );
     }
 }
 

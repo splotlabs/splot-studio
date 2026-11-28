@@ -121,7 +121,8 @@ pub enum UiEffect {
     Engine(EngineStatus),
 }
 
-/// What one dispatch changed, for the window.
+/// What one dispatch changed, for the window. Each flag is one part to redraw.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// What only the window can do, in order.
