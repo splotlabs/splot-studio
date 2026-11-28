@@ -42,6 +42,7 @@ impl Analysis {
                 }
                 self.documents[at].restore = self.documents[at]
                     .restore
+                    .take()
                     .filter(|view| same_file(view.fingerprint, report.fingerprint));
                 self.read(at, &mut effects);
             }

@@ -17,10 +17,12 @@ import { Caption, Label, LinkButton, SectionTitle, WorkspaceSwitch } from "contr
 import { IconButton, Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AnalyzeView } from "analyze.slint";
 import { CompareView } from "compare.slint";
+import { Investigation, InvestigationPanel } from "investigation.slint";
 import { ValidationSetup } from "validation-setup.slint";
 import { DecodeExport, ExportForm, ExportPurpose, ExportSetup, ExportSourceRow } from "export-setup.slint";
 
 export { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow }
+export { BookmarkRow, Investigation } from "investigation.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
 
 export { AdvancedOptionRow, FieldRow }
@@ -1224,6 +1226,11 @@ export component AppWindow inherits Window {
         jobs-popup.show();
     }
 
+    // Also used by the UI tests.
+    public function show-investigation() {
+        investigation-popup.show();
+    }
+
     public function show-export-setup() {
         root.export-open = true;
         export-setup.show();
@@ -1256,6 +1263,8 @@ export component AppWindow inherits Window {
 
     property <keys> open-keys: @keys(Control + O);
     property <keys> analyze-keys: @keys(Control + Shift + O);
+    property <keys> investigation-keys: @keys(Control + I);
+    property <keys> bookmark-keys: @keys(Control + D);
     property <bool> has-source: root.view-mode != ViewMode.empty;
     property <bool> job-active: root.job-view == JobView.running || root.job-view == JobView.cancelling;
     property <length> main-width: root.show-advanced && !root.compact-advanced
@@ -1343,6 +1352,23 @@ export component AppWindow inherits Window {
             }
             MenuSeparator { }
             MenuItem {
+                title: "Investigation…";
+                shortcut: root.investigation-keys;
+                enabled: !root.sheet-open && !root.validation-open && !root.export-open;
+                activated => {
+                    root.show-investigation();
+                }
+            }
+            MenuItem {
+                title: "Add Bookmark";
+                shortcut: root.bookmark-keys;
+                enabled: Investigation.can-bookmark && !root.sheet-open && !root.validation-open && !root.export-open;
+                activated => {
+                    Investigation.add-bookmark();
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
                 title: "Quit";
                 role: MenuItemRole.quit;
                 shortcut: @keys(Control + Q);
@@ -1416,6 +1442,17 @@ export component AppWindow inherits Window {
 
                         Rectangle {
                             horizontal-stretch: 1;
+                        }
+
+                        LinkButton {
+                            min-height: 0;
+                            text: Investigation.label;
+                            quiet: true;
+                            description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
+                            enabled: !root.sheet-open;
+                            clicked => {
+                                root.show-investigation();
+                            }
                         }
 
                         LinkButton {
@@ -2594,6 +2631,23 @@ export component AppWindow inherits Window {
         height: root.height;
 
         ExportSetup { }
+    }
+
+    investigation-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        width: min(460px, root.width - 2 * Tokens.space-3);
+        height: min(620px, root.height - 2 * Tokens.space-6);
+        x: root.width - self.width - Tokens.space-3;
+        y: Tokens.space-6;
+
+        InvestigationPanel {
+            init => {
+                self.focus-notes();
+            }
+            close => {
+                investigation-popup.close();
+            }
+        }
     }
 
     jobs-popup := PopupWindow {

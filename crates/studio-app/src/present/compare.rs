@@ -636,7 +636,7 @@ fn settings(session: &ComparisonSession) -> (String, Vec<SettingText>) {
     (text, rows)
 }
 
-fn summary(view: &View) -> String {
+pub(crate) fn summary(view: &View) -> String {
     let mut text = String::new();
     for (title, side) in [("Side A", &view.a), ("Side B", &view.b)] {
         let _ = writeln!(text, "{title}: {}", side.name);

@@ -203,6 +203,8 @@ pub struct RestoredView {
     /// The comparison Compare showed. A comparison with a path from another
     /// kind of system is not restored.
     pub comparison: Option<SavedComparison>,
+    /// The notes and bookmarks of the investigation.
+    pub investigation: crate::investigation::Record,
 }
 
 /// The model's values of a journalled view.
@@ -226,6 +228,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         shown,
         unreadable: None,
         comparison: dto.comparison.clone().filter(SavedComparison::is_native),
+        investigation: dto.investigation.clone(),
     }
 }
 
@@ -885,6 +888,7 @@ mod tests {
                 ),
             ],
             comparison: None,
+            investigation: crate::investigation::Record::default(),
         };
         let comparison = |a: WirePath| SavedComparison {
             setup: ComparisonSetup::new(

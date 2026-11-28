@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod export;
+mod investigation;
 mod presets;
 mod timeline;
 mod trace;
@@ -53,6 +54,9 @@ pub struct Controller {
     preset_files: presets::PresetFiles,
     report_writers: Rc<timeline::ReportWriters>,
     batch_files: batch::BatchFiles,
+    /// A Save, Open or Report of the investigation runs. It holds the notes
+    /// and bookmarks as they were when it started.
+    investigation_task: RefCell<Option<crate::investigation::Record>>,
     export_draft: RefCell<Option<crate::export_setup::Draft>>,
     /// The window was not minimized when last looked at.
     visible: Cell<bool>,
@@ -163,6 +167,7 @@ impl Controller {
             preset_files: presets::PresetFiles::default(),
             report_writers: Rc::default(),
             batch_files: batch::BatchFiles::default(),
+            investigation_task: RefCell::new(None),
             export_draft: RefCell::default(),
             visible: Cell::new(true),
         });
@@ -234,6 +239,7 @@ impl Controller {
         ctl.wire_batch(window);
         ctl.wire_export(window);
         ctl.wire_compare(window);
+        ctl.wire_investigation(window);
         ctl.wire_trace(window);
 
         let client = BuildIdentity {
@@ -254,6 +260,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        crate::render_investigation(window, &session);
         render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
         let all = Dirty {
@@ -594,7 +601,7 @@ impl Controller {
             render_preview(&window, state, session.preview(), outcome.preview);
         }
         if outcome.analysis {
-            render_analysis(&window, session.analysis());
+            investigation::render_documents(&window, &session);
         }
         if outcome.compare {
             render_compare(&window, session.compare());

@@ -305,7 +305,8 @@ fn validate(
     Ok(())
 }
 
-fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes `bytes` to a new file at `path`. An existing file is never replaced.
+pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let folder = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
@@ -313,7 +314,7 @@ fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
     for _ in 0..32 {
         let index = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let sibling = folder.join(format!(
-            ".splot-preset-{}-{index}.partial",
+            ".splot-studio-{}-{index}.partial",
             std::process::id()
         ));
         match OpenOptions::new()
