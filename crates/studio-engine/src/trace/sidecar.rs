@@ -37,8 +37,13 @@ pub(super) struct Records {
 
 impl Records {
     /// Builds the tables of `events`, which are in the order of the codec.
-    pub(super) fn index(events: Vec<TraceEvent>) -> Result<Self, &'static str> {
+    /// More than `max_events` events, the limit of the request, are refused:
+    /// the storage estimate of the request counts at most that many.
+    pub(super) fn index(events: Vec<TraceEvent>, max_events: u32) -> Result<Self, &'static str> {
         const ORDER: &str = "The encoder returned a block event before its frame or superblock.";
+        if events.len() as u64 > u64::from(max_events) {
+            return Err("The trace has more events than the event limit of its request.");
+        }
         let mut records = Self {
             frames: Vec::new(),
             superblocks: Vec::new(),
@@ -326,7 +331,8 @@ impl Sidecar {
                 "The manifest of the trace does not agree with its header.",
             ));
         }
-        let records = Records::index(events).map_err(TraceRefusal::corrupt)?;
+        let records =
+            Records::index(events, manifest.request.max_events).map_err(TraceRefusal::corrupt)?;
         if records.counts != manifest.counts
             || records.frames != frames
             || records.superblocks != superblocks
