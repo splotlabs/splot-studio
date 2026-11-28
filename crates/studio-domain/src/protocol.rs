@@ -623,8 +623,9 @@ pub enum Command {
     /// Inspect process only. Reads one side of a comparison: a source is
     /// probed again and checked against its fingerprint, a stream is decoded
     /// once from its first byte to its last. Answered by
-    /// [`Event::CompareDescribed`] or [`Event::CompareFailed`]. Closing the
-    /// input stops the read.
+    /// [`Event::CompareDescribed`] or [`Event::CompareFailed`]. The read of a
+    /// stream also sends [`Event::CompareProgress`]. Closing the input stops
+    /// the read.
     CompareDescribe {
         /// The file and the selected track or layers.
         input: DescribeInput,
@@ -1108,6 +1109,14 @@ pub enum Event {
         codec_revision: String,
         /// What the engine read.
         facts: Box<SideFacts>,
+    },
+    /// An interim reply to [`Command::CompareDescribe`] of a stream.
+    /// Coalesced: at most about five a second, and any of them may be skipped.
+    CompareProgress {
+        /// The bytes of the file read so far.
+        read: u64,
+        /// The size of the file.
+        total: u64,
     },
     /// A [`Command::CompareDescribe`] has no answer.
     CompareFailed {

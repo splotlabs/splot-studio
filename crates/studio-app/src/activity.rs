@@ -329,6 +329,7 @@ impl Activity {
             | Event::AnalysisLayersReady { .. }
             | Event::AnalysisLayerPage { .. }
             | Event::CompareDescribed { .. }
+            | Event::CompareProgress { .. }
             | Event::CompareFailed { .. }
             | Event::CompareMetricRows { .. }
             | Event::CompareMeasured { .. }

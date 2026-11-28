@@ -72,7 +72,7 @@ pub enum Work<'a> {
     /// An export from Analyze.
     Export(&'a ExportJob),
     /// The read of the two sides of the comparison.
-    Compare(crate::compare::Status<'a>),
+    Compare(&'a crate::compare::Compare),
     /// The quality measurement of the comparison.
     Measure(&'a crate::metrics::Measurement),
 }
@@ -216,7 +216,7 @@ pub(crate) fn comparison(compare: &crate::compare::Compare) -> Option<Job<'_>> {
     };
     Some(Job {
         state,
-        work: Work::Compare(status),
+        work: Work::Compare(compare),
     })
 }
 

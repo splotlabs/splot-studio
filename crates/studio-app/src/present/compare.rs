@@ -15,8 +15,8 @@ use studio_domain::compare::{
 use studio_domain::job::{Rational, WirePath};
 use studio_domain::preview::GrainPolicy;
 
-use super::{chroma, file_name, frame_rate};
-use crate::compare::{Compare, Status};
+use super::{bytes, chroma, file_name, frame_rate};
+use crate::compare::{Compare, ReadProgress, Status};
 
 /// The most alignment segments listed.
 const SEGMENT_LINES: usize = 6;
@@ -69,6 +69,8 @@ pub struct View {
     pub message: String,
     /// A change that did not stop the comparison.
     pub notice: String,
+    /// How far the engine has read the side it reads now, while it reads.
+    pub progress: String,
     /// The notice is a problem, not the result of a check.
     pub notice_problem: bool,
     /// Side A.
@@ -706,6 +708,17 @@ pub fn job(status: Status<'_>) -> (String, String) {
     (format!("{a} and {}", name_text(&setup.b.path)), detail)
 }
 
+/// How far the engine has read the stream of the side it reads now.
+#[must_use]
+pub fn progress(progress: ReadProgress) -> String {
+    format!(
+        "Side {}: {} of {} read.",
+        progress.side,
+        bytes(progress.read),
+        bytes(progress.total)
+    )
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -717,6 +730,7 @@ pub fn view(compare: &Compare) -> View {
         message: String::new(),
         notice: compare.notice().unwrap_or_default().to_owned(),
         notice_problem: compare.notice_is_problem(),
+        progress: compare.progress().map_or_default(progress),
         a: SideText::default(),
         b: SideText::default(),
         verdict: String::new(),

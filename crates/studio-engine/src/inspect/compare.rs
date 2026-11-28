@@ -11,7 +11,8 @@
 //! the time of the picture. Coded frames that present no picture add
 //! nothing. The pass keeps counters only.
 
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
+use std::time::Instant;
 
 use splot_core::stream_reader::TemporalUnitReader;
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
@@ -24,6 +25,7 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::Event;
 
+use super::PROGRESS_INTERVAL;
 use super::document::{Checked, HashReader, Refusal};
 use super::identity::multiple_temporal_units;
 use crate::job::Stop;
@@ -34,11 +36,18 @@ use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
 
-/// Answers one describe request.
-pub(super) fn describe(input: &DescribeInput, cancelled: &dyn Fn() -> bool) -> Event {
+/// Answers one describe request. `progress` receives the bytes read of a
+/// stream and its size, at most once per [`PROGRESS_INTERVAL`].
+pub(super) fn describe(
+    input: &DescribeInput,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Event {
     let facts = match input {
         DescribeInput::Source { source } => describe_source(source),
-        DescribeInput::Stream { path, selection } => describe_stream(path, *selection, cancelled),
+        DescribeInput::Stream { path, selection } => {
+            describe_stream(path, *selection, cancelled, progress)
+        }
     };
     match facts {
         Ok(facts) => Event::CompareDescribed {
@@ -105,6 +114,7 @@ fn describe_stream(
     path: &WirePath,
     selection: LayerDecodeSelection,
     cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     let io = |what: &str, error: std::io::Error| {
         Refusal::new(AnalysisFailure::Io, format!("{what}. {error}"))
@@ -123,7 +133,13 @@ fn describe_stream(
         ));
     }
     let fingerprint = SourceFingerprint::of(&metadata);
-    let mut hashed = HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
+    let mut hashed = HashReader::new(Reported {
+        inner: Checked::new((&mut file).take(fingerprint.len), cancelled),
+        read: 0,
+        total: fingerprint.len,
+        sent: Instant::now(),
+        progress,
+    });
     let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, cancelled);
     if cancelled() {
         return Err(cancelled_read());
@@ -153,6 +169,28 @@ fn describe_stream(
         domain: pass.domain.filter(|_| !pass.varies),
         clock: pass.clock.map_or(Clock::Absent, ClockBuilder::finish),
     })
+}
+
+/// Sends the bytes read so far, at most once per [`PROGRESS_INTERVAL`].
+struct Reported<'a, R> {
+    inner: R,
+    read: u64,
+    total: u64,
+    /// When the last progress was sent, or the read started.
+    sent: Instant,
+    progress: &'a mut dyn FnMut(u64, u64),
+}
+
+impl<R: Read> Read for Reported<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.read += count as u64;
+        if self.sent.elapsed() >= PROGRESS_INTERVAL {
+            (self.progress)(self.read, self.total);
+            self.sent = Instant::now();
+        }
+        Ok(count)
+    }
 }
 
 fn cancelled_read() -> Refusal {
@@ -308,6 +346,7 @@ mod tests {
             &WirePath::from_path(&path),
             LayerDecodeSelection::Default,
             &|| false,
+            &mut |_, _| {},
         )
         .map_err(|refusal| refusal.message.into())
     }
@@ -357,8 +396,13 @@ mod tests {
         assert_eq!(index.summary().coded, 6);
         assert!(!coded_of_outputs.is_sorted(), "{coded_of_outputs:?}");
 
-        let facts = describe_stream(&wire, LayerDecodeSelection::Default, &|| false)
-            .map_err(|e| e.message)?;
+        let facts = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .map_err(|e| e.message)?;
         // The AVM reference holds one 64 x 64 I420 picture per output.
         let outputs = (reference.len() / (64 * 64 * 3 / 2)) as u64;
         assert_eq!(outputs, coded_of_outputs.len() as u64);
@@ -577,12 +621,22 @@ mod tests {
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
         let (_directory, path) = fixture(&bytes[..bytes.len() - 7])?;
         let wire = WirePath::from_path(&path);
-        let truncated = describe_stream(&wire, LayerDecodeSelection::Default, &|| false);
+        let truncated = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| false,
+            &mut |_, _| {},
+        );
         assert_eq!(
             truncated.err().map(|refusal| refusal.code),
             Some(AnalysisFailure::Unsupported)
         );
-        let stopped = describe_stream(&wire, LayerDecodeSelection::Default, &|| true);
+        let stopped = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| true,
+            &mut |_, _| {},
+        );
         assert_eq!(
             stopped.err().map(|refusal| refusal.code),
             Some(AnalysisFailure::Cancelled)
@@ -592,6 +646,7 @@ mod tests {
             &WirePath::from_path(&text),
             LayerDecodeSelection::Default,
             &|| false,
+            &mut |_, _| {},
         );
         assert!(refused.is_err());
         let missing = describe(
@@ -600,6 +655,7 @@ mod tests {
                 selection: LayerDecodeSelection::Default,
             },
             &|| false,
+            &mut |_, _| {},
         );
         assert!(matches!(
             missing,

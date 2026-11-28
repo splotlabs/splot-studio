@@ -466,3 +466,58 @@ fn a_lost_engine_fails_the_read_once() {
         "Side B has no recorded encode job. Studio cannot identify its source."
     );
 }
+
+/// The engine reads the sides one after the other. The progress is that of
+/// the stream under way. A side that is read, a stale request and a pair
+/// that is ready show none. A check shows the progress of its read.
+#[test]
+fn the_progress_is_that_of_the_stream_under_way() {
+    let progress = |read, total| Event::CompareProgress { read, total };
+    let under_way = |side, read, total| Some(ReadProgress { side, read, total });
+    let mut compare = Compare::default();
+    let stale = requests(&compare.pair_encode(stream("other.ivf", Some(job(5, 700)))));
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    assert_eq!(compare.progress(), None);
+    assert_eq!(compare.event(stale[1], progress(1, 2)), []);
+    assert_eq!(compare.progress(), None);
+    // The source is probed and sends no progress.
+    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert!(compare.take_dirty());
+    assert_eq!(compare.event(b, progress(100, 700)), []);
+    assert!(compare.take_dirty(), "the workspace shows each progress");
+    assert_eq!(compare.progress(), under_way(Side::B, 100, 700));
+    assert_eq!(compare.event(b, progress(400, 700)), []);
+    assert_eq!(compare.progress(), under_way(Side::B, 400, 700));
+    // Jobs and the workspace say it in words. The Jobs bar has the share.
+    let text = "Side B: 400 bytes of 700 bytes read.";
+    assert_eq!(crate::present::compare::view(&compare).progress, text);
+    let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+    assert_eq!(
+        line.as_ref()
+            .map(|line| (line.detail.as_str(), line.fraction)),
+        Some((
+            "Reading both files. Each stream is decoded once. Side B: 400 bytes of 700 bytes read.",
+            Some(400.0 / 700.0)
+        ))
+    );
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert_eq!(crate::present::compare::view(&compare).progress, "");
+    assert_eq!(compare.progress(), None);
+
+    // The check reads both files again while the pair stays shown.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    assert!(compare.checking());
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, progress(350, 700));
+    assert_eq!(compare.progress(), under_way(Side::B, 350, 700));
+    let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+    assert_eq!(
+        line.map(|line| line.detail),
+        Some(
+            "Reading both files again to check them. Side B: 350 bytes of 700 bytes read."
+                .to_owned()
+        )
+    );
+    compare.event(b, facts(700, 5, "bb"));
+    assert_eq!(compare.progress(), None);
+}
