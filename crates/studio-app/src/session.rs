@@ -402,9 +402,7 @@ impl Session {
         }
         let effects = self.preview.input(input);
         self.send_preview(effects);
-        // The grain policy is a view of the document. It is saved with it.
-        if let (preview::Input::Grain(grain), Some(document)) = (input, self.playback_document) {
-            self.analysis.set_grain(document, grain);
+        if self.note_picture_view() {
             self.persist_view();
         }
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
@@ -520,6 +518,20 @@ impl Session {
         outcome
     }
 
+    /// Keeps the grain policy, the surface and the zoom of the picture as a
+    /// view of the shown document. They are saved with it. Returns whether
+    /// they changed.
+    fn note_picture_view(&mut self) -> bool {
+        let Some(document) = self.playback_document else {
+            return false;
+        };
+        self.preview.history_view(document).is_some_and(|view| {
+            let (grain, surface, zoom) = view.picture();
+            self.analysis
+                .set_picture_view(document, grain, surface, zoom)
+        })
+    }
+
     fn sync_preview(&mut self) {
         let scene = if self.state.workspace() == Workspace::Encode {
             self.playback_document = None;
@@ -551,7 +563,14 @@ impl Session {
             .shown()
             .filter(|doc| Some(doc.id()) == self.playback_document)
         {
-            effects.extend(self.preview.input(preview::Input::Grain(doc.grain())));
+            let (surface, zoom) = doc.picture_view();
+            for input in [
+                preview::Input::Grain(doc.grain()),
+                preview::Input::Surface(surface),
+                preview::Input::Zoom(zoom),
+            ] {
+                effects.extend(self.preview.input(input));
+            }
         }
         self.send_preview(effects);
         self.sync_reference_preview();
@@ -587,6 +606,7 @@ impl Session {
         self.sync_preview();
         if let Some((document, view)) = self.analysis.take_reference_view() {
             self.preview.restore_history_view(document, view);
+            self.note_picture_view();
         }
         if let Some((_, Some(index))) = navigation
             && let Some(output) = index.checked_add(1)
@@ -1307,6 +1327,7 @@ impl Session {
         JournalView {
             comparison: self.compare.saved().map(|saved| SavedComparison {
                 position: self.compare_pictures.saved_position(),
+                view: self.compare_pictures.saved_view(),
                 ..saved
             }),
             investigation: self.investigation.record().clone(),

@@ -90,8 +90,11 @@ codec is young.
   scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
   steps through the rows. It does not play them. The next start and an investigation
   file keep the selected row. Studio selects it again only when both files read again
-  with the same identity. A step in the picture views selects the row of the same pair
-  in the metrics table.
+  with the same identity. They also keep the picture view: the view, the shown side,
+  the wipe position, the difference display, the surface, the zoom and the position.
+  When the sample values of the pair cannot be compared now, a saved difference view
+  opens as side A or B and Compare says so. A step in the picture views selects the row
+  of the same pair in the metrics table.
 - Each side of a comparison has **Open Output N in Analyze**, **Clone settings** and
   **Re-encode**. Open in Analyze shows that stream in Analyze and selects output N of
   the selected row. Studio uses an open document of the file and its timeline. When the
@@ -136,9 +139,10 @@ codec is young.
   block or transform that you selected in the picture. **Go to** selects that block again
   only when the codec revision is the same. Otherwise it selects the frame that holds
   the block and says why. **Save…** writes a new investigation file with the open
-  documents and their selection, details tab, operating point and film grain policy, the
-  timeline panel and its table, the comparison with its policy and selected row, the
-  notes, the bookmarks and the last quality measurement. The file names your media
+  documents and their selection, details tab, operating point, film grain policy,
+  surface and zoom, the timeline panel and its table, the comparison with its policy,
+  selected row and picture view, the notes, the bookmarks and the last quality
+  measurement. The file names your media
   files. It does not contain them. **Open…** reads
   an investigation file. It replaces the documents, the comparison, the notes and the
   bookmarks. The queue and its jobs do not change. Studio reads each media file again

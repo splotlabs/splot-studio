@@ -37,6 +37,10 @@ pub struct SavedComparison {
     /// It is selected again only when a new read has the same identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Position>,
+    /// The picture view, absent before journal version 14. It never
+    /// changes the alignment or a measurement.
+    #[serde(default)]
+    pub view: pictures::SavedView,
 }
 
 impl SavedComparison {
@@ -217,8 +221,10 @@ impl Compare {
                 Pair::Ready(session) => session.identity(),
                 _ => self.expected.clone(),
             },
-            // The picture area owns the position. The session adds it.
+            // The picture area owns the position and the view. The session
+            // adds them.
             position: None,
+            view: pictures::SavedView::default(),
         })
     }
 

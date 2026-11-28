@@ -58,6 +58,8 @@ fn moved() -> Saved {
             tab: 0,
             layer: studio_domain::layers::LayerDecodeSelection::Default,
             grain: studio_domain::preview::GrainPolicy::Apply,
+            surface: studio_domain::preview::PictureSurface::Rgb,
+            zoom: 0,
         }),
     }
 }
