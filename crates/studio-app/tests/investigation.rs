@@ -1012,7 +1012,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     });
     rig.inputs.borrow_mut().push(Input::Add);
     rig.settle("the block bookmark", ANSWER_TIMEOUT, |_| true);
-    picture_view(rig, PictureSurface::Y, 4);
+    picture_view(rig, PictureSurface::Y, 2);
     let marks = rig.session.investigation().record().bookmarks.len();
     let Target::Stream {
         block: Some(block), ..
@@ -1042,7 +1042,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     let shown = rig.session.analysis().shown();
     assert_eq!(
         shown.map(|d| (d.tab(), d.grain(), d.picture_view())),
-        Some((5, GrainPolicy::Skip, (PictureSurface::Y, 4)))
+        Some((5, GrainPolicy::Skip, (PictureSurface::Y, 2)))
     );
     assert_eq!(rig.session.analysis().layout(), layout);
     let timeline = rig.window.global::<studio_app::TimelineUi>();
@@ -1055,7 +1055,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     // The viewer shows the picture with the saved surface and zoom.
     rig.settle("the saved picture view", ANSWER_TIMEOUT, |s| {
         let viewer = &s.preview().view().viewer;
-        viewer.surface == 1 && viewer.magnification == 4
+        viewer.surface == 1 && viewer.magnification == 2
     });
     assert_eq!(rig.session.analysis().selected_block(), picked);
     assert!(
