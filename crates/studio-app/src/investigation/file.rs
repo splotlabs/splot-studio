@@ -39,7 +39,7 @@ use crate::portable_preset::publish;
 use crate::recovery::{self, RestoredView};
 
 /// The investigation file format this build writes and reads.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
 
 /// The file name the Save dialog suggests.
 pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
@@ -92,7 +92,7 @@ impl fmt::Display for FileError {
             Self::Version(version) => write!(
                 f,
                 "This file uses investigation format {version}. This version of Studio reads \
-                 format {VERSION}."
+                 formats 1 to {VERSION}."
             ),
             Self::Limit(what) => write!(
                 f,
@@ -241,7 +241,8 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         return Err(FileError::Size);
     }
     let Header { version } = serde_json::from_slice(bytes)?;
-    if version != VERSION {
+    // Format 2 adds decision bookmarks. A format 1 file has none.
+    if !(1..=VERSION).contains(&version) {
         return Err(FileError::Version(version));
     }
     let mut file: InvestigationFile = serde_json::from_slice(bytes)?;
@@ -251,7 +252,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     record.notes = clean(&record.notes, MAX_NOTES, true);
     for Bookmark { note, target } in &mut record.bookmarks {
         *note = clean(note, MAX_BOOKMARK_NOTE, false);
-        let Target::Stream { name, element, .. } = target;
+        let (name, element) = target.labels_mut();
         *name = clean(name, MAX_LABEL, false);
         *element = clean(element, MAX_LABEL, false);
     }
@@ -344,17 +345,21 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         return Err(FileError::Limit("too many bookmarks"));
     }
     for Bookmark { note, target } in &record.bookmarks {
-        let Target::Stream {
-            name,
-            element,
-            digest: file,
-            ..
-        } = target;
+        let (name, element) = target.labels();
         if long(note, MAX_BOOKMARK_NOTE) || long(name, MAX_LABEL) || long(element, MAX_LABEL) {
             return Err(FileError::Limit("a bookmark text that is too long"));
         }
-        if !digest(file) {
+        if !digest(target.digest()) {
             return Err(malformed());
+        }
+        if let Target::Decision {
+            block: Some(block), ..
+        } = target
+            && !block.coded.is_valid()
+        {
+            return Err(FileError::Limit(
+                "a decision bookmark with a block that has no area",
+            ));
         }
     }
     if let Some(saved) = &view.comparison {

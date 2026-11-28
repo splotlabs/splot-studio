@@ -408,7 +408,10 @@ fn target(session: &Session, index: usize) -> (SourceDigest, u64, Option<u64>) {
         offset,
         output,
         ..
-    } = &session.investigation().record().bookmarks[index].target;
+    } = &session.investigation().record().bookmarks[index].target
+    else {
+        unreachable!("bookmark {index} is not of a stream");
+    };
     (digest.clone(), *offset, *output)
 }
 
@@ -819,10 +822,10 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
         rig.session.investigation().record().clone(),
     );
     let newer = work.join("newer.json");
-    rewrite(&file, &newer, |v| v["version"] = 2.into());
+    rewrite(&file, &newer, |v| v["version"] = 3.into());
     let refused = rig.open_file(&newer);
     assert!(
-        refused.as_ref().is_err_and(|e| e.contains("format 2")),
+        refused.as_ref().is_err_and(|e| e.contains("format 3")),
         "{refused:?}"
     );
     assert!(rig.global().get_status_problem());

@@ -7,11 +7,12 @@
 use std::time::Instant;
 
 use studio_domain::protocol::Command;
-use studio_domain::trace::TraceRequest;
+use studio_domain::trace::{TraceAssociation, TraceRequest};
 
 use super::{Changed, Delivery, Outcome, Role, Route, Session, ending_text};
+use crate::queue::ItemId;
 use crate::state::Intent;
-use crate::trace::{self, Input, Trace};
+use crate::trace::{self, Input, Trace, Verdict};
 
 impl Session {
     /// The answer to the last edit and the check of a trace file.
@@ -48,12 +49,21 @@ impl Session {
     }
 
     /// Asks a new inspect process to check the trace file of the selected
-    /// converted file. Dropping the earlier process stops its read.
+    /// converted file.
     fn trace_verify(&mut self) -> Outcome {
-        let Some((item, job)) = self.state.trace_job() else {
+        let job = self.state.trace_job();
+        self.verify_trace_job(job)
+    }
+
+    /// Asks a new inspect process to check the trace file of `job`.
+    /// Dropping the earlier process stops its read and ends the inspector
+    /// of its trace.
+    pub(super) fn verify_trace_job(&mut self, job: Option<(ItemId, TraceAssociation)>) -> Outcome {
+        let Some((item, job)) = job else {
             return Outcome::nothing();
         };
         self.trace_worker = None;
+        self.decisions.detach();
         let request = self.trace.begin(item);
         let spawn = self.trace_workers_started;
         self.trace_workers_started += 1;
@@ -73,6 +83,7 @@ impl Session {
         }
         Outcome {
             changed: Changed::Phase,
+            decisions: true,
             ..Outcome::nothing()
         }
     }
@@ -85,21 +96,64 @@ impl Session {
         {
             return Outcome::nothing();
         }
-        let changed = match delivery {
-            Delivery::Event(envelope) => self.trace.event(envelope.request_id, envelope.body),
+        let checked = match delivery {
+            Delivery::Event(envelope) if self.trace.awaits(envelope.request_id) => {
+                self.trace.event(envelope.request_id, envelope.body)
+            }
+            // Other answers are reads of the attached trace.
+            Delivery::Event(envelope) => {
+                let (changed, effects) = self.decisions.event(envelope.request_id, envelope.body);
+                self.send_decisions(effects);
+                return Outcome {
+                    decisions: changed,
+                    ..Outcome::nothing()
+                };
+            }
             Delivery::Ended(ending) => {
                 self.trace_worker = None;
-                self.trace.interrupted(&ending_text(&ending))
+                let why = ending_text(&ending);
+                let interrupted = self.trace.interrupted(&why);
+                if self.decisions.attached().is_some() || self.decisions.waiting() {
+                    self.decisions
+                        .refused(format!("The process that holds the trace ended. {why}"));
+                }
+                return Outcome {
+                    changed: if interrupted {
+                        Changed::Phase
+                    } else {
+                        Changed::Nothing
+                    },
+                    decisions: true,
+                    ..Outcome::nothing()
+                };
             }
             _ => false,
         };
-        if !changed {
+        if !checked {
             return Outcome::nothing();
         }
-        // One process answers one check.
-        self.trace_worker = None;
+        if let Some((item, summary)) = self.trace.attached() {
+            // The process keeps the trace for the inspector.
+            let effects = self.decisions.attach(item, Box::new(summary.clone()));
+            self.send_decisions(effects);
+        } else {
+            // One process answers one check that does not attach.
+            self.trace_worker = None;
+            let why = match self.trace.last_verdict() {
+                Some(Verdict::Refused(refusal)) => crate::trace::refusal_text(refusal),
+                Some(Verdict::Stopped(why)) => why.clone(),
+                _ => String::new(),
+            };
+            if self.decisions.waiting() {
+                self.decisions
+                    .refused(format!("Studio did not attach the trace. {why}"));
+            } else if self.decisions.attached().is_some() {
+                self.decisions.detach();
+            }
+        }
         Outcome {
             changed: Changed::Phase,
+            decisions: true,
             ..Outcome::nothing()
         }
     }

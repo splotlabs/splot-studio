@@ -7,7 +7,7 @@
 use slint::ComponentHandle;
 
 use super::{model, refill};
-use crate::investigation::{Target, document_of};
+use crate::investigation::{Target, document_of, trace_of};
 use crate::present::analysis::offset;
 use crate::session::Session;
 use crate::ui::{AppWindow, BookmarkRow, Investigation};
@@ -37,27 +37,43 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
         .bookmarks
         .iter()
         .map(|mark| {
-            let Target::Stream {
-                name,
-                offset: byte,
-                element,
-                output,
-                ..
-            } = &mark.target;
-            let output = output.map_or_else(String::new, |n| format!(" \u{b7} output {n}"));
-            let usable = document_of(session.analysis(), &mark.target).is_some();
-            BookmarkRow {
-                title: format!(
-                    "{name} \u{b7} {element} \u{b7} byte {}{output}",
-                    offset(*byte)
-                )
-                .into(),
-                state: if usable {
-                    "Verified. A stream with this content is open."
-                } else {
-                    "Not verified. No open stream has this content. Open the stream in Analyze."
+            let (title, usable, state) = match &mark.target {
+                Target::Stream {
+                    name,
+                    offset: byte,
+                    element,
+                    output,
+                    ..
+                } => {
+                    let output =
+                        output.map_or_else(String::new, |n| format!(" \u{b7} output {n}"));
+                    let usable = document_of(session.analysis(), &mark.target).is_some();
+                    (
+                        format!("{name} \u{b7} {element} \u{b7} byte {}{output}", offset(*byte)),
+                        usable,
+                        if usable {
+                            "Verified. A stream with this content is open."
+                        } else {
+                            "Not verified. No open stream has this content. Open the stream in Analyze."
+                        },
+                    )
                 }
-                .into(),
+                Target::Decision { name, element, .. } => {
+                    let usable = trace_of(session.decisions(), &mark.target);
+                    (
+                        format!("{name} \u{b7} encoder decision \u{b7} {element}"),
+                        usable,
+                        if usable {
+                            "Verified. The attached decision trace names this output."
+                        } else {
+                            "Not verified. No attached decision trace names this output. Use Verify Trace on its converted file."
+                        },
+                    )
+                }
+            };
+            BookmarkRow {
+                title: title.into(),
+                state: state.into(),
                 note: mark.note.as_str().into(),
                 usable,
             }

@@ -1,0 +1,476 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The Encoder Decisions inspector: the frame codings, the superblock
+// searches and the block events of an attached decision trace, with the
+// facts of the selection. Rust owns every value and string. Each list shows
+// the rows that Rust gives it, and says how many rows the list has.
+
+import { Button, CheckBox, ScrollView } from "std-widgets.slint";
+import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+// One fact of the selection or of the trace.
+export struct DecisionFact {
+    label: string,
+    value: string,
+    // A digest, a revision or a long number: it has no place to break between words.
+    exact: bool,
+}
+
+export struct DecisionRow {
+    label: string,
+    detail: string,
+    selected: bool,
+    // The position of the row in its list.
+    position: int,
+}
+
+export global EncoderDecisions {
+    // The window shows the inspector.
+    in property <bool> shown;
+    // A trace is attached: the lists and actions can be used.
+    in property <bool> attached;
+    in property <string> title;
+    in property <string> status;
+    in property <bool> status-problem;
+    in property <[DecisionFact]> identity;
+    in property <string> notice;
+    in property <bool> notice-problem;
+    in property <string> located;
+    in property <bool> located-problem;
+
+    in property <[DecisionRow]> codings;
+    in property <string> codings-range;
+    in property <int> codings-total;
+    in property <[DecisionRow]> superblocks;
+    in property <string> superblocks-range;
+    in property <int> superblocks-total;
+    in property <[DecisionRow]> events;
+    in property <string> events-range;
+    in property <int> events-total;
+
+    in property <[DecisionFact]> coding-facts;
+    in property <[DecisionFact]> superblock-facts;
+    in property <[DecisionFact]> event-facts;
+
+    in-out property <bool> partition-trials: true;
+    in-out property <bool> mode-trials: true;
+    in-out property <bool> committed: true;
+    in-out property <bool> only-node;
+    // The node of the node filter, in words.
+    in property <string> node;
+    in property <bool> can-filter-node;
+
+    in property <bool> can-show-bytes;
+    in property <bool> can-bookmark;
+    in property <string> not-recorded;
+
+    // The Encode result: the attached trace is of the selected file.
+    in property <bool> can-open;
+    // Analyze: a decoder block is selected, and whether it can be explained.
+    in property <bool> block-selected;
+    in property <bool> can-explain;
+    in property <string> explain-hint;
+
+    callback open();
+    callback close();
+    callback explain();
+    callback select(int, int);
+    callback move(int, int);
+    callback set-kind(string, bool);
+    callback filter-node(bool);
+    callback show-bytes();
+    callback bookmark();
+    callback export();
+}
+
+// One list of the inspector. Up and Down move the selection, Page Up and
+// Page Down move by the rows that the list shows, Home and End go to the
+// first and last row of the whole list.
+component DecisionList inherits VerticalLayout {
+    in property <int> which;
+    in property <string> title;
+    in property <string> range;
+    in property <[DecisionRow]> rows;
+    in property <int> total;
+    in property <int> shown-rows: 7;
+
+    public function focus-list() {
+        records.focus();
+    }
+
+    spacing: Tokens.space-1;
+
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        SectionTitle {
+            text: root.title;
+            horizontal-stretch: 1;
+        }
+
+        Caption {
+            text: root.range;
+            accessible-role: none;
+        }
+    }
+
+    records := KeyboardFocus {
+        height: root.shown-rows * 24px;
+        accessible-role: list;
+        accessible-label: root.title;
+        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row.";
+        key-pressed(event) => {
+            let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
+                : event.text == Key.PageUp ? -root.shown-rows : event.text == Key.PageDown ? root.shown-rows
+                : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
+            if step == 0 {
+                return reject;
+            }
+            records.keyboard-used();
+            EncoderDecisions.move(root.which, step);
+            accept
+        }
+
+        Rectangle {
+            background: Tokens.surface;
+            border-radius: Tokens.radius-small;
+        }
+
+        FocusRing {
+            shown: records.ring;
+            x: -3px;
+            y: -3px;
+            width: records.width + 6px;
+            height: records.height + 6px;
+            radius: Tokens.radius-small;
+        }
+
+        for row[index] in root.rows: Rectangle {
+            y: index * 24px;
+            width: parent.width;
+            height: 24px;
+            background: row.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: row.label + ". " + row.detail;
+            accessible-item-selectable: true;
+            accessible-item-selected: row.selected;
+            accessible-item-index: row.position;
+            accessible-item-count: root.total;
+            accessible-action-default => {
+                EncoderDecisions.select(root.which, row.position);
+            }
+
+            touch := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    records.focus();
+                    EncoderDecisions.select(root.which, row.position);
+                }
+                scroll-event(event) => {
+                    if event.delta-y == 0 {
+                        return reject;
+                    }
+                    EncoderDecisions.move(root.which, event.delta-y < 0 ? root.shown-rows : -root.shown-rows);
+                    accept
+                }
+            }
+
+            if row.selected: Rectangle {
+                x: 0px;
+                y: 0px;
+                width: 3px;
+                height: parent.height;
+                background: Tokens.accent;
+            }
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-2;
+
+                Caption {
+                    horizontal-stretch: 1;
+                    text: row.label;
+                    color: Tokens.text;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                Caption {
+                    text: row.detail;
+                    overflow: elide;
+                    wrap: no-wrap;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+            }
+        }
+    }
+}
+
+component Facts inherits VerticalLayout {
+    in property <string> title;
+    in property <[DecisionFact]> facts;
+    spacing: Tokens.space-1;
+
+    SectionTitle {
+        text: root.title;
+    }
+
+    for fact in root.facts: HorizontalLayout {
+        spacing: Tokens.space-2;
+        accessible-role: text;
+        accessible-label: fact.label + ": " + fact.value;
+
+        Text {
+            width: 104px;
+            text: fact.label;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: fact.value;
+            color: Tokens.text;
+            font-size: Tokens.type-caption * 1rem;
+            wrap: fact.exact ? char-wrap : word-wrap;
+            accessible-role: none;
+        }
+    }
+}
+
+export component DecisionsPanel inherits Rectangle {
+    callback close();
+
+    public function focus-start() {
+        if EncoderDecisions.attached {
+            codings.focus-list();
+        } else {
+            close-button.focus();
+        }
+    }
+
+    background: Tokens.raised;
+    border-color: Tokens.border;
+    border-width: 1px;
+    border-radius: Tokens.radius-large;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #0000004d;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: "Encoder Decisions";
+
+    // Escape from any control closes the inspector. Never a Tab stop.
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-2;
+
+            Text {
+                text: EncoderDecisions.title;
+                color: Tokens.text;
+                font-size: Tokens.type-title * 1rem;
+                font-weight: Tokens.weight-semibold;
+            }
+
+            Text {
+                text: EncoderDecisions.status;
+                color: EncoderDecisions.status-problem ? Tokens.warning : Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                font-weight: Tokens.weight-semibold;
+                wrap: word-wrap;
+            }
+
+            if EncoderDecisions.notice != "": Caption {
+                text: EncoderDecisions.notice;
+                color: EncoderDecisions.notice-problem ? Tokens.error : Tokens.text-secondary;
+                accessible-live-region: polite;
+            }
+
+            if EncoderDecisions.located != "": Caption {
+                text: EncoderDecisions.located;
+                color: EncoderDecisions.located-problem ? Tokens.warning : Tokens.text;
+                accessible-live-region: polite;
+            }
+
+            HorizontalLayout {
+                vertical-stretch: 1;
+                spacing: Tokens.space-4;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    min-width: 320px;
+                    spacing: Tokens.space-3;
+                    alignment: start;
+
+                    codings := DecisionList {
+                        which: 0;
+                        title: "FRAME CODINGS";
+                        range: EncoderDecisions.codings-range;
+                        rows: EncoderDecisions.codings;
+                        total: EncoderDecisions.codings-total;
+                    }
+
+                    DecisionList {
+                        which: 1;
+                        title: "SUPERBLOCK SEARCHES";
+                        range: EncoderDecisions.superblocks-range;
+                        rows: EncoderDecisions.superblocks;
+                        total: EncoderDecisions.superblocks-total;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+
+                        CheckBox {
+                            text: "Partition trials";
+                            checked <=> EncoderDecisions.partition-trials;
+                            enabled: EncoderDecisions.attached;
+                            toggled => {
+                                EncoderDecisions.set-kind("partition_trials", self.checked);
+                            }
+                        }
+
+                        CheckBox {
+                            text: "Mode trials";
+                            checked <=> EncoderDecisions.mode-trials;
+                            enabled: EncoderDecisions.attached;
+                            toggled => {
+                                EncoderDecisions.set-kind("mode_trials", self.checked);
+                            }
+                        }
+
+                        CheckBox {
+                            text: "Committed";
+                            checked <=> EncoderDecisions.committed;
+                            enabled: EncoderDecisions.attached;
+                            toggled => {
+                                EncoderDecisions.set-kind("committed", self.checked);
+                            }
+                        }
+                    }
+
+                    CheckBox {
+                        text: EncoderDecisions.only-node ? "Only " + EncoderDecisions.node : "Only the node of the selected event";
+                        accessible-description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
+                        checked <=> EncoderDecisions.only-node;
+                        enabled: EncoderDecisions.can-filter-node;
+                        toggled => {
+                            EncoderDecisions.filter-node(self.checked);
+                        }
+                    }
+
+                    DecisionList {
+                        which: 2;
+                        title: "BLOCK EVENTS";
+                        range: EncoderDecisions.events-range;
+                        rows: EncoderDecisions.events;
+                        total: EncoderDecisions.events-total;
+                        shown-rows: 9;
+                    }
+                }
+
+                ScrollView {
+                    horizontal-stretch: 1;
+                    min-width: 300px;
+                    content-width: self.visible-width;
+                    content-height: details.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
+
+                    details := VerticalLayout {
+                        width: parent.visible-width;
+                        height: self.preferred-height;
+                        spacing: Tokens.space-3;
+                        padding-right: Tokens.space-4;
+
+                        if EncoderDecisions.event-facts.length > 0: Facts {
+                            title: "EVENT";
+                            facts: EncoderDecisions.event-facts;
+                        }
+
+                        if EncoderDecisions.superblock-facts.length > 0: Facts {
+                            title: "SUPERBLOCK SEARCH";
+                            facts: EncoderDecisions.superblock-facts;
+                        }
+
+                        if EncoderDecisions.coding-facts.length > 0: Facts {
+                            title: "FRAME CODING";
+                            facts: EncoderDecisions.coding-facts;
+                        }
+
+                        Facts {
+                            title: "TRACE";
+                            facts: EncoderDecisions.identity;
+                        }
+
+                        Caption {
+                            text: EncoderDecisions.not-recorded;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                Button {
+                    text: "Show Bytes in Analyze";
+                    accessible-description: "Close the inspector and select the first byte of the selected frame coding in the Analyze document of this output";
+                    enabled: EncoderDecisions.can-show-bytes;
+                    clicked => {
+                        EncoderDecisions.show-bytes();
+                    }
+                }
+
+                Button {
+                    text: "Bookmark";
+                    accessible-label: "Bookmark Decision";
+                    accessible-description: "Add the selected coding, superblock and event to the investigation";
+                    enabled: EncoderDecisions.can-bookmark;
+                    clicked => {
+                        EncoderDecisions.bookmark();
+                    }
+                }
+
+                Button {
+                    text: "Export…";
+                    accessible-label: "Export Decision Explanation";
+                    accessible-description: "Write a text explanation of the selection with its provenance. It names files by name only and holds no media.";
+                    enabled: EncoderDecisions.can-bookmark;
+                    clicked => {
+                        EncoderDecisions.export();
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                close-button := Button {
+                    text: "Close";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}

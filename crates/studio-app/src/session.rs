@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 mod advanced;
 mod batch;
 mod compare;
+mod decisions;
 mod export;
 mod investigation;
 mod preflight;
@@ -135,6 +136,8 @@ pub struct Outcome {
     pub advanced: bool,
     /// The Compare workspace changed.
     pub compare: bool,
+    /// The Encoder Decisions inspector changed.
+    pub decisions: bool,
 }
 
 impl Outcome {
@@ -150,6 +153,7 @@ impl Outcome {
             analysis: false,
             advanced: false,
             compare: false,
+            decisions: false,
         }
     }
 
@@ -163,6 +167,7 @@ impl Outcome {
         self.analysis |= other.analysis;
         self.advanced |= other.advanced;
         self.compare |= other.compare;
+        self.decisions |= other.decisions;
     }
 }
 
@@ -198,8 +203,10 @@ pub struct Session {
     compare_worker: Option<(u64, Worker)>,
     compare_workers_started: u64,
     trace: crate::trace::Trace,
-    /// The inspect process that checks a decision trace, with its spawn number.
+    /// The inspect process that checks a decision trace, with its spawn
+    /// number. It keeps an attached trace for the Encoder Decisions inspector.
     trace_worker: Option<(u64, Worker)>,
+    decisions: crate::decisions::Decisions,
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
@@ -274,6 +281,7 @@ impl Session {
             compare_workers_started: 0,
             trace: crate::trace::Trace::default(),
             trace_worker: None,
+            decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
             investigation: crate::investigation::Investigation::restored(record),

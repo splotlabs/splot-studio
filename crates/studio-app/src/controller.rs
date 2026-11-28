@@ -9,6 +9,7 @@
 mod advanced;
 mod batch;
 mod compare;
+mod decisions;
 mod export;
 mod investigation;
 mod presets;
@@ -241,6 +242,7 @@ impl Controller {
         ctl.wire_compare(window);
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
+        ctl.wire_decisions(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -605,6 +607,10 @@ impl Controller {
         }
         if outcome.compare {
             render_compare(&window, session.compare());
+        }
+        // The inspector depends on the Analyze selection and the selected file.
+        if outcome.decisions || outcome.analysis || outcome.changed == Changed::Phase {
+            decisions::render(&window, &session);
         }
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(

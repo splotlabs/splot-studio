@@ -7,6 +7,7 @@ import { CoefficientsPane, CoefficientView } from "coefficients.slint";
 import { Caption, LinkButton } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
+import { EncoderDecisions } from "decisions.slint";
 
 export struct BlockOutline {
     x: int,
@@ -189,11 +190,36 @@ export component BlockOverlayPanel inherits VerticalLayout {
             }
         }
 
-        Caption {
+        VerticalLayout {
             horizontal-stretch: 1;
-            text: BlockOverlay.picked;
-            wrap: word-wrap;
-            accessible-live-region: polite;
+            spacing: Tokens.space-1;
+            alignment: start;
+
+            Caption {
+                text: BlockOverlay.picked;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+
+            if EncoderDecisions.block-selected: HorizontalLayout {
+                alignment: start;
+
+                LinkButton {
+                    text: "Encoder Decisions";
+                    description: EncoderDecisions.can-explain
+                        ? "Show what the encoder recorded for this block in its verified decision trace"
+                        : EncoderDecisions.explain-hint;
+                    enabled: EncoderDecisions.can-explain;
+                    clicked => {
+                        EncoderDecisions.explain();
+                    }
+                }
+            }
+
+            if EncoderDecisions.block-selected && !EncoderDecisions.can-explain: Caption {
+                text: EncoderDecisions.explain-hint;
+                wrap: word-wrap;
+            }
         }
     }
 

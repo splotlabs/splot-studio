@@ -18,9 +18,12 @@ use std::path::Path;
 use studio_domain::analysis::{DocumentSummary, ScanOutcome};
 use studio_domain::validation::ValidationCompletion;
 
-use super::{Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of};
+use super::{
+    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, trace_of,
+};
 use crate::analysis::{Analysis, Document, Phase};
 use crate::compare::{Compare, Status};
+use crate::decisions::Decisions;
 use crate::present::analysis::{offset, summary_line};
 use crate::present::compare as compare_text;
 
@@ -166,32 +169,41 @@ fn comparison(text: &mut String, compare: &Compare) {
     }
 }
 
-fn bookmark(text: &mut String, analysis: &Analysis, bookmark: &Bookmark) {
-    let Target::Stream {
-        name,
-        digest,
-        offset: byte,
-        element,
-        output,
-    } = &bookmark.target;
-    let output = output.map_or_else(String::new, |output| format!(", output {output}"));
-    let _ = writeln!(
-        text,
-        "{}, byte {}, {}{output}",
+fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookmark: &Bookmark) {
+    let (name, element) = bookmark.target.labels();
+    let (name, element) = (
         clean(name, MAX_LABEL, false),
-        offset(*byte),
         clean(element, MAX_LABEL, false),
     );
-    let sha256 = clean(&digest.sha256, 64, false);
-    let _ = writeln!(
-        text,
-        "    Evidence: {}",
-        if document_of(analysis, &bookmark.target).is_some() {
-            format!("verified in this session. An open stream has SHA-256 {sha256}.")
-        } else {
-            format!("not verified. No open stream has SHA-256 {sha256}.")
+    let sha256 = clean(&bookmark.target.digest().sha256, 64, false);
+    let evidence = match &bookmark.target {
+        Target::Stream {
+            offset: byte,
+            output,
+            ..
+        } => {
+            let output = output.map_or_else(String::new, |output| format!(", output {output}"));
+            let _ = writeln!(text, "{name}, byte {}, {element}{output}", offset(*byte));
+            if document_of(analysis, &bookmark.target).is_some() {
+                format!("verified in this session. An open stream has SHA-256 {sha256}.")
+            } else {
+                format!("not verified. No open stream has SHA-256 {sha256}.")
+            }
         }
-    );
+        Target::Decision { .. } => {
+            let _ = writeln!(text, "{name}, encoder decision, {element}");
+            if trace_of(decisions, &bookmark.target) {
+                format!(
+                    "verified in this session. The attached decision trace names an output with SHA-256 {sha256}."
+                )
+            } else {
+                format!(
+                    "not verified. No attached decision trace names an output with SHA-256 {sha256}."
+                )
+            }
+        }
+    };
+    let _ = writeln!(text, "    Evidence: {evidence}");
     let note = clean(&bookmark.note, MAX_NOTES, false);
     if !note.is_empty() {
         let _ = writeln!(text, "    Note: {note}");
@@ -203,6 +215,7 @@ fn bookmark(text: &mut String, analysis: &Analysis, bookmark: &Bookmark) {
 pub fn report(
     record: &Record,
     analysis: &Analysis,
+    decisions: &Decisions,
     compare: &Compare,
     provenance: &Provenance<'_>,
 ) -> String {
@@ -246,7 +259,7 @@ pub fn report(
     }
     for (at, mark) in record.bookmarks.iter().enumerate() {
         let _ = write!(text, "{}. ", at + 1);
-        bookmark(&mut text, analysis, mark);
+        bookmark(&mut text, analysis, decisions, mark);
     }
     text
 }

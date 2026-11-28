@@ -25,6 +25,7 @@
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
+use studio_domain::blocks::BlockId;
 
 use crate::analysis::Analysis;
 
@@ -66,6 +67,74 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<u64>,
     },
+    /// A place in the decision trace of an encode. Format 2 and later.
+    Decision {
+        /// The output file name when the bookmark was made. For display only.
+        name: String,
+        /// SHA-256 of the whole output. A trace is used only when it names
+        /// an output with this digest.
+        digest: SourceDigest,
+        /// The coding, by its index in the frame table of the trace.
+        coding: u64,
+        /// The superblock search, by its index in the superblock table.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        superblock: Option<u64>,
+        /// The event, by its index in the event records of the trace.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        event: Option<u64>,
+        /// The node of the event.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<BlockId>,
+        /// What was selected when the bookmark was made.
+        element: String,
+    },
+}
+
+impl Target {
+    /// The file name and the description. For display only.
+    #[must_use]
+    pub const fn labels(&self) -> (&String, &String) {
+        match self {
+            Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
+                (name, element)
+            }
+        }
+    }
+
+    pub(crate) const fn labels_mut(&mut self) -> (&mut String, &mut String) {
+        match self {
+            Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
+                (name, element)
+            }
+        }
+    }
+
+    /// The SHA-256 of the file that the target names.
+    #[must_use]
+    pub const fn digest(&self) -> &SourceDigest {
+        match self {
+            Self::Stream { digest, .. } | Self::Decision { digest, .. } => digest,
+        }
+    }
+
+    /// The place in the trace of a decision target.
+    #[must_use]
+    pub fn decision(&self) -> Option<crate::decisions::Place> {
+        match *self {
+            Self::Stream { .. } => None,
+            Self::Decision {
+                coding,
+                superblock,
+                event,
+                block,
+                ..
+            } => Some(crate::decisions::Place {
+                coding,
+                superblock,
+                event: event.zip(block),
+            }),
+        }
+    }
 }
 
 /// A place the user marked, with the note the user wrote for it.
@@ -118,15 +187,28 @@ pub fn clean(text: &str, max: usize, lines: bool) -> String {
         .collect()
 }
 
-/// The index of the open document whose file is the file of `target`.
-/// `None` when no document has been read to its end with that content.
+/// The index of the open document whose file is the file of the stream
+/// target `target`. `None` when no document has been read to its end with
+/// that content, and for a decision target.
 #[must_use]
 pub fn document_of(analysis: &Analysis, target: &Target) -> Option<usize> {
-    let Target::Stream { digest, .. } = target;
+    let Target::Stream { digest, .. } = target else {
+        return None;
+    };
     analysis
         .documents()
         .iter()
         .position(|doc| doc.digest() == Some(digest))
+}
+
+/// Whether the attached trace of `decisions` names the output of the
+/// decision target `target`.
+#[must_use]
+pub fn trace_of(decisions: &crate::decisions::Decisions, target: &Target) -> bool {
+    matches!(target, Target::Decision { .. })
+        && decisions
+            .attached()
+            .is_some_and(|attached| attached.is_output(target.digest()))
 }
 
 /// Something the user did to the investigation.
