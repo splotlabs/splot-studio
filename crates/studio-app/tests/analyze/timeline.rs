@@ -96,6 +96,13 @@ pub(super) fn controls(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(rig.window.global::<TimelineUi>().get_bars().row_count(), 2);
     check_output_order(rig);
     check_stopped_timeline(rig, scratch);
+    // The panel is closed again. Its state is in the model now, so Return
+    // on Hide Frame Timeline during a later Tab search sends an input.
+    rig.window
+        .global::<TimelineUi>()
+        .invoke_layout(false, false);
+    rig.idle("the timeline hidden");
+    assert!(!rig.window.global::<TimelineUi>().get_expanded());
 }
 
 fn check_stopped_timeline(rig: &mut Rig, scratch: &Scratch) {
