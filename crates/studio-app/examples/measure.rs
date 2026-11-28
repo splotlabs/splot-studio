@@ -1007,9 +1007,8 @@ fn experiment(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             }
             Some(from)
                 if summary.contains("0 wait or run") && !measuring && {
-                    let rows: Vec<_> = panel.get_rows().iter().collect();
-                    rows.iter()
-                        .all(|row| row.psnr != "—" || !row.ranked && !row.rank.is_empty())
+                    // Every completed trial has its measurement or says why not.
+                    panel.get_rows().iter().all(|row| row.coverage != "Not yet")
                 } =>
             {
                 log.borrow_mut().push(format!(
