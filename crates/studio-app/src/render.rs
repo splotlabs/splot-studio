@@ -45,7 +45,7 @@ use crate::ui::{
 use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
-pub use compare::render_compare;
+pub use compare::{render_compare, render_compare_actions};
 pub use compare_pictures::render_compare_pictures;
 pub use decisions::render_decisions;
 pub use investigation::render_investigation;
@@ -116,14 +116,9 @@ pub fn render(window: &AppWindow, state: &AppState, now: Instant) {
 
 fn render_related(window: &AppWindow, state: &AppState) {
     window.set_job_can_generate_pass(state.can_generate_pass());
-    window.set_job_actions_enabled(
-        state.active().is_none()
-            && state.related().is_none()
-            && state.confirmation().is_none()
-            && state
-                .capabilities()
-                .is_some_and(|cap| cap.options.is_some()),
-    );
+    let refusal = state.related_refusal();
+    window.set_job_actions_enabled(refusal.is_none());
+    window.set_job_actions_reason(refusal.unwrap_or_default().into());
     let (title, detail, ready, failed) = match state.related() {
         Some(RelatedPreview::Checking) => ("Checking job compatibility…", "", false, false),
         Some(RelatedPreview::Cancelling) => {
@@ -672,6 +667,7 @@ pub fn render_jobs(window: &AppWindow, jobs: &[Job<'_>]) {
                 can_clone_settings: job.can_clone_settings(),
                 can_reencode: job.can_reencode(),
                 can_encode_with_pass: job.can_encode_with_pass(),
+                can_open_result: job.has_result(),
             }
         })
         .collect();

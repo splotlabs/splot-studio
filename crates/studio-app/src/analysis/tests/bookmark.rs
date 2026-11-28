@@ -5,6 +5,8 @@
 //! digest wherever it is, and to no other file. The documents of an opened
 //! investigation replace the open ones.
 
+use std::path::Path;
+
 use studio_domain::analysis::SourceDigest;
 
 use crate::recovery::{Disk, Kind, RestoredView};
@@ -349,4 +351,78 @@ fn a_bookmarked_block_selects_its_frame_and_its_block_again() {
         ..id
     };
     assert!(!shown_by(Key::Coding(empty), Mode::Partitions));
+}
+
+/// Output 3 of the file that Compare read with `fingerprint` and no digest.
+fn compared(fingerprint: SourceFingerprint) -> OutputTarget {
+    OutputTarget::new(
+        3,
+        studio_domain::layers::LayerDecodeSelection::Default,
+        fingerprint,
+        None,
+    )
+}
+
+fn scans(effects: &[Effect]) -> usize {
+    effects
+        .iter()
+        .filter(|e| matches!(e.command, Command::AnalysisIdentityScan { .. }))
+        .count()
+}
+
+#[test]
+fn a_compared_output_uses_the_open_document_and_builds_its_timeline() {
+    let (mut analysis, _) = opened(40);
+    let path = PathBuf::from("/media/clip.obu");
+    let fingerprint = summary(40).fingerprint;
+    let effects = analysis.open_output(&path, Origin::File, compared(fingerprint));
+    // No second document and no second read: the timeline build only.
+    assert_eq!(analysis.documents().len(), 1);
+    assert_eq!(scans(&effects), 1);
+    assert_eq!(effects.len(), 1);
+    // A second request while the build runs starts nothing.
+    let effects = analysis.open_output(&path, Origin::File, compared(fingerprint));
+    assert_eq!(effects, []);
+}
+
+#[test]
+fn a_compared_output_of_a_changed_file_is_not_selected() {
+    let (mut analysis, _) = opened(40);
+    let changed = SourceFingerprint {
+        modified: Some((9, 0)),
+        ..summary(40).fingerprint
+    };
+    let effects = analysis.open_output(
+        Path::new("/media/clip.obu"),
+        Origin::File,
+        compared(changed),
+    );
+    assert_eq!(effects, []);
+    assert!(
+        doc(&analysis)
+            .notice()
+            .is_some_and(|n| n.contains("changed after Compare read it")),
+        "{:?}",
+        doc(&analysis).notice()
+    );
+}
+
+#[test]
+fn a_compared_output_of_another_file_waits_for_its_read() {
+    let (mut analysis, engine) = opened(40);
+    let fingerprint = summary(40).fingerprint;
+    let effects = analysis.open_output(
+        Path::new("/media/other.obu"),
+        Origin::File,
+        compared(fingerprint),
+    );
+    assert_eq!(analysis.documents().len(), 2);
+    assert_eq!(scans(&effects), 0);
+    // The read ends, then the timeline build starts by itself.
+    let (mut effects, mut started) = (effects, 0);
+    while !effects.is_empty() {
+        effects = engine.answer(&mut analysis, effects);
+        started += scans(&effects);
+    }
+    assert_eq!(started, 1);
 }

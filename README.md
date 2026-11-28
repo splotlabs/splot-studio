@@ -32,9 +32,13 @@ codec is young.
   and choose Generate first pass. In Jobs, choose Encode with pass on the completed
   analysis. The engine checks the source content, stream, encoder settings, and frame
   costs before it opens the output.
-- In Jobs, Clone settings restores a captured request to the editable draft.
-  Re-encode checks the source and current encoder policy, shows changes for review,
-  and writes to a new destination.
+- In Jobs, Clone settings checks the source of a job and restores its captured request
+  to the editable draft. The source then waits in the list as a new file, so you can
+  change a setting and press Convert. Studio checks the settings again for that source
+  before it encodes. Re-encode checks the source and current encoder policy, shows
+  changes for review, and writes to a new destination. Both actions leave the old job
+  and its file as they are. A completed conversion in Jobs also has **Open in Analyze**
+  and **Compare with Source**. The converted file in Encode has the same four actions.
 - Preview: the real encoded picture while converting, press and hold to compare with the
   original, scrubbing and playback of source and result.
 - Every result is verified, then published without ever replacing an existing file. Source
@@ -86,7 +90,18 @@ codec is young.
   scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
   steps through the rows. It does not play them. The next start and an investigation
   file keep the selected row. Studio selects it again only when both files read again
-  with the same identity.
+  with the same identity. A step in the picture views selects the row of the same pair
+  in the metrics table.
+- Each side of a comparison has **Open Output N in Analyze**, **Clone settings** and
+  **Re-encode**. Open in Analyze shows that stream in Analyze and selects output N of
+  the selected row. Studio uses an open document of the file and its timeline. When the
+  document has no timeline, Studio builds it first. Studio selects nothing when the file
+  changed after Compare read it. Compare keeps its pair, row and measurement, so the
+  Compare workspace shows them again when you return. Clone settings and Re-encode use
+  the encode job that published the file. An action that is not available is disabled,
+  and the side says why: for example, side A is the source, an encode runs, or the job
+  is not in the list. **Compare with Source** on a result that Compare already shows
+  keeps that pair and does not read it again.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
   conversions for a decision trace. It is off by default. You select the frames, an
   optional region, the kinds of events and two limits. The encoder then records what its

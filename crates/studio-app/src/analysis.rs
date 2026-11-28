@@ -79,7 +79,7 @@ mod tests;
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
 pub use block_overlay::{BlockOverlayInput, SavedBlock};
-pub use bookmark::Place;
+pub use bookmark::{OutputTarget, Place};
 pub use document::{
     Bytes, Document, Origin, Phase, Position, ReadEnd, Restore, ResultOf, Saved, Selected, extent,
     parse_offset, same_file, whole_digest,
@@ -990,8 +990,10 @@ impl Analysis {
         let id = self.next_document;
         let old = &self.documents[at];
         let (path, origin, restore) = (old.path.clone(), old.origin.clone(), old.restore.clone());
+        let output_target = old.output_target.clone();
         let source = WirePath::from_path(&path);
         let mut doc = Document::new(path, origin, restore);
+        doc.output_target = output_target;
         doc.id = id;
         doc.phase = Phase::Opening;
         self.documents[at] = doc;
@@ -1107,6 +1109,9 @@ impl Analysis {
             self.event_for_document(at, request_id, asked, event, &mut out);
         }
         self.ensure_layers(&mut out);
+        if let Some(at) = self.index_of(document) {
+            self.advance_output(at, &mut out);
+        }
         out
     }
 

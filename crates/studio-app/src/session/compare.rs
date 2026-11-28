@@ -8,15 +8,17 @@
 use std::path::PathBuf;
 use std::time::Instant;
 
-use studio_domain::compare::{AlignmentBasis, StreamInput};
+use studio_domain::compare::{AlignmentBasis, ComparisonSetup, Reference, Side, StreamInput};
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Command;
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, UiEffect, Workspace, ending_text};
-use crate::compare::{Compare, Effect, Input};
+use crate::analysis::{Origin, OutputTarget};
+use crate::compare::{Compare, Effect, Input, SideActions, Status};
 use crate::present::compare::basis_at;
+use crate::state::RelatedAction;
 
 impl Session {
     /// The Compare workspace.
@@ -46,16 +48,17 @@ impl Session {
         }
         let effects = match input {
             Input::PairResult => {
-                let Some(result) = self.state.comparable() else {
-                    return outcome;
+                return match self.state.comparable() {
+                    Some(result) => self.pair_result(result, now),
+                    None => outcome,
                 };
-                // An open dialog was asked for the pair that this one replaces.
-                self.compare_dialog = None;
-                // The new pair first: showing Compare reads a restored pair.
-                let effects = self.compare.pair_encode(result);
-                outcome = self.perform_compare(effects);
-                outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now));
-                return outcome;
+            }
+            Input::Analyze(side) => return self.analyze_compared(side, now),
+            Input::CloneSettings(side) => {
+                return self.reuse_compared(side, RelatedAction::CloneSettings, now);
+            }
+            Input::Reencode(side) => {
+                return self.reuse_compared(side, RelatedAction::Reencode, now);
             }
             Input::Pick(side) => {
                 // One dialog at a time: its answer belongs to the side it was asked for.
@@ -99,6 +102,107 @@ impl Session {
         };
         outcome.merge(self.perform_compare(effects));
         outcome
+    }
+
+    /// Compare with Source: pairs a completed encode with the source of its
+    /// job and shows Compare. The pair that is already this one stays.
+    pub(super) fn pair_result(&mut self, result: StreamInput, now: Instant) -> Outcome {
+        let effects = self.compare.pair_encode(result);
+        if !effects.is_empty() {
+            // An open dialog was asked for the pair that this one replaces.
+            self.compare_dialog = None;
+        }
+        // The new pair first: showing Compare reads a restored pair.
+        let mut outcome = self.perform_compare(effects);
+        outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now));
+        outcome
+    }
+
+    /// What Compare offers for `side`, or why each action is unavailable.
+    #[must_use]
+    pub fn compare_actions(&self, side: Side) -> SideActions {
+        let status = self.compare.status();
+        let input = status.setup().and_then(|setup| stream_of(setup, side));
+        let source = status.setup().is_some() && input.is_none();
+        let analyze = match status {
+            _ if source => {
+                Err("Side A is the source of the encode. Analyze reads AV2 streams.".into())
+            }
+            Status::Ready(_) => match self.compare_position() {
+                Some(position) => position
+                    .ordinal(side)
+                    .ok_or_else(|| format!("Side {side} has no output in the selected row.")),
+                None => Err("No row of the alignment is selected.".into()),
+            },
+            Status::Reading(_) => Err("Studio reads the files. Wait until it is done.".into()),
+            Status::Failed { .. } => Err("Studio cannot compare these files.".into()),
+            Status::Empty(_) => Err("Choose both files first.".into()),
+        };
+        let job = match input.filter(|input| input.encode.is_some()) {
+            None if source => Err("The source has no encode job of its own.".into()),
+            None => Err(format!("Side {side} has no recorded encode job.")),
+            Some(input) => match (self.state.publisher(input), self.state.related_refusal()) {
+                (None, _) => Err(format!(
+                    "The encode job of side {side} is not in the Jobs list."
+                )),
+                (Some(_), Some(refusal)) => Err(refusal.into()),
+                (Some(item), None) => Ok(item),
+            },
+        };
+        SideActions { analyze, job }
+    }
+
+    /// Open in Analyze from Compare: shows the stream of `side` in Analyze
+    /// and selects its output of the selected row. A document of that file
+    /// is used again. Nothing of the comparison changes.
+    fn analyze_compared(&mut self, side: Side, now: Instant) -> Outcome {
+        let (Ok(output), Status::Ready(session)) =
+            (self.compare_actions(side).analyze, self.compare.status())
+        else {
+            return Outcome::nothing();
+        };
+        let Some(input) = stream_of(&session.setup, side) else {
+            return Outcome::nothing();
+        };
+        let Ok(path) = input.path.to_path_buf() else {
+            return Outcome::nothing();
+        };
+        let facts = match side {
+            Side::A => &session.a,
+            Side::B => &session.b,
+        };
+        let target = OutputTarget::new(
+            output,
+            input.selection,
+            facts.fingerprint,
+            facts.digest.clone(),
+        );
+        let origin = self
+            .state
+            .publisher(input)
+            .and_then(|item| self.state.analyzable_item(item))
+            .map_or(Origin::File, Origin::Result);
+        let effects = self.analysis.open_output(&path, origin, target);
+        self.send_inspect(effects);
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
+        self.persist_view();
+        self.sync_analysis_preview();
+        self.sync_block_overlay();
+        outcome.merge(Outcome {
+            analysis: self.analysis.take_dirty(),
+            preview: self.preview.take_dirty(),
+            ..Outcome::nothing()
+        });
+        outcome
+    }
+
+    /// Clone Settings or Re-encode from Compare: the encode job of `side`
+    /// is checked as from Jobs. The job and the comparison stay as they are.
+    fn reuse_compared(&mut self, side: Side, action: RelatedAction, now: Instant) -> Outcome {
+        match self.compare_actions(side).job {
+            Ok(item) => self.dispatch(Intent::PrepareRelated { item, action }, now),
+            Err(_) => Outcome::nothing(),
+        }
     }
 
     /// The Compare dialog closed; `None` means it was cancelled. A file that
@@ -185,5 +289,14 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+/// The stream of `side`. Side A has none when it is the source of the encode.
+fn stream_of(setup: &ComparisonSetup, side: Side) -> Option<&StreamInput> {
+    match (side, &setup.a) {
+        (Side::B, _) => Some(&setup.b),
+        (Side::A, Reference::Stream(input)) => Some(input),
+        (Side::A, Reference::EncodeSource) => None,
     }
 }

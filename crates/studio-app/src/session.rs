@@ -807,9 +807,40 @@ impl Session {
     /// Open in Analyze: the shown file's converted result, as it was
     /// verified. Nothing in the queue changes.
     pub fn analyze_result(&mut self, now: Instant) -> Outcome {
-        let Some(result) = self.state.analyzable() else {
+        match self.state.analyzable() {
+            Some(result) => self.open_result(result, now),
+            None => Outcome::nothing(),
+        }
+    }
+
+    /// Open in Analyze or Compare with Source, for the completed encode at
+    /// `index` of [`Self::jobs`]. Nothing in the queue changes.
+    pub fn job_result(&mut self, index: usize, to: Workspace, now: Instant) -> Outcome {
+        let Some(item) = self
+            .jobs()
+            .get(index)
+            .filter(|job| job.has_result())
+            .and_then(|job| match job.work {
+                Work::Convert(item) => Some(item.id()),
+                _ => None,
+            })
+        else {
             return Outcome::nothing();
         };
+        match to {
+            Workspace::Analyze => match self.state.analyzable_item(item) {
+                Some(result) => self.open_result(result, now),
+                None => Outcome::nothing(),
+            },
+            Workspace::Compare => match self.state.comparable_item(item) {
+                Some(result) => self.pair_result(result, now),
+                None => Outcome::nothing(),
+            },
+            Workspace::Encode => Outcome::nothing(),
+        }
+    }
+
+    fn open_result(&mut self, result: analysis::ResultOf, now: Instant) -> Outcome {
         let mut outcome = self.analysis_input(analysis::Input::OpenResult(result));
         outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
         outcome

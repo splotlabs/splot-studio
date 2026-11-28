@@ -474,3 +474,23 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
         sse: [1_685_920, 40_010, 24_422],
     }
 }
+
+#[test]
+fn the_selection_follows_the_row_of_the_picture_views() {
+    let compare = compared((4, 8), (4, 8));
+    let rows: Vec<_> = (0..4).map(|n| row(n, [n, 0, 0])).collect();
+    let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
+    let at = |a, b| Some(Position { a, b });
+    metrics.follow(at(Some(2), Some(2)));
+    assert_eq!(metrics.selected(), Some(2));
+    assert!(metrics.take_dirty());
+    // The same row again changes nothing.
+    metrics.follow(at(Some(2), Some(2)));
+    assert!(!metrics.take_dirty());
+    // A row with one side, a pair that was not measured and no row clear it.
+    for position in [at(Some(1), None), at(Some(1), Some(2)), None] {
+        metrics.select(3);
+        metrics.follow(position);
+        assert_eq!(metrics.selected(), None, "{position:?}");
+    }
+}
