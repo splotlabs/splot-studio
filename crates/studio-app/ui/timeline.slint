@@ -21,8 +21,8 @@ export struct TimelineBar {
 
 export global TimelineUi {
     in property <bool> available;
-    in-out property <bool> expanded;
-    in-out property <bool> show-table;
+    in property <bool> expanded;
+    in property <bool> show-table;
     in property <bool> built;
     in property <bool> can-build;
     in property <bool> can-cancel;
@@ -48,6 +48,8 @@ export global TimelineUi {
     in-out property <string> export-status;
     in-out property <bool> exporting;
 
+    // Show or hide the timeline and its table.
+    callback layout(bool, bool);
     callback build();
     callback cancel();
     callback refresh();
@@ -165,7 +167,7 @@ export component TimelinePane inherits VerticalLayout {
             accessible-expandable: true;
             accessible-expanded: TimelineUi.expanded;
             clicked => {
-                TimelineUi.expanded = !TimelineUi.expanded;
+                TimelineUi.layout(!TimelineUi.expanded, TimelineUi.show-table);
             }
         }
         Caption {
@@ -233,7 +235,7 @@ export component TimelinePane inherits VerticalLayout {
                     text: TimelineUi.show-table ? "Hide Table" : "Show Table";
                     accessible-expandable: true;
                     accessible-expanded: TimelineUi.show-table;
-                    clicked => { TimelineUi.show-table = !TimelineUi.show-table; }
+                    clicked => { TimelineUi.layout(TimelineUi.expanded, !TimelineUi.show-table); }
                 }
             }
 

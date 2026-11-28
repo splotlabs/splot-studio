@@ -2,8 +2,12 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! Wires the investigation panel: its notes and bookmarks, and the file
-//! dialogs and file tasks of Save, Open and Report. One file task runs at a
-//! time, on its own thread. The Slint thread reads and writes no file.
+//! dialogs and file tasks of Save, Open and Report. The Slint thread reads
+//! and writes no file. Each file task runs on its own thread.
+//!
+//! One file task runs at a time, with one exception: Open only reads, so a
+//! new Open leaves a long Open. The result of the left task is not used.
+//! Save and Report write a file, so they always end before the next task.
 
 use std::path::PathBuf;
 use std::rc::Rc;
@@ -13,24 +17,139 @@ use std::time::Instant;
 use slint::ComponentHandle;
 
 use super::{Controller, current, with};
-use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record};
+use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record, Snapshot};
 use crate::portable_preset::publish;
 use crate::session::{Outcome, Session};
 use crate::ui::{AppWindow, Investigation};
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Task {
     Save,
     Open,
     Report,
 }
 
+impl Task {
+    const fn doing(self) -> &'static str {
+        match self {
+            Self::Save => "saves the investigation",
+            Self::Open => "reads an investigation file",
+            Self::Report => "saves the report",
+        }
+    }
+}
+
+/// The file work of one task, with the values taken on the Slint thread.
+enum Job {
+    Save(PathBuf, Box<Snapshot>),
+    Open(PathBuf),
+    Report(PathBuf, String),
+}
+
+#[derive(Debug)]
 enum Done {
-    Cancelled,
     Failed(String),
     Saved(Result<Record, String>),
     Opened(Result<Box<Loaded>, String>),
     Reported(Result<(), String>),
+}
+
+/// Does the file work of `job`. It runs on a file task thread.
+fn work(job: Job) -> Done {
+    let text = |error: FileError| error.to_string();
+    match job {
+        Job::Save(path, snapshot) => {
+            let record = snapshot.view.investigation.clone();
+            let saved = investigation::save(&path, *snapshot);
+            Done::Saved(saved.map(|()| record).map_err(text))
+        }
+        Job::Open(path) => Done::Opened(investigation::load(&path).map(Box::new).map_err(text)),
+        Job::Report(path, report) => {
+            let published = publish(&path, report.as_bytes());
+            Done::Reported(published.map_err(|error| text(error.into())))
+        }
+    }
+}
+
+/// Runs `work` on a new thread and gives its result to `deliver` there.
+fn spawn(
+    work: impl FnOnce() -> Done + Send + 'static,
+    deliver: impl FnOnce(Done) + Send + 'static,
+) -> std::io::Result<()> {
+    thread::Builder::new()
+        .name("studio-investigation-file".into())
+        .spawn(move || {
+            // A task that ends without a result would hold the panel busy.
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work))
+                .unwrap_or_else(|_| Done::Failed("The file task stopped unexpectedly.".into()));
+            deliver(done);
+        })
+        .map(drop)
+}
+
+/// The file task that runs, by its ID.
+#[derive(Debug)]
+struct Running {
+    id: u64,
+    task: Task,
+    /// The notes and bookmarks when the task started.
+    record: Record,
+}
+
+/// The file tasks of the panel.
+#[derive(Debug, Default)]
+pub(super) struct FileTasks {
+    /// The dialog of this task is open.
+    choosing: Option<Task>,
+    running: Option<Running>,
+    last: u64,
+}
+
+impl FileTasks {
+    /// Whether the buttons of the panel wait.
+    const fn busy(&self) -> bool {
+        self.choosing.is_some() || matches!(&self.running, Some(r) if !matches!(r.task, Task::Open))
+    }
+
+    /// The user asked for `task`. `Err` says why it must wait.
+    fn choose(&mut self, task: Task) -> Result<(), String> {
+        if self.choosing.is_some() {
+            return Err("A file dialog of the investigation is open.".into());
+        }
+        if let Some(running) = &self.running
+            && !(running.task == Task::Open && task == Task::Open)
+        {
+            return Err(format!(
+                "Studio {} now. Try again when it ends.",
+                running.task.doing()
+            ));
+        }
+        self.choosing = Some(task);
+        Ok(())
+    }
+
+    /// The dialog closed without a file.
+    const fn cancel(&mut self) {
+        self.choosing = None;
+    }
+
+    /// The dialog gave a file: the task starts. Returns its ID, and
+    /// whether it leaves a running Open.
+    fn start(&mut self, record: Record) -> Option<(u64, bool)> {
+        let task = self.choosing.take()?;
+        self.last += 1;
+        let left = self.running.replace(Running {
+            id: self.last,
+            task,
+            record,
+        });
+        Some((self.last, left.is_some()))
+    }
+
+    /// The task `id` ended. `None` when another task left it.
+    fn finish(&mut self, id: u64) -> Option<Running> {
+        self.running.take_if(|running| running.id == id)
+    }
 }
 
 /// Draws Analyze and what depends on its documents: a bookmark can be used
@@ -40,6 +159,15 @@ pub(super) fn render_documents(window: &AppWindow, session: &Session) {
     crate::render_investigation(window, session);
 }
 
+/// Gives the result of task `id` to the controller of this thread. A closed
+/// window has none: the result is then dropped and nothing changes.
+fn deliver(id: u64, done: Done) -> bool {
+    current().is_some_and(|ctl| {
+        ctl.finish_investigation_file(id, done);
+        true
+    })
+}
+
 impl Controller {
     /// Applies an action on the investigation and draws the panel.
     fn investigate(self: &Rc<Self>, act: impl FnOnce(&mut Session) -> Outcome) {
@@ -47,8 +175,17 @@ impl Controller {
         let outcome = act(&mut self.session.borrow_mut());
         self.handle(outcome);
         if let Some(window) = self.window.upgrade() {
+            let busy = self.investigation_task.borrow().busy();
+            window.global::<Investigation>().set_busy(busy);
             crate::render_investigation(&window, &self.session.borrow());
         }
+    }
+
+    fn say(self: &Rc<Self>, text: String, problem: bool) {
+        self.investigate(|session| {
+            session.investigation_said(text, problem);
+            Outcome::nothing()
+        });
     }
 
     pub(super) fn wire_investigation(self: &Rc<Self>, window: &AppWindow) {
@@ -99,12 +236,10 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        {
-            let mut running = self.investigation_task.borrow_mut();
-            if running.is_some() {
-                return;
-            }
-            *running = Some(self.session.borrow().investigation().record().clone());
+        let chosen = self.investigation_task.borrow_mut().choose(task);
+        if let Err(text) = chosen {
+            self.say(text, true);
+            return;
         }
         window.global::<Investigation>().set_busy(true);
         let dialog = rfd::AsyncFileDialog::new().set_parent(&window.window().window_handle());
@@ -130,72 +265,75 @@ impl Controller {
                         .await
                 }
             };
-            with(&weak, |ctl| match picked {
-                Some(file) => ctl.run_investigation_file(task, file.path().to_path_buf()),
-                None => ctl.finish_investigation_file(Done::Cancelled),
+            with(&weak, |ctl| {
+                if let Some(file) = picked {
+                    ctl.run_investigation_file(task, file.path().to_path_buf());
+                } else {
+                    ctl.investigation_task.borrow_mut().cancel();
+                    ctl.investigate(|_| Outcome::nothing());
+                }
             });
         });
         if spawned.is_err() {
-            self.finish_investigation_file(Done::Failed("Cannot open the file dialog.".into()));
+            self.investigation_task.borrow_mut().cancel();
+            self.say("Cannot open the file dialog.".into(), true);
         }
     }
 
     /// Takes the values to write on this thread and does the file work on another.
     fn run_investigation_file(self: &Rc<Self>, task: Task, path: PathBuf) {
-        let text = |error: FileError| error.to_string();
-        let work: Box<dyn FnOnce() -> Done + Send> = match task {
-            Task::Save => {
-                let snapshot = self.session.borrow().investigation_snapshot();
-                let record = snapshot.view.investigation.clone();
-                Box::new(move || {
-                    let saved = investigation::save(&path, snapshot);
-                    Done::Saved(saved.map(|()| record).map_err(text))
-                })
-            }
-            Task::Open => Box::new(move || {
-                Done::Opened(investigation::load(&path).map(Box::new).map_err(text))
-            }),
-            Task::Report => {
-                let report = self.session.borrow().investigation_report();
-                Box::new(move || {
-                    let published = publish(&path, report.as_bytes());
-                    Done::Reported(published.map_err(|error| text(error.into())))
-                })
-            }
+        let session = self.session.borrow();
+        let record = session.investigation().record().clone();
+        let job = match task {
+            Task::Save => Job::Save(path, Box::new(session.investigation_snapshot())),
+            Task::Open => Job::Open(path),
+            Task::Report => Job::Report(path, session.investigation_report()),
         };
-        let worker = thread::Builder::new()
-            .name("studio-investigation-file".into())
-            .spawn(move || {
-                let done = work();
+        drop(session);
+        let Some((id, left)) = self.investigation_task.borrow_mut().start(record) else {
+            return;
+        };
+        let spawned = spawn(
+            move || work(job),
+            move |done| {
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ctl) = current() {
-                        ctl.finish_investigation_file(done);
-                    }
+                    deliver(id, done);
                 });
-            });
-        if let Err(error) = worker {
-            self.finish_investigation_file(Done::Failed(format!(
-                "Cannot start the file task. {error}"
-            )));
+            },
+        );
+        match spawned {
+            Err(error) => {
+                self.finish_investigation_file(
+                    id,
+                    Done::Failed(format!("Cannot start the file task. {error}")),
+                );
+            }
+            Ok(()) if task == Task::Open => self.say(
+                if left {
+                    "Studio stopped waiting for the earlier file and reads this one."
+                } else {
+                    "Studio reads the investigation file."
+                }
+                .into(),
+                false,
+            ),
+            Ok(()) => self.investigate(|_| Outcome::nothing()),
         }
     }
 
-    fn finish_investigation_file(self: &Rc<Self>, done: Done) {
-        let started = self.investigation_task.borrow_mut().take();
-        if let Some(window) = self.window.upgrade() {
-            window.global::<Investigation>().set_busy(false);
-        }
+    fn finish_investigation_file(self: &Rc<Self>, id: u64, done: Done) {
+        // A task that a new Open left changes nothing.
+        let Some(started) = self.investigation_task.borrow_mut().finish(id) else {
+            return;
+        };
         self.investigate(|session| {
             match done {
-                Done::Cancelled => {}
                 Done::Failed(error) | Done::Opened(Err(error)) | Done::Reported(Err(error)) => {
                     session.investigation_said(error, true);
                 }
                 Done::Saved(saved) => session.investigation_saved(saved),
                 // The user agreed to replace the record as it was then.
-                Done::Opened(Ok(_))
-                    if started.as_ref() != Some(session.investigation().record()) =>
-                {
+                Done::Opened(Ok(_)) if started.record != *session.investigation().record() => {
                     session.investigation_said(
                         "The notes or bookmarks changed while Studio read the file. Studio did \
                          not open the file. Open it again."
@@ -214,3 +352,6 @@ impl Controller {
         });
     }
 }
+
+#[cfg(test)]
+mod tests;

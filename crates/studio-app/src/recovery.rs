@@ -8,9 +8,10 @@
 //! returns the model plus the [`Cleanup`]s to perform. A job that was still
 //! converting is never resumed and never claimed as done; it becomes
 //! [`ItemState::Interrupted`], and if the engine had announced its
-//! temporary file, exactly that path is removed, and only when it is a
+//! temporary files, exactly those paths are removed, and only when each is a
 //! regular file in the destination's folder named the way the engine names
-//! them (`.<destination name>.<random>.partial`). Nothing is globbed or
+//! them (`.<destination name>.<random>.partial`, or the same name of the
+//! trace sidecar for a trace temporary file). Nothing is globbed or
 //! deleted recursively, and a symlink, a folder or a file named otherwise
 //! is left alone and reported.
 
@@ -20,6 +21,7 @@ use std::path::{Component, Path, PathBuf};
 
 use studio_domain::job::{JobSpec, SourceFingerprint, WirePath};
 use studio_domain::options::OptionRequest;
+use studio_domain::trace::sidecar_path;
 
 use crate::analysis::Saved;
 use crate::compare::SavedComparison;
@@ -154,6 +156,27 @@ pub fn remove_partial(partial: &Path, destination: &Path) -> PartialFate {
     }
 }
 
+/// The temporary files of `ending` that are still to remove, each with the
+/// file it was for: the output `destination`, or its trace sidecar.
+pub fn pending_partials<'a>(
+    ending: &'a Ending,
+    destination: &'a Path,
+) -> impl Iterator<Item = (PathBuf, PathBuf)> + 'a {
+    ending
+        .partials()
+        .into_iter()
+        .flat_map(move |(output, trace)| {
+            [
+                (output, destination.to_path_buf()),
+                (trace, sidecar_path(destination)),
+            ]
+        })
+        .filter_map(|(fate, file)| match fate {
+            PartialFate::Pending(partial) => Some((partial.clone(), file)),
+            _ => None,
+        })
+}
+
 /// A temporary file to remove with [`remove_partial`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Cleanup {
@@ -161,7 +184,7 @@ pub struct Cleanup {
     pub item: ItemId,
     /// The temporary file.
     pub partial: PathBuf,
-    /// The output it was for.
+    /// The file it was for: the output, or its trace sidecar.
     pub destination: PathBuf,
 }
 
@@ -210,6 +233,8 @@ pub struct RestoredView {
     /// The ended measurements of other pairs. A value that is not valid is
     /// dropped. An investigation file has none.
     pub earlier_metrics: Vec<crate::metrics::SavedMetrics>,
+    /// The panels of Analyze that were shown.
+    pub layout: crate::analysis::Layout,
 }
 
 /// The model's values of a journalled view.
@@ -236,6 +261,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         investigation: dto.investigation.clone(),
         metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
         earlier_metrics: Vec::new(),
+        layout: dto.layout,
     }
 }
 
@@ -262,16 +288,18 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
     }
     let cleanups = items
         .iter()
-        .filter_map(
-            |item| match (item.ending().and_then(Ending::partial), item.attempt()) {
-                (Some(PartialFate::Pending(partial)), Some(attempt)) => Some(Cleanup {
+        .filter_map(|item| {
+            let destination = item.attempt()?.job.destination.to_path_buf().ok()?;
+            let partials = pending_partials(item.ending()?, &destination)
+                .map(|(partial, destination)| Cleanup {
                     item: item.id,
-                    partial: partial.clone(),
-                    destination: attempt.job.destination.to_path_buf().ok()?,
-                }),
-                _ => None,
-            },
-        )
+                    partial,
+                    destination,
+                })
+                .collect::<Vec<_>>();
+            Some(partials)
+        })
+        .flatten()
         .collect();
     let next_id = items
         .iter()
@@ -301,7 +329,7 @@ pub fn clean_up(recovered: &mut Recovered) {
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut());
         if let Some(ending) = ending {
-            ending.set_partial(fate);
+            ending.settle(&cleanup.partial, fate);
         }
     }
 }
@@ -328,39 +356,40 @@ fn item(dto: JournalItem, disk: &dyn Disk) -> Option<Item> {
             item.probe_failure = Some(ProbeFailure { code, message });
             (ItemState::Unreadable, None)
         }
-        JournalState::Running { job, partial } => {
-            interrupted(job, false, Cause::AppStopped, partial.as_ref(), disk)?
-        }
-        JournalState::Publishing { job, partial } => {
-            interrupted(job, true, Cause::AppStopped, partial.as_ref(), disk)?
-        }
+        JournalState::Running {
+            job,
+            partial,
+            trace_partial,
+        } => interrupted(
+            job,
+            false,
+            Cause::AppStopped,
+            [partial.as_ref(), trace_partial.as_ref()].map(announced),
+            disk,
+        )?,
+        JournalState::Publishing {
+            job,
+            partial,
+            trace_partial,
+        } => interrupted(
+            job,
+            true,
+            Cause::AppStopped,
+            [partial.as_ref(), trace_partial.as_ref()].map(announced),
+            disk,
+        )?,
         JournalState::Interrupted {
             job,
             publishing,
             cause,
             partial,
+            trace_partial,
             ..
         } => {
             // A temporary file not dealt with yet (the app was closed while
             // converting) is judged now; an earlier decision is kept.
-            let fate = journal::partial_fate(&partial);
-            let pending = match &fate {
-                PartialFate::Pending(path) => Some(WirePath::from_path(path)),
-                _ => None,
-            };
-            let (state, mut attempt) = interrupted(
-                job,
-                publishing,
-                journal::cause(cause),
-                pending.as_ref(),
-                disk,
-            )?;
-            if pending.is_none()
-                && let Some(ending) = attempt.as_mut().and_then(|a| a.ending.as_mut())
-            {
-                ending.set_partial(fate);
-            }
-            (state, attempt)
+            let fates = [&partial, &trace_partial].map(journal::partial_fate);
+            interrupted(job, publishing, journal::cause(cause), fates, disk)?
         }
         JournalState::Completed { job, report } => {
             ended(ItemState::Completed, job, Ending::Completed(report))
@@ -374,12 +403,14 @@ fn item(dto: JournalItem, disk: &dyn Disk) -> Option<Item> {
             why,
             publishing,
             partial,
+            trace_partial,
         } => {
             let destination = job.destination.to_path_buf().ok()?;
-            let partial = match journal::partial_fate(&partial) {
-                PartialFate::Pending(path) => plan_partial(&path, &destination, disk),
-                other => other,
-            };
+            let [partial, trace_partial] = plan_partials(
+                [&partial, &trace_partial].map(journal::partial_fate),
+                &destination,
+                disk,
+            );
             ended(
                 ItemState::Lost,
                 job,
@@ -387,6 +418,7 @@ fn item(dto: JournalItem, disk: &dyn Disk) -> Option<Item> {
                     why,
                     publishing,
                     partial,
+                    trace_partial,
                 },
             )
         }
@@ -407,35 +439,57 @@ fn ended(state: ItemState, job: JobSpec, ending: Ending) -> (ItemState, Option<A
             request: 0,
             activity: None,
             partial: None,
+            trace_partial: None,
             ending: Some(ending),
             policy: Vec::new(),
         }),
     )
 }
 
-/// An interrupted attempt of `job`: whether its destination is there now
-/// and what to do about its temporary file.
-fn interrupted(
-    job: JobSpec,
-    publishing: bool,
-    cause: Cause,
-    partial: Option<&WirePath>,
-    disk: &dyn Disk,
-) -> Option<(ItemState, Option<Attempt>)> {
-    let destination = job.destination.to_path_buf().ok()?;
-    let fate = match partial.map(WirePath::to_path_buf) {
+/// The fate of a temporary file that the journal says was announced.
+fn announced(partial: Option<&WirePath>) -> PartialFate {
+    match partial.map(WirePath::to_path_buf) {
         None => PartialFate::None,
-        Some(Ok(path)) => plan_partial(&path, &destination, disk),
+        Some(Ok(path)) => PartialFate::Pending(path),
         Some(Err(_)) => PartialFate::Kept {
             path: PathBuf::new(),
             reason: "its path was written on another kind of system".to_owned(),
         },
+    }
+}
+
+/// Judges each pending file of `fates`, the output and the trace temporary
+/// files of `destination`, now. An earlier decision is kept.
+fn plan_partials(
+    [output, trace]: [PartialFate; 2],
+    destination: &Path,
+    disk: &dyn Disk,
+) -> [PartialFate; 2] {
+    let plan = |fate, file: &Path| match fate {
+        PartialFate::Pending(path) => plan_partial(&path, file, disk),
+        other => other,
     };
+    [
+        plan(output, destination),
+        plan(trace, &sidecar_path(destination)),
+    ]
+}
+
+/// An interrupted attempt of `job`: whether its destination is there now
+/// and what to do about its temporary files.
+fn interrupted(
+    job: JobSpec,
+    publishing: bool,
+    cause: Cause,
+    fates: [PartialFate; 2],
+    disk: &dyn Disk,
+) -> Option<(ItemState, Option<Attempt>)> {
+    let destination = job.destination.to_path_buf().ok()?;
     let ending = Ending::Interrupted(journal::interruption(
         publishing,
         cause,
         disk.exists(&destination),
-        fate,
+        plan_partials(fates, &destination, disk),
     ));
     Some(ended(ItemState::Interrupted, job, ending))
 }
@@ -617,10 +671,12 @@ mod tests {
             JournalState::Running {
                 job: job(),
                 partial: wire.clone(),
+                trace_partial: None,
             },
             JournalState::Publishing {
                 job: job(),
                 partial: wire,
+                trace_partial: None,
             },
             JournalState::Completed {
                 job: job(),
@@ -647,6 +703,7 @@ mod tests {
                 why: "killed".into(),
                 publishing: false,
                 partial: pending.clone(),
+                trace_partial: JournalPartial::None,
             },
             JournalState::Interrupted {
                 job: job(),
@@ -654,6 +711,7 @@ mod tests {
                 cause: JournalCause::AppClosed,
                 destination_present: false,
                 partial: pending,
+                trace_partial: JournalPartial::None,
             },
         ]
     }
@@ -696,7 +754,11 @@ mod tests {
                     assert_eq!(item.state(), expected_state, "{case}");
                     // Only a converting or lost job's temporary file is judged.
                     let judged = converting || matches!(dto, JournalState::Lost { .. });
-                    let fate = item.ending().and_then(Ending::partial).cloned();
+                    let fate = item
+                        .ending()
+                        .and_then(Ending::partials)
+                        .map(|(partial, _)| partial)
+                        .cloned();
                     let expected_fate = judged.then(|| partial.expected());
                     assert_eq!(fate, expected_fate, "{case}");
                     let cleanups: Vec<_> = recovered.cleanups.iter().map(|c| &c.partial).collect();
@@ -738,6 +800,73 @@ mod tests {
     }
 
     #[test]
+    fn the_trace_temporary_file_is_recovered_with_the_rule_of_its_sidecar() {
+        let dir = Scratch::new("trace-partials");
+        let destination = dir.path("clip.ivf");
+        let output = dir.path(".clip.ivf.x7Qp2a.partial");
+        let trace = dir.path(".clip.ivf.splot-trace.Q9w2.partial");
+        let source = dir.path("clip.y4m");
+        for file in [&output, &trace, &source] {
+            assert!(fs::write(file, b"x").is_ok());
+        }
+        let mut stopped = job();
+        stopped.destination = WirePath::from_path(&destination);
+        let wire = |path: &Path| Some(WirePath::from_path(path));
+        let mut recovered = recover(
+            journal(JournalState::Publishing {
+                job: stopped.clone(),
+                partial: wire(&output),
+                trace_partial: wire(&trace),
+            }),
+            &RealDisk,
+        );
+        let cleanups: Vec<_> = recovered
+            .cleanups
+            .iter()
+            .map(|c| (c.partial.clone(), c.destination.clone()))
+            .collect();
+        assert_eq!(
+            cleanups,
+            [
+                (output.clone(), destination.clone()),
+                (trace.clone(), sidecar_path(&destination)),
+            ]
+        );
+        clean_up(&mut recovered);
+        let fates = recovered.items[0].ending().and_then(Ending::partials);
+        assert_eq!(
+            fates,
+            Some((
+                &PartialFate::Removed(output.clone()),
+                &PartialFate::Removed(trace)
+            ))
+        );
+        assert_eq!(dir.entries(), ["clip.y4m"]);
+
+        // A trace file that has the name of an output temporary file is not
+        // the engine's trace file: it is kept.
+        assert!(fs::write(&output, b"x").is_ok());
+        let lost = recover(
+            journal(JournalState::Lost {
+                job: stopped,
+                why: "killed".into(),
+                publishing: false,
+                partial: JournalPartial::None,
+                trace_partial: JournalPartial::Pending {
+                    path: WirePath::from_path(&output),
+                },
+            }),
+            &RealDisk,
+        );
+        assert_eq!(lost.cleanups, []);
+        assert!(matches!(
+            lost.items[0].ending().and_then(Ending::partials),
+            Some((PartialFate::None, PartialFate::Kept { reason, .. }))
+                if reason.contains("temporary file name")
+        ));
+    }
+
+    #[test]
     fn an_earlier_decision_about_a_temporary_file_is_kept() {
         let dto = JournalState::Interrupted {
             job: job(),
@@ -747,6 +876,7 @@ mod tests {
             partial: JournalPartial::Removed {
                 path: WirePath::from_path(&partial_path()),
             },
+            trace_partial: JournalPartial::None,
         };
         let mut disk = FakeDisk::default();
         disk.0.insert(destination_path(), Kind::File);
@@ -754,7 +884,8 @@ mod tests {
         assert_eq!(recovered.cleanups, []);
         let fate = recovered.items[0]
             .ending()
-            .and_then(Ending::partial)
+            .and_then(Ending::partials)
+            .map(|(partial, _)| partial)
             .cloned();
         assert_eq!(fate, Some(PartialFate::Removed(partial_path())));
         // Whether the destination is there is looked at again.
@@ -805,6 +936,7 @@ mod tests {
         running.state = JournalState::Running {
             job: frozen.clone(),
             partial: None,
+            trace_partial: None,
         };
         running.attempt_policy = policy.clone();
         stored.items.push(running);
@@ -903,6 +1035,7 @@ mod tests {
             comparison: None,
             investigation: crate::investigation::Record::default(),
             metrics: None,
+            layout: crate::analysis::Layout::default(),
         };
         let comparison = |a: WirePath| SavedComparison {
             setup: ComparisonSetup::new(

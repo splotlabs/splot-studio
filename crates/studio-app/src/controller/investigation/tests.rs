@@ -1,0 +1,205 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use std::fs;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use super::*;
+use crate::journal::JournalView;
+use crate::testing::Scratch;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+fn record() -> Record {
+    Record {
+        notes: "The seam".into(),
+        bookmarks: Vec::new(),
+    }
+}
+
+fn snapshot() -> Box<Snapshot> {
+    Box::new(Snapshot {
+        view: JournalView {
+            investigation: record(),
+            ..JournalView::default()
+        },
+        codec_revision: None,
+    })
+}
+
+fn save_error(path: PathBuf) -> String {
+    match work(Job::Save(path, snapshot())) {
+        Done::Saved(Err(text)) => text,
+        other => unreachable!("{other:?}"),
+    }
+}
+
+fn open_error(path: PathBuf) -> String {
+    match work(Job::Open(path)) {
+        Done::Opened(Err(text)) => text,
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_save_that_cannot_create_its_file_says_why_and_changes_nothing() -> TestResult {
+    let dir = Scratch::new("file-task-save");
+    let text = save_error(dir.path("gone").join("work.json"));
+    assert!(
+        text.starts_with("Cannot read or create the file."),
+        "{text}"
+    );
+    assert_eq!(dir.entries(), Vec::<String>::new());
+
+    // A name in use is never replaced.
+    fs::write(dir.path("used.json"), b"keep")?;
+    let text = save_error(dir.path("used.json"));
+    assert!(text.contains("Choose a new name"), "{text}");
+    assert_eq!(fs::read(dir.path("used.json"))?, b"keep");
+
+    // A folder that the user cannot write.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let locked = dir.path("locked");
+        fs::create_dir(&locked)?;
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555))?;
+        // A privileged user writes in any folder: the probe shows if this one is locked.
+        let locked_for_us = fs::write(locked.join("probe"), b"").is_err();
+        let result = locked_for_us.then(|| {
+            let text = save_error(locked.join("work.json"));
+            (text, fs::read_dir(&locked).map(Iterator::count))
+        });
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755))?;
+        if let Some((text, left)) = result {
+            assert!(
+                text.starts_with("Cannot read or create the file."),
+                "{text}"
+            );
+            assert_eq!(left?, 0, "a temporary file stayed");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn an_open_of_a_file_that_went_away_or_became_a_folder_says_why() -> TestResult {
+    let dir = Scratch::new("file-task-open");
+    // The dialog gave a file. It is gone when the task reads it.
+    let picked = dir.path("work.json");
+    fs::write(&picked, b"{}")?;
+    fs::remove_file(&picked)?;
+    let text = open_error(picked.clone());
+    assert!(
+        text.starts_with("Cannot read or create the file."),
+        "{text}"
+    );
+    // A folder took its name.
+    fs::create_dir(&picked)?;
+    let text = open_error(picked);
+    assert!(text.contains("Select a regular file."), "{text}");
+    Ok(())
+}
+
+#[test]
+fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> TestResult {
+    let mut tasks = FileTasks::default();
+    assert!(!tasks.busy());
+    tasks.choose(Task::Open)?;
+    // The dialog is open: the buttons wait, and a second dialog is refused.
+    assert!(tasks.busy());
+    assert!(tasks.choose(Task::Save).is_err());
+    let Some((first, false)) = tasks.start(record()) else {
+        unreachable!("the first open starts");
+    };
+
+    // The read of the first open does not end. The window thread goes on.
+    let (release, held) = mpsc::channel::<()>();
+    let (results, delivered) = mpsc::channel();
+    let sent = results.clone();
+    spawn(
+        move || {
+            let _ = held.recv();
+            Done::Failed("the slow disk answered".into())
+        },
+        move |done| {
+            let _ = sent.send((first, done));
+        },
+    )?;
+    assert!(
+        delivered.recv_timeout(Duration::from_millis(50)).is_err(),
+        "the read ended early"
+    );
+
+    // While Open reads, the buttons do not wait. Save and Report say why
+    // they cannot start. A new Open leaves the long one.
+    assert!(!tasks.busy());
+    for task in [Task::Save, Task::Report] {
+        let refused = tasks.choose(task);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|text| text.contains("reads an investigation file")),
+            "{refused:?}"
+        );
+    }
+    tasks.choose(Task::Open)?;
+    let Some((second, true)) = tasks.start(record()) else {
+        unreachable!("the second open leaves the first");
+    };
+    assert_ne!(first, second);
+
+    // The left read ends: its result is not used. The new one is.
+    release.send(())?;
+    let (id, done) = delivered.recv_timeout(Duration::from_secs(10))?;
+    assert_eq!(id, first);
+    assert!(matches!(done, Done::Failed(_)));
+    assert!(tasks.finish(first).is_none());
+    assert!(tasks.finish(second).is_some_and(|r| r.task == Task::Open));
+    assert!(tasks.finish(second).is_none());
+
+    // A Save runs to its end before any other task.
+    tasks.choose(Task::Save)?;
+    let Some((save, false)) = tasks.start(record()) else {
+        unreachable!("the save starts");
+    };
+    assert!(tasks.busy());
+    let refused = tasks.choose(Task::Open);
+    assert!(
+        refused
+            .as_ref()
+            .is_err_and(|text| text.contains("saves the investigation")),
+        "{refused:?}"
+    );
+    assert!(tasks.finish(save).is_some());
+    // A closed dialog starts nothing.
+    tasks.choose(Task::Report)?;
+    tasks.cancel();
+    assert!(tasks.start(record()).is_none());
+    assert!(!tasks.busy());
+    Ok(())
+}
+
+#[test]
+fn a_file_task_that_stops_unexpectedly_still_ends() -> TestResult {
+    let (results, delivered) = mpsc::channel();
+    spawn(
+        || unreachable!("a broken file task"),
+        move |done| {
+            let _ = results.send(done);
+        },
+    )?;
+    let done = delivered.recv_timeout(Duration::from_secs(10))?;
+    assert!(
+        matches!(&done, Done::Failed(text) if text == "The file task stopped unexpectedly."),
+        "{done:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn a_result_after_the_window_closed_changes_nothing() {
+    // This thread has no controller, as after the window closed.
+    assert!(!deliver(1, Done::Failed("late".into())));
+}

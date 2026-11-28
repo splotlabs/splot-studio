@@ -403,6 +403,11 @@ impl Session {
         }
         let effects = self.preview.input(input);
         self.send_preview(effects);
+        // The grain policy is a view of the document. It is saved with it.
+        if let (preview::Input::Grain(grain), Some(document)) = (input, self.playback_document) {
+            self.analysis.set_grain(document, grain);
+            self.persist_view();
+        }
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
             self.sync_reference_preview();
         }
@@ -541,7 +546,14 @@ impl Session {
                 thumbs: Vec::new(),
             }
         };
-        let effects = self.preview.sync(scene);
+        let mut effects = self.preview.sync(scene);
+        if let Some(doc) = self
+            .analysis
+            .shown()
+            .filter(|doc| Some(doc.id()) == self.playback_document)
+        {
+            effects.extend(self.preview.input(preview::Input::Grain(doc.grain())));
+        }
         self.send_preview(effects);
         self.sync_reference_preview();
     }
@@ -1265,7 +1277,11 @@ impl Session {
                 destination,
             } => {
                 let fate = recovery::remove_partial(&partial, &destination);
-                pending.push_back(Intent::PartialCleaned { item, fate });
+                pending.push_back(Intent::PartialCleaned {
+                    item,
+                    partial,
+                    fate,
+                });
             }
         }
     }
@@ -1296,6 +1312,7 @@ impl Session {
             }),
             investigation: self.investigation.record().clone(),
             metrics: self.metrics.saved().cloned(),
+            layout: self.analysis.layout(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }
@@ -1312,6 +1329,7 @@ impl Session {
                     read.selected_element = None;
                     read.filter = RowFilter::default();
                     read.bytes_shown = true;
+                    read.tab = 0;
                 }
             }
             if let Some(comparison) = &mut view.comparison {

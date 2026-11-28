@@ -419,8 +419,8 @@ pub struct TraceEvidence<'a> {
 }
 
 impl TraceManifest {
-    /// Checks that the manifest names exactly this output, source,
-    /// configuration and codec.
+    /// Checks that the manifest names exactly this output (by digest),
+    /// source (by size and modification time only), configuration and codec.
     ///
     /// # Errors
     /// The first difference, in the order of [`TraceRefusal`].

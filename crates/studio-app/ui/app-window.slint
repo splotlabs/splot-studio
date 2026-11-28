@@ -2768,6 +2768,9 @@ export component AppWindow inherits Window {
             close => {
                 EncoderDecisions.close();
             }
+            copy(text) => {
+                root.copy-text(text);
+            }
         }
     }
 
