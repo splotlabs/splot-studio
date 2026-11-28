@@ -19,7 +19,7 @@
 //! Version 8 adds the decision trace request of a job and the trace outcome
 //! of its report. Version 9 adds the selected position of the comparison.
 //! Version 10 adds the last quality measurement of the comparison, without
-//! its rows.
+//! its rows. Version 11 adds decision bookmarks to the investigation.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -63,7 +63,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 10;
+pub const VERSION: u32 = 11;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -1321,7 +1321,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {

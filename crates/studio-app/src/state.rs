@@ -882,7 +882,14 @@ impl AppState {
     /// converted file against its job.
     #[must_use]
     pub fn trace_job(&self) -> Option<(ItemId, TraceAssociation)> {
-        let item = self.selected()?;
+        self.trace_job_of(self.selected()?.id)
+    }
+
+    /// What an engine needs to check the trace file of the converted file
+    /// of item `id` against its job.
+    #[must_use]
+    pub fn trace_job_of(&self, id: ItemId) -> Option<(ItemId, TraceAssociation)> {
+        let item = self.item(id)?;
         let report = encode_report(item)?;
         let Some(TraceOutcome::Written { summary }) = &report.trace else {
             return None;

@@ -42,6 +42,7 @@ use crate::job::{SourceFingerprint, WirePath};
 use crate::options::{EffectiveOption, OptionRequest, OptionValue};
 use crate::protocol::{BuildIdentity, OptionsIdentity};
 
+pub mod query;
 pub mod record;
 
 /// The version of the manifest and of the binary records.

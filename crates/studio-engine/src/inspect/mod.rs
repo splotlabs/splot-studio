@@ -53,6 +53,7 @@ use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
+use studio_domain::trace::query::TraceQuery;
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, ValidationSettings};
 
 use self::document::{Document, OpeningDocument, Refusal};
@@ -129,6 +130,7 @@ enum Request {
     Compare(DescribeInput),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
+    TraceRead(TraceQuery),
     Close,
     ClearCache,
 }
@@ -715,15 +717,26 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                 );
             }
         }
-        Command::TraceAssociate { job } => {
-            if requests.try_send((id, 0, Request::Trace(job))).is_err() {
-                shared.send(
-                    id,
-                    refusal(ErrorCode::Busy, "The inspection queue is full."),
-                );
-            }
+        Command::TraceAssociate { job } => queue_trace(shared, requests, id, Request::Trace(job)),
+        Command::TraceRead { query } => {
+            queue_trace(shared, requests, id, Request::TraceRead(query));
         }
         command => queue_query(shared, requests, id, &command),
+    }
+}
+
+/// Queues a decision trace request, or says that the queue is full.
+fn queue_trace<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+) {
+    if requests.try_send((id, 0, request)).is_err() {
+        shared.send(
+            id,
+            refusal(ErrorCode::Busy, "The inspection queue is full."),
+        );
     }
 }
 
@@ -993,6 +1006,7 @@ fn work<'scope, W: Write + Send>(
         replies,
         documents: Vec::new(),
         batch: batch::Archive::default(),
+        trace: None,
         metrics: metrics::Archive::default(),
         scans: VecDeque::new(),
         waiting: VecDeque::new(),
@@ -1043,6 +1057,8 @@ struct Scheduler<'scope, 'env, W> {
     replies: &'scope SyncSender<Queued>,
     documents: Vec<(u64, OpeningDocument<'scope>)>,
     batch: batch::Archive,
+    /// The decision trace that the last association attached.
+    trace: Option<crate::trace::Decisions>,
     metrics: metrics::Archive,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
@@ -1067,7 +1083,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
             // Only the end of the input stops this read.
             Request::Compare(input) => compare::describe(&input, &|| shared.stopped()),
-            Request::Trace(job) => trace::associate(&job, &|| shared.stopped()),
+            Request::Trace(job) => trace::associate(&job, &mut self.trace, &|| shared.stopped()),
+            Request::TraceRead(query) => trace::read(self.trace.as_ref(), &query),
             Request::Open {
                 source,
                 progressive,

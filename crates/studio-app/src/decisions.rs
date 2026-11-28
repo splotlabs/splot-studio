@@ -1,0 +1,693 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The Encoder Decisions inspector without a window: three lists of an
+//! attached decision trace (frame codings, superblock searches of the
+//! selected coding, block events of the selected superblock) and the
+//! selection in each.
+//!
+//! [`Decisions`] is a state machine like [`crate::analysis::Analysis`]. User
+//! [`Input`] and engine pages change it and return the reads for the inspect
+//! process that attached the trace. Nothing here starts a process.
+//!
+//! Evidence rules:
+//! - The lists show what the process checked when it attached the trace.
+//!   A new check, or a check that fails, ends the inspector
+//!   ([`Decisions::detach`]). An answer to an earlier read is dropped.
+//! - Each list keeps one page of at most [`MAX_TRACE_ROWS`] rows and the
+//!   total that the engine counted. A filter selects rows of the event
+//!   list. It does not change a row, a recorded outcome or a total of
+//!   another list.
+//! - A decoded block leads to a coding only through the byte range of the
+//!   coding in the output, and to a node only through its exact identity.
+//!   The output of the inspector and the open Analyze document must have
+//!   the same SHA-256.
+
+use std::collections::HashMap;
+
+use studio_domain::analysis::SourceDigest;
+use studio_domain::blocks::BlockId;
+use studio_domain::protocol::{Command, Event};
+use studio_domain::trace::TraceSummary;
+use studio_domain::trace::query::{
+    MAX_TRACE_ROWS, TraceCoding, TraceEventFilter, TraceEventRow, TraceLocation, TracePage,
+    TraceQuery, TraceSuperblockRow,
+};
+
+use crate::queue::ItemId;
+
+#[cfg(test)]
+mod tests;
+pub mod text;
+
+/// One of the three lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum List {
+    /// Frame codings in coding order.
+    Codings,
+    /// Superblock searches of the selected coding.
+    Superblocks,
+    /// Block events of the selected superblock.
+    Events,
+}
+
+impl List {
+    /// The list of a window index: 0, 1 or 2.
+    #[must_use]
+    pub const fn from_index(index: i32) -> Option<Self> {
+        match index {
+            0 => Some(Self::Codings),
+            1 => Some(Self::Superblocks),
+            2 => Some(Self::Events),
+            _ => None,
+        }
+    }
+}
+
+/// Something the user did in the inspector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Open the inspector of the attached trace at its first coding.
+    Open,
+    /// Close the inspector. The trace stays attached.
+    Close,
+    /// Show the decisions of the block that is selected in Analyze.
+    ExplainBlock,
+    /// Select the row at this position of a list.
+    Select(List, i64),
+    /// Move the selection of a list by this many rows.
+    Move(List, i64),
+    /// Show or hide one kind of event: `partition_trials`, `mode_trials`
+    /// or `committed`.
+    Kind(String, bool),
+    /// Show only the events of the node of the selected event, or all.
+    OnlyNode(bool),
+    /// Select the bytes of the selected coding in Analyze.
+    ShowBytes,
+    /// Bookmark the selection in the investigation.
+    Bookmark,
+}
+
+/// A read for the inspect process.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Effect {
+    /// The request ID.
+    pub request_id: u64,
+    /// The read.
+    pub command: Command,
+}
+
+/// One page of a list and the selection in the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listing<T> {
+    /// The coding or superblock that the list belongs to.
+    pub of: Option<u64>,
+    /// The rows of the list, counted by the engine. `None` before the first page.
+    pub total: Option<u64>,
+    /// The position of the first row of the page.
+    pub first: u64,
+    /// The rows of the page.
+    pub rows: Vec<T>,
+    /// The position of the selected row.
+    pub selected: Option<u64>,
+}
+
+impl<T> Default for Listing<T> {
+    fn default() -> Self {
+        Self {
+            of: None,
+            total: None,
+            first: 0,
+            rows: Vec::new(),
+            selected: None,
+        }
+    }
+}
+
+impl<T> Listing<T> {
+    /// The selected row, when it is in the page.
+    #[must_use]
+    pub fn current(&self) -> Option<&T> {
+        let at = self.selected?.checked_sub(self.first)?;
+        self.rows.get(usize::try_from(at).ok()?)
+    }
+}
+
+/// The first position of the page that holds `position`.
+const fn page_of(position: u64) -> u64 {
+    position - position % MAX_TRACE_ROWS as u64
+}
+
+/// A place in the trace, as a bookmark keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Place {
+    /// The coding, by its index in the frame table.
+    pub coding: u64,
+    /// The superblock, by its index in the superblock table.
+    pub superblock: Option<u64>,
+    /// The event, by its index in the event records, with its node.
+    pub event: Option<(u64, BlockId)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Asked {
+    Codings,
+    Superblocks(u64),
+    Events(u64),
+    Locate,
+}
+
+/// The attached trace.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attached {
+    /// The converted file whose trace it is.
+    pub item: ItemId,
+    /// What the engine read from the trace file when it attached it.
+    pub summary: Box<TraceSummary>,
+}
+
+impl Attached {
+    /// Whether `digest` is the digest of the output that the trace names.
+    #[must_use]
+    pub fn is_output(&self, digest: &SourceDigest) -> bool {
+        self.summary.output.sha256 == digest.sha256 && self.summary.output.bytes == digest.bytes
+    }
+}
+
+/// The inspector state.
+#[derive(Debug, Default)]
+pub struct Decisions {
+    attached: Option<Attached>,
+    open: bool,
+    /// Frame codings.
+    pub codings: Listing<TraceCoding>,
+    /// Superblocks of the selected coding.
+    pub superblocks: Listing<TraceSuperblockRow>,
+    /// Admitted events of the selected superblock.
+    pub events: Listing<TraceEventRow>,
+    filter: TraceEventFilter,
+    /// What the trace has for the decoded block that the user came from.
+    located: Option<TraceLocation>,
+    /// A decoded block to explain once the check of its trace attaches it,
+    /// with the digest of the document that showed it.
+    waiting: Option<(u64, BlockId, SourceDigest)>,
+    /// Where to go when the pages arrive.
+    target: Option<Place>,
+    notice: Option<(String, bool)>,
+    pending: HashMap<u64, Asked>,
+    next_request: u64,
+}
+
+impl Decisions {
+    /// The attached trace, when there is one.
+    #[must_use]
+    pub const fn attached(&self) -> Option<&Attached> {
+        self.attached.as_ref()
+    }
+
+    /// Whether the window shows the inspector.
+    #[must_use]
+    pub const fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// Whether the inspector waits for the check of a trace.
+    #[must_use]
+    pub const fn waiting(&self) -> bool {
+        self.waiting.is_some()
+    }
+
+    /// The event filter.
+    #[must_use]
+    pub const fn filter(&self) -> &TraceEventFilter {
+        &self.filter
+    }
+
+    /// What the trace has for the decoded block that the user came from.
+    #[must_use]
+    pub const fn located(&self) -> Option<&TraceLocation> {
+        self.located.as_ref()
+    }
+
+    /// What the last action said, and whether it is a problem.
+    #[must_use]
+    pub fn notice(&self) -> Option<(&str, bool)> {
+        self.notice
+            .as_ref()
+            .map(|(text, bad)| (text.as_str(), *bad))
+    }
+
+    pub(crate) fn say(&mut self, text: impl Into<String>, problem: bool) {
+        self.notice = Some((text.into(), problem));
+    }
+
+    /// Whether a read waits for its answer.
+    #[must_use]
+    pub fn busy(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
+    /// The selected coding, superblock and event.
+    #[must_use]
+    pub fn place(&self) -> Option<Place> {
+        let coding = self.codings.current()?;
+        let superblock = self
+            .superblocks
+            .current()
+            .filter(|_| self.superblocks.of == Some(coding.index))
+            .map(|sb| sb.index);
+        Some(Place {
+            coding: coding.index,
+            superblock,
+            event: self
+                .events
+                .current()
+                .filter(|_| superblock.is_some() && self.events.of == superblock)
+                .and_then(|row| Some((row.index, row.event.block()?))),
+        })
+    }
+
+    /// A process attached the trace of `item`. The lists start again. A
+    /// decoded block that waited for the check is explained now.
+    pub fn attach(&mut self, item: ItemId, summary: Box<TraceSummary>) -> Vec<Effect> {
+        let waiting = self.waiting.take();
+        *self = Self {
+            attached: Some(Attached { item, summary }),
+            next_request: self.next_request,
+            open: waiting.is_some() && self.open,
+            ..Self::default()
+        };
+        match waiting {
+            // The output may have changed after Analyze read it.
+            Some((_, _, digest))
+                if !self.attached.as_ref().is_some_and(|a| a.is_output(&digest)) =>
+            {
+                self.say(
+                    "The trace attached, but its output is not the file that Analyze read. Read \
+                     the output in Analyze again, then select the block.",
+                    true,
+                );
+                Vec::new()
+            }
+            Some((offset, block, _)) => self.explain(offset, block),
+            None => Vec::new(),
+        }
+    }
+
+    /// The trace is no longer attached: a new check started, or the
+    /// process ended. Every answer after this is dropped.
+    pub fn detach(&mut self) {
+        *self = Self {
+            next_request: self.next_request,
+            ..Self::default()
+        };
+    }
+
+    /// The trace is not attached: the check that a decoded block waited for
+    /// refused it, or its process ended. An open inspector stays open to
+    /// say why.
+    pub fn refused(&mut self, why: String) {
+        let open = self.open;
+        self.detach();
+        self.open = open;
+        self.say(why, true);
+    }
+
+    /// Waits for the check of a trace, then explains the decoded block
+    /// `block` of the frame at `coded_offset`.
+    /// `digest` is the digest of the document that shows the block.
+    pub fn wait(&mut self, coded_offset: u64, block: BlockId, digest: SourceDigest) {
+        self.open = true;
+        self.notice = None;
+        self.waiting = Some((coded_offset, block, digest));
+    }
+
+    fn ask(&mut self, asked: Asked, query: TraceQuery) -> Effect {
+        // Only the newest read of a list counts.
+        self.pending.retain(|_, earlier| *earlier != asked);
+        self.next_request += 1;
+        self.pending.insert(self.next_request, asked);
+        Effect {
+            request_id: self.next_request,
+            command: Command::TraceRead { query },
+        }
+    }
+
+    fn read_codings(&mut self, first: u64) -> Effect {
+        self.ask(
+            Asked::Codings,
+            TraceQuery::Codings {
+                first,
+                count: MAX_TRACE_ROWS,
+            },
+        )
+    }
+
+    fn read_superblocks(&mut self, coding: u64, first: u64) -> Effect {
+        self.superblocks.of = Some(coding);
+        self.ask(
+            Asked::Superblocks(coding),
+            TraceQuery::Superblocks {
+                coding,
+                first,
+                count: MAX_TRACE_ROWS,
+            },
+        )
+    }
+
+    fn read_events(&mut self, superblock: u64, first: u64) -> Effect {
+        self.events.of = Some(superblock);
+        self.ask(
+            Asked::Events(superblock),
+            TraceQuery::Events {
+                superblock,
+                filter: self.filter,
+                first,
+                count: MAX_TRACE_ROWS,
+            },
+        )
+    }
+
+    /// Forgets the lists below `list`, and their reads.
+    fn forget(&mut self, list: List) {
+        self.pending.retain(|_, asked| match list {
+            List::Codings => !matches!(asked, Asked::Superblocks(_) | Asked::Events(_)),
+            List::Superblocks => !matches!(asked, Asked::Events(_)),
+            List::Events => true,
+        });
+        if list != List::Events {
+            self.events = Listing::default();
+        }
+        if list == List::Codings {
+            self.superblocks = Listing::default();
+        }
+    }
+
+    /// Opens the inspector at `place`, or at the first coding.
+    fn go(&mut self, place: Option<Place>) -> Vec<Effect> {
+        self.open = true;
+        self.target = place;
+        self.codings = Listing::default();
+        self.forget(List::Codings);
+        let first = place.map_or(0, |place| page_of(place.coding));
+        vec![self.read_codings(first)]
+    }
+
+    /// Opens the inspector at a bookmarked place.
+    pub fn go_to(&mut self, place: Place) -> Vec<Effect> {
+        if self.attached.is_none() {
+            return Vec::new();
+        }
+        self.located = None;
+        self.notice = None;
+        self.filter = TraceEventFilter {
+            block: place.event.map(|(_, block)| block),
+            ..TraceEventFilter::default()
+        };
+        self.go(Some(place))
+    }
+
+    /// Asks what the trace has for the decoded block `block` of the frame
+    /// at `coded_offset` of the output.
+    pub fn explain(&mut self, coded_offset: u64, block: BlockId) -> Vec<Effect> {
+        if self.attached.is_none() {
+            return Vec::new();
+        }
+        self.open = true;
+        self.notice = None;
+        self.located = None;
+        self.target = None;
+        vec![self.ask(
+            Asked::Locate,
+            TraceQuery::Locate {
+                coded_offset,
+                block,
+            },
+        )]
+    }
+
+    /// Applies a user input. [`Input::ExplainBlock`], [`Input::ShowBytes`]
+    /// and [`Input::Bookmark`] need the session: they change nothing here.
+    pub fn input(&mut self, input: Input) -> Vec<Effect> {
+        if input == Input::Close {
+            self.open = false;
+            return Vec::new();
+        }
+        if self.attached.is_none() {
+            return Vec::new();
+        }
+        match input {
+            Input::Open => {
+                self.located = None;
+                self.notice = None;
+                self.filter = TraceEventFilter::default();
+                self.go(None)
+            }
+            Input::Select(list, position) => self.select(list, position),
+            Input::Move(list, step) => {
+                let from = match list {
+                    List::Codings => self.codings.selected,
+                    List::Superblocks => self.superblocks.selected,
+                    List::Events => self.events.selected,
+                };
+                let to = from.map_or(0, |from| {
+                    i64::try_from(from).unwrap_or(i64::MAX).saturating_add(step)
+                });
+                self.select(list, to)
+            }
+            Input::Kind(id, on) => {
+                match id.as_str() {
+                    "partition_trials" => self.filter.partition_trials = on,
+                    "mode_trials" => self.filter.mode_trials = on,
+                    "committed" => self.filter.committed = on,
+                    _ => return Vec::new(),
+                }
+                self.refilter()
+            }
+            Input::OnlyNode(on) => {
+                let node = self
+                    .events
+                    .current()
+                    .and_then(|row| row.event.block())
+                    .or(self.filter.block)
+                    .or(self.located.map(|location| location.block));
+                self.filter.block = if on { node } else { None };
+                self.refilter()
+            }
+            // Close is answered above.
+            Input::Close | Input::ExplainBlock | Input::ShowBytes | Input::Bookmark => Vec::new(),
+        }
+    }
+
+    /// Reads the event list again with the new filter, from its first row.
+    fn refilter(&mut self) -> Vec<Effect> {
+        let Some(superblock) = self.superblocks.current().map(|sb| sb.index) else {
+            return Vec::new();
+        };
+        self.events = Listing::default();
+        vec![self.read_events(superblock, 0)]
+    }
+
+    fn select(&mut self, list: List, position: i64) -> Vec<Effect> {
+        let total = match list {
+            List::Codings => self.codings.total,
+            List::Superblocks => self.superblocks.total,
+            List::Events => self.events.total,
+        };
+        let Some(end) = total.and_then(|total| total.checked_sub(1)) else {
+            return Vec::new();
+        };
+        let position = u64::try_from(position.max(0)).unwrap_or(0).min(end);
+        self.target = None;
+        let listing_first = match list {
+            List::Codings => {
+                self.codings.selected = Some(position);
+                self.codings.first
+            }
+            List::Superblocks => {
+                self.superblocks.selected = Some(position);
+                self.superblocks.first
+            }
+            List::Events => {
+                self.events.selected = Some(position);
+                self.events.first
+            }
+        };
+        let in_page = position >= listing_first
+            && position - listing_first < u64::from(MAX_TRACE_ROWS)
+            && match list {
+                List::Codings => self.codings.current().is_some(),
+                List::Superblocks => self.superblocks.current().is_some(),
+                List::Events => self.events.current().is_some(),
+            };
+        let mut out = Vec::new();
+        if !in_page {
+            let first = page_of(position);
+            match list {
+                List::Codings => out.push(self.read_codings(first)),
+                List::Superblocks => {
+                    if let Some(coding) = self.codings.current().map(|c| c.index) {
+                        out.push(self.read_superblocks(coding, first));
+                    }
+                }
+                List::Events => {
+                    if let Some(superblock) = self.superblocks.current().map(|sb| sb.index) {
+                        out.push(self.read_events(superblock, first));
+                    }
+                }
+            }
+            return out;
+        }
+        out.extend(self.selected_changed(list));
+        out
+    }
+
+    /// The selection of `list` is a row of its page: read the list below it.
+    fn selected_changed(&mut self, list: List) -> Vec<Effect> {
+        match list {
+            List::Codings => {
+                let Some(coding) = self.codings.current().copied() else {
+                    return Vec::new();
+                };
+                if self.superblocks.of == Some(coding.index) {
+                    return Vec::new();
+                }
+                self.forget(List::Codings);
+                let first = self
+                    .target
+                    .and_then(|place| place.superblock)
+                    .and_then(|sb| sb.checked_sub(coding.first_superblock))
+                    .map_or(0, page_of);
+                vec![self.read_superblocks(coding.index, first)]
+            }
+            List::Superblocks => {
+                let Some(superblock) = self.superblocks.current().map(|sb| sb.index) else {
+                    return Vec::new();
+                };
+                if self.events.of == Some(superblock) {
+                    return Vec::new();
+                }
+                self.forget(List::Superblocks);
+                vec![self.read_events(superblock, 0)]
+            }
+            List::Events => Vec::new(),
+        }
+    }
+
+    /// Takes an answer of the process. Returns whether it changed the state.
+    pub fn event(&mut self, request: u64, event: Event) -> (bool, Vec<Effect>) {
+        let Some(asked) = self.pending.remove(&request) else {
+            return (false, Vec::new());
+        };
+        let page = match event {
+            Event::TracePage { page } => *page,
+            Event::Error { message, .. } => {
+                self.say(format!("Studio cannot read the trace. {message}"), true);
+                return (true, Vec::new());
+            }
+            _ => return (false, Vec::new()),
+        };
+        let out = match (asked, page) {
+            (
+                Asked::Codings,
+                TracePage::Codings {
+                    first, total, rows, ..
+                },
+            ) => {
+                self.codings.first = first;
+                self.codings.total = Some(total);
+                self.codings.rows = rows;
+                let wanted = self.target.map(|place| place.coding);
+                if let Some(wanted) = wanted {
+                    self.codings.selected = Some(wanted);
+                    if self.codings.current().is_none() {
+                        self.target = None;
+                        self.say("The trace has no coding at the bookmarked place.", true);
+                    }
+                } else if self.codings.selected.is_none() && total > 0 {
+                    self.codings.selected = Some(first);
+                }
+                self.selected_changed(List::Codings)
+            }
+            (
+                Asked::Superblocks(coding),
+                TracePage::Superblocks {
+                    first, total, rows, ..
+                },
+            ) if self.superblocks.of == Some(coding) => {
+                let start = self.codings.current().map_or(0, |c| c.first_superblock);
+                self.superblocks.first = first;
+                self.superblocks.total = Some(total);
+                self.superblocks.rows = rows;
+                match self.target.and_then(|place| place.superblock) {
+                    Some(wanted) => {
+                        self.superblocks.selected = wanted.checked_sub(start);
+                        if self.superblocks.current().is_none() {
+                            self.target = None;
+                            self.superblocks.selected = None;
+                            self.say("The trace has no superblock at the bookmarked place.", true);
+                        }
+                    }
+                    None if self.superblocks.selected.is_none() && total > 0 => {
+                        self.superblocks.selected = Some(first);
+                    }
+                    None => {}
+                }
+                self.selected_changed(List::Superblocks)
+            }
+            (
+                Asked::Events(superblock),
+                TracePage::Events {
+                    first, total, rows, ..
+                },
+            ) if self.events.of == Some(superblock) => {
+                self.events.first = first;
+                self.events.total = Some(total);
+                self.events.rows = rows;
+                let wanted = self
+                    .target
+                    .take()
+                    .and_then(|place| place.event)
+                    .map(|(index, _)| index);
+                if let Some(wanted) = wanted {
+                    let position = self.events.rows.iter().position(|row| row.index == wanted);
+                    self.events.selected = position.map(|at| first + at as u64);
+                    if position.is_none() {
+                        self.say(
+                            "The event of this place is not in the first rows of the list. \
+                             Move through the list to find it.",
+                            true,
+                        );
+                    }
+                } else if self.events.selected.is_none() && total > 0 {
+                    self.events.selected = Some(first);
+                }
+                Vec::new()
+            }
+            (Asked::Locate, TracePage::Located(location)) => self.located_answer(&location),
+            _ => Vec::new(),
+        };
+        (true, out)
+    }
+
+    fn located_answer(&mut self, location: &TraceLocation) -> Vec<Effect> {
+        self.located = Some(*location);
+        let Some(coding) = location.coding else {
+            self.codings = Listing::default();
+            self.forget(List::Codings);
+            return vec![self.read_codings(0)];
+        };
+        // Only a traced superblock can hold events of the node.
+        self.filter = TraceEventFilter {
+            block: location.superblock.map(|_| location.block),
+            ..TraceEventFilter::default()
+        };
+        // The committed node is selected once, when its list first arrives.
+        let place = Place {
+            coding: coding.index,
+            superblock: location.superblock.map(|sb| sb.index),
+            event: location.committed.map(|index| (index, location.block)),
+        };
+        self.go(Some(place))
+    }
+}

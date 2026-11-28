@@ -15,6 +15,7 @@ use super::file::parse;
 use super::*;
 use crate::analysis::{self, Origin, Restore, Saved};
 use crate::compare::{Compare, SavedComparison};
+use crate::decisions::Decisions;
 use crate::journal::{JournalDocument, JournalOrigin, JournalRead, JournalView, JournalWorkspace};
 use crate::recovery::{Disk, Kind, RestoredView};
 use crate::testing::{Scratch, abs};
@@ -625,7 +626,7 @@ fn text_from_a_file_is_cleaned_before_it_is_used() -> TestResult {
     let record = loaded.view.investigation;
     assert_eq!(record.notes, "a[31mb\ncdefgh");
     let Bookmark { note, target } = &record.bookmarks[0];
-    let Target::Stream { name, element, .. } = target;
+    let (name, element) = target.labels();
     for text in [note, name, element] {
         assert_eq!(text, "a[31mbcdefgh");
     }
@@ -747,7 +748,13 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &folder.join("a.ivf"),
         &folder.join("b.ivf"),
     )));
-    let text = report(&record(), &analysis, &compare, &provenance());
+    let text = report(
+        &record(),
+        &analysis,
+        &Decisions::default(),
+        &compare,
+        &provenance(),
+    );
 
     let hash = "ab".repeat(32);
     let heading = format!(
@@ -785,6 +792,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
     let empty = report(
         &Record::default(),
         &analysis::Analysis::new(),
+        &Decisions::default(),
         &Compare::default(),
         &Provenance {
             codec_revision: None,
@@ -809,7 +817,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         "x\nBookmarks\n9. y",
         "note\nComparison\n    Read and verified",
     );
-    let Target::Stream { element, .. } = &mut mark.target;
+    let (_, element) = mark.target.labels_mut();
     *element = "el\u{202e}ement\nNotes".into();
     let hostile = Record {
         notes: forged.into(),
@@ -823,7 +831,13 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         }],
         ..RestoredView::default()
     });
-    let text = report(&hostile, &analysis, &Compare::default(), &provenance());
+    let text = report(
+        &hostile,
+        &analysis,
+        &Decisions::default(),
+        &Compare::default(),
+        &provenance(),
+    );
     assert_eq!(
         headings(&text),
         [
@@ -848,4 +862,113 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         "{text}"
     );
     assert!(!text.contains('\u{202e}'));
+}
+
+fn decision_mark() -> Bookmark {
+    Bookmark {
+        note: "the split".into(),
+        target: Target::Decision {
+            name: "out.ivf".into(),
+            digest: digest("cd", 640),
+            request: studio_domain::trace::TraceRequest::default(),
+            coding: 3,
+            superblock: Some(9),
+            event: Some(1_204),
+            block: Some(studio_domain::blocks::BlockId {
+                tile: 0,
+                tree: studio_domain::blocks::BlockTree::Shared,
+                coded: studio_domain::blocks::BlockRect {
+                    x: 64,
+                    y: 0,
+                    width: 32,
+                    height: 32,
+                },
+            }),
+            element: "Input frame 2 \u{b7} coding 3".into(),
+        },
+    }
+}
+
+#[test]
+fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
+    let dir = Scratch::new("investigation-decision");
+    let mut snapshot = snapshot(&dir.path("media"));
+    snapshot.view.investigation.bookmarks.push(decision_mark());
+    let file = dir.path("work.json");
+    save(&file, snapshot)?;
+    let loaded = load(&file)?;
+    let mark = &loaded.view.investigation.bookmarks[1];
+    assert_eq!(*mark, decision_mark());
+    assert_eq!(
+        mark.target.decision(),
+        Some(crate::decisions::Place {
+            coding: 3,
+            superblock: Some(9),
+            event: Some((1_204, decision_block())),
+        })
+    );
+    // No attached trace names the output: the bookmark is not evidence.
+    assert!(!trace_of(&Decisions::default(), &mark.target));
+    let analysis = analysis::Analysis::new();
+    assert_eq!(document_of(&analysis, &mark.target), None);
+    let text = report(
+        &loaded.view.investigation,
+        &analysis,
+        &Decisions::default(),
+        &Compare::default(),
+        &provenance(),
+    );
+    assert!(
+        text.contains("2. out.ivf, encoder decision, Input frame 2 \u{b7} coding 3")
+            && text.contains("not verified. No attached decision trace is of the capture request"),
+        "{text}"
+    );
+
+    // Format 3 has no decision bookmark. This build reads it.
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    if let Some(marks) = value["view"]["investigation"]["bookmarks"].as_array_mut() {
+        marks.pop();
+    }
+    value["version"] = json!(3);
+    assert!(parse_value(&value, &dir.0).is_ok());
+
+    // A block without an area is refused with the whole file.
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["view"]["investigation"]["bookmarks"][1]["target"]["block"]["coded"]["width"] = json!(0);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    // A request outside its limits is refused, and so is a decision
+    // bookmark in a format 3 file.
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["view"]["investigation"]["bookmarks"][1]["target"]["request"]["max_events"] = json!(0);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["version"] = json!(3);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    // A digest that is not SHA-256 is refused too.
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["view"]["investigation"]["bookmarks"][1]["target"]["digest"]["sha256"] = json!("../x");
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    Ok(())
+}
+
+fn decision_block() -> studio_domain::blocks::BlockId {
+    let Target::Decision {
+        block: Some(block), ..
+    } = decision_mark().target
+    else {
+        unreachable!("the decision bookmark has a block");
+    };
+    block
 }

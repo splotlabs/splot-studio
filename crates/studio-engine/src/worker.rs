@@ -168,9 +168,7 @@ fn serve<'scope>(
                 schema,
                 first,
                 count,
-            } => {
-                outbox.reply_options(id, describe_options(schema, first, count));
-            }
+            } => outbox.reply_options(id, describe_options(schema, first, count)),
             Command::ResolveOptions {
                 schema,
                 source,
@@ -255,6 +253,7 @@ fn serve<'scope>(
             | Command::CompareMeasureCancel { .. }
             | Command::CompareMetricsExport { .. }
             | Command::TraceAssociate { .. }
+            | Command::TraceRead { .. }
             | Command::AnalysisClose { .. } => {
                 reject_mode(outbox, id, "Use the inspect process for analysis.");
             }

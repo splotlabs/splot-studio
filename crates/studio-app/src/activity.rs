@@ -335,6 +335,7 @@ impl Activity {
             | Event::CompareMetricsExported { .. }
             | Event::TraceAssociated { .. }
             | Event::TraceRefused { .. }
+            | Event::TracePage { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }
     }

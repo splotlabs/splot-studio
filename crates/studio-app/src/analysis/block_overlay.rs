@@ -288,6 +288,21 @@ impl Analysis {
         &self.overlay
     }
 
+    /// The selected decoder block of the shown document: the file offset of
+    /// its coded frame and its identity. A transform names its coding block.
+    #[must_use]
+    pub fn selected_block(&self) -> Option<(u64, BlockId)> {
+        let selected = self.overlay.selected?;
+        if self.shown()?.id() != selected.document || self.overlay.selected_record().is_none() {
+            return None;
+        }
+        let block = match selected.key {
+            Key::Partition(id) | Key::Coding(id) => id,
+            Key::Transform(transform) => transform.block,
+        };
+        Some((selected.frame.coded_offset, block))
+    }
+
     pub(crate) fn sync_overlay(&mut self, picture: Option<BlockPicture>) -> Vec<Effect> {
         let mut out = Vec::new();
         let overlay = &self.overlay;

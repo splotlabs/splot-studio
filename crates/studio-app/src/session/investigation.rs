@@ -11,7 +11,7 @@ use std::time::Instant;
 use super::{Intent, Outcome, Session, analysis, int};
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, Provenance, Record, Snapshot, Target, clean,
-    document_of, report,
+    document_of, report, trace_of,
 };
 use crate::present::analysis::row_title;
 
@@ -86,26 +86,35 @@ impl Session {
                 let Some(mark) = self.investigation.record().bookmarks.get(index) else {
                     return outcome;
                 };
+                if let Some(place) = mark.target.decision() {
+                    let name = mark.target.labels().0.clone();
+                    if trace_of(&self.decisions, &mark.target) {
+                        outcome.merge(self.decisions_go_to(place));
+                    } else {
+                        self.investigation.say(
+                            format!(
+                                "Studio cannot verify the trace of this bookmark. Use Verify \
+                                 Trace on the converted file {name}. Studio then compares the \
+                                 SHA-256 of its output with the bookmark."
+                            ),
+                            true,
+                        );
+                    }
+                    self.persist();
+                    return outcome;
+                }
                 let Target::Stream {
                     name,
                     offset,
                     output,
                     ..
-                } = &mark.target;
+                } = &mark.target
+                else {
+                    return outcome;
+                };
                 let (offset, output) = (*offset, *output);
                 if let Some(at) = document_of(&self.analysis, &mark.target) {
-                    outcome.merge(self.analysis_input(analysis::Input::Show(int(at))));
-                    let effects = self.analysis.go_to_place(offset, output);
-                    self.send_inspect(effects);
-                    // A selected output picture is shown, as for a timeline selection.
-                    self.sync_analysis_preview();
-                    self.sync_block_overlay();
-                    outcome.analysis |= self.analysis.take_dirty();
-                    outcome.preview = self.preview.take_dirty();
-                    outcome.merge(self.dispatch(
-                        Intent::WorkspaceRequested(crate::workspace::Workspace::Analyze),
-                        now,
-                    ));
+                    outcome.merge(self.show_place(at, offset, output, now));
                 } else {
                     let text = format!(
                         "Studio cannot verify the file of this bookmark. Open the stream \
@@ -118,6 +127,30 @@ impl Session {
         }
         // Notes are the work of a person: the journal takes each edit.
         self.persist();
+        outcome
+    }
+
+    /// Shows document `at` in Analyze and selects the element at byte
+    /// `offset`, or output picture `output` of a complete timeline.
+    pub(super) fn show_place(
+        &mut self,
+        at: usize,
+        offset: u64,
+        output: Option<u64>,
+        now: Instant,
+    ) -> Outcome {
+        let mut outcome = self.analysis_input(analysis::Input::Show(int(at)));
+        let effects = self.analysis.go_to_place(offset, output);
+        self.send_inspect(effects);
+        // A selected output picture is shown, as for a timeline selection.
+        self.sync_analysis_preview();
+        self.sync_block_overlay();
+        outcome.analysis |= self.analysis.take_dirty();
+        outcome.preview = self.preview.take_dirty();
+        outcome.merge(self.dispatch(
+            Intent::WorkspaceRequested(crate::workspace::Workspace::Analyze),
+            now,
+        ));
         outcome
     }
 
@@ -149,6 +182,7 @@ impl Session {
         report(
             self.investigation.record(),
             &self.analysis,
+            &self.decisions,
             &self.compare,
             &Provenance {
                 app_version: env!("CARGO_PKG_VERSION"),

@@ -408,7 +408,10 @@ fn target(session: &Session, index: usize) -> (SourceDigest, u64, Option<u64>) {
         offset,
         output,
         ..
-    } = &session.investigation().record().bookmarks[index].target;
+    } = &session.investigation().record().bookmarks[index].target
+    else {
+        unreachable!("bookmark {index} is not of a stream");
+    };
     (digest.clone(), *offset, *output)
 }
 
