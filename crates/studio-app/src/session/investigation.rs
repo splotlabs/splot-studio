@@ -197,7 +197,7 @@ impl Session {
         if refused > 0 {
             status.push(format!(
                 "Studio left out {refused} file references. Their paths are not plain local \
-                 paths of this system."
+                 paths of this system, or they do not name a regular file."
             ));
         }
         let workspace = view.workspace;

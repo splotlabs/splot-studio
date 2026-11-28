@@ -422,7 +422,11 @@ fn paths_that_are_not_plain_local_paths_are_left_out() -> TestResult {
         json!(WirePath::from_path(&abs("/media/evil\u{202e}fvi.exe"))),
         json!(WirePath::from_path(&abs("/media/two\nlines.ivf"))),
         json!(foreign()),
+        // A folder is not media.
+        json!(WirePath::from_path(&dir.0)),
     ];
+    #[cfg(unix)]
+    refused.push(json!(WirePath::from_path(Path::new("/dev/zero"))));
     if cfg!(windows) {
         // A share path would make the open reach another machine.
         refused.push(json!(WirePath::Utf8(r"\\server\share\a.ivf".into())));

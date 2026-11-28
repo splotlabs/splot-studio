@@ -12,8 +12,9 @@
 //!
 //! Path policy. The file names media by absolute path. A path is used only
 //! when it is a plain local path of this system: absolute, on a disk, with
-//! no `..` part and no character that [`clean`] removes. Other references
-//! are left out and counted. One relocation
+//! no `..` part and no character that [`clean`] removes. When something is
+//! at the path, it must be a regular file. Other references are left out
+//! and counted. One relocation
 //! is automatic: a file that was under the folder of the investigation file
 //! when it was saved is looked for at the same relative place under the
 //! folder that holds the investigation file now, and only when that place
@@ -460,8 +461,12 @@ impl Places<'_> {
         if let Some(found) = self.relocate(&path) {
             *wire = WirePath::from_path(&found);
             self.relocated += 1;
+            return true;
         }
-        true
+        // A folder, a device or a pipe is never media: a read of it would
+        // not end or would wait. A missing file stays, so the user can
+        // locate it.
+        fs::metadata(&path).map_or(true, |found| found.is_file())
     }
 
     /// The place of `path` under the folder of the investigation file now,
