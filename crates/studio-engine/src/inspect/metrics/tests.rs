@@ -360,12 +360,11 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
             pages.iter().all(|(_, after_end)| !after_end),
             "{limit} of {total}: {pages:?}"
         );
-        // After the last pair, at least one full page went out before the end.
+        // After the last pair, at least one page went out before the end. A
+        // page goes out at a time interval, or at the latest when one page of
+        // rows waits.
         if limit == total - 1 {
-            assert!(
-                pages.iter().map(|(rows, _)| rows).sum::<usize>() >= MAX_METRIC_ROWS_PER_MESSAGE,
-                "{pages:?}"
-            );
+            assert!(!pages.is_empty(), "{limit} of {total}");
         }
     }
     Ok(())
