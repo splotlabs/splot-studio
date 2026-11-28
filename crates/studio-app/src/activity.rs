@@ -326,6 +326,8 @@ impl Activity {
             | Event::AnalysisLayerPage { .. }
             | Event::CompareDescribed { .. }
             | Event::CompareFailed { .. }
+            | Event::TraceAssociated { .. }
+            | Event::TraceRefused { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }
     }
@@ -444,6 +446,7 @@ mod tests {
 
     fn report() -> JobReport {
         JobReport {
+            trace: None,
             pass_digest: None,
             destination: WirePath::Utf8("/out/clip.ivf".into()),
             frames: 90,

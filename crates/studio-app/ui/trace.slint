@@ -1,0 +1,272 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The encoder decision trace: the Expert controls that ask the next jobs for
+// a capture, and the summary of the trace of a converted file. Rust owns
+// every value and string, checks each edit and answers by setting the
+// properties back.
+
+import { CheckBox, LineEdit } from "std-widgets.slint";
+import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+// One typed value of the capture request.
+export struct TraceField {
+    id: string,
+    label: string,
+    text: string,
+    help: string,
+}
+
+// One fact of a trace summary.
+export struct TraceFact {
+    label: string,
+    value: string,
+    // A digest or a revision: it has no place to break between words.
+    exact: bool,
+}
+
+export global DecisionTraces {
+    // The capture that the next jobs ask for.
+    in-out property <bool> enabled;
+    in property <bool> locked;
+    in property <[TraceField]> fields;
+    in-out property <bool> partition-trials;
+    in-out property <bool> mode-trials;
+    in-out property <bool> committed-blocks;
+    in property <string> error;
+    // Changes with each answer, so a refused edit shows the kept value again.
+    in property <int> revision;
+
+    // The trace of the selected converted file.
+    in property <bool> shown;
+    in property <string> status;
+    in property <bool> status-problem;
+    in property <[TraceFact]> facts;
+    in property <string> verdict;
+    in property <bool> verdict-problem;
+    in property <bool> can-verify;
+
+    callback toggle(bool);
+    callback edit(string, string);
+    callback set-kind(string, bool);
+    callback verify();
+}
+
+component TraceInput inherits VerticalLayout {
+    in property <TraceField> field;
+    in property <bool> editable;
+    in property <int> revision;
+    callback committed(string);
+    property <string> editor-text: root.field.text;
+
+    alignment: start;
+    spacing: Tokens.space-1;
+    changed revision => {
+        root.editor-text = root.field.text;
+    }
+    changed field => {
+        root.editor-text = root.field.text;
+    }
+
+    Caption {
+        text: root.field.label;
+    }
+
+    LineEdit {
+        enabled: root.editable;
+        min-height: Tokens.control-height;
+        font-size: Tokens.type-caption * 1rem;
+        text <=> root.editor-text;
+        accessible-label: root.field.label;
+        accessible-description: root.field.help;
+        accepted => {
+            root.committed(root.editor-text);
+        }
+        changed has-focus => {
+            if !self.has-focus && root.editor-text != root.field.text {
+                root.committed(root.editor-text);
+            }
+        }
+    }
+
+    Caption {
+        text: root.field.help;
+        wrap: word-wrap;
+    }
+}
+
+// The Expert controls of the capture.
+export component TraceSetup inherits VerticalLayout {
+    spacing: Tokens.space-2;
+
+    SectionTitle {
+        text: "DECISION TRACE";
+    }
+
+    CheckBox {
+        text: "Capture encoder decisions";
+        accessible-description: "Record what the encoder search tried and selected for the frames that you select. The trace file is written next to the output file.";
+        checked <=> DecisionTraces.enabled;
+        enabled: !DecisionTraces.locked;
+        toggled => {
+            DecisionTraces.toggle(self.checked);
+        }
+    }
+
+    Caption {
+        text: "Off by default. The output file has the same bytes with and without a trace. The encode uses more time and memory while it codes a traced frame.";
+        wrap: word-wrap;
+    }
+
+    if DecisionTraces.enabled: VerticalLayout {
+        spacing: Tokens.space-2;
+
+        // First frame and frame count, the region, then the two limits.
+        if DecisionTraces.fields.length == 5: VerticalLayout {
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                for index in [0, 1]: TraceInput {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    field: DecisionTraces.fields[index];
+                    editable: !DecisionTraces.locked;
+                    revision: DecisionTraces.revision;
+                    committed(text) => {
+                        DecisionTraces.edit(self.field.id, text);
+                    }
+                }
+            }
+
+            TraceInput {
+                field: DecisionTraces.fields[2];
+                editable: !DecisionTraces.locked;
+                revision: DecisionTraces.revision;
+                committed(text) => {
+                    DecisionTraces.edit(self.field.id, text);
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                for index in [3, 4]: TraceInput {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    field: DecisionTraces.fields[index];
+                    editable: !DecisionTraces.locked;
+                    revision: DecisionTraces.revision;
+                    committed(text) => {
+                        DecisionTraces.edit(self.field.id, text);
+                    }
+                }
+            }
+        }
+
+        CheckBox {
+            text: "Partition trials";
+            accessible-description: "Record each partition shape that the search of a block considered, with its cost and what the search did with it.";
+            checked <=> DecisionTraces.partition-trials;
+            enabled: !DecisionTraces.locked;
+            toggled => {
+                DecisionTraces.set-kind("partition_trials", self.checked);
+            }
+        }
+
+        CheckBox {
+            text: "Mode trials";
+            accessible-description: "Record each rate-distortion trial of a prediction candidate, with its cost and what the search did with it.";
+            checked <=> DecisionTraces.mode-trials;
+            enabled: !DecisionTraces.locked;
+            toggled => {
+                DecisionTraces.set-kind("mode_trials", self.checked);
+            }
+        }
+
+        CheckBox {
+            text: "Committed blocks";
+            accessible-description: "Record the partitions and blocks that the output codes.";
+            checked <=> DecisionTraces.committed-blocks;
+            enabled: !DecisionTraces.locked;
+            toggled => {
+                DecisionTraces.set-kind("committed_blocks", self.checked);
+            }
+        }
+
+        Caption {
+            text: "The first event that does not fit a limit stops the capture. Later frames are not traced, and the summary says so.";
+            wrap: word-wrap;
+        }
+    }
+
+    if DecisionTraces.error != "": Caption {
+        text: DecisionTraces.error;
+        color: Tokens.error;
+        wrap: word-wrap;
+        accessible-role: text;
+    }
+}
+
+// The summary of the trace of the selected converted file.
+export component TraceResult inherits VerticalLayout {
+    spacing: Tokens.space-1;
+
+    SectionTitle {
+        text: "DECISION TRACE";
+    }
+
+    Text {
+        text: DecisionTraces.status;
+        color: DecisionTraces.status-problem ? Tokens.warning : Tokens.text;
+        font-size: Tokens.type-caption * 1rem;
+        font-weight: Tokens.weight-semibold;
+        wrap: word-wrap;
+    }
+
+    for fact in DecisionTraces.facts: HorizontalLayout {
+        spacing: Tokens.space-2;
+        accessible-role: text;
+        accessible-label: fact.label + ": " + fact.value;
+
+        Text {
+            width: 88px;
+            text: fact.label;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            accessible-role: none;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: fact.value;
+            color: Tokens.text;
+            font-size: Tokens.type-caption * 1rem;
+            wrap: fact.exact ? char-wrap : word-wrap;
+            accessible-role: none;
+        }
+    }
+
+    if DecisionTraces.verdict != "": Text {
+        text: DecisionTraces.verdict;
+        color: DecisionTraces.verdict-problem ? Tokens.error : Tokens.success;
+        font-size: Tokens.type-caption * 1rem;
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        alignment: start;
+
+        // Disabled, not removed, while a check runs: the keyboard focus stays.
+        LinkButton {
+            enabled: DecisionTraces.can-verify;
+            text: "Verify Trace";
+            description: "Read the trace file, the output and the source again. Check that the trace names exactly this output, source, settings and codec.";
+            clicked => {
+                DecisionTraces.verify();
+            }
+        }
+    }
+}

@@ -54,6 +54,7 @@ pub mod source;
 pub mod state;
 #[cfg(test)]
 mod testing;
+pub mod trace;
 pub mod workspace;
 
 use std::path::PathBuf;
@@ -73,12 +74,12 @@ use crate::state::{AppState, JournalProblem, Startup};
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
     render, render_analysis, render_compare, render_counters, render_investigation, render_jobs,
-    render_preview,
+    render_preview, render_trace,
 };
 pub use ui::{
     Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks, ByteRegion,
-    CheckRow, CoefficientView, CompareState, Comparison, DecodeExport, EntropyView, ExportForm,
-    ExportPurpose, ExportSourceRow, Fact, JobAction, JobRow, JobView, NavStep, Notice,
+    CheckRow, CoefficientView, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyView,
+    ExportForm, ExportPurpose, ExportSourceRow, Fact, JobAction, JobRow, JobView, NavStep, Notice,
     NoticeWindow, Palette, Playback, QueueRow, References, RowState, SourceView, StageInspector,
     StageState, TimelineUi, Tone, ViewMode, WorkspaceView,
 };
@@ -427,6 +428,31 @@ pub fn bind_investigation(
         }
     });
     global.on_add_bookmark(move || send(Input::Add));
+}
+
+/// Wires the decision trace callbacks to `send`, as the app does.
+/// UI tests use it to drive a session the way the window does.
+pub fn bind_trace(window: &AppWindow, send: impl Fn(trace::Input) + Clone + 'static) {
+    use trace::Input;
+    let global = window.global::<DecisionTraces>();
+    global.on_toggle({
+        let send = send.clone();
+        move |on| send(Input::Toggle(on))
+    });
+    global.on_edit({
+        let send = send.clone();
+        move |id, text| {
+            send(Input::Edit {
+                id: id.into(),
+                text: text.into(),
+            });
+        }
+    });
+    global.on_set_kind({
+        let send = send.clone();
+        move |id, on| send(Input::Kind { id: id.into(), on })
+    });
+    global.on_verify(move || send(Input::Verify));
 }
 
 /// Wires the Analyze workspace's callbacks to `send`, as the app does.

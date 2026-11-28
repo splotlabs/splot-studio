@@ -14,7 +14,7 @@
 //! document evidence while the work thread serves foreground queries.
 
 mod batch;
-mod blocks;
+pub(crate) mod blocks;
 mod compare;
 pub mod document;
 mod identity;
@@ -22,6 +22,7 @@ mod layers;
 mod references;
 mod report;
 mod syntax;
+mod trace;
 mod validation;
 
 use std::collections::VecDeque;
@@ -50,6 +51,7 @@ use studio_domain::protocol::{
 use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
+use studio_domain::trace::TraceAssociation;
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, ValidationSettings};
 
 use self::document::{Document, OpeningDocument, Refusal};
@@ -120,6 +122,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Trace(Box<TraceAssociation>),
     Close,
     ClearCache,
 }
@@ -704,6 +707,14 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                 );
             }
         }
+        Command::TraceAssociate { job } => {
+            if requests.try_send((id, 0, Request::Trace(job))).is_err() {
+                shared.send(
+                    id,
+                    refusal(ErrorCode::Busy, "The inspection queue is full."),
+                );
+            }
+        }
         command => queue_query(shared, requests, id, &command),
     }
 }
@@ -1040,6 +1051,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
             // Only the end of the input stops this read.
             Request::Compare(input) => compare::describe(&input, &|| shared.stopped()),
+            Request::Trace(job) => trace::associate(&job, &|| shared.stopped()),
             Request::Open {
                 source,
                 progressive,
