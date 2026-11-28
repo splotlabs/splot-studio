@@ -23,8 +23,11 @@
 //! Version 12 adds the trace temporary file of a job. Version 13 adds the
 //! details tab, the operating point and the film grain policy of a document
 //! view, the timeline layout of Analyze, and the decoder block of a stream
-//! bookmark. Version 14 adds the surface and the zoom of a document view,
-//! and the picture view of the comparison.
+//! bookmark.
+//! Version 14 adds the ended measurements of earlier pairs, outside the
+//! view, so an investigation file does not hold them. Version 15 adds the
+//! surface and the zoom of a document view, and the picture view of the
+//! comparison.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -73,7 +76,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -101,6 +104,11 @@ pub struct Journal {
         skip_serializing_if = "crate::export_jobs::ExportJobs::is_new"
     )]
     pub exports: crate::export_jobs::ExportJobs,
+    /// The ended measurements of other pairs than the shown one, oldest
+    /// first, at most [`crate::metrics::EARLIER_MEASUREMENTS`]. Absent
+    /// before version 14.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_metrics: Vec<SavedMetrics>,
 }
 
 /// What the window showed: the workspace and the Analyze documents.
@@ -194,10 +202,10 @@ pub struct JournalRead {
     /// The film grain policy of the picture view, absent before version 13.
     #[serde(default)]
     pub grain: GrainPolicy,
-    /// The surface of the picture view, absent before version 14.
+    /// The surface of the picture view, absent before version 15.
     #[serde(default)]
     pub surface: PictureSurface,
-    /// The zoom of the picture view, absent before version 14. Zero is Fit.
+    /// The zoom of the picture view, absent before version 15. Zero is Fit.
     #[serde(default)]
     pub zoom: u8,
 }
@@ -389,6 +397,7 @@ pub fn snapshot(
         items: items.iter().map(item).collect(),
         view,
         exports: crate::export_jobs::ExportJobs::default(),
+        earlier_metrics: Vec::new(),
     }
 }
 
@@ -1149,6 +1158,10 @@ mod tests {
             version: VERSION,
             next_id: 9,
             exports: crate::export_jobs::ExportJobs::default(),
+            earlier_metrics: vec![crate::metrics::tests::saved(
+                &abs("/m/a.ivf"),
+                &abs("/m/2.ivf"),
+            )],
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 workspace: JournalWorkspace::Analyze,
@@ -1528,6 +1541,30 @@ mod tests {
     }
 
     #[test]
+    fn a_version_13_journal_gains_no_earlier_measurement() -> serde_json::Result<()> {
+        let dir = Scratch::new("version-13");
+        let path = dir.path(FILE_NAME);
+        let mut old = serde_json::to_value(journal())?;
+        old["version"] = 13.into();
+        let removed = old
+            .as_object_mut()
+            .and_then(|journal| journal.remove("earlier_metrics"))
+            .is_some();
+        assert!(removed, "the fixture has no version 14 field");
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let expected = Journal {
+            earlier_metrics: Vec::new(),
+            ..journal()
+        };
+        assert_eq!(load(&path), Loaded::Found(expected.clone()));
+        // Version 14 keeps them through a save and a load.
+        let bytes = encode(&journal())?;
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(journal()));
+        Ok(())
+    }
+
+    #[test]
     fn a_version_6_journal_gains_an_empty_investigation_and_no_digest() -> serde_json::Result<()> {
         let dir = Scratch::new("version-6");
         let path = dir.path(FILE_NAME);
@@ -1725,11 +1762,11 @@ mod tests {
     }
 
     #[test]
-    fn a_version_13_view_opens_with_the_default_picture_views() -> serde_json::Result<()> {
-        let dir = Scratch::new("migrate-13");
+    fn a_version_14_view_opens_with_the_default_picture_views() -> serde_json::Result<()> {
+        let dir = Scratch::new("migrate-14");
         let path = dir.path(FILE_NAME);
         let mut value = serde_json::to_value(journal())?;
-        value["version"] = serde_json::json!(13);
+        value["version"] = serde_json::json!(14);
         let view = &mut value["view"];
         if let Some(comparison) = view["comparison"].as_object_mut() {
             comparison.remove("view");

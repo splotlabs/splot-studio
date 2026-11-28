@@ -250,6 +250,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
                 comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
                 investigation: record(),
                 metrics: Some(saved_metrics(&media)),
+                earlier_metrics: Vec::new(),
                 layout: layout(),
             },
             codec_revision: Some(CODEC.into()),
@@ -1120,7 +1121,7 @@ fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
 
     // The same measurement, as the journal or a file kept it: it applies,
     // and the report says that it was not measured in this session.
-    let kept = Metrics::restored(complete.saved().cloned());
+    let kept = Metrics::restored(complete.saved().cloned(), Vec::new());
     let restored = text(&compare, &kept);
     has(
         &restored,
@@ -1169,7 +1170,7 @@ fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
     );
 
     // A measurement of other files does not apply to this comparison.
-    let other = Metrics::restored(Some(saved(&abs("/m/x.ivf"), &abs("/m/y.ivf"))));
+    let other = Metrics::restored(Some(saved(&abs("/m/x.ivf"), &abs("/m/y.ivf"))), Vec::new());
     let other = text(&compare, &other);
     has(
         &other,

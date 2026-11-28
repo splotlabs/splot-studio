@@ -280,6 +280,7 @@ impl Session {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
+        let earlier_metrics = std::mem::take(&mut view.earlier_metrics);
         let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
@@ -314,7 +315,7 @@ impl Session {
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
-            metrics: crate::metrics::Metrics::restored(metrics),
+            metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
             compare_pictures: crate::compare::pictures::Pictures::default(),
@@ -1391,6 +1392,7 @@ impl Session {
             view,
         );
         snapshot.exports = self.exports.clone();
+        snapshot.earlier_metrics = self.metrics.earlier().to_vec();
         snapshot
     }
 

@@ -407,6 +407,13 @@ impl Pictures {
         self.mapping()?.row(self.row)
     }
 
+    /// Whether the engine found that a file of the pair changed after it
+    /// was read. No picture of the pair is valid then.
+    #[must_use]
+    pub fn changed(&self) -> bool {
+        self.plan.as_ref().is_some_and(|plan| plan.changed)
+    }
+
     /// Whether the window reported the size of the area.
     #[must_use]
     pub const fn sized(&self) -> bool {

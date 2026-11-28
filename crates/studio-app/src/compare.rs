@@ -14,6 +14,11 @@
 //! last read ([`SavedComparison`]). No fact is shown from the journal: a
 //! restored pair is read again when Compare is shown. The stored identity
 //! only detects a change, which is then reported.
+//!
+//! Compare with Source on the pair that Compare shows reads both files
+//! again ([`Compare::pair_encode`]). The pair stays shown while they are
+//! read. When the facts are equal, nothing of the pair changes. When a file
+//! changed, the pair fails and says which side changed.
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
@@ -37,7 +42,7 @@ pub struct SavedComparison {
     /// It is selected again only when a new read has the same identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub position: Option<Position>,
-    /// The picture view, absent before journal version 14. It never
+    /// The picture view, absent before journal version 15. It never
     /// changes the alignment or a measurement.
     #[serde(default)]
     pub view: pictures::SavedView,
@@ -120,6 +125,11 @@ enum Pair {
     Saved(ComparisonSetup),
     Reading(Box<Reading>),
     Ready(Box<ComparisonSession>),
+    /// The session stays shown while both files are read again.
+    Checking {
+        session: Box<ComparisonSession>,
+        reading: Box<Reading>,
+    },
     Failed {
         setup: ComparisonSetup,
         message: String,
@@ -131,7 +141,7 @@ impl Pair {
         match self {
             Self::Saved(setup) | Self::Failed { setup, .. } => setup,
             Self::Reading(reading) => &reading.setup,
-            Self::Ready(session) => &session.setup,
+            Self::Ready(session) | Self::Checking { session, .. } => &session.setup,
         }
     }
 
@@ -139,7 +149,15 @@ impl Pair {
         match self {
             Self::Saved(setup) | Self::Failed { setup, .. } => setup,
             Self::Reading(reading) => &mut reading.setup,
-            Self::Ready(session) => &mut session.setup,
+            // The check compares the facts only. The policy is the session's.
+            Self::Ready(session) | Self::Checking { session, .. } => &mut session.setup,
+        }
+    }
+
+    fn reading_mut(&mut self) -> Option<&mut Reading> {
+        match self {
+            Self::Reading(reading) | Self::Checking { reading, .. } => Some(reading),
+            _ => None,
         }
     }
 }
@@ -183,6 +201,8 @@ pub struct Compare {
     /// The identity of the facts the journal recorded.
     expected: Option<EvidenceIdentity>,
     notice: Option<String>,
+    /// The notice reports a check of the files. It is not a problem.
+    notice_is_check: bool,
     next_request: u64,
     dirty: bool,
 }
@@ -218,7 +238,7 @@ impl Compare {
         Some(SavedComparison {
             setup: pair.setup().clone(),
             identity: match pair {
-                Pair::Ready(session) => session.identity(),
+                Pair::Ready(session) | Pair::Checking { session, .. } => session.identity(),
                 _ => self.expected.clone(),
             },
             // The picture area owns the position and the view. The session
@@ -235,7 +255,7 @@ impl Compare {
             None => Status::Empty([self.picked[0].as_ref(), self.picked[1].as_ref()]),
             Some(Pair::Saved(setup)) => Status::Reading(setup),
             Some(Pair::Reading(reading)) => Status::Reading(&reading.setup),
-            Some(Pair::Ready(session)) => Status::Ready(session),
+            Some(Pair::Ready(session) | Pair::Checking { session, .. }) => Status::Ready(session),
             Some(Pair::Failed { setup, message }) => Status::Failed { setup, message },
         }
     }
@@ -246,6 +266,13 @@ impl Compare {
         self.notice.as_deref()
     }
 
+    /// Whether the notice is a problem. The progress and the result of a
+    /// check that found no change are not.
+    #[must_use]
+    pub const fn notice_is_problem(&self) -> bool {
+        self.notice.is_some() && !self.notice_is_check
+    }
+
     /// Whether the model changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.dirty, false)
@@ -253,22 +280,64 @@ impl Compare {
 
     /// Whether an inspect process must run.
     pub(crate) const fn reading(&self) -> bool {
-        matches!(self.pair, Some(Pair::Reading(_)))
+        matches!(self.pair, Some(Pair::Reading(_) | Pair::Checking { .. }))
     }
 
-    /// Pairs a completed encode with the source its job recorded. The pair
-    /// that is already this one stays, with its policy, its read and its
-    /// position. A pair that failed is read again.
+    /// Whether both files of the shown pair are read again.
+    #[must_use]
+    pub const fn checking(&self) -> bool {
+        matches!(self.pair, Some(Pair::Checking { .. }))
+    }
+
+    /// Pairs a completed encode with the source its job recorded. When the
+    /// pair is already this one and read, both files are read again to
+    /// check them: the pair keeps its policy and its position unless a file
+    /// changed. A pair that failed is read again. A pair that is read now
+    /// stays as it is.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
-        let current = self.pair.as_ref().filter(|pair| {
-            !matches!(pair, Pair::Failed { .. })
-                && pair.setup().a == Reference::EncodeSource
-                && pair.setup().b == result
-        });
-        if current.is_some() {
-            return Vec::new();
+        let current = self
+            .pair
+            .as_ref()
+            .filter(|pair| pair.setup().a == Reference::EncodeSource && pair.setup().b == result);
+        match current {
+            Some(Pair::Ready(_)) => self.check(),
+            Some(Pair::Saved(_) | Pair::Reading(_) | Pair::Checking { .. }) => Vec::new(),
+            Some(Pair::Failed { .. }) | None => {
+                self.start(ComparisonSetup::new(Reference::EncodeSource, result))
+            }
         }
-        self.start(ComparisonSetup::new(Reference::EncodeSource, result))
+    }
+
+    /// Reads both files of the shown session again. The session stays shown.
+    fn check(&mut self) -> Vec<Effect> {
+        let Some(Pair::Ready(session)) = self.pair.take() else {
+            return Vec::new();
+        };
+        self.dirty = true;
+        let inputs = session
+            .setup
+            .describe(Side::A)
+            .and_then(|a| Ok((a, session.setup.describe(Side::B)?)));
+        let Ok((a, b)) = inputs else {
+            // A session was made from these inputs, so this does not happen.
+            self.pair = Some(Pair::Ready(session));
+            return Vec::new();
+        };
+        let requests = [self.next_request + 1, self.next_request + 2];
+        self.next_request += 2;
+        self.notice =
+            Some("Studio reads both files again to check that they did not change.".into());
+        self.notice_is_check = true;
+        self.pair = Some(Pair::Checking {
+            reading: Box::new(Reading {
+                setup: session.setup.clone(),
+                requests,
+                facts: [None, None],
+                codec_revision: None,
+            }),
+            session,
+        });
+        vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
@@ -290,6 +359,7 @@ impl Compare {
                 self.picked = [a, b];
                 self.expected = None;
                 self.notice = None;
+                self.notice_is_check = false;
                 vec![Effect::Stop]
             }
         }
@@ -299,6 +369,7 @@ impl Compare {
         self.dirty = true;
         self.picked = [None, None];
         self.notice = None;
+        self.notice_is_check = false;
         self.expected = None;
         self.read(setup)
     }
@@ -380,7 +451,19 @@ impl Compare {
 
     /// The inspect process could not start or ended while it read.
     pub(crate) fn interrupted(&mut self, detail: &str) -> Vec<Effect> {
-        if self.reading() {
+        if let Some(Pair::Checking { session, .. }) = self
+            .pair
+            .take_if(|pair| matches!(pair, Pair::Checking { .. }))
+        {
+            // The files were not checked. The session stays as it was read.
+            self.pair = Some(Pair::Ready(session));
+            self.notice = Some(format!(
+                "Studio did not check the files again. The engine stopped. {detail}"
+            ));
+            self.notice_is_check = false;
+            self.dirty = true;
+            Vec::new()
+        } else if self.reading() {
             self.fail(format!(
                 "The engine stopped before it read both files. {detail}"
             ))
@@ -392,7 +475,7 @@ impl Compare {
     /// One answer from the inspect process. An answer to a request of an
     /// older pair changes nothing.
     pub(crate) fn event(&mut self, request: u64, event: Event) -> Vec<Effect> {
-        let Some(Pair::Reading(reading)) = &mut self.pair else {
+        let Some(reading) = self.pair.as_mut().and_then(Pair::reading_mut) else {
             return Vec::new();
         };
         let Some(at) = reading.requests.iter().position(|id| *id == request) else {
@@ -426,8 +509,13 @@ impl Compare {
 
     /// Makes the session once both sides are read.
     fn resolve(&mut self) -> Vec<Effect> {
-        let Some(Pair::Reading(reading)) = self.pair.take() else {
-            return Vec::new();
+        let reading = match self.pair.take() {
+            Some(Pair::Reading(reading)) => reading,
+            Some(Pair::Checking { session, reading }) => return self.checked(session, reading),
+            pair => {
+                self.pair = pair;
+                return Vec::new();
+            }
         };
         let Reading {
             mut setup,
@@ -481,6 +569,50 @@ impl Compare {
                 });
             }
         }
+        vec![Effect::Stop]
+    }
+}
+
+impl Compare {
+    /// Ends the check of `session` once both sides are read again.
+    fn checked(&mut self, session: Box<ComparisonSession>, reading: Box<Reading>) -> Vec<Effect> {
+        let Reading {
+            facts: [Some(a), Some(b)],
+            codec_revision: Some(codec_revision),
+            ..
+        } = *reading
+        else {
+            self.pair = Some(Pair::Checking { session, reading });
+            return Vec::new();
+        };
+        let changed: Vec<String> = [(Side::A, &session.a, &a), (Side::B, &session.b, &b)]
+            .into_iter()
+            .filter(|(_, then, now)| then != now)
+            .map(|(side, ..)| format!("side {side}"))
+            .collect();
+        self.dirty = true;
+        if changed.is_empty() && codec_revision == session.codec_revision {
+            self.notice = Some("Studio read both files again. They did not change.".into());
+            self.pair = Some(Pair::Ready(session));
+            return vec![Effect::Stop];
+        }
+        let what = if changed.is_empty() {
+            "The engine has another codec revision than the read of this comparison.".to_owned()
+        } else {
+            format!(
+                "The file of {} changed after Studio read it.",
+                changed.join(" and ")
+            )
+        };
+        self.notice = None;
+        self.notice_is_check = false;
+        self.pair = Some(Pair::Failed {
+            setup: session.setup,
+            message: format!(
+                "{what} The comparison and its measurement do not apply. \
+                 Compare again to read the files again."
+            ),
+        });
         vec![Effect::Stop]
     }
 }

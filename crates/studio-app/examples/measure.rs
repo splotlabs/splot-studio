@@ -43,10 +43,12 @@
 //! row through the window's own callback, recording how long each row took
 //! until its pictures were on screen, apart for the steps taken while the
 //! encoder ran. After the first round, while the second clip converts, the
-//! workspaces are switched 30 times, the compared output of side B is opened
-//! in Analyze and Compare is shown again, each timed on the event loop. Then
-//! Cancel stops the conversion, timed until the encode ended, and the rounds
-//! repeat once with the encoder idle. Closures
+//! workspaces are switched 30 times, each timed until the window drew the
+//! next frame. The compared output of side B is opened in Analyze, timed
+//! until Analyze selected that output (a timeline build included), and
+//! Compare is shown again, timed until the next frame. Then Cancel stops the
+//! conversion, timed until the job reported its end, and the rounds repeat
+//! once with the encoder idle. Closures
 //! are posted every 20 ms as above. The resident memory of the app and of
 //! the preview process of the comparison is sampled with `ps` every 100 ms,
 //! and once more after Compare is left, when that process must be gone.
@@ -382,6 +384,7 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     fs::write(&stream, [0x01_u8, 0x08].repeat(obus))?;
     let saved = journal::Journal {
         exports: studio_app::export_jobs::ExportJobs::default(),
+        earlier_metrics: Vec::new(),
         version: journal::VERSION,
         next_id: 1,
         settings: studio_app::state::INITIAL_SETTINGS.into(),
@@ -595,9 +598,18 @@ enum Compared {
         /// The row asked for and when. `None` after a change of view.
         asked: Option<(i32, Instant)>,
     },
-    /// Switching workspaces while the encoder runs: `n` switches done and
-    /// the time each switch took on the event loop.
-    Switching { n: u32, times: Vec<Duration> },
+    /// Switching workspaces while the encoder runs: `n` switches done, the
+    /// time from each switch until the next frame was drawn, and the switch
+    /// that waits for its frame: when it was asked and the frame count then.
+    Switching {
+        n: u32,
+        times: Vec<Duration>,
+        asked: Option<(Instant, u64)>,
+    },
+    /// Open in Analyze from Compare was asked for this output at this time.
+    Analyzing { output: String, at: Instant },
+    /// Compare was shown again at this time and frame count.
+    Returning(Instant, u64),
     /// Cancel was asked for at this time.
     Cancelling(Instant),
     /// Compare was left.
@@ -617,7 +629,7 @@ struct StepTimes {
 #[allow(clippy::too_many_lines)] // one script, read top to bottom
 fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use slint::{ComponentHandle as _, Model as _};
-    use studio_app::{ComparePictures, Comparison};
+    use studio_app::{ComparePictures, Comparison, TimelineUi};
 
     let (size, frames) = match args {
         [size, frames] => (size.clone(), frames.parse::<usize>()?),
@@ -636,8 +648,9 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         return Err("the scratch data folder is taken".into());
     };
     let studio = studio_app::build(*prepared, vec![first, second])?;
+    let frames_seen = drawn::watch(studio.window());
     let out = Rc::new(RefCell::new(vec![format!(
-        "clips {w}x{h} 8-bit, {frames} and {} frames; scale factor {}",
+        "clips {w}x{h} 8-bit, {frames} and {} frames; scale factor {}; frames seen: {frames_seen}",
         frames * 4,
         studio.window().window().scale_factor()
     )]));
@@ -741,6 +754,7 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     Some(Compared::Switching {
                         n: 0,
                         times: Vec::new(),
+                        asked: None,
                     })
                 } else if encoding || round == 0 {
                     // Again, until one round ran with the encoder idle.
@@ -760,42 +774,103 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     Some(Compared::Left(Instant::now()))
                 }
             }
-            Compared::Switching { n, mut times } if n < SWITCHES => {
+            Compared::Switching {
+                n,
+                mut times,
+                asked: Some((at, frame)),
+            } => {
+                // The frame that the switch asked for is drawn.
+                let next = match drawn::after(frame) {
+                    Some(drawn) => {
+                        times.push(drawn - at);
+                        None
+                    }
+                    None => Some((at, frame)),
+                };
+                Some(Compared::Switching {
+                    n: n + u32::from(next.is_none()),
+                    times,
+                    asked: next,
+                })
+            }
+            Compared::Switching {
+                n,
+                times,
+                asked: None,
+            } if n < SWITCHES => {
                 // Analyze, Compare, Encode, and again.
-                let at = Instant::now();
+                let asked = Some((Instant::now(), drawn::frames()));
                 win.invoke_workspace_chosen([1, 2, 0][n as usize % 3]);
-                times.push(at.elapsed());
-                Some(Compared::Switching { n: n + 1, times })
+                Some(Compared::Switching { n, times, asked })
             }
             Compared::Switching { mut times, .. } => {
                 log.borrow_mut().push(format!(
-                    "workspace switches while the encoder ran: {} switches took {} on the \
-                     event loop; encoder running: {encoding}",
+                    "workspace switches while the encoder ran, each until the next frame was \
+                     drawn: {} switches, {}; encoder running: {encoding}",
                     times.len(),
                     summary(&mut times)
                 ));
                 win.invoke_workspace_chosen(2);
+                let label = win.global::<Comparison>().get_b_actions().analyze_text;
+                let output = label
+                    .strip_prefix("Open ")
+                    .and_then(|rest| rest.strip_suffix(" in Analyze"))
+                    .unwrap_or_default()
+                    .to_owned();
                 let at = Instant::now();
                 win.global::<Comparison>().invoke_analyze(1);
-                let analyze = at.elapsed();
-                let at = Instant::now();
-                win.invoke_workspace_chosen(2);
+                Some(Compared::Analyzing { output, at })
+            }
+            Compared::Analyzing { output, at }
+                if !output.is_empty()
+                    && win
+                        .global::<TimelineUi>()
+                        .get_selection_detail()
+                        .contains(output.as_str()) =>
+            {
                 log.borrow_mut().push(format!(
-                    "Open in Analyze from Compare took {analyze:?} and the way back {:?} on the \
-                     event loop",
+                    "Open in Analyze from Compare: {output} selected in Analyze {:?} after the \
+                     request; encoder running: {encoding}",
                     at.elapsed()
                 ));
-                let at = Instant::now();
-                win.invoke_cancel_requested();
-                log.borrow_mut()
-                    .push(format!("Cancel took {:?} on the event loop", at.elapsed()));
-                Some(Compared::Cancelling(Instant::now()))
+                let asked = (Instant::now(), drawn::frames());
+                win.invoke_workspace_chosen(2);
+                Some(Compared::Returning(asked.0, asked.1))
             }
-            Compared::Cancelling(from) if !encoding => {
+            Compared::Analyzing { output, at } if at.elapsed() > Duration::from_secs(120) => {
                 log.borrow_mut().push(format!(
-                    "the encode ended {:?} after Cancel ({:?})",
-                    from.elapsed(),
-                    win.get_job_view()
+                    "Open in Analyze from Compare: {output:?} was not selected in 120 s"
+                ));
+                None
+            }
+            Compared::Returning(at, frame) => match drawn::after(frame) {
+                Some(drawn) => {
+                    log.borrow_mut().push(format!(
+                        "the way back to Compare: the next frame was drawn {:?} after the \
+                         switch",
+                        drawn - at
+                    ));
+                    win.invoke_cancel_requested();
+                    Some(Compared::Cancelling(Instant::now()))
+                }
+                None => Some(Compared::Returning(at, frame)),
+            },
+            // The job of the second clip reports its end in Jobs.
+            Compared::Cancelling(from)
+                if win.get_jobs().iter().any(|job| {
+                    job.kind == "Convert"
+                        && job.name.starts_with("second")
+                        && !matches!(job.state.as_str(), "Queued" | "Running" | "Cancelling")
+                }) =>
+            {
+                let state = win
+                    .get_jobs()
+                    .iter()
+                    .find(|job| job.kind == "Convert" && job.name.starts_with("second"))
+                    .map_or_else(String::new, |job| job.state.to_string());
+                log.borrow_mut().push(format!(
+                    "Cancel: the job reported its end ({state}) {:?} after the request",
+                    from.elapsed()
                 ));
                 area.invoke_choose_mode(0);
                 Some(Compared::Stepping {
@@ -921,6 +996,54 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// The frames the window drew, counted on the UI thread: by the headless
+/// loop after each draw, or by the renderer's notifier in a real window.
+mod drawn {
+    use std::cell::Cell;
+    use std::time::Instant;
+
+    thread_local! {
+        static DRAWN: Cell<(u64, Option<Instant>)> = const { Cell::new((0, None)) };
+    }
+
+    /// Counts one drawn frame, now.
+    pub fn frame() {
+        DRAWN.with(|drawn| drawn.set((drawn.get().0 + 1, Some(Instant::now()))));
+    }
+
+    /// The number of frames drawn so far.
+    pub fn frames() -> u64 {
+        DRAWN.with(|drawn| drawn.get().0)
+    }
+
+    /// When the last frame was drawn, if a frame was drawn after `count`.
+    pub fn after(count: u64) -> Option<Instant> {
+        DRAWN.with(|drawn| match drawn.get() {
+            (now, at) if now > count => at,
+            _ => None,
+        })
+    }
+
+    /// Counts the frames of a real window. The headless loop counts its
+    /// own. Says how frames are seen.
+    pub fn watch(window: &studio_app::AppWindow) -> &'static str {
+        use slint::ComponentHandle as _;
+        if super::headless::installed() {
+            return "after each draw of the headless loop";
+        }
+        let notified = window.window().set_rendering_notifier(|state, _| {
+            if matches!(state, slint::RenderingState::AfterRendering) {
+                frame();
+            }
+        });
+        if notified.is_ok() {
+            "from the rendering notifier of the renderer"
+        } else {
+            "not seen: this renderer has no rendering notifier"
+        }
+    }
+}
+
 /// A display-less platform: Slint's software renderer drawing into memory,
 /// and an event loop that runs posted closures and timers.
 mod headless {
@@ -977,9 +1100,11 @@ mod headless {
             let mut pixels = vec![Rgb565Pixel::default(); 1280 * 900];
             loop {
                 slint::platform::update_timers_and_animations();
-                self.window.draw_if_needed(|renderer| {
+                if self.window.draw_if_needed(|renderer| {
                     renderer.render(&mut pixels, 1280);
-                });
+                }) {
+                    super::drawn::frame();
+                }
                 // Wake for the next timer, or at once for a posted closure.
                 let wait = slint::platform::duration_until_next_timer_update()
                     .unwrap_or(Duration::from_millis(100));
@@ -992,7 +1117,15 @@ mod headless {
         }
     }
 
+    static INSTALLED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    /// Whether [`install`] made this platform the platform of the process.
+    pub fn installed() -> bool {
+        INSTALLED.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     pub fn install() -> Result<(), PlatformError> {
+        INSTALLED.store(true, std::sync::atomic::Ordering::SeqCst);
         let (sender, receiver) = mpsc::channel();
         slint::platform::set_platform(Box::new(Headless {
             window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),

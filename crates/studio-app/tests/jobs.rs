@@ -35,7 +35,7 @@ use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, JournalProblem};
 use studio_app::workspace::Workspace;
-use studio_app::{AnalysisState, AppWindow, Opening, Prepared};
+use studio_app::{AnalysisState, AppWindow, JobAction, Opening, Prepared};
 use studio_domain::analysis::{ProblemKind, ScanOutcome};
 use studio_domain::protocol::BuildIdentity;
 use studio_domain::validation::{ReportFormat, ValidationSettings};
@@ -139,11 +139,19 @@ fn write_long_stream(path: &Path) {
     fs::write(path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
 }
 
-/// What the window asked for through its Jobs callbacks.
-#[derive(Debug)]
+/// What the window asked for through its Jobs and result callbacks.
+#[derive(Debug, Clone, Copy, PartialEq)]
 enum Asked {
     Show(i32),
     Cancel(i32),
+    /// A link of a Jobs row. The test checks it. The session does not get it.
+    Action(i32, JobAction),
+    /// Open in Analyze of the converted file that Encode shows.
+    AnalyzeResult,
+    /// Compare with Source of the converted file that Encode shows.
+    CompareResult,
+    /// Clone settings or Re-encode of the converted file that Encode shows.
+    Result(JobAction),
 }
 
 /// The window, the session behind it, and the channels that bring its
@@ -174,6 +182,22 @@ impl Rig {
         window.on_job_cancel({
             let asked = asked.clone();
             move |i| asked.borrow_mut().push(Asked::Cancel(i))
+        });
+        window.on_job_action({
+            let asked = asked.clone();
+            move |i, action| asked.borrow_mut().push(Asked::Action(i, action))
+        });
+        window.on_analyze_result_requested({
+            let asked = asked.clone();
+            move || asked.borrow_mut().push(Asked::AnalyzeResult)
+        });
+        window.on_compare_result_requested({
+            let asked = asked.clone();
+            move || asked.borrow_mut().push(Asked::CompareResult)
+        });
+        window.on_result_action({
+            let asked = asked.clone();
+            move |action| asked.borrow_mut().push(Asked::Result(action))
         });
         let (_, rx) = mpsc::channel();
         let (saved_tx, saved_rx) = mpsc::channel();
@@ -262,6 +286,7 @@ impl Rig {
                 match asked {
                     Asked::Show(i) => self.session().show_job(index(i), now),
                     Asked::Cancel(i) => self.session().cancel_job(index(i), now),
+                    _ => unreachable!("the test checks {asked:?} itself"),
                 };
             }
             while let Ok(result) = self.saved_rx.try_recv() {
@@ -673,6 +698,64 @@ fn concurrent_encode_and_inspection(rig: &mut Rig, scratch: &Scratch) {
         [State::Completed, State::Completed, State::Completed]
     );
     assert_eq!(rig.window.get_jobs_label(), "Jobs");
+    result_links_keyboard(rig);
+}
+
+/// The links of a converted file, in Jobs and in Encode, are Tab stops,
+/// and Return or Space activates them.
+fn result_links_keyboard(rig: &mut Rig) {
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
+    rig.dispatch(Intent::RowSelected(0));
+    rig.render();
+    rig.pixels();
+    assert!(
+        rig.window.get_job_actions_enabled(),
+        "{}",
+        rig.window.get_job_actions_reason()
+    );
+    let take = |rig: &Rig| rig.asked.borrow_mut().drain(..).collect::<Vec<_>>();
+    // In the list, Close has the focus. Tab goes to the first row: its Show,
+    // then its links.
+    rig.window.invoke_show_jobs();
+    rig.press(Key::Tab);
+    rig.press(Key::Tab);
+    let (enter, space): (SharedString, SharedString) = (Key::Return.into(), " ".into());
+    for (key, action) in [
+        (&enter, JobAction::Analyze),
+        (&space, JobAction::Compare),
+        (&enter, JobAction::CloneSettings),
+        (&space, JobAction::Reencode),
+    ] {
+        rig.press(key.clone());
+        assert_eq!(take(rig), [Asked::Action(0, action)]);
+        rig.press(Key::Tab);
+    }
+    rig.press(Key::Escape);
+    assert!(!rig.jobs_open());
+    take(rig);
+
+    // The selected converted row in Encode. Walk the Tab stops and press
+    // Space on each: the four links are four stops in a row.
+    let mut seen = Vec::new();
+    while !seen.contains(&vec![Asked::Result(JobAction::Reencode)]) {
+        assert!(seen.len() < 80, "no Tab stop reached Re-encode: {seen:?}");
+        rig.press(Key::Tab);
+        rig.press(" ");
+        seen.push(take(rig));
+        if rig.jobs_open() {
+            rig.press(Key::Escape);
+        }
+    }
+    let links: Vec<Vec<Asked>> = seen.iter().rev().take(4).rev().cloned().collect();
+    assert_eq!(
+        links,
+        [
+            vec![Asked::AnalyzeResult],
+            vec![Asked::CompareResult],
+            vec![Asked::Result(JobAction::CloneSettings)],
+            vec![Asked::Result(JobAction::Reencode)],
+        ]
+    );
 }
 
 /// A long read is cancelled from Jobs: the document stays, with what was

@@ -75,10 +75,15 @@ codec is young.
   result. A row of the table or a point of the graph shows its pair in the picture views.
   **Export JSON** and **Export CSV** save the policy, the coverage and all values.
   A report names files, not folders. A changed file, film grain policy or alignment
-  drops the measurement. Studio does not measure SSIM or VMAF. Studio keeps the identity,
-  the coverage and the summed error of the last ended measurement, not its rows. After a
-  restart or an open of an investigation, Compare shows the saved values only while the
-  files, the codec, the film grain policy and the alignment are the same.
+  drops the measurement. A stop also checks the digest of each stream, so the values
+  before the stop are values of the compared files. Studio does not measure SSIM or
+  VMAF. Studio keeps the identity, the coverage and the summed error of the last ended
+  measurement, not its rows. When you pair another result, Studio keeps the ended
+  measurement of the pair before, at most 8 pairs, and shows it again when you return
+  to that pair. After a restart or an open of an investigation, Compare shows saved
+  values only while the files, the codec, the film grain policy and the alignment are
+  the same. When the picture views find that a file changed, the measurement does not
+  apply from then on.
 - Compare shows the pictures of the pair. One selected row of the alignment gives the
   picture of each side: side A or side B, both side by side, a wipe, or the exact sample
   differences of one plane. All views share the row, the zoom and the position. A row
@@ -98,13 +103,18 @@ codec is young.
 - Each side of a comparison has **Open Output N in Analyze**, **Clone settings** and
   **Re-encode**. Open in Analyze shows that stream in Analyze and selects output N of
   the selected row. Studio uses an open document of the file and its timeline. When the
-  document has no timeline, Studio builds it first. Studio selects nothing when the file
+  document has no timeline, Studio builds it first. A document that was read from other
+  bytes than Compare read is read again first. Studio selects nothing when the file
   changed after Compare read it. Compare keeps its pair, row and measurement, so the
   Compare workspace shows them again when you return. Clone settings and Re-encode use
   the encode job that published the file. An action that is not available is disabled,
   and the side says why: for example, side A is the source, an encode runs, or the job
   is not in the list. **Compare with Source** on a result that Compare already shows
-  keeps that pair and does not read it again.
+  reads both files again to check them. When they did not change, the pair keeps its
+  policy, row and measurement. When a file changed, the comparison fails and says which
+  side changed.
+- **Open in Analyze** in Jobs uses the open document of the file, also a document that
+  you opened as a file.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
   conversions for a decision trace. It is off by default. You select the frames, an
   optional region, the kinds of events and two limits. The encoder then records what its
