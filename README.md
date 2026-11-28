@@ -111,8 +111,9 @@ codec is young.
   **Encoder Decisions** under the decoder overlay shows the recorded decisions of the
   selected block. Studio links the block to the trace only through the bytes of its
   frame and its exact block identity. **Show Bytes in Analyze** selects the bytes of a
-  coding. **Bookmark** adds the decision to the investigation, and **Export…** writes a
-  text explanation that names files by name only.
+  coding. **Bookmark** adds the decision to the investigation. **Copy** (or Ctrl+C in a
+  list) copies a text explanation of the selection with its provenance, and **Export…**
+  writes it to a new file. The text names files by name only.
 - **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
