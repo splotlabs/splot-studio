@@ -1008,7 +1008,7 @@ fn experiment(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 if summary.contains("0 wait or run") && !measuring && {
                     let rows: Vec<_> = panel.get_rows().iter().collect();
                     rows.iter()
-                        .all(|row| row.psnr != "—" || !row.ranked && row.rank != "")
+                        .all(|row| row.psnr != "—" || !row.ranked && !row.rank.is_empty())
                 } =>
             {
                 log.borrow_mut().push(format!(

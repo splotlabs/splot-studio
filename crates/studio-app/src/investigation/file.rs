@@ -339,32 +339,11 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
             refused += 1;
         }
     }
-    if let Some(experiment) = &mut view.experiment {
-        // A queue item of the system that saved the file means nothing here.
-        for trial in &mut experiment.trials {
-            trial.item = None;
-            if let Some(
-                TrialOutcome::Failed { message }
-                | TrialOutcome::Lost { message }
-                | TrialOutcome::NotRun { message },
-            ) = &mut trial.outcome
-            {
-                *message = clean(message, MAX_MESSAGE, false);
-            }
-            if let Some(text) = &mut trial.unmeasured {
-                *text = clean(text, MAX_MESSAGE, false);
-            }
-        }
-        // The trials name the files of the experiment again. They are not counted again.
-        let found = places.relocated;
-        let named = experiment_paths(experiment)
-            .into_iter()
-            .all(|path| places.settle(path));
-        places.relocated = found;
-        if !named || experiment.validate().is_err() {
-            view.experiment = None;
-            refused += 1;
-        }
+    if let Some(experiment) = &mut view.experiment
+        && !settle_experiment(experiment, &mut places)
+    {
+        view.experiment = None;
+        refused += 1;
     }
     Ok(Loaded {
         relocated: places.relocated,
@@ -464,27 +443,65 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         check_metrics(saved, &long, &digest, &malformed)?;
     }
     if let Some(experiment) = &view.experiment {
-        experiment.validate().map_err(FileError::Limit)?;
-        if long(&experiment.codec.codec_revision, MAX_REVISION) {
-            return Err(FileError::Limit("a version text that is too long"));
+        check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+/// The limits of an experiment, with the text and digest rules of [`check`].
+fn check_experiment(
+    experiment: &Experiment,
+    long: &dyn Fn(&str, usize) -> bool,
+    digest: &dyn Fn(&SourceDigest) -> bool,
+    malformed: &dyn Fn() -> FileError,
+) -> Result<(), FileError> {
+    experiment.validate().map_err(FileError::Limit)?;
+    if long(&experiment.codec.codec_revision, MAX_REVISION) {
+        return Err(FileError::Limit("a version text that is too long"));
+    }
+    for trial in &experiment.trials {
+        let job = trial.result().and_then(|result| result.encode.as_deref());
+        let shown = (
+            &trial.job.settings.values,
+            job.map(|job| (&job.codec, &job.effective)),
+        );
+        if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
+            return Err(FileError::Limit(
+                "an encoder setting text that Studio cannot show",
+            ));
         }
-        for trial in &experiment.trials {
-            let job = trial.result().and_then(|result| result.encode.as_deref());
-            let shown = (
-                &trial.job.settings.values,
-                job.map(|job| (&job.codec, &job.effective)),
-            );
-            if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
-                return Err(FileError::Limit(
-                    "an encoder setting text that Studio cannot show",
-                ));
-            }
-            if let Some(saved) = &trial.metrics {
-                check_metrics(saved, &long, &digest, &malformed)?;
-            }
+        if let Some(saved) = &trial.metrics {
+            check_metrics(saved, long, digest, malformed)?;
         }
     }
     Ok(())
+}
+
+/// Cleans the text of an experiment from a file and applies the path
+/// policy to its files. `false` refuses the experiment.
+fn settle_experiment(experiment: &mut Experiment, places: &mut Places<'_>) -> bool {
+    // A queue item of the system that saved the file means nothing here.
+    for trial in &mut experiment.trials {
+        trial.item = None;
+        if let Some(
+            TrialOutcome::Failed { message }
+            | TrialOutcome::Lost { message }
+            | TrialOutcome::NotRun { message },
+        ) = &mut trial.outcome
+        {
+            *message = clean(message, MAX_MESSAGE, false);
+        }
+        if let Some(text) = &mut trial.unmeasured {
+            *text = clean(text, MAX_MESSAGE, false);
+        }
+    }
+    // The trials name the files of the experiment again. They are not counted again.
+    let found = places.relocated;
+    let named = experiment_paths(experiment)
+        .into_iter()
+        .all(|path| places.settle(path));
+    places.relocated = found;
+    named && experiment.validate().is_ok()
 }
 
 /// Every path that an experiment names.

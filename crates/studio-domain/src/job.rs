@@ -447,7 +447,7 @@ pub struct JobReport {
 /// encode, from a monotonic clock, in microseconds. One run on one
 /// computer: other work on the computer changes the values. The encoder can
 /// work on its own threads, so the parts do not add up to the wall time.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JobTiming {
     /// Reading and converting source frames while the job encodes.

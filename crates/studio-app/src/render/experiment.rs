@@ -255,10 +255,21 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
                     .collect::<std::collections::BTreeSet<_>>()
                     .len()
             };
+            let counted = |n: usize, one: &str| {
+                if n == 1 {
+                    format!("1 {one}")
+                } else {
+                    format!("{n} {one}s")
+                }
+            };
             let mut lines = vec![format!(
-                "{count} trials: {} speed presets with {} rate factors each.",
-                distinct(|job| job.settings.base.preset.get()),
-                distinct(|job| job.settings.base.crf.get()),
+                "{}: {} with {} each.",
+                counted(count, "trial"),
+                counted(
+                    distinct(|job| job.settings.base.preset.get()),
+                    "speed preset"
+                ),
+                counted(distinct(|job| job.settings.base.crf.get()), "rate factor"),
             )];
             let names: Vec<String> = plan
                 .jobs
@@ -286,7 +297,15 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
             if session.experiment().experiment().is_some() {
                 lines.push("Queue replaces the experiment in this panel. Its jobs and output files stay. Save the investigation first to keep its results.".into());
             }
-            (lines, false, format!("Queue {count} Trials"))
+            (
+                lines,
+                false,
+                if count == 1 {
+                    "Queue 1 Trial".into()
+                } else {
+                    format!("Queue {count} Trials")
+                },
+            )
         }
     }
 }
@@ -313,6 +332,60 @@ fn summary(experiment: &Experiment, rows: &[Row], measuring: Option<usize>) -> S
     text
 }
 
+/// The source of a new experiment in words.
+fn source_text(state: &AppState) -> String {
+    state.experiment_source().map_or_else(
+        |_| "Source: none. Select a checked source in Encode.".to_owned(),
+        |(item, facts)| {
+            let frames = facts.frame_count.map_or_else(
+                || "frame count not known".to_owned(),
+                |n| format!("{n} frames"),
+            );
+            format!(
+                "Source: {}, {} × {}, {}-bit, {frames}.",
+                present::file_name(item.source()),
+                facts.width,
+                facts.height,
+                facts.bit_depth,
+            )
+        },
+    )
+}
+
+/// The output name and the full timing of the selected trial.
+fn detail_text(experiment: &Experiment, selected: Option<usize>) -> String {
+    let Some((at, trial)) = selected.and_then(|at| Some((at, experiment.trials.get(at)?))) else {
+        return String::new();
+    };
+    let name = trial
+        .job
+        .destination
+        .to_path_buf()
+        .map_or_default(|path| present::file_name(&path));
+    let timing = match &trial.outcome {
+        Some(TrialOutcome::Completed {
+            wall_us, timing, ..
+        }) => format!(" Time: {}.", timing_text(*wall_us, timing.as_ref())),
+        _ => String::new(),
+    };
+    format!("Trial {}: {name}.{timing}", at + 1)
+}
+
+/// Empties the results of the panel.
+fn clear(global: &Panel<'_>) {
+    global.set_summary(SharedString::new());
+    global.set_policy(model(Vec::new()));
+    global.set_rows(model(Vec::new()));
+    global.set_selected(-1);
+    global.set_can_stop(false);
+    global.set_can_continue(false);
+    global.set_can_open(false);
+    global.set_can_clone(false);
+    global.set_plot_commands(SharedString::new());
+    global.set_plot_caption(SharedString::new());
+    global.set_detail(SharedString::new());
+}
+
 /// Pushes the whole panel.
 pub fn render_experiment(window: &AppWindow, session: &Session) {
     let lab = session.experiment();
@@ -326,28 +399,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     if global.get_presets() != presets {
         global.set_presets(presets.into());
     }
-    global.set_source(
-        state
-            .experiment_source()
-            .map_or_else(
-                |_| "Source: none. Select a checked source in Encode.".to_owned(),
-                |(item, facts)| {
-                    let frames = facts.frame_count.map_or_else(
-                        || "frame count not known".to_owned(),
-                        |n| format!("{n} frames"),
-                    );
-                    format!(
-                        "Source: {}, {} × {}, {}-bit, {}.",
-                        present::file_name(item.source()),
-                        facts.width,
-                        facts.height,
-                        facts.bit_depth,
-                        frames
-                    )
-                },
-            )
-            .into(),
-    );
+    global.set_source(source_text(state).into());
     // The preview checks the destinations on disk: only while the panel shows it.
     let (plan, problem, queue_text) = if lab.shown() {
         plan_lines(session)
@@ -367,17 +419,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
         Sort::Psnr => 2,
     });
     let Some(experiment) = lab.experiment() else {
-        global.set_summary(SharedString::new());
-        global.set_policy(model(Vec::new()));
-        global.set_rows(model(Vec::new()));
-        global.set_selected(-1);
-        global.set_can_stop(false);
-        global.set_can_continue(false);
-        global.set_can_open(false);
-        global.set_can_clone(false);
-        global.set_plot_commands(SharedString::new());
-        global.set_plot_caption(SharedString::new());
-        global.set_detail(SharedString::new());
+        clear(&global);
         return;
     };
     let rows = experiment.rows(lab.sort());
@@ -401,27 +443,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
             .and_then(|at| i32::try_from(at).ok())
             .unwrap_or(-1),
     );
-    global.set_detail(
-        selected
-            .and_then(|at| experiment.trials.get(at).map(|trial| (at, trial)))
-            .map(|(at, trial)| {
-                let name = trial
-                    .job
-                    .destination
-                    .to_path_buf()
-                    .map(|path| present::file_name(&path))
-                    .unwrap_or_default();
-                let timing = match &trial.outcome {
-                    Some(TrialOutcome::Completed {
-                        wall_us, timing, ..
-                    }) => format!(" Time: {}.", timing_text(*wall_us, timing.as_ref())),
-                    _ => String::new(),
-                };
-                format!("Trial {}: {name}.{timing}", at + 1)
-            })
-            .unwrap_or_default()
-            .into(),
-    );
+    global.set_detail(detail_text(experiment, selected).into());
     let pending = !experiment.pending().is_empty();
     global.set_can_stop(pending || measuring.is_some());
     global.set_can_continue(

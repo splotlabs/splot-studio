@@ -832,7 +832,12 @@ fn queue_matrix(rig: &Rig, crfs: &str, presets: &str, count: usize) {
         rig.panel().get_crfs(),
         rig.panel().get_presets()
     );
-    assert!(plan[0].starts_with(&format!("{count} trials")), "{plan:?}");
+    let trials = if count == 1 {
+        "1 trial:".to_owned()
+    } else {
+        format!("{count} trials:")
+    };
+    assert!(plan[0].starts_with(&trials), "{plan:?}");
     assert!(
         plan.iter()
             .any(|line| line.contains("Basis: each output at most"))
@@ -992,8 +997,7 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
     let window = rig.window();
     let stem = source
         .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
+        .map_or_default(|s| s.to_string_lossy().into_owned());
     let taken = source.with_file_name(format!("{stem}-crf45-p10.ivf"));
     fs::write(&taken, b"keep").unwrap_or_else(|e| unreachable!("{e}"));
     if depth == 8 {
@@ -1032,7 +1036,7 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
         let encode = result.encode.as_deref().unwrap_or_else(|| unreachable!());
         assert_eq!(encode.requested.base.crf.get(), trial.crf);
         assert_eq!(encode.frames, FRAMES as u64);
-        assert!(!encode.effective.is_empty());
+        assert_ne!(encode.effective.len(), 0);
         let metrics = trial.metrics.as_ref().unwrap_or_else(|| unreachable!());
         assert_eq!(metrics.measured, FRAMES as u64);
         assert_eq!(metrics.request.format.bit_depth, depth);

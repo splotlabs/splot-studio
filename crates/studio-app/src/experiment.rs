@@ -392,11 +392,17 @@ impl Experiment {
         stopped
     }
 
-    /// The first completed trial that has no measurement and no reason for none.
+    /// The first completed trial of this data folder that has no
+    /// measurement and no reason for none. A trial from a file is never
+    /// measured by itself: its paths are untrusted data, so only an action
+    /// of the user on that trial reads its files.
     #[must_use]
     pub fn next_to_measure(&self) -> Option<usize> {
         self.trials.iter().position(|trial| {
-            trial.result().is_some() && trial.metrics.is_none() && trial.unmeasured.is_none()
+            trial.item.is_some()
+                && trial.result().is_some()
+                && trial.metrics.is_none()
+                && trial.unmeasured.is_none()
         })
     }
 
@@ -408,10 +414,14 @@ impl Experiment {
             Some(_) => return Err("The trial did not complete.".into()),
         }
         let Some(metrics) = &trial.metrics else {
-            return Err(trial
-                .unmeasured
-                .clone()
-                .unwrap_or_else(|| "Studio has not measured it yet.".into()));
+            return Err(trial.unmeasured.clone().unwrap_or_else(|| {
+                if trial.item.is_some() {
+                    "Studio has not measured it yet.".into()
+                } else {
+                    "Not measured. This trial came from a file. Open it in Compare to measure it."
+                        .into()
+                }
+            }));
         };
         let coverage = &metrics.request.coverage;
         if metrics.request.schema != METRICS_SCHEMA {

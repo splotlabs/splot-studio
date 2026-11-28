@@ -328,9 +328,8 @@ impl Session {
             .selected
             .and_then(|selected| rows.iter().position(|row| row.index == selected));
         let target = match (at, step) {
-            (_, i32::MIN) => 0,
             (_, i32::MAX) => last,
-            (None, _) => 0,
+            (_, i32::MIN) | (None, _) => 0,
             (Some(at), step) => at
                 .saturating_add_signed(isize::try_from(step).unwrap_or(0))
                 .min(last),
@@ -788,9 +787,53 @@ mod tests {
         let rows = session
             .experiment()
             .experiment()
-            .map(|e| e.rows(crate::experiment::Sort::Size))
-            .unwrap_or_default();
+            .map_or_default(|e| e.rows(crate::experiment::Sort::Size));
         assert!(rows.iter().any(|row| row.index == 0 && row.rank.is_err()));
+    }
+
+    #[test]
+    fn a_trial_from_a_file_reads_no_file_until_the_user_opens_it() {
+        let scratch = Scratch::new("experiment-from-file");
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        for trial in &mut experiment.trials {
+            trial.item = None;
+            trial.metrics = None;
+            trial.lowest = None;
+        }
+        let mut session = session(None);
+        assert!(session.experiment_opened(Some(experiment)).is_some());
+        // Idle, with completed trials that have no measurement: nothing starts.
+        let _ = session.settle_experiment(Instant::now());
+        let _ =
+            session.experiment_input(Input::Sort(crate::experiment::Sort::Psnr), Instant::now());
+        assert!(session.experiment().measuring().is_none());
+        assert!(!session.experimenting() && !session.comparing());
+        assert!(matches!(session.compare().status(), Status::Empty(_)));
+        let opened = session
+            .experiment()
+            .experiment()
+            .cloned()
+            .unwrap_or_else(|| unreachable!());
+        assert!(
+            opened
+                .trials
+                .iter()
+                .all(|t| t.metrics.is_none() && t.unmeasured.is_none())
+        );
+        let rows = opened.rows(crate::experiment::Sort::Trial);
+        assert!(rows.iter().all(|row| {
+            row.rank
+                .as_ref()
+                .is_err_and(|why| why.contains("Open it in Compare"))
+        }));
+        // The user opens one trial in Compare: Studio reads that pair, and
+        // only then. Without an engine the read fails and says so.
+        let _ = session.experiment_input(Input::Select(0), Instant::now());
+        let _ = session.experiment_input(Input::Compare, Instant::now());
+        let saved = session.compare().saved().unwrap_or_else(|| unreachable!());
+        assert_eq!(Some(&saved.setup.b), opened.trials[0].result());
+        assert!(matches!(session.compare().status(), Status::Failed { .. }));
+        assert!(session.experiment().measuring().is_none());
     }
 
     #[test]

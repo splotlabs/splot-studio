@@ -249,12 +249,7 @@ fn execute_encode(
         stage: Stage::Encoding,
     });
     let temp = open_output(destination, &source, control, report)?;
-    let mut timing = JobTiming {
-        source_us: 0,
-        encoder_us: 0,
-        verifying_us: 0,
-        trace_us: 0,
-    };
+    let mut timing = JobTiming::default();
     let frames = encode(
         &mut source,
         (&config, &mut encoder),
@@ -272,9 +267,9 @@ fn execute_encode(
         kind: output_kind,
         frames,
     };
-    let verifying = Instant::now();
-    let mut checks = checked(temp.as_file(), expected, cancel)?;
-    timing.verifying_us = micros(verifying);
+    let mut checks = timed(&mut timing.verifying_us, || {
+        checked(temp.as_file(), expected, cancel)
+    })?;
     let pass_digest = if let Some((digest, identity)) = verified_identity {
         if source.pass_identity(cancel)? != identity {
             return Err(Stop::failed(
@@ -287,23 +282,15 @@ fn execute_encode(
     } else {
         None
     };
-    let tracing = Instant::now();
     let pending = capture
         .map(|capture| {
-            let taken = encoder.take_decision_trace();
-            write_trace(
-                job,
-                capture,
-                taken,
-                (temp.as_file(), frames),
-                destination,
-                control,
-            )
+            timed(&mut timing.trace_us, || {
+                let taken = encoder.take_decision_trace();
+                let output = (temp.as_file(), frames);
+                write_trace(job, capture, taken, output, destination, control)
+            })
         })
         .transpose()?;
-    if pending.is_some() {
-        timing.trace_us = micros(tracing);
-    }
     if !control.claim_publish() {
         return Err(Stop::Cancelled);
     }
