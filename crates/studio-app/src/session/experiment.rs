@@ -704,6 +704,8 @@ impl Session {
     /// and the modification time of the experiment, as a job preflight
     /// checks it. [`Self::experiment_source_checked`] takes the answer.
     pub(super) fn check_experiment_source(&mut self) {
+        // An answer of an earlier check does not apply, even without a new one.
+        self.lab.source_check += 1;
         let Some(path) = self
             .lab
             .experiment
@@ -712,7 +714,6 @@ impl Session {
         else {
             return;
         };
-        self.lab.source_check += 1;
         let check = self.lab.source_check;
         let post = Arc::clone(&self.post);
         // A file on a slow or network disk must not stop the window. Without
