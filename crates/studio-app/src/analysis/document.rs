@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use studio_domain::analysis::{DocumentSummary, Element, Row, RowFilter, Span};
+use studio_domain::analysis::{DocumentSummary, Element, Row, RowFilter, SourceDigest, Span};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::timeline::TimelineSelection;
 
@@ -83,11 +83,15 @@ pub enum ReadEnd {
 
 /// The view on a read of a document, to restore on the next read of the
 /// same file: kept across a failed read, saved in the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Restore {
     /// The file as it was read. The view applies only to a file that
     /// matches it.
     pub fingerprint: SourceFingerprint,
+    /// SHA-256 of the whole file, when the read hashed all of it. A file at
+    /// another place or with another modification time is the same file
+    /// only when its digest is equal.
+    pub digest: Option<SourceDigest>,
     /// The selected element, by index.
     pub selected: Option<u64>,
     /// The filter.
@@ -113,6 +117,32 @@ pub struct Saved {
 #[must_use]
 pub fn same_file(a: SourceFingerprint, b: SourceFingerprint) -> bool {
     a.len == b.len && a.modified.is_some() && a.modified == b.modified
+}
+
+/// The digest of `summary` when the read hashed the whole file.
+#[must_use]
+pub fn whole_digest(summary: &DocumentSummary) -> Option<&SourceDigest> {
+    summary
+        .digest
+        .as_deref()
+        .filter(|digest| digest.bytes == summary.fingerprint.len)
+}
+
+impl Restore {
+    /// Whether `summary` is a read of the file this view was made on: the
+    /// same size and modification time, or the same content.
+    #[must_use]
+    pub fn applies_to(&self, summary: &DocumentSummary) -> bool {
+        same_file(self.fingerprint, summary.fingerprint)
+            || (self.digest.is_some() && self.digest.as_ref() == whole_digest(summary))
+    }
+
+    /// Whether only a read can tell if the file that is `now` at the path
+    /// is the file this view was made on.
+    #[must_use]
+    pub fn needs_read(&self, now: SourceFingerprint) -> bool {
+        self.digest.is_some() && self.fingerprint.len == now.len
+    }
 }
 
 /// The selected element.
@@ -303,17 +333,18 @@ impl Document {
     pub fn restore(&self) -> Option<Restore> {
         match &self.phase {
             // A restored view this read could not apply, until replaced.
-            Phase::Open(_) if self.restore.is_some() => self.restore.map(|r| Restore {
+            Phase::Open(_) if self.restore.is_some() => self.restore.clone().map(|r| Restore {
                 bytes_shown: self.bytes.shown,
                 ..r
             }),
             Phase::Open(summary) => Some(Restore {
                 fingerprint: summary.fingerprint,
+                digest: whole_digest(summary).cloned(),
                 selected: self.selected.as_ref().map(|s| s.row.index),
                 filter: self.filter,
                 bytes_shown: self.bytes.shown,
             }),
-            _ => self.restore,
+            _ => self.restore.clone(),
         }
     }
 

@@ -13,6 +13,7 @@ mod coefficients;
 mod compare;
 pub(crate) mod entropy;
 mod evidence;
+mod investigation;
 pub(crate) mod layers;
 mod references;
 pub(crate) mod stages;
@@ -41,6 +42,7 @@ use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
 pub use compare::render_compare;
+pub use investigation::render_investigation;
 
 /// How many files the confirmation names before "and N more files".
 const SHEET_FILES: usize = 5;

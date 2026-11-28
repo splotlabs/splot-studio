@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Investigations: the notes and bookmarks of a piece of work, the file
+//! that saves them with the view of the workspaces, and the report.
+//!
+//! An [`Investigation`] holds the human record ([`Record`]). The journal
+//! keeps it with the view, so it survives a restart. The user saves it to
+//! an investigation file ([`save`]) and opens one ([`load`]) explicitly.
+//! The file holds references and identities only. It holds no media.
+//!
+//! Evidence rules:
+//! - A bookmark names its file by content: the SHA-256 of the whole file
+//!   and a byte offset ([`Target`]). A path or a file name is never proof.
+//!   A bookmark is usable only while an open document has that digest
+//!   ([`document_of`]).
+//! - A view of a document applies again only to the same file. See
+//!   [`crate::analysis::Restore::applies_to`]. The inspect process hashes
+//!   the file. The window thread compares two digests.
+//! - Notes and bookmark notes are kept when a file is missing or changed.
+//!
+//! To add a kind of evidence reference, add a variant to [`Target`] with
+//! the identity of its evidence, and a new [`VERSION`]. A build that does
+//! not know the variant refuses the file by its version.
+
+use serde::{Deserialize, Serialize};
+use studio_domain::analysis::SourceDigest;
+
+use crate::analysis::Analysis;
+
+mod file;
+mod report;
+#[cfg(test)]
+mod tests;
+
+pub use file::{FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, Snapshot, VERSION, load, save};
+pub use report::{Provenance, report};
+
+/// The most characters the notes keep.
+pub const MAX_NOTES: usize = 32_768;
+
+/// The most bookmarks an investigation keeps.
+pub const MAX_BOOKMARKS: usize = 256;
+
+/// The most characters the note of one bookmark keeps.
+pub const MAX_BOOKMARK_NOTE: usize = 512;
+
+/// The most characters a file name or an element description keeps.
+pub const MAX_LABEL: usize = 255;
+
+/// What a bookmark points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Target {
+    /// An element of an AV2 stream.
+    Stream {
+        /// The file name when the bookmark was made. For display only.
+        name: String,
+        /// SHA-256 of the whole file. This is the identity of the file.
+        digest: SourceDigest,
+        /// The first byte of the element.
+        offset: u64,
+        /// What the element was when the bookmark was made.
+        element: String,
+        /// The output picture, when the timeline selection named one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<u64>,
+    },
+}
+
+/// A place the user marked, with the note the user wrote for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bookmark {
+    /// The text of the user.
+    pub note: String,
+    /// The place.
+    pub target: Target,
+}
+
+/// The human record of an investigation.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Record {
+    /// Free notes.
+    pub notes: String,
+    /// The bookmarks, in the order the user made them.
+    pub bookmarks: Vec<Bookmark>,
+}
+
+impl Record {
+    /// Whether there are no notes and no bookmarks.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.notes.is_empty() && self.bookmarks.is_empty()
+    }
+}
+
+/// Text from a person or a file, made safe to show and to report: no
+/// control character and no character that changes the text direction, and
+/// at most `max` characters. With `lines`, line breaks and tabs stay.
+#[must_use]
+pub fn clean(text: &str, max: usize, lines: bool) -> String {
+    text.chars()
+        .filter(|c| {
+            (lines && matches!(c, '\n' | '\t'))
+                || !(c.is_control()
+                    || matches!(
+                        c,
+                        '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                    ))
+        })
+        .take(max)
+        .collect()
+}
+
+/// The index of the open document whose file is the file of `target`.
+/// `None` when no document has been read to its end with that content.
+#[must_use]
+pub fn document_of(analysis: &Analysis, target: &Target) -> Option<usize> {
+    let Target::Stream { digest, .. } = target;
+    analysis
+        .documents()
+        .iter()
+        .position(|doc| doc.digest() == Some(digest))
+}
+
+/// Something the user did to the investigation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// The notes, as edited.
+    Notes(String),
+    /// Bookmark the selection of the shown document.
+    Add,
+    /// Remove the bookmark at this index.
+    Remove(usize),
+    /// The note of the bookmark at this index, as edited.
+    Note(usize, String),
+    /// Go to the bookmark at this index.
+    Go(usize),
+}
+
+/// The notes and bookmarks of the session, and what the last action said.
+#[derive(Debug, Default)]
+pub struct Investigation {
+    record: Record,
+    /// The record has content that no investigation file holds for certain.
+    unsaved: bool,
+    status: Option<(String, bool)>,
+}
+
+impl Investigation {
+    /// The record the journal kept. Studio cannot tell if a file holds it.
+    #[must_use]
+    pub fn restored(record: Record) -> Self {
+        Self {
+            unsaved: !record.is_empty(),
+            record,
+            ..Self::default()
+        }
+    }
+
+    /// The notes and bookmarks.
+    #[must_use]
+    pub const fn record(&self) -> &Record {
+        &self.record
+    }
+
+    /// Whether opening another investigation would lose notes or bookmarks.
+    #[must_use]
+    pub const fn unsaved(&self) -> bool {
+        self.unsaved
+    }
+
+    /// What the last action said, and whether it is a problem.
+    #[must_use]
+    pub fn status(&self) -> Option<(&str, bool)> {
+        self.status
+            .as_ref()
+            .map(|(text, problem)| (text.as_str(), *problem))
+    }
+
+    pub(crate) fn say(&mut self, text: impl Into<String>, problem: bool) {
+        self.status = Some((text.into(), problem));
+    }
+
+    fn edited(&mut self) {
+        self.unsaved = true;
+        self.status = None;
+    }
+
+    pub(crate) fn set_notes(&mut self, text: &str) {
+        let notes = clean(text, MAX_NOTES, true);
+        if notes != self.record.notes {
+            self.record.notes = notes;
+            self.edited();
+        }
+        if text.chars().count() > MAX_NOTES {
+            self.say(
+                format!("Studio keeps the first {MAX_NOTES} characters of the notes."),
+                true,
+            );
+        }
+    }
+
+    pub(crate) fn add(&mut self, bookmark: Bookmark) {
+        if self.record.bookmarks.len() >= MAX_BOOKMARKS {
+            self.say(
+                format!("An investigation keeps {MAX_BOOKMARKS} bookmarks. Remove one first."),
+                true,
+            );
+            return;
+        }
+        self.record.bookmarks.push(bookmark);
+        self.edited();
+    }
+
+    pub(crate) fn remove(&mut self, index: usize) {
+        if index < self.record.bookmarks.len() {
+            self.record.bookmarks.remove(index);
+            self.edited();
+        }
+    }
+
+    pub(crate) fn set_note(&mut self, index: usize, text: &str) {
+        let note = clean(text, MAX_BOOKMARK_NOTE, false);
+        if let Some(bookmark) = self.record.bookmarks.get_mut(index)
+            && bookmark.note != note
+        {
+            bookmark.note = note;
+            self.edited();
+        }
+    }
+
+    /// An investigation file was opened: its record replaces this one.
+    pub(crate) fn opened(&mut self, record: Record, status: String) {
+        self.record = record;
+        self.unsaved = false;
+        self.say(status, false);
+    }
+
+    /// An investigation file now holds the record.
+    pub(crate) fn saved(&mut self, record: &Record) {
+        // An edit made while the file was written is not in the file.
+        self.unsaved = *record != self.record;
+        self.say("Studio saved the investigation.", false);
+    }
+}

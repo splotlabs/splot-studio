@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The investigation panel: free notes, the bookmarks and the actions that
+// save, open and report an investigation. Rust owns every value and string.
+// The window shows the panel in a popup over the shown workspace.
+
+import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+// One bookmark. `state` says in words if Studio verified its file, so the
+// state does not rest on colour.
+export struct BookmarkRow {
+    title: string,
+    state: string,
+    note: string,
+    usable: bool,
+}
+
+export global Investigation {
+    // "Investigation", or "Investigation · 3" with bookmarks.
+    in property <string> label: "Investigation";
+    in-out property <string> notes;
+    in property <[BookmarkRow]> bookmarks;
+    in property <bool> can-bookmark;
+    // Why the selection cannot be bookmarked now.
+    in property <string> bookmark-hint;
+    // What the last action said.
+    in property <string> status;
+    in property <bool> status-problem;
+    // A file task runs.
+    in property <bool> busy;
+    // Open would replace notes or bookmarks that no file holds.
+    in property <bool> confirm-open;
+
+    callback edit-notes(string);
+    callback add-bookmark();
+    callback go(int);
+    callback remove(int);
+    callback edit-note(int, string);
+    callback save();
+    callback open();
+    callback confirm-open-answer(bool);
+    callback export-report();
+}
+
+export component InvestigationPanel inherits Rectangle {
+    callback close();
+
+    public function focus-notes() {
+        notes.focus();
+    }
+
+    background: Tokens.raised;
+    border-color: Tokens.border;
+    border-width: 1px;
+    border-radius: Tokens.radius-large;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #0000004d;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: "Investigation";
+
+    // Escape from any control closes the panel. Never a Tab stop.
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-3;
+
+            Text {
+                text: "Investigation";
+                color: Tokens.text;
+                font-size: Tokens.type-title * 1rem;
+                font-weight: Tokens.weight-semibold;
+            }
+
+            ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+
+                body := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: Tokens.space-2;
+                    padding-right: Tokens.space-4;
+
+                    Caption {
+                        text: "Studio keeps the notes and bookmarks with this window. Save them to an investigation file to keep or share them. The file names your media files. It does not contain them.";
+                    }
+
+                    if Investigation.status != "": Caption {
+                        text: Investigation.status;
+                        color: Investigation.status-problem ? Tokens.error : Tokens.text-secondary;
+                        accessible-live-region: polite;
+                    }
+
+                    if Investigation.confirm-open: VerticalLayout {
+                        spacing: Tokens.space-1;
+
+                        Label {
+                            text: "No file holds the current notes or bookmarks. Open replaces them.";
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Tokens.space-3;
+
+                            LinkButton {
+                                text: "Replace and Open…";
+                                description: "Discard the current notes and bookmarks and choose an investigation file";
+                                clicked => {
+                                    Investigation.confirm-open-answer(true);
+                                }
+                            }
+
+                            LinkButton {
+                                text: "Keep";
+                                description: "Keep the current notes and bookmarks";
+                                init => {
+                                    self.focus();
+                                }
+                                clicked => {
+                                    Investigation.confirm-open-answer(false);
+                                }
+                            }
+                        }
+                    }
+
+                    SectionTitle {
+                        text: "Notes";
+                    }
+
+                    notes := TextEdit {
+                        height: 112px;
+                        text <=> Investigation.notes;
+                        wrap: word-wrap;
+                        placeholder-text: "What you found";
+                        accessible-label: "Investigation notes";
+                        edited(text) => {
+                            Investigation.edit-notes(text);
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+
+                        SectionTitle {
+                            text: "Bookmarks";
+                            vertical-alignment: center;
+                            horizontal-stretch: 1;
+                        }
+
+                        LinkButton {
+                            min-height: 0;
+                            text: "Add Bookmark";
+                            description: Investigation.can-bookmark
+                                ? "Bookmark the element that is selected in Analyze"
+                                : Investigation.bookmark-hint;
+                            enabled: Investigation.can-bookmark;
+                            clicked => {
+                                Investigation.add-bookmark();
+                            }
+                        }
+                    }
+
+                    if !Investigation.can-bookmark: Caption {
+                        text: Investigation.bookmark-hint;
+                    }
+
+                    for mark[i] in Investigation.bookmarks: VerticalLayout {
+                        spacing: Tokens.space-1;
+                        accessible-role: list-item;
+                        accessible-label: "Bookmark " + (i + 1) + ": " + mark.title + ". " + mark.state;
+                        accessible-item-index: i;
+                        accessible-item-count: Investigation.bookmarks.length;
+
+                        Label {
+                            text: (i + 1) + ". " + mark.title;
+                            wrap: char-wrap;
+                            accessible-role: none;
+                        }
+
+                        Caption {
+                            text: mark.state;
+                            color: mark.usable ? Tokens.text-secondary : Tokens.warning;
+                            accessible-role: none;
+                        }
+
+                        LineEdit {
+                            text: mark.note;
+                            placeholder-text: "Note";
+                            accessible-label: "Note of bookmark " + (i + 1);
+                            edited(text) => {
+                                Investigation.edit-note(i, text);
+                            }
+                        }
+
+                        HorizontalLayout {
+                            alignment: start;
+                            spacing: Tokens.space-3;
+
+                            LinkButton {
+                                min-height: 0;
+                                text: "Go to";
+                                description: mark.usable
+                                    ? "Show bookmark " + (i + 1) + " in Analyze"
+                                    : mark.state;
+                                enabled: mark.usable;
+                                clicked => {
+                                    Investigation.go(i);
+                                    root.close();
+                                }
+                            }
+
+                            LinkButton {
+                                min-height: 0;
+                                text: "Remove";
+                                description: "Remove bookmark " + (i + 1) + " and its note";
+                                clicked => {
+                                    Investigation.remove(i);
+                                    close-button.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    Caption {
+                        text: "A bookmark keeps the selected element and its output picture. It does not keep a block selection.";
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                Button {
+                    text: "Open…";
+                    accessible-label: "Open Investigation";
+                    accessible-description: "Open an investigation file. It replaces the documents, the comparison, the notes and the bookmarks.";
+                    enabled: !Investigation.busy;
+                    clicked => {
+                        Investigation.open();
+                    }
+                }
+
+                Button {
+                    text: "Save…";
+                    accessible-label: "Save Investigation";
+                    accessible-description: "Save the notes, the bookmarks and the open documents to a new investigation file";
+                    enabled: !Investigation.busy;
+                    clicked => {
+                        Investigation.save();
+                    }
+                }
+
+                Button {
+                    text: "Report…";
+                    accessible-label: "Export Investigation Report";
+                    accessible-description: "Write a text report with file names only and no media";
+                    enabled: !Investigation.busy;
+                    clicked => {
+                        Investigation.export-report();
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                close-button := Button {
+                    text: "Close";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}

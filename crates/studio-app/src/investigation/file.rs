@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The investigation file: one versioned JSON document with the journal's
+//! view record ([`JournalView`]: the documents and their views, the
+//! comparison, the notes and the bookmarks) and where it was saved.
+//!
+//! A file to open is untrusted data. [`load`] only reads: it runs nothing,
+//! fetches nothing and writes nothing. It refuses a file that is too large,
+//! of another version, or over a count or length limit, before any of it is
+//! used. A refused file changes nothing.
+//!
+//! Path policy. The file names media by absolute path. A path is used only
+//! when it is a plain local path of this system: absolute, on a disk, with
+//! no `..` part. Other references are left out and counted. One relocation
+//! is automatic: a file that was under the folder of the investigation file
+//! when it was saved is looked for at the same relative place under the
+//! folder that holds the investigation file now, and only when that place
+//! does not lead out of that folder through a link. A relocated file is
+//! only a candidate. The read of the document or the comparison then checks
+//! its identity.
+
+use std::fmt;
+use std::fs::{self, File};
+use std::io::{self, Read as _};
+use std::path::{Component, Path, PathBuf, Prefix};
+
+use serde::{Deserialize, Serialize};
+use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::{Reference, StreamInput};
+use studio_domain::job::WirePath;
+
+use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
+use crate::compare::SavedComparison;
+use crate::journal::{JournalOrigin, JournalView};
+use crate::portable_preset::publish;
+use crate::recovery::{self, RestoredView};
+
+/// The investigation file format this build writes and reads.
+pub const VERSION: u32 = 1;
+
+/// The file name the Save dialog suggests.
+pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
+
+/// The largest investigation file this build writes or reads.
+pub const MAX_FILE_BYTES: u64 = 1 << 20;
+
+/// The most documents a file can list. The workspace restores four.
+const MAX_DOCUMENTS: usize = 16;
+
+/// The most options the encode job of one comparison side can record.
+const MAX_OPTIONS: usize = 4096;
+
+/// The most characters of a version or revision text.
+const MAX_REVISION: usize = 64;
+
+/// Why an investigation file was not written or not opened.
+#[derive(Debug)]
+pub enum FileError {
+    /// The file cannot be read or safely created.
+    File(io::Error),
+    /// The data is larger than [`MAX_FILE_BYTES`].
+    Size,
+    /// The data is not an investigation file.
+    Format(serde_json::Error),
+    /// The file has a format version that this build does not read.
+    Version(u32),
+    /// A count or a length in the file is over its limit, or a value is malformed.
+    Limit(&'static str),
+}
+
+impl fmt::Display for FileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::File(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                f.write_str("A file already uses this name. Choose a new name.")
+            }
+            Self::File(error) => write!(f, "Cannot read or create the file. {error}"),
+            Self::Size => write!(
+                f,
+                "Use an investigation file of at most {MAX_FILE_BYTES} bytes."
+            ),
+            Self::Format(error) => write!(f, "Use a valid investigation file. {error}"),
+            Self::Version(version) => write!(
+                f,
+                "This file uses investigation format {version}. This version of Studio reads \
+                 format {VERSION}."
+            ),
+            Self::Limit(what) => write!(
+                f,
+                "This investigation file has {what}. Studio does not open it."
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FileError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::File(error) => Some(error),
+            Self::Format(error) => Some(error),
+            _ => None,
+        }
+    }
+}
+
+impl From<io::Error> for FileError {
+    fn from(error: io::Error) -> Self {
+        Self::File(error)
+    }
+}
+
+impl From<serde_json::Error> for FileError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Format(error)
+    }
+}
+
+/// Only the field that must be readable at every version.
+#[derive(Deserialize)]
+struct Header {
+    version: u32,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct InvestigationFile {
+    version: u32,
+    /// The version of Studio that saved the file.
+    app_version: String,
+    /// The Splot revision of the engine at the save, when it had answered.
+    codec_revision: Option<String>,
+    /// The folder the file was saved in.
+    root: WirePath,
+    view: JournalView,
+}
+
+/// What a save writes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Snapshot {
+    /// The documents and their views, the comparison, the notes and the bookmarks.
+    pub view: JournalView,
+    /// The Splot revision of the engine, when it has answered.
+    pub codec_revision: Option<String>,
+}
+
+/// An opened investigation file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Loaded {
+    /// The documents, the comparison, the notes and the bookmarks. Nothing
+    /// about a media file is in it.
+    pub view: RestoredView,
+    /// The Splot revision of the engine that saved the file.
+    pub codec_revision: Option<String>,
+    /// The documents and comparisons left out by the path policy.
+    pub refused: usize,
+    /// The files found under the folder of the investigation file.
+    pub relocated: usize,
+}
+
+/// Writes the investigation to a new file at `path`. The file holds no
+/// media. Every document is recorded as a plain file: a queue item of this
+/// system means nothing in a file that another system can open.
+///
+/// This needs a file system that can publish a new hard link in the folder.
+///
+/// # Errors
+/// When the investigation is over a limit or the file cannot be created.
+/// An existing file is never replaced.
+pub fn save(path: &Path, snapshot: Snapshot) -> Result<(), FileError> {
+    let path = std::path::absolute(path)?;
+    let root = path.parent().unwrap_or(Path::new(""));
+    let Snapshot {
+        mut view,
+        codec_revision,
+    } = snapshot;
+    let shown = view
+        .documents
+        .get(view.shown_document)
+        .map(|doc| doc.source.clone());
+    let mut sources: Vec<WirePath> = Vec::new();
+    view.documents.retain_mut(|doc| {
+        doc.origin = JournalOrigin::File;
+        let first = !sources.contains(&doc.source);
+        sources.push(doc.source.clone());
+        first
+    });
+    view.shown_document = shown
+        .and_then(|shown| view.documents.iter().position(|doc| doc.source == shown))
+        .unwrap_or(0);
+    let file = InvestigationFile {
+        version: VERSION,
+        app_version: env!("CARGO_PKG_VERSION").to_owned(),
+        codec_revision,
+        root: WirePath::from_path(root),
+        view,
+    };
+    // The same limits as an open, so a saved file always opens.
+    check(&file)?;
+    let mut bytes = serde_json::to_vec_pretty(&file)?;
+    bytes.push(b'\n');
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(FileError::Size);
+    }
+    publish(&path, &bytes)?;
+    Ok(())
+}
+
+/// Reads the investigation file at `path`. Nothing is written and no media
+/// file is opened.
+///
+/// # Errors
+/// When the file is not a regular file, is too large, has another format
+/// version, is malformed or is over a limit.
+pub fn load(path: &Path) -> Result<Loaded, FileError> {
+    let regular = || FileError::File(io::Error::other("Select a regular file."));
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(regular());
+    }
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(regular());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    let path = std::path::absolute(path)?;
+    parse(&bytes, path.parent().unwrap_or(Path::new("")))
+}
+
+/// The investigation in `bytes`, for a file in folder `root`.
+pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(FileError::Size);
+    }
+    let Header { version } = serde_json::from_slice(bytes)?;
+    if version != VERSION {
+        return Err(FileError::Version(version));
+    }
+    let mut file: InvestigationFile = serde_json::from_slice(bytes)?;
+    check(&file)?;
+
+    let record = &mut file.view.investigation;
+    record.notes = clean(&record.notes, MAX_NOTES, true);
+    for Bookmark { note, target } in &mut record.bookmarks {
+        *note = clean(note, MAX_BOOKMARK_NOTE, false);
+        let Target::Stream { name, element, .. } = target;
+        *name = clean(name, MAX_LABEL, false);
+        *element = clean(element, MAX_LABEL, false);
+    }
+
+    let saved_root = file.root.to_path_buf().ok().filter(|p| plain_local(p));
+    let mut places = Places {
+        saved_root: saved_root.as_deref(),
+        root,
+        relocated: 0,
+    };
+    let mut refused = 0;
+    let view = &mut file.view;
+    let mut shown = 0;
+    let mut kept = Vec::with_capacity(view.documents.len());
+    for (at, mut doc) in std::mem::take(&mut view.documents).into_iter().enumerate() {
+        // An investigation file cannot claim a queue item of this system.
+        doc.origin = JournalOrigin::File;
+        if places.settle(&mut doc.source) {
+            if at == view.shown_document {
+                shown = kept.len();
+            }
+            kept.push(doc);
+        } else {
+            refused += 1;
+        }
+    }
+    view.documents = kept;
+    view.shown_document = shown;
+    if let Some(saved) = &mut view.comparison
+        && !comparison_paths(saved)
+            .into_iter()
+            .all(|path| places.settle(path))
+    {
+        view.comparison = None;
+        refused += 1;
+    }
+    Ok(Loaded {
+        relocated: places.relocated,
+        view: recovery::view(&file.view),
+        codec_revision: file
+            .codec_revision
+            .map(|revision| clean(&revision, MAX_REVISION, false)),
+        refused,
+    })
+}
+
+fn check(file: &InvestigationFile) -> Result<(), FileError> {
+    let long = |text: &str, max: usize| text.chars().nth(max).is_some();
+    let digest = |digest: &SourceDigest| {
+        digest.sha256.len() == 64
+            && digest
+                .sha256
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    };
+    let malformed =
+        || FileError::Limit("a SHA-256 value that is not 64 lowercase hexadecimal digits");
+    if long(&file.app_version, MAX_REVISION)
+        || file
+            .codec_revision
+            .as_ref()
+            .is_some_and(|revision| long(revision, MAX_REVISION))
+    {
+        return Err(FileError::Limit("a version text that is too long"));
+    }
+    let view = &file.view;
+    if view.documents.len() > MAX_DOCUMENTS {
+        return Err(FileError::Limit("too many streams"));
+    }
+    if !view
+        .documents
+        .iter()
+        .filter_map(|doc| doc.read.as_ref()?.digest.as_ref())
+        .all(digest)
+    {
+        return Err(malformed());
+    }
+    let record = &view.investigation;
+    if long(&record.notes, MAX_NOTES) {
+        return Err(FileError::Limit("notes that are too long"));
+    }
+    if record.bookmarks.len() > MAX_BOOKMARKS {
+        return Err(FileError::Limit("too many bookmarks"));
+    }
+    for Bookmark { note, target } in &record.bookmarks {
+        let Target::Stream {
+            name,
+            element,
+            digest: file,
+            ..
+        } = target;
+        if long(note, MAX_BOOKMARK_NOTE) || long(name, MAX_LABEL) || long(element, MAX_LABEL) {
+            return Err(FileError::Limit("a bookmark text that is too long"));
+        }
+        if !digest(file) {
+            return Err(malformed());
+        }
+    }
+    if let Some(saved) = &view.comparison {
+        let streams = match &saved.setup.a {
+            Reference::Stream(a) => vec![a, &saved.setup.b],
+            Reference::EncodeSource => vec![&saved.setup.b],
+        };
+        if streams
+            .iter()
+            .filter_map(|stream| stream.encode.as_deref())
+            .any(|job| {
+                job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS
+            })
+        {
+            return Err(FileError::Limit("too many encoder options"));
+        }
+    }
+    Ok(())
+}
+
+/// Every path a saved comparison can make the engine read.
+fn comparison_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
+    fn stream<'a>(input: &'a mut StreamInput, paths: &mut Vec<&'a mut WirePath>) {
+        paths.push(&mut input.path);
+        if let Some(job) = &mut input.encode {
+            paths.push(&mut job.source.path);
+        }
+    }
+    let mut paths = Vec::new();
+    stream(&mut saved.setup.b, &mut paths);
+    if let Reference::Stream(a) = &mut saved.setup.a {
+        stream(a, &mut paths);
+    }
+    paths
+}
+
+/// Whether `path` is an absolute path on a local disk with no `..` part.
+/// A network share path would make an open reach another machine.
+fn plain_local(path: &Path) -> bool {
+    path.is_absolute()
+        && path.components().all(|part| match part {
+            Component::Normal(_) | Component::RootDir => true,
+            Component::Prefix(prefix) => {
+                matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            }
+            Component::CurDir | Component::ParentDir => false,
+        })
+}
+
+/// Where the investigation file was saved and where it is now.
+struct Places<'a> {
+    saved_root: Option<&'a Path>,
+    root: &'a Path,
+    relocated: usize,
+}
+
+impl Places<'_> {
+    /// Applies the path policy to one reference. `false` refuses it.
+    fn settle(&mut self, wire: &mut WirePath) -> bool {
+        let Some(path) = wire.to_path_buf().ok().filter(|p| plain_local(p)) else {
+            return false;
+        };
+        if let Some(found) = self.relocate(&path) {
+            *wire = WirePath::from_path(&found);
+            self.relocated += 1;
+        }
+        true
+    }
+
+    /// The place of `path` under the folder of the investigation file now,
+    /// when the file moved, `path` was under its folder and a regular file
+    /// is at that place.
+    fn relocate(&self, path: &Path) -> Option<PathBuf> {
+        let saved_root = self.saved_root.filter(|saved| *saved != self.root)?;
+        let candidate = self.root.join(path.strip_prefix(saved_root).ok()?);
+        // A link must not lead out of the folder.
+        let real = fs::canonicalize(&candidate).ok()?;
+        (real.starts_with(fs::canonicalize(self.root).ok()?) && real.is_file()).then_some(candidate)
+    }
+}

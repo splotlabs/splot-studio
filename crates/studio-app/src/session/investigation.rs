@@ -1,0 +1,226 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The investigation of the session: notes, bookmarks, and the save, open
+//! and report of an investigation file. The window reads and writes the
+//! files on another thread. This module gives it the values to write and
+//! takes the values it read. Nothing here changes a queue item or its job.
+
+use std::time::Instant;
+
+use super::{Intent, Outcome, Session, analysis, int};
+use crate::investigation::{
+    Bookmark, Input, Investigation, Loaded, MAX_LABEL, Provenance, Record, Snapshot, Target, clean,
+    document_of, report,
+};
+use crate::present::analysis::row_title;
+
+/// The first characters of a revision, as the workspaces show it.
+fn short(revision: &str) -> &str {
+    revision.get(..12).unwrap_or(revision)
+}
+
+impl Session {
+    /// The notes and bookmarks.
+    #[must_use]
+    pub const fn investigation(&self) -> &Investigation {
+        &self.investigation
+    }
+
+    /// The Splot revision of the engine, when it has answered. All roles
+    /// of one engine executable have the same revision.
+    fn codec_revision(&self) -> Option<&str> {
+        self.state
+            .capabilities()?
+            .options
+            .as_ref()
+            .map(|options| options.codec_revision.as_str())
+    }
+
+    /// Why the selection cannot be bookmarked now, or `None` when it can.
+    #[must_use]
+    pub fn bookmark_refusal(&self) -> Option<&'static str> {
+        match self.analysis.shown() {
+            Some(doc) if doc.place().is_some() => None,
+            Some(doc) if doc.digest().is_some() => Some("Select an element in Analyze first."),
+            Some(_) => Some("Studio must read the stream to its end before it can bookmark it."),
+            None => Some("Open a stream in Analyze and select an element first."),
+        }
+    }
+
+    /// The user did something to the investigation.
+    pub fn investigation_input(&mut self, input: Input, now: Instant) -> Outcome {
+        let mut outcome = Outcome::nothing();
+        if self.shut_down {
+            return outcome;
+        }
+        match input {
+            Input::Notes(text) => self.investigation.set_notes(&text),
+            Input::Note(index, text) => self.investigation.set_note(index, &text),
+            Input::Remove(index) => self.investigation.remove(index),
+            Input::Add => {
+                let place = self
+                    .analysis
+                    .shown()
+                    .and_then(|doc| Some((doc.path(), doc.place()?)));
+                match (place, self.bookmark_refusal()) {
+                    (Some((path, place)), _) => {
+                        let name = path.file_name().map_or_else(String::new, |name| {
+                            clean(&name.to_string_lossy(), MAX_LABEL, false)
+                        });
+                        self.investigation.add(Bookmark {
+                            note: String::new(),
+                            target: Target::Stream {
+                                name,
+                                digest: place.digest,
+                                offset: place.offset,
+                                element: clean(&row_title(&place.row), MAX_LABEL, false),
+                                output: place.output,
+                            },
+                        });
+                    }
+                    (None, refusal) => self.investigation.say(refusal.unwrap_or_default(), true),
+                }
+            }
+            Input::Go(index) => {
+                let Some(mark) = self.investigation.record().bookmarks.get(index) else {
+                    return outcome;
+                };
+                let Target::Stream {
+                    name,
+                    offset,
+                    output,
+                    ..
+                } = &mark.target;
+                let (offset, output) = (*offset, *output);
+                if let Some(at) = document_of(&self.analysis, &mark.target) {
+                    outcome.merge(self.analysis_input(analysis::Input::Show(int(at))));
+                    let effects = self.analysis.go_to_place(offset, output);
+                    self.send_inspect(effects);
+                    // A selected output picture is shown, as for a timeline selection.
+                    self.sync_analysis_preview();
+                    self.sync_block_overlay();
+                    outcome.analysis |= self.analysis.take_dirty();
+                    outcome.preview = self.preview.take_dirty();
+                    outcome.merge(self.dispatch(
+                        Intent::WorkspaceRequested(crate::workspace::Workspace::Analyze),
+                        now,
+                    ));
+                } else {
+                    let text = format!(
+                        "Studio cannot verify the file of this bookmark. Open the stream \
+                         {name} in Analyze and let Studio read it to its end. Studio then \
+                         compares its SHA-256 with the bookmark."
+                    );
+                    self.investigation.say(text, true);
+                }
+            }
+        }
+        // Notes are the work of a person: the journal takes each edit.
+        self.persist();
+        outcome
+    }
+
+    /// What a save writes: the view as the journal records it.
+    #[must_use]
+    pub fn investigation_snapshot(&self) -> Snapshot {
+        Snapshot {
+            view: self.view(),
+            codec_revision: self.codec_revision().map(str::to_owned),
+        }
+    }
+
+    /// A save ended. `saved` is the record that the file holds.
+    pub fn investigation_saved(&mut self, saved: Result<Record, String>) {
+        match saved {
+            Ok(record) => self.investigation.saved(&record),
+            Err(error) => self.investigation.say(error, true),
+        }
+    }
+
+    /// Something about a file task to say in the panel.
+    pub fn investigation_said(&mut self, text: String, problem: bool) {
+        self.investigation.say(text, problem);
+    }
+
+    /// The report of the investigation as this session knows it.
+    #[must_use]
+    pub fn investigation_report(&self) -> String {
+        report(
+            self.investigation.record(),
+            &self.analysis,
+            &self.compare,
+            &Provenance {
+                app_version: env!("CARGO_PKG_VERSION"),
+                codec_revision: self.codec_revision(),
+            },
+        )
+    }
+
+    /// Takes an opened investigation in place of the documents, the
+    /// comparison, the notes and the bookmarks. The queue and its jobs stay
+    /// as they are. No file is read until its workspace shows it, and its
+    /// identity is checked by that read.
+    pub fn investigation_opened(&mut self, loaded: Loaded, now: Instant) -> Outcome {
+        if self.shut_down {
+            return Outcome::nothing();
+        }
+        let Loaded {
+            mut view,
+            codec_revision,
+            refused,
+            relocated,
+        } = loaded;
+        let mut status = vec!["Studio opened the investigation.".to_owned()];
+        // An element index is a fact of one parser revision. A bookmark
+        // names a byte offset, which is not.
+        let current = self.codec_revision();
+        if codec_revision.is_none() || codec_revision.as_deref() != current {
+            for doc in &mut view.documents {
+                if let Some(restore) = &mut doc.restore {
+                    restore.selected = None;
+                }
+            }
+            status.push(format!(
+                "The file was saved with codec {}. This engine has codec {}. Studio does not \
+                 restore the selected elements. Results of the saved codec do not apply.",
+                codec_revision.as_deref().map_or("not known", short),
+                current.map_or("not known", short),
+            ));
+        }
+        if relocated > 0 {
+            status.push(format!(
+                "Studio found {relocated} of the files in the folder of the investigation \
+                 file. It checks each file before it shows the file."
+            ));
+        }
+        if refused > 0 {
+            status.push(format!(
+                "Studio left out {refused} file references. Their paths are not plain local \
+                 paths of this system."
+            ));
+        }
+        let workspace = view.workspace;
+        let record: Record = std::mem::take(&mut view.investigation);
+        let comparison = view.comparison.take();
+
+        // Dialogs that were asked for the replaced documents have no target.
+        self.locating = None;
+        self.compare_dialog = None;
+        let effects = self.analysis.replace(view);
+        self.send_inspect(effects);
+        let effects = self.compare.replace(comparison);
+        self.run_compare(effects);
+        self.investigation.opened(record, status.join(" "));
+
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(workspace), now);
+        self.read_if_shown();
+        self.persist();
+        self.sync_analysis_preview();
+        self.sync_block_overlay();
+        outcome.analysis |= self.analysis.take_dirty();
+        outcome.compare |= self.compare.take_dirty();
+        outcome.preview = self.preview.take_dirty();
+        outcome
+    }
+}

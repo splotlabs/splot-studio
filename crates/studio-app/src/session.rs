@@ -45,6 +45,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod export;
+mod investigation;
 mod preflight;
 mod related;
 
@@ -195,6 +196,7 @@ pub struct Session {
     compare_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
+    investigation: crate::investigation::Investigation,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
@@ -234,6 +236,7 @@ impl Session {
     ) -> Self {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
+        let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
             state,
@@ -263,6 +266,7 @@ impl Session {
             compare_worker: None,
             compare_workers_started: 0,
             compare_dialog: None,
+            investigation: crate::investigation::Investigation::restored(record),
             inspector: None,
             inspectors_started: 0,
             inspect_data_dir,
@@ -1182,6 +1186,7 @@ impl Session {
         let (saved, shown) = self.analysis.saved();
         JournalView {
             comparison: self.compare.saved(),
+            investigation: self.investigation.record().clone(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }

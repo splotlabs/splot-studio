@@ -52,6 +52,7 @@ fn fingerprint(n: u64) -> SourceFingerprint {
 
 fn restore(n: u64, selected: Option<u64>, filter: RowFilter) -> Restore {
     Restore {
+        digest: None,
         fingerprint: fingerprint(n),
         selected,
         filter,
@@ -116,7 +117,7 @@ fn a_changed_file_waits_until_it_is_read_as_new() {
     let engine = Engine { rows: stream(200) };
     // Recorded at another length: not the same file.
     let old = restore(120, Some(3), type_7());
-    let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
     let effects = analysis.read_shown(&Everything(Kind::File));
     let after_open = engine.answer(&mut analysis, effects);
     // Nothing of the new read is asked for or shown: the engine gives it
@@ -138,7 +139,7 @@ fn a_changed_file_waits_until_it_is_read_as_new() {
     assert!(doc(&analysis).selected().is_none());
     assert!(!analysis.needs_engine());
     // The journal keeps the old view, and Jobs has no read of it.
-    assert_eq!(analysis.saved().0, [saved(Some(old))]);
+    assert_eq!(analysis.saved().0, [saved(Some(old.clone()))]);
     let state = crate::state::AppState::default();
     assert!(crate::jobs::list(&state, &analysis).is_empty());
     engine.settle(&mut analysis, after_open);
@@ -149,7 +150,7 @@ fn a_changed_file_waits_until_it_is_read_as_new() {
     assert_eq!(doc(&analysis).filter(), RowFilter::default());
     assert!(doc(&analysis).selected().is_none());
     assert_eq!(
-        analysis.saved().0[0].restore.map(|r| r.fingerprint),
+        analysis.saved().0[0].restore.clone().map(|r| r.fingerprint),
         Some(fingerprint(200))
     );
 }
@@ -165,13 +166,13 @@ fn a_changed_size_or_time_waits_without_a_read() {
         ..fingerprint(200)
     };
     for now in [fingerprint(120), later] {
-        let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+        let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
         assert_eq!(analysis.read_shown(&Stat(now)), []);
         assert_eq!(*doc(&analysis).phase(), Phase::Changed { now });
         assert!(!analysis.needs_engine());
-        assert_eq!(analysis.saved().0, [saved(Some(old))]);
+        assert_eq!(analysis.saved().0, [saved(Some(old.clone()))]);
         // Closing it has no read to close.
-        let mut closed = restored(vec![saved(Some(old))], 0, 0);
+        let mut closed = restored(vec![saved(Some(old.clone()))], 0, 0);
         closed.read_shown(&Stat(now));
         assert_eq!(closed.input(Input::Close), []);
 
@@ -183,7 +184,7 @@ fn a_changed_size_or_time_waits_without_a_read() {
         assert!(doc(&analysis).selected().is_none());
     }
     // The same size and time: it is read, and the engine's reading decides.
-    let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
     let effects = analysis.read_shown(&Stat(fingerprint(200)));
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis).map(|s| s.0), Some(3));
@@ -415,7 +416,7 @@ fn a_dead_engine_keeps_the_view_for_the_next_read() {
         }
     ));
     assert!(!analysis.needs_engine());
-    let kept = analysis.saved().0[0].restore;
+    let kept = analysis.saved().0[0].restore.clone();
     assert_eq!(
         kept.map(|r| (r.selected, r.filter)),
         Some((Some(9), type_7()))
@@ -613,7 +614,7 @@ fn jobs_list_each_read_with_its_own_state() {
 fn a_read_that_stops_early_keeps_the_restored_view() {
     let engine = Engine { rows: stream(200) };
     let old = restore(200, Some(151), type_7());
-    let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
     let open = analysis.read_shown(&Everything(Kind::File));
     // The read is cancelled after 20 OBUs, long before OBU 151.
     let next = analysis.event(
@@ -626,13 +627,13 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     engine.settle(&mut analysis, next);
     assert!(doc(&analysis).selected().is_none());
     assert_eq!(doc(&analysis).filter(), type_7());
-    assert_eq!(analysis.saved().0, [saved(Some(old))]);
+    assert_eq!(analysis.saved().0, [saved(Some(old.clone()))]);
     // Read Again reads the whole file, and the selection comes back.
     let effects = analysis.input(Input::Reopen);
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis).map(|s| s.0), Some(151));
     // A choice of the user's own replaces the restored view.
-    let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
     let open = analysis.read_shown(&Everything(Kind::File));
     let next = analysis.event(
         open[0].request_id,
@@ -644,7 +645,10 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     engine.settle(&mut analysis, next);
     let effects = analysis.input(Input::RowClicked(2));
     engine.settle(&mut analysis, effects);
-    let now = analysis.saved().0[0].restore.and_then(|r| r.selected);
+    let now = analysis.saved().0[0]
+        .restore
+        .clone()
+        .and_then(|r| r.selected);
     assert_eq!(now, selected(&analysis).map(|s| s.0));
     assert!(now.is_some_and(|i| i < 20), "{now:?}");
 }
@@ -656,7 +660,7 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
 fn only_a_real_choice_replaces_the_kept_view() {
     let engine = Engine { rows: stream(200) };
     let old = restore(200, Some(151), type_7());
-    let mut analysis = restored(vec![saved(Some(old))], 0, 0);
+    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
     let open = analysis.read_shown(&Everything(Kind::File));
     let next = analysis.event(
         open[0].request_id,
@@ -683,14 +687,21 @@ fn only_a_real_choice_replaces_the_kept_view() {
     ] {
         let effects = analysis.input(input.clone());
         engine.settle(&mut analysis, effects);
-        let kept = analysis.saved().0[0].restore;
-        assert_eq!(kept.and_then(|r| r.selected), Some(151), "{input:?}");
+        let kept = analysis.saved().0[0].restore.clone();
+        assert_eq!(
+            kept.as_ref().and_then(|r| r.selected),
+            Some(151),
+            "{input:?}"
+        );
         assert_eq!(kept.map(|r| r.filter), Some(type_7()), "{input:?}");
     }
     // A byte selects asynchronously, through a locate: that is a choice.
     let effects = analysis.input(Input::ByteClicked(20));
     engine.settle(&mut analysis, effects);
-    let kept = analysis.saved().0[0].restore.and_then(|r| r.selected);
+    let kept = analysis.saved().0[0]
+        .restore
+        .clone()
+        .and_then(|r| r.selected);
     assert_eq!(kept, selected(&analysis).map(|s| s.0));
     assert!(kept.is_some_and(|i| i != 151), "{kept:?}");
 }
