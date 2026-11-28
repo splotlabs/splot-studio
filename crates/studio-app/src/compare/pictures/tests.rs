@@ -537,6 +537,37 @@ fn unmatched_rows_have_one_side_and_no_difference() {
 }
 
 #[test]
+fn a_difference_of_chroma_goes_to_luma_on_a_pair_without_chroma() {
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    let effects = pictures.input(mode(Mode::Difference, &pictures));
+    show(&mut pictures, &effects);
+    let effects = pictures.input(Input::Surface(2));
+    assert_eq!(asked(&effects).surface, PictureSurface::V);
+    show(&mut pictures, &effects);
+    // The next pair is exact too, but it has no chroma planes.
+    let monochrome = SampleDomain {
+        chroma: ChromaLayout::Monochrome,
+        ..domain(64, 48, 10)
+    };
+    let mut setup = ComparisonSetup::new(Reference::Stream(stream("c.ivf")), stream("d.ivf"));
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    let other = ComparisonSession::resolve(
+        setup,
+        "rev".into(),
+        facts(700, 4, monochrome),
+        facts(900, 5, monochrome),
+    )
+    .unwrap_or_else(|refusal| unreachable!("{refusal}"));
+    let request = asked(&pictures.sync(Some(&other), true));
+    assert!(matches!(request.content, PairContent::Difference { .. }));
+    assert_eq!(request.surface, PictureSurface::Y);
+    let shown = view(&pictures);
+    assert!(shown.difference);
+    assert_eq!((shown.surfaces, shown.surface), (vec!["Y plane"], 0));
+}
+
+#[test]
 fn incompatible_sides_get_pictures_and_never_a_difference() {
     // Two depths at one size: sample values cannot be compared.
     let depths = session(0, domain(64, 48, 8), domain(64, 48, 10));

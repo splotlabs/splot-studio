@@ -494,13 +494,7 @@ impl Pictures {
         self.wipe = saved.wipe;
         self.display = saved.display;
         // The view checks the surface. Zoom and pan need one shared size.
-        if !self.surfaces().contains(&self.surface) {
-            self.surface = if self.mode == Mode::Difference {
-                PictureSurface::Y
-            } else {
-                PictureSurface::Rgb
-            };
-        }
+        self.fit_surface();
         let shared = self.shared_size().is_some();
         self.zoom = if shared { saved.zoom } else { 0 };
         self.origin = saved.origin.filter(|_| shared);
@@ -549,6 +543,18 @@ impl Pictures {
             surfaces.extend([PictureSurface::U, PictureSurface::V]);
         }
         surfaces
+    }
+
+    /// Selects a surface that the mode offers when the selected one is not
+    /// offered. A difference has no RGB surface: it starts at luma.
+    fn fit_surface(&mut self) {
+        if !self.surfaces().contains(&self.surface) {
+            self.surface = if self.mode == Mode::Difference {
+                PictureSurface::Y
+            } else {
+                PictureSurface::Rgb
+            };
+        }
     }
 
     /// The side the single view shows now.
@@ -810,9 +816,7 @@ impl Pictures {
             if !self.modes().contains(&self.mode) {
                 self.mode = Mode::Single;
             }
-            if !self.surfaces().contains(&self.surface) {
-                self.surface = PictureSurface::Rgb;
-            }
+            self.fit_surface();
             self.sample = self
                 .sample
                 .take()
@@ -957,10 +961,7 @@ impl Pictures {
                     self.mode = mode;
                     self.view_note = None;
                     self.held = false;
-                    if !self.surfaces().contains(&self.surface) {
-                        // A difference has no RGB surface: it starts at luma.
-                        self.surface = PictureSurface::Y;
-                    }
+                    self.fit_surface();
                     self.failed = None;
                     self.dirty = true;
                 }

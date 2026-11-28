@@ -172,6 +172,8 @@ fn rows_that_the_request_does_not_hold_end_the_measurement() {
         assert_eq!(effects, [Effect::Stop]);
         assert!(matches!(phase(&metrics), Phase::Interrupted(_)));
         assert!(!metrics.needs_worker() && !metrics.can_export());
+        // The engine did not check the files after the rows: none is kept.
+        assert_eq!(metrics.measurement().map(|m| m.rows().len()), Some(0));
     };
     // A gap, another pair, and more rows than pairs.
     refused(vec![page(1, vec![row(1, [0; 3])])]);
@@ -406,10 +408,11 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
     assert_eq!(metrics.measurement().map(|m| m.rows().len()), Some(1));
     assert_eq!(metrics.measurement().map(Measurement::held), Some(false));
     assert!(!metrics.can_export() && !metrics.needs_worker());
-    // A measurement that still ran has no end.
+    // A measurement that still ran has no end, and its rows were not checked.
     let mut running = measured(&compare, &rows, None);
     running.interrupted("exit status 9");
     assert!(matches!(phase(&running), Phase::Interrupted(_)));
+    assert_eq!(running.measurement().map(|m| m.rows().len()), Some(0));
     assert!(!running.needs_worker());
     // A new measurement can start.
     assert!(matches!(

@@ -77,8 +77,9 @@ codec is young.
   A report names files, not folders. A changed file, film grain policy or alignment
   drops the measurement. A stop also checks the digest of each stream, so the values
   before the stop are values of the compared files. Studio reads the rest of each file
-  for this check, and the metrics section and Jobs say so while it reads. Studio does
-  not measure SSIM or VMAF. Studio keeps the identity, the coverage and the summed error of the last ended
+  for this check, and the metrics section and Jobs say so while it reads. When the
+  engine process ends during a measurement, Studio cannot check the files. Then it
+  keeps no value of that measurement and says so. Studio does not measure SSIM or VMAF. Studio keeps the identity, the coverage and the summed error of the last ended
   measurement, not its rows. When you pair another result, Studio keeps the ended
   measurement of the pair before, at most 8 pairs, and shows it again when you return
   to that pair. After a restart or an open of an investigation, Compare shows saved
@@ -167,7 +168,7 @@ codec is young.
   name only and includes no media. It says what Studio verified in this session, which
   files are missing or changed, and which analysis was not computed. For the quality
   measurement it gives the range, the coverage, the scope and the aggregate, and says if
-  the measurement is complete, partial, in progress or no longer applies.
+  the measurement is complete, partial, in progress, interrupted or no longer applies.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.

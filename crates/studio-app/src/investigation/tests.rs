@@ -1168,6 +1168,24 @@ fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
            are not a result.\n",
         ],
     );
+    // The engine process ends during the measurement: the engine did not
+    // check the files after the rows, so the report gives no value of them.
+    let mut interrupted = measured(&compare, &rows[..2], None);
+    interrupted.interrupted("/private-folder/engine exit status 9");
+    let interrupted = text(&compare, &interrupted);
+    has(
+        &interrupted,
+        &[
+            "    Metrics: interrupted. The engine did not end the measurement. Studio did not \
+             check the files after the measured pairs. Their values are not a result. Studio \
+             keeps none of them.\n",
+            "    Coverage: 4 rows. 4 matched pairs.",
+            "    Policy: 8-bit samples: the peak is 255.",
+        ],
+    );
+    for absent in ["Scope", "Aggregate", "private-folder"] {
+        assert!(!interrupted.contains(absent), "{absent}: {interrupted}");
+    }
 
     // A measurement of other files does not apply to this comparison.
     let other = Metrics::restored(Some(saved(&abs("/m/x.ivf"), &abs("/m/y.ivf"))), Vec::new());

@@ -7,8 +7,8 @@
 //! The report says for each stream, comparison and bookmark if Studio
 //! verified it in this session, if its file is missing or changed, or if an
 //! analysis was not computed. A quality measurement is complete, partial,
-//! in progress, not applicable to the comparison now, or not computed. The
-//! report names a file by its file name only and includes no media and no
+//! in progress, interrupted, not applicable to the comparison now, or not
+//! computed. The report names a file by its file name only and includes no media and no
 //! engine message, because a message can hold a path. Each heading and each list number starts in the first column. All
 //! other lines are indented, and text from the user or from a file is
 //! cleaned of line breaks, so such text cannot make a heading.
@@ -169,9 +169,11 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
                 Measuring::Ended(end) => {
                     format!("{} Measured in this session.", ended(end, measured, &total))
                 }
-                Measuring::Interrupted(_) => {
-                    format!("partial. The engine process ended after {measured} of {total}.")
-                }
+                // It keeps no row, so no Scope and no Aggregate line follows.
+                Measuring::Interrupted(_) => format!(
+                    "interrupted. The engine did not end the measurement. {}",
+                    compare_metrics::UNCHECKED
+                ),
             };
             (
                 state,
