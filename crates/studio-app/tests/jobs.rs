@@ -483,15 +483,14 @@ fn batch_reports_in_jobs_and_analyze(rig: &mut Rig) {
 
     let last = rig.session().jobs().len() - 1;
     rig.session().remove_job(last);
-    assert_eq!(
-        rig.states(),
-        [
-            State::Completed,
-            State::Completed,
-            State::Failed,
-            State::Failed
-        ]
-    );
+    // A changed file has no read in Jobs. On Windows the new read completed.
+    let read = if cfg!(windows) {
+        vec![State::Completed]
+    } else {
+        Vec::new()
+    };
+    let rest = [State::Completed, State::Failed, State::Failed];
+    assert_eq!(rig.states(), [read, rest.to_vec()].concat());
     rig.stop();
 }
 
@@ -564,9 +563,15 @@ fn batch_report_refuses_rewritten_source(rig: &mut Rig, source: &Path) {
         },
     );
     let analysis = rig.window.global::<studio_app::Analysis>();
-    assert_ne!(analysis.get_evidence_tab(), 2);
-    let status = analysis.get_findings_status();
-    assert!(!status.contains("1 OBU checked."), "{status}");
+    if cfg!(windows) {
+        assert_ne!(analysis.get_evidence_tab(), 2);
+        let status = analysis.get_findings_status();
+        assert!(!status.contains("1 OBU checked."), "{status}");
+    } else {
+        // The window says that the file changed. It draws no evidence pane.
+        assert_eq!(analysis.get_state(), AnalysisState::Attention);
+        assert_eq!(analysis.get_heading(), "This file changed");
+    }
 }
 
 /// Two files convert in one run; while the second converts, the first
