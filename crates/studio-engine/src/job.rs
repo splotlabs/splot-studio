@@ -222,7 +222,13 @@ fn execute_encode(
         (artifact.sha256, artifact.header.source)
     });
     stop_if(cancel)?;
-    let mut encoder = Encoder::new(config.clone()).map_err(encoder_error)?;
+    let mut encoder = Encoder::new(config.clone()).map_err(|error| match error {
+        // The codec checks a requested level against the stream setup.
+        splot_encode::Error::LevelExceeded { .. } | splot_encode::Error::InvalidLevel { .. } => {
+            invalid_policy(options::config::error(&config, &error))
+        }
+        error => encoder_error(error),
+    })?;
     control.hold_encoder(encoder.cancel_token());
     report_policy(policy, control, report)?;
     control.stream_started(live::Stream {
@@ -636,10 +642,17 @@ mod tests {
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     fn job() -> TestResult<(tempfile::TempDir, JobSpec)> {
+        job_with(30, 1)
+    }
+
+    fn job_with(rate: u32, frames: usize) -> TestResult<(tempfile::TempDir, JobSpec)> {
         let dir = tempfile::tempdir()?;
         let source = dir.path().join("input.y4m");
-        let mut bytes = b"YUV4MPEG2 W64 H48 F30:1 Ip C420\nFRAME\n".to_vec();
-        bytes.resize(bytes.len() + 64 * 48 * 3 / 2, 128);
+        let mut bytes = format!("YUV4MPEG2 W64 H48 F{rate}:1 Ip C420\n").into_bytes();
+        for _ in 0..frames {
+            bytes.extend_from_slice(b"FRAME\n");
+            bytes.resize(bytes.len() + 64 * 48 * 3 / 2, 128);
+        }
         fs::write(&source, bytes)?;
         let facts = source::probe(&source, None)?;
         let spec = JobSpec {
@@ -735,6 +748,36 @@ mod tests {
         assert!(matches!(end, Event::Cancelled));
         assert_eq!(events, [] as [Event; 0]);
         assert_eq!(dir.path().read_dir()?.count(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_level_or_single_picture_that_the_stream_breaks_fails_without_output() -> TestResult {
+        // Level 2.0 allows fewer frame headers each second than 1000. The
+        // codec refuses the second frame of a single picture.
+        let level = (
+            "level",
+            OptionValue::Integer(0),
+            FailureCode::InvalidSettings,
+            "level: seq_level_idx 0",
+        );
+        let still = (
+            "single_picture",
+            OptionValue::Bool(true),
+            FailureCode::Encoder,
+            "a single-picture stream",
+        );
+        for (key, value, code, message) in [level, still] {
+            let (dir, mut spec) = job_with(1000, 2)?;
+            spec.settings.values.insert(key.into(), value);
+            let end = run(&spec, &AtomicBool::new(false), &mut |_| {});
+            assert!(
+                matches!(&end, Event::Failed { failure } if failure.code == code
+                    && failure.message.starts_with(message)),
+                "{key}: {end:?}"
+            );
+            assert_eq!(dir.path().read_dir()?.count(), 1, "{key}");
+        }
         Ok(())
     }
 

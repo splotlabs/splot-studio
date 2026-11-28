@@ -8,8 +8,8 @@ use splot_encode::config::options::{OPTIONS, OptionClass, OptionDescription, Val
 use splot_encode::y4m::Y4mHeader;
 use splot_encode::{
     BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error,
-    FrameMetadata, KeyFrameMetadata, PixelFormat, Preset, PresetError, ProfileIdc, RateControlMode,
-    ThreadCount, TileLayout, Tune,
+    FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat, Preset, PresetError, ProfileIdc,
+    RateControlMode, ThreadCount, Tier, TileLayout, Tune,
 };
 use studio_domain::job::{ChromaLayout, ChromaSiting, SourceFacts};
 use studio_domain::options::{FieldError, OptionValue};
@@ -131,6 +131,22 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             config.disable_loopfilters_across_tiles = boolean(key, value)?;
         }
         "profile" => config.profile = profile(key, value)?,
+        "level" => {
+            // The codec refuses a reserved level.
+            config.level = match value {
+                OptionValue::None => None,
+                _ => Some(LevelIdx::from_bits(integer(key, value)?)),
+            };
+        }
+        "tier" => {
+            config.tier = match value {
+                OptionValue::None => None,
+                OptionValue::Choice(choice) if choice == "main" => Some(Tier::Main),
+                OptionValue::Choice(choice) if choice == "high" => Some(Tier::High),
+                _ => return Err(FieldError::new(key, "Select main or high.")),
+            };
+        }
+        "single_picture" => config.single_picture = boolean(key, value)?,
         "tune" => {
             config.tune = match value {
                 OptionValue::Choice(choice) if choice == "psnr" => Tune::Psnr,
@@ -454,6 +470,16 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         "profile" => config.profile.map_or(OptionValue::None, |profile| {
             choice(&profile.get().to_string())
         }),
+        "level" => config
+            .level
+            .map_or(OptionValue::None, |level| number(level.get())),
+        "tier" => config.tier.map_or(OptionValue::None, |tier| {
+            choice(match tier {
+                Tier::Main => "main",
+                Tier::High => "high",
+            })
+        }),
+        "single_picture" => Bool(config.single_picture),
         "tune" => choice(match config.tune {
             Tune::Psnr => "psnr",
             Tune::Ssim => "ssim",
@@ -608,7 +634,7 @@ fn choice(value: &str) -> OptionValue {
     OptionValue::Choice(value.into())
 }
 
-pub(super) fn error(config: &Config, error: &Error) -> FieldError {
+pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
     let field = match error {
         Error::InvalidDimensions { width, .. } => {
             if (1..=splot_encode::MAX_FRAME_DIMENSION).contains(width) {
@@ -641,6 +667,8 @@ pub(super) fn error(config: &Config, error: &Error) -> FieldError {
         }
         Error::InvalidMetadata { field, .. } => (*field).into(),
         Error::InvalidProfile { .. } => "profile".into(),
+        Error::InvalidLevel { .. } | Error::LevelExceeded { .. } => "level".into(),
+        Error::SinglePictureWith { .. } | Error::SecondSinglePicture => "single_picture".into(),
         Error::InvalidTiles { reason, .. } => return FieldError::new("tiles", *reason),
         Error::InvalidPreset { .. } => "preset".into(),
         Error::Preset(PresetError::UnknownField { name }) => format!("preset.{name}"),
@@ -749,6 +777,49 @@ mod tests {
         }
         apply(&mut config, "profile", &OptionValue::None)?;
         assert_eq!(config.profile, None);
+        Ok(())
+    }
+
+    #[test]
+    fn level_tier_and_single_picture_round_trip_and_codec_errors_name_them()
+    -> Result<(), FieldError> {
+        let mut config = Config::new(64, 64);
+        assert_eq!(value(&config, "level"), Some(number(31)));
+        assert_eq!(value(&config, "tier"), Some(choice("main")));
+        assert_eq!(
+            value(&config, "single_picture"),
+            Some(OptionValue::Bool(false))
+        );
+        for (key, request) in [
+            ("level", OptionValue::None),
+            ("tier", OptionValue::None),
+            ("level", number(8)),
+            ("tier", choice("high")),
+            ("single_picture", OptionValue::Bool(true)),
+        ] {
+            apply(&mut config, key, &request)?;
+            assert_eq!(value(&config, key), Some(request), "{key}");
+        }
+        // A single picture codes no seq_tier (§ 5.4.1), and levels 22 to 30
+        // are reserved (Annex A.4 Table A.7).
+        let refused = |config: &Config| {
+            config
+                .validate()
+                .map_err(|cause| error(config, &cause).field)
+        };
+        assert_eq!(refused(&config).err().as_deref(), Some("level"));
+        apply(&mut config, "single_picture", &OptionValue::Bool(false))?;
+        assert_eq!(refused(&config), Ok(()));
+        apply(&mut config, "level", &number(22))?;
+        assert_eq!(refused(&config).err().as_deref(), Some("level"));
+        for (key, request) in [
+            ("level", number(256)),
+            ("level", choice("4.0")),
+            ("tier", choice("low")),
+            ("single_picture", number(1)),
+        ] {
+            assert!(apply(&mut config, key, &request).is_err(), "{key}");
+        }
         Ok(())
     }
 
