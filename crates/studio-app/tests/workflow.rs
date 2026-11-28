@@ -12,9 +12,9 @@
 //! check of both files, Clone Settings with a changed setting and a second
 //! encode, both measurements kept apart, and a result that changes outside
 //! Studio. The same scenario then runs with a stopped pair read, a
-//! cancelled encode, a killed encoder process, a restart and a replaced
-//! source. The window is driven through its own callbacks; the journal on
-//! disk shows what the jobs recorded.
+//! cancelled encode, a worker killed in its encode and in its preflight, a
+//! restart and a replaced source. The window is driven through its own
+//! callbacks; the journal on disk shows what the jobs recorded.
 //!
 //! Between them, an experiment on the source: a matrix typed with the
 //! keyboard, its trials through preflight, encode, verification, safe
@@ -867,9 +867,9 @@ fn file_name(path: &studio_domain::job::WirePath) -> String {
 }
 
 /// Clone Settings from side B of Compare, with the slowest preset, and
-/// Convert: returns once the encoder writes its temporary file, so a stop
-/// or a kill lands in the encode, not in its preflight.
-fn slow_encode(rig: &Rig) -> usize {
+/// Convert. Returns the index of the new job before any answer of its
+/// worker is handled.
+fn slow_convert(rig: &Rig) -> usize {
     let window = rig.window();
     let index = rig.journal().map_or(0, |j| j.items.len());
     window.invoke_workspace_chosen(2);
@@ -880,6 +880,13 @@ fn slow_encode(rig: &Rig) -> usize {
     });
     window.invoke_preset_edited(window.get_preset_min());
     window.invoke_encode_requested();
+    index
+}
+
+/// As [`slow_convert`], but returns once the encoder writes its temporary
+/// file, so a stop or a kill lands in the encode, not in its preflight.
+fn slow_encode(rig: &Rig) -> usize {
+    let index = slow_convert(rig);
     rig.until("the encoder output", JOB_TIMEOUT, |rig| {
         matches!(
             rig.encode_state(index),
@@ -979,6 +986,50 @@ fn worker_loss(rig: &Rig) {
         after.items[lost].state
     );
     assert_eq!(after.items[..lost], before.items[..lost]);
+    window.invoke_workspace_chosen(2);
+    assert_eq!(rig.compare().get_state(), CompareState::Ready);
+    let b = rig.compare().get_b_actions();
+    assert!(b.can_analyze && b.can_reuse, "{}", b.reason);
+}
+
+/// Worker loss in the preflight: the worker is killed before the app
+/// handles any of its answers, so the encoder option query cannot have
+/// ended and no temporary file exists. The job is lost, as after a kill in
+/// the encode, not failed with invalid settings, and Retry stays.
+#[cfg(unix)]
+fn preflight_loss(rig: &Rig) {
+    let window = rig.window();
+    let before = rig.journal().unwrap_or_else(|| unreachable!());
+    let lost = slow_convert(rig);
+    let workers = engine_children("worker");
+    assert_eq!(workers.len(), 1, "{workers:?}");
+    for pid in workers {
+        let killed = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        assert!(killed.is_ok_and(|s| s.success()), "could not kill {pid}");
+    }
+    rig.until("the job lost in its preflight", JOB_TIMEOUT, |rig| {
+        ended(rig.encode_state(lost).as_ref())
+    });
+    let after = rig.journal().unwrap_or_else(|| unreachable!());
+    let JournalState::Lost { why, partial, .. } = &after.items[lost].state else {
+        unreachable!("{:?}", after.items[lost].state)
+    };
+    assert!(
+        why.starts_with("The worker exited without finishing the job"),
+        "{why}"
+    );
+    assert_eq!(*partial, journal::JournalPartial::None);
+    assert_eq!(after.items[..lost], before.items[..lost]);
+    let row = window
+        .get_rows()
+        .row_data(lost)
+        .unwrap_or_else(|| unreachable!("no row {lost}"));
+    assert_eq!(
+        (row.state_text.as_str(), row.action.as_str()),
+        ("Stopped unexpectedly", "Retry")
+    );
     window.invoke_workspace_chosen(2);
     assert_eq!(rig.compare().get_state(), CompareState::Ready);
     let b = rig.compare().get_b_actions();
@@ -1543,6 +1594,8 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
         cancellation(&rig);
         #[cfg(unix)]
         worker_loss(&rig);
+        #[cfg(unix)]
+        preflight_loss(&rig);
         experiment_failures(&rig, &source);
         let rig = experiment_continued(rig);
         let done = experiment_results(&rig, &source, depth);
