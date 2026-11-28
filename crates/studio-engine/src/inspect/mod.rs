@@ -1082,7 +1082,11 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 return;
             }
             // Only the end of the input stops this read.
-            Request::Compare(input) => compare::describe(&input, &|| shared.stopped()),
+            Request::Compare(input) => {
+                compare::describe(&input, &|| shared.stopped(), &mut |read, total| {
+                    shared.send(id, Event::CompareProgress { read, total });
+                })
+            }
             Request::Trace(job) => trace::associate(&job, &mut self.trace, &|| shared.stopped()),
             Request::TraceRead(query) => trace::read(self.trace.as_ref(), &query),
             Request::Open {
