@@ -597,8 +597,14 @@ impl Metrics {
             measurement.held = false;
             return;
         }
+        // An exit status has no full stop. The text that follows is a new sentence.
+        let stop = if detail.is_empty() || detail.ends_with('.') {
+            ""
+        } else {
+            "."
+        };
         let message = format!(
-            "The engine stopped after {} of {}. {detail}",
+            "The engine stopped after {} of {}. {detail}{stop}",
             measurement.rows.len(),
             crate::present::metrics::pairs(measurement.request.coverage.pairs)
         );

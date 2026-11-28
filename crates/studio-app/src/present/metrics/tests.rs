@@ -170,7 +170,7 @@ fn a_partial_or_unmatched_result_is_not_called_a_score_of_the_streams() {
     let interrupted = view(&compare, &interrupted);
     assert_eq!(
         interrupted.status,
-        "The engine stopped after 2 of 3 pairs. exit status 9 Studio did not check the files \
+        "The engine stopped after 2 of 3 pairs. exit status 9. Studio did not check the files \
          after the measured pairs. Their values are not a result. Studio keeps none of them. \
          Measure again."
     );
