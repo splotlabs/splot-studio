@@ -11,6 +11,7 @@ mod block_overlay;
 pub(crate) mod blocks;
 mod coefficients;
 mod compare;
+mod compare_pictures;
 mod decisions;
 pub(crate) mod entropy;
 mod evidence;
@@ -44,6 +45,7 @@ use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
 pub use compare::render_compare;
+pub use compare_pictures::render_compare_pictures;
 pub use decisions::render_decisions;
 pub use investigation::render_investigation;
 pub use trace::render_trace;

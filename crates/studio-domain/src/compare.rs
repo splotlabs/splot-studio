@@ -21,11 +21,17 @@
 //! - [`ComparisonSession::configuration`] lists the settings that differ.
 //! - [`ComparisonSession::identity`] is the key of all evidence computed for
 //!   the session. Evidence is valid only while the key is equal.
+//!
+//! A [`Position`] selects one row of the alignment. [`PairedOutput`] and
+//! [`PairHeader`] carry the pictures of one row between the app and the
+//! preview process.
 
 use std::fmt;
 
 mod align;
 mod config;
+mod pictures;
+mod position;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -37,6 +43,11 @@ pub use self::align::{
 pub use self::config::{
     ConfigCell, ConfigComparison, ConfigDifference, ConfigPair, ConfigRow, compare_configuration,
 };
+pub use self::pictures::{
+    DifferenceDisplay, DifferenceHeader, MAX_DIFFERENCE_GAIN, MAX_PAIR_BYTES, PairContent,
+    PairHeader, PairedOutput,
+};
+pub use self::position::Position;
 
 use crate::analysis::SourceDigest;
 use crate::job::{ChromaLayout, JobPurpose, JobReport, JobSpec, SourceFingerprint, WirePath};

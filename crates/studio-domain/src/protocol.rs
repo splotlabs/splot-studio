@@ -24,7 +24,7 @@ use thiserror::Error;
 
 use crate::analysis::{AnalysisFailure, DocumentSummary, Framing, LocateTarget, Row, RowFilter};
 use crate::blocks::{BlockEvidence, BlockQuery};
-use crate::compare::{DescribeInput, SideFacts};
+use crate::compare::{DescribeInput, PairContent, PairHeader, PairedOutput, SideFacts};
 use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
@@ -34,7 +34,7 @@ use crate::layers::{LayerDecodeSelection, LayerEvidence, LayerRow};
 use crate::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
 use crate::preview::{
     GrainPolicy, MAX_PICTURE_BYTES, PictureBox, PictureFailure, PictureFrame, PictureHeader,
-    PictureOptions, PictureStage, PictureTarget, PictureView, SamplePoint,
+    PictureOptions, PictureStage, PictureSurface, PictureTarget, PictureView, SamplePoint,
 };
 use crate::references::{ReferenceEvidence, ReferenceQuery};
 use crate::settings::OutputKind;
@@ -47,7 +47,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -290,6 +290,47 @@ pub enum Command {
         grain: GrainPolicy,
         /// The visible coordinate to inspect.
         point: SamplePoint,
+    },
+    /// Preview process only. Asks for the pictures of one comparison row.
+    /// Answered by one [`Event::ComparePictures`] or
+    /// [`Event::PictureUnavailable`] with the same generation, unless a
+    /// newer request arrives first: then the engine may drop this request
+    /// without an answer. Stops playback. A row names one side or both.
+    ComparePictures {
+        /// Chosen by the app and increasing; echoed on the answer.
+        generation: u64,
+        /// The output of side A in this row.
+        a: Option<PairedOutput>,
+        /// The output of side B in this row.
+        b: Option<PairedOutput>,
+        /// The film grain policy for both sides.
+        grain: GrainPolicy,
+        /// The surface of both sides. A difference needs a native plane.
+        surface: PictureSurface,
+        /// Which pictures to make.
+        content: PairContent,
+        /// Which part of each picture.
+        view: PictureView,
+        /// The largest size of each picture.
+        size: PictureBox,
+    },
+    /// Preview process only. Reads the exact sample of each named side at
+    /// one coordinate. Answered by one [`Event::CompareSample`] or
+    /// [`Event::PictureUnavailable`]. Stops playback.
+    CompareSample {
+        /// Chosen by the app and echoed on the answer.
+        generation: u64,
+        /// The output of side A.
+        a: Option<PairedOutput>,
+        /// The output of side B.
+        b: Option<PairedOutput>,
+        /// The film grain policy for both sides.
+        grain: GrainPolicy,
+        /// The visible coordinate to read on both sides.
+        point: SamplePoint,
+        /// Also subtract the samples. Both sides must then be named and
+        /// have the same plane size and bit depth.
+        difference: bool,
     },
     /// Preview process only. Stops playback; answered by
     /// [`Event::PlaybackEnded`] when something was playing.
@@ -751,6 +792,25 @@ pub enum Event {
         point: SamplePoint,
         /// The decoded sample value.
         value: u16,
+    },
+    /// The pictures of one comparison row. Their pixels follow this frame
+    /// on the stream; see [`PairHeader`].
+    ComparePictures {
+        /// What the pixels are.
+        pictures: PairHeader,
+    },
+    /// Exact values from the decoded planes of one comparison row.
+    CompareSample {
+        /// The generation of the sample request.
+        generation: u64,
+        /// The visible coordinate sampled.
+        point: SamplePoint,
+        /// The sample of side A, when the request named side A.
+        a: Option<u16>,
+        /// The sample of side B, when the request named side B.
+        b: Option<u16>,
+        /// The sample of side A minus the sample of side B, when asked for.
+        difference: Option<i32>,
     },
     /// Progress while the preview worker prepares a document picture.
     PictureProgress {
@@ -1216,7 +1276,43 @@ pub fn write_picture(
     Ok(())
 }
 
-/// An event and, for an [`Event::Picture`], its pixels.
+/// Writes an [`Event::ComparePictures`] frame followed by its pixels, then
+/// flushes. `pixels` holds the pictures of side A, side B and the
+/// difference, in that order.
+///
+/// # Errors
+/// Returns [`ProtocolError::InvalidPicture`] when a size is out of range or
+/// `pixels` is not exactly the length the header promises, before anything
+/// is written; otherwise see [`write_message`].
+pub fn write_compare_pictures(
+    writer: &mut impl Write,
+    request_id: u64,
+    pictures: PairHeader,
+    pixels: &[u8],
+) -> Result<(), ProtocolError> {
+    let total = pictures
+        .payload_lens()
+        .map(|lens| lens.iter().sum::<u32>() as usize);
+    if total != Some(pixels.len()) {
+        return Err(invalid_pair(pixels.len()));
+    }
+    let envelope = Envelope::new(request_id, Event::ComparePictures { pictures });
+    write_header(writer, &envelope)?;
+    writer.write_all(pixels)?;
+    writer.flush()?;
+    Ok(())
+}
+
+const fn invalid_pair(bytes: usize) -> ProtocolError {
+    ProtocolError::InvalidPicture {
+        width: 0,
+        height: 0,
+        bytes,
+    }
+}
+
+/// An event and its pixels: those of an [`Event::Picture`], or those of all
+/// pictures of an [`Event::ComparePictures`] in the order of its header.
 pub type EventFrame = (Envelope<Event>, Option<Vec<u8>>);
 
 /// Reads one event and its binary payload, if any.
@@ -1249,6 +1345,13 @@ pub fn read_event(reader: &mut impl Read) -> Result<Option<EventFrame>, Protocol
                 return Err(ProtocolError::InvalidStageSamples);
             }
         }
+    }
+    if let Event::ComparePictures { pictures } = &envelope.body {
+        let lens = pictures.payload_lens().ok_or(invalid_pair(0))?;
+        // The sum is at most MAX_PAIR_BYTES, so this allocation is bounded.
+        let mut pixels = vec![0_u8; lens.iter().sum::<u32>() as usize];
+        read_payload(reader, &mut pixels)?;
+        return Ok(Some((envelope, Some(pixels))));
     }
     let Event::Picture { picture } = &envelope.body else {
         return Ok(Some((envelope, None)));
@@ -1393,6 +1496,101 @@ mod tests {
             read_event(&mut bytes.as_slice()),
             Err(ProtocolError::Truncated)
         ));
+    }
+
+    fn pair(a: Option<(u16, u16)>, b: Option<(u16, u16)>, difference: Option<u8>) -> PairHeader {
+        use crate::compare::{DifferenceDisplay, DifferenceHeader};
+        use crate::preview::SamplePlane;
+        let side = |size: Option<(u16, u16)>| size.map(|(w, h)| Box::new(picture(w, h)));
+        PairHeader {
+            generation: 3,
+            a: side(a),
+            b: side(b),
+            difference: difference.map(|gain| DifferenceHeader {
+                plane: SamplePlane::Y,
+                bit_depth: 10,
+                display: DifferenceDisplay { signed: true, gain },
+                width: 2,
+                height: 2,
+                frame_width: 64,
+                frame_height: 32,
+                view: PictureView::Fit,
+            }),
+        }
+    }
+
+    #[test]
+    fn paired_pictures_carry_all_their_pixels_in_one_frame() {
+        let header = pair(Some((4, 2)), Some((2, 1)), None);
+        assert_eq!(header.payload_lens(), Some([24, 6, 0]));
+        let pixels: Vec<u8> = (0..30).collect();
+        let mut bytes = Vec::new();
+        assert!(write_compare_pictures(&mut bytes, 5, header.clone(), &pixels).is_ok());
+        assert!(write_message(&mut bytes, &Envelope::new(5, Event::Cancelled)).is_ok());
+        let mut reader = OneByte(&bytes);
+        assert!(matches!(
+            read_event(&mut reader),
+            Ok(Some((ref envelope, Some(ref got))))
+                if *got == pixels
+                    && envelope.body == Event::ComparePictures { pictures: header.clone() }
+        ));
+        assert!(matches!(
+            read_event(&mut reader),
+            Ok(Some((ref envelope, None))) if envelope.body == Event::Cancelled
+        ));
+        // A stream that ends inside the pixels is truncated.
+        let mut cut = Vec::new();
+        assert!(write_compare_pictures(&mut cut, 5, header, &pixels).is_ok());
+        cut.truncate(cut.len() - 1);
+        assert!(matches!(
+            read_event(&mut cut.as_slice()),
+            Err(ProtocolError::Truncated)
+        ));
+    }
+
+    #[test]
+    fn bad_paired_pictures_are_rejected_before_pixels_move() {
+        let big = (
+            crate::preview::MAX_PICTURE_WIDTH,
+            crate::preview::MAX_PICTURE_HEIGHT,
+        );
+        assert_eq!(
+            pair(Some(big), Some(big), None).payload_lens(),
+            Some([MAX_PICTURE_BYTES, MAX_PICTURE_BYTES, 0])
+        );
+        assert_eq!(pair(None, None, Some(4)).payload_lens(), Some([0, 0, 12]));
+        let bad = [
+            // No picture, an empty side, an amplification outside the
+            // range, and three pictures above the pair limit.
+            pair(None, None, None),
+            pair(Some((0, 2)), Some((4, 2)), None),
+            pair(None, None, Some(0)),
+            pair(None, None, Some(crate::compare::MAX_DIFFERENCE_GAIN + 1)),
+            pair(Some(big), Some(big), Some(1)),
+        ];
+        for header in bad {
+            assert_eq!(header.payload_lens(), None, "{header:?}");
+            let mut written = Vec::new();
+            assert!(matches!(
+                write_compare_pictures(&mut written, 1, header.clone(), &[0; 12]),
+                Err(ProtocolError::InvalidPicture { .. })
+            ));
+            assert_eq!(written, [] as [u8; 0]);
+            let envelope = Envelope::new(1, Event::ComparePictures { pictures: header });
+            let mut bytes = Vec::new();
+            assert!(write_message(&mut bytes, &envelope).is_ok());
+            assert!(matches!(
+                read_event(&mut bytes.as_slice()),
+                Err(ProtocolError::InvalidPicture { bytes: 0, .. })
+            ));
+        }
+        // The pixels must have exactly the promised length.
+        let mut written = Vec::new();
+        assert!(matches!(
+            write_compare_pictures(&mut written, 1, pair(Some((4, 2)), None, None), &[0; 23]),
+            Err(ProtocolError::InvalidPicture { bytes: 23, .. })
+        ));
+        assert_eq!(written, [] as [u8; 0]);
     }
 
     #[test]

@@ -67,7 +67,7 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<u64>,
     },
-    /// A place in the decision trace of an encode. Format 2 and later.
+    /// A place in the decision trace of an encode. Format 3 and later.
     Decision {
         /// The output file name when the bookmark was made. For display only.
         name: String,

@@ -62,6 +62,18 @@ codec is young.
   offset, and Studio shows it as your assumption. Settings come from the encode jobs
   in the list. Studio does not infer settings or a source from a stream. The pair and
   its policy are restored at the next start, after Studio reads both files again.
+- Compare shows the pictures of the pair. One selected row of the alignment gives the
+  picture of each side: side A or side B, both side by side, a wipe, or the exact sample
+  differences of one plane. All views share the row, the zoom and the position. A row
+  that has a picture of one side only shows that side and says so. Studio computes a
+  difference only when the sample values can be compared, from the decoded samples at
+  their own bit depth. The display amplification of a difference changes the picture,
+  not the values. A selected sample shows the exact value of each side and the
+  difference. When the two sides have different picture sizes or chroma layouts, Studio
+  scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
+  steps through the rows. It does not play them. The next start and an investigation
+  file keep the selected row. Studio selects it again only when both files read again
+  with the same identity.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
   conversions for a decision trace. It is off by default. You select the frames, an
   optional region, the kinds of events and two limits. The encoder then records what its
@@ -92,7 +104,7 @@ codec is young.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
   new investigation file with the open documents and their selection, the comparison
-  and its policy, the notes and the bookmarks. The file names your media files. It does
+  with its policy and selected row, the notes and the bookmarks. The file names your media files. It does
   not contain them. **Open…** reads an investigation file. It replaces the documents,
   the comparison, the notes and the bookmarks. The queue and its jobs do not change.
   Studio reads each media file again before it shows the file. A saved selection and a
@@ -239,7 +251,7 @@ rotation or cropping, RGB or alpha, encrypted streams, network and playlist inpu
 
 **What it does not do yet**
 
-- Synchronized pictures, difference views and quality metrics in Compare, and more of
+- Quality metrics and playback in Compare, and more of
   Analyze. The approved direction is one AV2 workbench with three workspaces (Encode,
   Analyze and Compare) and shared Jobs; see the
   [roadmap](https://github.com/splotlabs/splot-studio/issues/33).

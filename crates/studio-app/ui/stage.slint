@@ -154,6 +154,10 @@ export component Scrubber inherits KeyboardFocus {
     in property <float> value;
     // "43 / 300", for screen readers.
     in property <string> value-text;
+    // What the value is, for screen readers.
+    in property <string> label: "Frame";
+    // What Left and Right move by.
+    in property <int> step: 1;
     callback seek(int);
 
     property <float> last: max(1, root.count - 1);
@@ -166,17 +170,17 @@ export component Scrubber inherits KeyboardFocus {
     height: 30px;
     horizontal-stretch: 1;
     accessible-role: slider;
-    accessible-label: "Frame";
+    accessible-label: root.label;
     accessible-value: root.value-text;
     accessible-value-minimum: 0;
     accessible-value-maximum: root.last;
-    accessible-value-step: 1;
+    accessible-value-step: root.step;
     accessible-enabled: root.enabled;
     accessible-action-increment => {
-        root.go(root.value + 1);
+        root.go(root.value + root.step);
     }
     accessible-action-decrement => {
-        root.go(root.value - 1);
+        root.go(root.value - root.step);
     }
     accessible-action-set-value(text) => {
         if text.is-float() {
@@ -198,7 +202,7 @@ export component Scrubber inherits KeyboardFocus {
         }
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
             root.keyboard-used();
-            root.go(root.value + (event.text == Key.LeftArrow ? -1 : 1));
+            root.go(root.value + (event.text == Key.LeftArrow ? -root.step : root.step));
             return accept;
         }
         if event.text == Key.PageUp || event.text == Key.PageDown {
@@ -274,7 +278,7 @@ export component Scrubber inherits KeyboardFocus {
 }
 
 // A label pill over the picture.
-component Badge inherits Rectangle {
+export component Badge inherits Rectangle {
     in property <string> text;
     // The widest it may grow; the text elides beyond.
     in property <length> limit: 400px;

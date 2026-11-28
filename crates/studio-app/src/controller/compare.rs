@@ -6,9 +6,10 @@
 use std::rc::Rc;
 use std::time::Instant;
 
-use slint::ComponentHandle;
+use slint::{ComponentHandle, TimerMode};
 
-use super::{Controller, with};
+use super::{Controller, RESIZE_SETTLE, with};
+use crate::compare::pictures::Input;
 use crate::session::{Outcome, Session};
 use crate::ui::AppWindow;
 
@@ -19,11 +20,45 @@ impl Controller {
         self.handle(outcome);
     }
 
+    /// Draws the parts of the Compare workspace that changed: the text of
+    /// the `pair`, the `pictures`, or both.
+    pub(super) fn draw_compare(window: &AppWindow, session: &Session, pair: bool, pictures: bool) {
+        if pair {
+            crate::render_compare(window, session.compare());
+        }
+        if pictures {
+            crate::render_compare_pictures(window, session.compare_pictures());
+        }
+    }
+
     pub(super) fn wire_compare(self: &Rc<Self>, window: &AppWindow) {
         let weak = Rc::downgrade(self);
         crate::bind_compare(window, move |input| {
             with(&weak, |ctl| {
                 ctl.compare(|session| session.compare_input(input, Instant::now()));
+            });
+        });
+        let weak = Rc::downgrade(self);
+        crate::bind_compare_pictures(window, move |input| {
+            with(&weak, |ctl| {
+                // The first size goes at once. A later size must hold
+                // first, so a window drag does not restart the decode.
+                if matches!(input, Input::Resized { .. })
+                    && ctl.session.borrow().compare_pictures().sized()
+                {
+                    let weak = Rc::downgrade(ctl);
+                    ctl.compare_resize_settle.start(
+                        TimerMode::SingleShot,
+                        RESIZE_SETTLE,
+                        move || {
+                            with(&weak, |ctl| {
+                                ctl.compare(|session| session.compare_pictures_input(input));
+                            });
+                        },
+                    );
+                    return;
+                }
+                ctl.compare(|session| session.compare_pictures_input(input));
             });
         });
     }
