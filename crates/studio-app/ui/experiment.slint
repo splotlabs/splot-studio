@@ -372,10 +372,12 @@ export component ExperimentPanel inherits Rectangle {
                                 return accept;
                             }
                             if event.text == Key.Home {
+                                self.keyboard-used();
                                 Experiment.step(-2147483648);
                                 return accept;
                             }
                             if event.text == Key.End {
+                                self.keyboard-used();
                                 Experiment.step(2147483647);
                                 return accept;
                             }

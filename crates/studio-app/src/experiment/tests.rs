@@ -114,7 +114,6 @@ fn experiment(trials: &[(u8, u8)]) -> Experiment {
             bit_depth: 10,
             chroma: ChromaLayout::Yuv420,
         },
-        frames: Some(4),
         codec: codec(),
         estimate: None,
         trials: trials
@@ -140,6 +139,8 @@ fn measured(trial: &Trial, sse: u128) -> SavedMetrics {
     let output = trial.job.destination.to_path_buf().unwrap_or_default();
     let input = source().path.to_path_buf().unwrap_or_default();
     let mut saved = crate::metrics::tests::saved(&input, &output);
+    saved.request.identity.a.input =
+        studio_domain::compare::DescribeInput::Source { source: source() };
     let coverage = &mut saved.request.coverage;
     (coverage.rows, coverage.pairs, coverage.only_a) = (4, 4, 0);
     saved.request.runs[0].a = 0;
@@ -389,6 +390,14 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
         e.trials[1].unmeasured = Some("x".repeat(MAX_MESSAGE + 1));
     }));
     assert!(refused(&|e| e.trials[1].outcome = None));
+    // A measurement of another file, and a pair that names no picture.
+    assert!(refused(&|e| {
+        let other = e.trials[0].metrics.clone();
+        e.trials[1].metrics = other;
+    }));
+    assert!(refused(&|e| {
+        e.trials[0].lowest = Some(Position { a: None, b: None });
+    }));
     // The serde form round-trips.
     let text = serde_json::to_string(&good).unwrap_or_default();
     let back: Result<Experiment, _> = serde_json::from_str(&text);

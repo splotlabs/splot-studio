@@ -524,9 +524,14 @@ fn check_experiment(
 /// Cleans the text of an experiment from a file and applies the path
 /// policy to its files. `false` refuses the experiment.
 fn settle_experiment(experiment: &mut Experiment, places: &mut Places<'_>) -> bool {
+    experiment.codec.codec_revision = clean(&experiment.codec.codec_revision, MAX_REVISION, false);
     // A queue item of the system that saved the file means nothing here.
     for trial in &mut experiment.trials {
         trial.item = None;
+        if let Some(MetricEnd::Failed { message, .. }) = trial.metrics.as_mut().map(|m| &mut m.end)
+        {
+            *message = clean(message, MAX_MESSAGE, false);
+        }
         if let Some(
             TrialOutcome::Failed { message }
             | TrialOutcome::Lost { message }

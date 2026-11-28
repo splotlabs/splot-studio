@@ -25,6 +25,7 @@ mod options;
 mod related;
 mod run;
 
+pub use experiment::Trials;
 pub use related::{RelatedAction, RelatedPreview, RelatedResolution};
 #[cfg(test)]
 mod tests;
@@ -237,13 +238,8 @@ pub enum Intent {
     JournalSaved(Result<(), String>),
     /// The shared worker is available for a waiting job.
     WorkerIdle,
-    /// Queue the trial jobs of an experiment for the selected source and
-    /// run them. Each keeps its settings and gets a free destination.
-    QueueTrials(Vec<JobSpec>),
-    /// Run the trial items that still wait.
-    RunTrials(Vec<ItemId>),
-    /// Remove the trial items that have not started.
-    DropTrials(Vec<ItemId>),
+    /// Queue, run or remove the trial items of an experiment.
+    Trials(Trials),
 }
 
 /// What the caller must do for an [`AppState::apply`].
@@ -688,9 +684,7 @@ impl AppState {
                 fate,
             } => self.partial_cleaned(item, &partial, fate),
             Intent::JournalSaved(result) => self.save_error = result.err(),
-            Intent::QueueTrials(jobs) => self.queue_trials(jobs, disk),
-            Intent::RunTrials(ids) => self.run_trials(&ids),
-            Intent::DropTrials(ids) => self.drop_trials(&ids),
+            Intent::Trials(trials) => self.trials(trials, disk),
         }
     }
 

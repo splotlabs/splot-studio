@@ -274,18 +274,9 @@ fn execute_encode(
     let mut checks = timed(&mut timing.verifying_us, || {
         checked(temp.as_file(), expected, cancel)
     })?;
-    let pass_digest = if let Some((digest, identity)) = verified_identity {
-        if source.pass_identity(cancel)? != identity {
-            return Err(Stop::failed(
-                FailureCode::SourceChanged,
-                "The source changed during the final pass.",
-            ));
-        }
-        checks.push(pass::check());
-        Some(digest)
-    } else {
-        None
-    };
+    let pass_digest = verified_identity
+        .map(|verified| final_pass(&source, verified, &mut checks, cancel))
+        .transpose()?;
     let pending = capture
         .zip(trace_temp)
         .map(|(capture, trace_temp)| {
@@ -319,6 +310,24 @@ fn execute_encode(
         trace: pending.map(|pending| trace::publish(pending, destination)),
         timing: Some(timing),
     })
+}
+
+/// Checks that the source of a final pass is the source of its first pass,
+/// and adds that check. Returns the digest of the first-pass artifact.
+fn final_pass(
+    source: &Source,
+    (digest, identity): (String, crate::artifact::SourceIdentity),
+    checks: &mut Vec<Check>,
+    cancel: &AtomicBool,
+) -> Result<String, Stop> {
+    if source.pass_identity(cancel)? != identity {
+        return Err(Stop::failed(
+            FailureCode::SourceChanged,
+            "The source changed during the final pass.",
+        ));
+    }
+    checks.push(pass::check());
+    Ok(digest)
 }
 
 /// The microseconds since `start`.

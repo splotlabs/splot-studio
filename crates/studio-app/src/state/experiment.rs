@@ -14,6 +14,18 @@ use super::AppState;
 use crate::queue::{Item, ItemId, ItemState, Submission, Transition};
 use crate::recovery::Disk;
 
+/// An action on the items of an experiment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Trials {
+    /// Queue these trial jobs for the selected source and run them. Each
+    /// keeps its settings and gets a free destination.
+    Queue(Vec<JobSpec>),
+    /// Run the trial items that still wait.
+    Run(Vec<ItemId>),
+    /// Remove the trial items that have not started.
+    Drop(Vec<ItemId>),
+}
+
 impl AppState {
     /// The selected source for a new experiment and its checked facts, or
     /// why there is none.
@@ -62,10 +74,19 @@ impl AppState {
         self.unique(wanted.to_path_buf(), 0, Some(disk))
     }
 
+    /// Applies an action on the items of an experiment.
+    pub(super) fn trials(&mut self, trials: Trials, disk: &dyn Disk) {
+        match trials {
+            Trials::Queue(jobs) => self.queue_trials(jobs, disk),
+            Trials::Run(ids) => self.run_trials(&ids),
+            Trials::Drop(ids) => self.drop_trials(&ids),
+        }
+    }
+
     /// Adds one item for each job, with the facts of the selected source,
     /// and runs them. A job keeps its settings. Its destination becomes a
     /// name that no item and no file uses.
-    pub(super) fn queue_trials(&mut self, jobs: Vec<JobSpec>, disk: &dyn Disk) {
+    fn queue_trials(&mut self, jobs: Vec<JobSpec>, disk: &dyn Disk) {
         let Ok((source, facts)) = self.experiment_source() else {
             return;
         };
@@ -98,7 +119,7 @@ impl AppState {
     }
 
     /// Runs the items `ids` that wait. No other item joins this run.
-    pub(super) fn run_trials(&mut self, ids: &[ItemId]) {
+    fn run_trials(&mut self, ids: &[ItemId]) {
         if self.run.is_some() || self.related_refusal().is_some() || ids.is_empty() {
             return;
         }
@@ -114,7 +135,7 @@ impl AppState {
     }
 
     /// Removes the items `ids` that have not started.
-    pub(super) fn drop_trials(&mut self, ids: &[ItemId]) {
+    fn drop_trials(&mut self, ids: &[ItemId]) {
         for &id in ids {
             let waiting = self.item(id).is_some_and(|item| {
                 matches!(

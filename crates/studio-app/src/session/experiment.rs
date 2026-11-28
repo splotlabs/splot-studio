@@ -30,7 +30,7 @@ use crate::experiment::{
 use crate::metrics::{self, Phase};
 use crate::queue::{ItemId, ItemState};
 use crate::recovery::RealDisk;
-use crate::state::RelatedAction;
+use crate::state::{RelatedAction, Trials};
 
 /// Something the user did in the experiment panel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +49,7 @@ pub enum Input {
     Continue,
     /// Order the ranked trials.
     Sort(Sort),
-    /// Select the trial at this index of the table.
+    /// Select the trial with this index in the experiment.
     Select(usize),
     /// Move the selection by this number of rows.
     Step(i32),
@@ -68,8 +68,6 @@ pub struct Plan {
     pub source: SourceRef,
     /// Its picture format.
     pub format: PictureFormat,
-    /// Its frame count, when its check knew it.
-    pub frames: Option<u64>,
     /// The codec that checks and encodes the trials.
     pub codec: OptionsIdentity,
     /// The jobs: each speed preset from the fastest, with each rate factor.
@@ -169,7 +167,6 @@ impl Session {
             estimate: estimate(&format, facts.frame_count, jobs.len()),
             source,
             format,
-            frames: facts.frame_count,
             codec,
             jobs,
             omits: facts.omissions.any(),
@@ -195,7 +192,7 @@ impl Session {
             Input::Continue => {
                 if let Some(experiment) = &self.lab.experiment {
                     let ids = experiment.pending();
-                    outcome = self.dispatch(Intent::RunTrials(ids), now);
+                    outcome = self.dispatch(Intent::Trials(Trials::Run(ids)), now);
                 }
             }
             Input::Sort(sort) => self.lab.sort = sort,
@@ -234,7 +231,7 @@ impl Session {
             }
         };
         let first = self.state.next_id();
-        let mut outcome = self.dispatch(Intent::QueueTrials(plan.jobs.clone()), now);
+        let mut outcome = self.dispatch(Intent::Trials(Trials::Queue(plan.jobs.clone())), now);
         let trials: Vec<Trial> = self
             .state
             .items()
@@ -266,7 +263,6 @@ impl Session {
         self.lab.experiment = Some(Experiment {
             source: plan.source,
             format: plan.format,
-            frames: plan.frames,
             codec: plan.codec,
             estimate: plan.estimate,
             trials,
@@ -306,7 +302,7 @@ impl Session {
         if running {
             outcome.merge(self.dispatch(Intent::CancelRequested, now));
         }
-        outcome.merge(self.dispatch(Intent::DropTrials(dropped), now));
+        outcome.merge(self.dispatch(Intent::Trials(Trials::Drop(dropped)), now));
         self.lab.say(
             "You stopped the experiment. The completed trials stay.",
             false,

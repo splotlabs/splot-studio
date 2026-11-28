@@ -430,6 +430,10 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
         "Ranked trials have a complete measurement of every picture against the same source, with the same metric version, picture format, alignment, film grain policy and codec. PSNR compares code values of all planes, as Compare measures them.".into(),
         "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
         format!("Codec {}. Engine option schema {}.", codec.get(..12).unwrap_or(codec), experiment.codec.schema).into(),
+        experiment.estimate.map_or_else(
+            || "Storage estimate when queued: not known.".to_owned(),
+            |bytes| format!("Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial.", present::bytes(bytes)),
+        ).into(),
     ]));
     let selected = lab.selected();
     global.set_rows(model(

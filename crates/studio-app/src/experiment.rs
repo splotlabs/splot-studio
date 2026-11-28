@@ -11,11 +11,11 @@
 //!
 //! Each trial is an ordinary job of the queue. It has the preflight, the
 //! verification, the safe publication, Cancel, worker loss and the restart
-//! recovery of every encode. Studio runs one job at a time. It measures a
-//! trial only while no encode runs, and an encode that starts stops the
-//! measurement. So the timing of a trial never overlaps another trial or a
-//! measurement of the experiment. Other work on the computer can still
-//! change it.
+//! recovery of every encode. Studio runs one job at a time. It starts the
+//! measurement of a trial only while no encode runs, and it stops a
+//! measurement when an encode starts. So trials do not run at the same time
+//! and an experiment does not measure during an encode, except for the
+//! moment of that stop. Other work on the computer can still change a time.
 //!
 //! Comparability: the table ranks a trial only when its job completed, its
 //! measurement is complete and covers every picture, and its source, metric
@@ -32,7 +32,7 @@ use studio_domain::compare::metrics::{
     MAX_PICTURE_SIDE, METRICS_SCHEMA, MetricEnd, MetricRow, PictureFormat, Psnr,
 };
 use studio_domain::compare::{
-    AlignmentBasis, EncodeProvenance, InputIdentity, Position, StreamInput,
+    AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, StreamInput,
 };
 use studio_domain::job::{JobPurpose, JobSpec, JobTiming};
 use studio_domain::layers::LayerDecodeSelection;
@@ -143,8 +143,6 @@ pub struct Experiment {
     pub source: SourceRef,
     /// The visible picture format of the source.
     pub format: PictureFormat,
-    /// The frame count of the source, when its check knew it.
-    pub frames: Option<u64>,
     /// The option schema and codec revision that checked the source.
     pub codec: OptionsIdentity,
     /// The upper storage estimate of all outputs, in bytes. See [`estimate`].
@@ -221,7 +219,9 @@ fn outcome_of(item: &Item, ending: &Ending, now: Instant) -> TrialOutcome {
                 .and_then(|attempt| EncodeProvenance::of(&attempt.job, report, &attempt.policy));
             let Some(encode) = encode else {
                 return TrialOutcome::Failed {
-                    message: "The job published no stream.".into(),
+                    message: "The job completed, but Studio has no record of the stream it \
+                              published."
+                        .into(),
                 };
             };
             TrialOutcome::Completed {
@@ -320,10 +320,21 @@ impl Experiment {
                 }
             }
             if let Some(metrics) = &trial.metrics {
-                if trial.result().is_none() {
-                    return Err("a measurement of a trial without an output");
+                let identity = &metrics.request.identity;
+                let output = matches!(&identity.b.input,
+                    DescribeInput::Stream { path, .. } if Some(path) == trial.result().map(|r| &r.path));
+                let source = matches!(&identity.a.input,
+                    DescribeInput::Source { source } if source.path == self.source.path);
+                if !output || !source {
+                    return Err("a measurement that is not of its trial and source");
                 }
                 metrics.validate()?;
+            }
+            if trial
+                .lowest
+                .is_some_and(|p| trial.metrics.is_none() || p.a.is_none() || p.b.is_none())
+            {
+                return Err("a trial pair that names no measured picture");
             }
         }
         Ok(())
