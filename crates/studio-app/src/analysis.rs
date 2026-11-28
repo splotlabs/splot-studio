@@ -51,6 +51,7 @@ use studio_domain::analysis::{
     RowFilter, ScanOutcome,
 };
 use studio_domain::job::WirePath;
+use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
@@ -77,7 +78,7 @@ mod tests;
 
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
-pub use block_overlay::BlockOverlayInput;
+pub use block_overlay::{BlockOverlayInput, SavedBlock};
 pub use bookmark::{OutputTarget, Place};
 pub use document::{
     Bytes, Document, Origin, Phase, Position, ReadEnd, Restore, ResultOf, Saved, Selected, extent,
@@ -144,6 +145,19 @@ pub enum Step {
     /// Navigator: to the selection's first nested row. Byte view: one byte
     /// on.
     Right,
+}
+
+/// The last tab of the details pane, as [`Input::EvidenceView`] takes it.
+pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
+
+/// The panels of Analyze that the user shows or hides. The tab of the
+/// details pane and the byte view belong to each document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Layout {
+    /// The frame timeline is shown.
+    pub timeline: bool,
+    /// The table of the frame timeline is shown.
+    pub timeline_table: bool,
 }
 
 /// What the user did in the Analyze workspace.
@@ -238,6 +252,8 @@ pub enum Input {
     Validate,
     /// Stop validation of the current source.
     CancelValidation,
+    /// Show or hide the timeline panel and its table.
+    TimelineLayout(Layout),
     /// Build decoded timeline facts for the shown document.
     TimelineBuild,
     /// Stop collecting timeline facts.
@@ -334,6 +350,7 @@ pub struct Analysis {
     pending: HashMap<u64, (u64, Asked)>,
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
+    layout: Layout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
     storage: Option<String>,
@@ -383,8 +400,10 @@ impl Analysis {
             shown,
             mut dropped,
             unreadable,
+            layout,
             ..
         } = view;
+        self.layout = layout;
         let wanted = saved.get(shown).map(|s| (s.path.clone(), s.origin.clone()));
         let mut documents: Vec<Document> = Vec::new();
         for saved in saved {
@@ -421,6 +440,19 @@ impl Analysis {
             .unwrap_or(0);
         self.documents = documents;
         self.dirty = true;
+    }
+
+    /// The panels that are shown.
+    #[must_use]
+    pub const fn layout(&self) -> Layout {
+        self.layout
+    }
+
+    /// The picture view of document `document` uses `grain`.
+    pub(crate) fn set_grain(&mut self, document: u64, grain: GrainPolicy) {
+        if let Some(at) = self.index_of(document) {
+            self.documents[at].grain = grain;
+        }
     }
 
     /// Every document as the journal keeps it, and the shown one's index.
@@ -586,6 +618,7 @@ impl Analysis {
                 }
             }
             Input::Close => self.close(&mut out),
+            Input::TimelineLayout(layout) => self.layout = layout,
             Input::Reopen => self.reopen(&mut out),
             Input::Cancel => self.cancel(self.shown, &mut out),
             Input::CancelDocument(index) => {
@@ -676,6 +709,7 @@ impl Analysis {
             .map(|_| self.shown)
     }
 
+    #[allow(clippy::too_many_lines)] // Most lines name each input: the match stays exhaustive.
     fn document_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
         self.cancel_timeline_if_selection_changes(at, &input);
         // A problem stays in view until the user does something else here.
@@ -769,6 +803,7 @@ impl Analysis {
             | Input::OpenResult(_)
             | Input::Show(_)
             | Input::Close
+            | Input::TimelineLayout(_)
             | Input::Reopen
             | Input::Cancel
             | Input::CancelDocument(_)
@@ -1528,6 +1563,14 @@ impl Analysis {
     fn apply(&mut self, at: usize, restore: Restore, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
         doc.bytes.shown = restore.bytes_shown;
+        doc.grain = restore.grain;
+        // The same file declares the same operating points. The decoder
+        // reports a request that it cannot serve.
+        if doc.layers.select(restore.layer) {
+            self.invalidate_timeline_policy(at, out);
+        }
+        self.evidence_input(at, Input::EvidenceView(restore.tab), out);
+        let doc = &mut self.documents[at];
         let summary = doc.summary();
         let filter = restore.filter;
         let offered = kind_choices(summary).contains(&filter.kind)

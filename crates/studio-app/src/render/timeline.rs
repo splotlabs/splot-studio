@@ -23,6 +23,9 @@ const BUCKETS: u32 = 64;
 
 pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let ui = window.global::<TimelineUi>();
+    let layout = analysis.layout();
+    ui.set_expanded(layout.timeline);
+    ui.set_show_table(layout.timeline_table);
     let doc = analysis.shown();
     ui.set_available(doc.is_some_and(|doc| matches!(doc.phase(), Phase::Open(_))));
     let Some(doc) = doc else {
@@ -393,6 +396,15 @@ pub(crate) fn bind(window: &AppWindow, send: impl Fn(Input) + Clone + 'static) {
         let send = send.clone();
         move || send(input.clone())
     };
+    ui.on_layout({
+        let send = send.clone();
+        move |timeline, timeline_table| {
+            send(Input::TimelineLayout(crate::analysis::Layout {
+                timeline,
+                timeline_table,
+            }));
+        }
+    });
     ui.on_build(on(Input::TimelineBuild));
     ui.on_cancel(on(Input::TimelineCancel));
     ui.on_refresh(on(Input::TimelineRefresh));

@@ -11,7 +11,6 @@ use std::time::Instant;
 use slint::ComponentHandle;
 
 use super::{Controller, current, with};
-use crate::portable_preset::publish;
 use crate::render::{render_decisions, render_investigation};
 use crate::session::Session;
 use crate::ui::{AppWindow, EncoderDecisions};
@@ -67,7 +66,7 @@ impl Controller {
             let worker = thread::Builder::new()
                 .name("studio-decision-export".into())
                 .spawn(move || {
-                    let done = publish(&path, text.as_bytes()).map_err(|error| error.to_string());
+                    let done = crate::decisions::export(&path, &text);
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ctl) = current() {
                             ctl.decision_exported(done);
@@ -77,19 +76,16 @@ impl Controller {
             if let Err(error) = worker
                 && let Some(ctl) = current()
             {
-                ctl.decision_exported(Err(format!("Cannot start the file task. {error}")));
+                ctl.decision_exported((format!("Cannot start the file task. {error}"), true));
             }
         });
         if spawned.is_err() {
-            self.decision_exported(Err("Cannot open the file dialog.".into()));
+            self.decision_exported(("Cannot open the file dialog.".into(), true));
         }
     }
 
-    fn decision_exported(self: &Rc<Self>, done: Result<(), String>) {
-        let outcome = self.session.borrow_mut().decisions_said(match done {
-            Ok(()) => ("Studio saved the explanation.".into(), false),
-            Err(error) => (error, true),
-        });
+    fn decision_exported(self: &Rc<Self>, said: (String, bool)) {
+        let outcome = self.session.borrow_mut().decisions_said(said);
         self.handle(outcome);
     }
 }

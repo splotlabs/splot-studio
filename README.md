@@ -114,8 +114,9 @@ codec is young.
   conversion still completes and the result says that there is no trace file. The result
   of a converted file shows the scope, status, event counts, size and identity of its
   trace. **Verify Trace** reads the trace file, the output and the source again. It
-  attaches the trace only when the file names exactly this output, source, settings and
-  codec revision.
+  attaches the trace only when the file names this output (by its SHA-256 digest), these
+  settings and this codec revision, and the source has the recorded size and modification
+  time. Studio does not compare the content of the source.
 - **Explore Decisions** opens the Encoder Decisions inspector of a verified trace. It
   lists the frame codings with their quantizer, measured bits and recodes, the
   superblock searches of the selected coding, and the block events of the selected
@@ -126,14 +127,19 @@ codec is young.
   **Encoder Decisions** under the decoder overlay shows the recorded decisions of the
   selected block. Studio links the block to the trace only through the bytes of its
   frame and its exact block identity. **Show Bytes in Analyze** selects the bytes of a
-  coding. **Bookmark** adds the decision to the investigation, and **Export…** writes a
-  text explanation that names files by name only.
+  coding. **Bookmark** adds the decision to the investigation. **Copy** (or Ctrl+C in a
+  list) copies a text explanation of the selection with its provenance, and **Export…**
+  writes it to a new file. The text names files by name only.
 - **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
-  It also names the output picture when the timeline selected one. **Save…** writes a
-  new investigation file with the open documents and their selection, the comparison
-  with its policy and selected row, the notes, the bookmarks, the last quality
-  measurement and the experiment. The file names your media files. It does not contain them. **Open…** reads
+  It also names the output picture when the timeline selected one, and the decoder
+  block or transform that you selected in the picture. **Go to** selects that block again
+  only when the codec revision is the same. Otherwise it selects the frame that holds
+  the block and says why. **Save…** writes a new investigation file with the open
+  documents and their selection, details tab, operating point and film grain policy, the
+  timeline panel and its table, the comparison with its policy and selected row, the
+  notes, the bookmarks, the last quality measurement and the experiment. The file names your media
+  files. It does not contain them. **Open…** reads
   an investigation file. It replaces the documents, the comparison, the notes and the
   bookmarks. The queue and its jobs do not change. Studio reads each media file again
   before it shows the file. A saved selection and a
@@ -142,7 +148,9 @@ codec is young.
   file, use **Locate…**. When a file changed, your notes stay and its bookmarks cannot
   be used. **Report…** writes a text report. The report names each file by its file
   name only and includes no media. It says what Studio verified in this session, which
-  files are missing or changed, and which analysis was not computed.
+  files are missing or changed, and which analysis was not computed. For the quality
+  measurement it gives the range, the coverage, the scope and the aggregate, and says if
+  the measurement is complete, partial, in progress or no longer applies.
 - **Experiment** in the toolbar (or File > Experiment…, `Ctrl+E`) encodes the selected
   checked source with a small matrix: up to 4 rate factors and up to 3 speed presets,
   so at most 12 trials. Before you queue it, the panel shows the number of trials, the

@@ -228,6 +228,8 @@ pub enum Intent {
     PartialCleaned {
         /// The item.
         item: ItemId,
+        /// The temporary file of the effect.
+        partial: PathBuf,
         /// What became of the file.
         fate: PartialFate,
     },
@@ -286,7 +288,8 @@ pub enum Effect {
         /// What to do.
         effect: activity::Effect,
     },
-    /// The worker of a job is gone and left `partial`: remove it with
+    /// The worker of a job is gone and left `partial`, a temporary file of
+    /// `destination` (the output or its trace sidecar): remove it with
     /// [`crate::recovery::remove_partial`], then send
     /// [`Intent::PartialCleaned`].
     CleanPartial {
@@ -294,7 +297,7 @@ pub enum Effect {
         item: ItemId,
         /// The announced temporary file.
         partial: PathBuf,
-        /// The output it was for.
+        /// The file it was for.
         destination: PathBuf,
     },
     /// Show this converted file in the file manager.
@@ -679,7 +682,11 @@ impl AppState {
             Intent::Job { id, input } => self.job_input(id, input, now, disk, update),
             Intent::JobPolicy { id, values } => self.record_policy(id, values),
             Intent::QueuedPolicy { item, result } => self.queued_policy(item, result),
-            Intent::PartialCleaned { item, fate } => self.partial_cleaned(item, fate),
+            Intent::PartialCleaned {
+                item,
+                partial,
+                fate,
+            } => self.partial_cleaned(item, &partial, fate),
             Intent::JournalSaved(result) => self.save_error = result.err(),
             Intent::QueueTrials(jobs) => self.queue_trials(jobs, disk),
             Intent::RunTrials(ids) => self.run_trials(&ids),
@@ -775,6 +782,7 @@ impl AppState {
                             cause: crate::queue::Cause::AppClosed,
                             destination_present: false,
                             partial: PartialFate::pending(attempt.partial.as_deref()),
+                            trace_partial: PartialFate::pending(attempt.trace_partial.as_deref()),
                         },
                     ));
                 }

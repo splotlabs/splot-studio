@@ -496,7 +496,8 @@ pub fn result_view(outcome: &TraceOutcome, verdict: Option<&Verdict>) -> ResultV
             false,
         ),
         Some(Verdict::Attached(_)) => (
-            "Verified. The trace file names exactly this output, source, settings and codec."
+            "Verified. The trace file names this output (SHA-256 digest), these settings and \
+             this codec. The source matched by size and modification time only."
                 .to_owned(),
             false,
         ),

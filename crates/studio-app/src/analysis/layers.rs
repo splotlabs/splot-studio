@@ -102,7 +102,7 @@ impl LayerInspector {
         }
     }
 
-    fn select(&mut self, selection: LayerDecodeSelection) -> bool {
+    pub(super) fn select(&mut self, selection: LayerDecodeSelection) -> bool {
         if selection == self.selection {
             return false;
         }

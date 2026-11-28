@@ -249,6 +249,10 @@ fn execute_encode(
         stage: Stage::Encoding,
     });
     let temp = open_output(destination, &source, control, report)?;
+    let trace_temp = capture
+        .as_ref()
+        .map(|_| open_trace(destination, control, report));
+    stop_if(cancel)?;
     let mut timing = JobTiming::default();
     let frames = encode(
         &mut source,
@@ -283,11 +287,18 @@ fn execute_encode(
         None
     };
     let pending = capture
-        .map(|capture| {
+        .zip(trace_temp)
+        .map(|(capture, trace_temp)| {
             timed(&mut timing.trace_us, || {
                 let taken = encoder.take_decision_trace();
                 let output = (temp.as_file(), frames);
-                write_trace(job, capture, taken, output, destination, control)
+                write_trace(
+                    job,
+                    (capture, taken, trace_temp),
+                    output,
+                    destination,
+                    control,
+                )
             })
         })
         .transpose()?;
@@ -341,13 +352,16 @@ fn start_trace(
     Ok(Some((*request, trace::effective(policy))))
 }
 
-/// Writes the trace file of the verified `output` of `frames` frames to a
+/// Writes the trace file of the verified `output` of `frames` frames to its
 /// temporary file. The inner error says why the job has no trace file. It
 /// does not stop the job.
 fn write_trace(
     job: &JobSpec,
-    (request, effective): TraceCapture,
-    taken: Option<DecisionTrace>,
+    ((request, effective), taken, temp): (
+        TraceCapture,
+        Option<DecisionTrace>,
+        Result<tempfile::NamedTempFile, String>,
+    ),
     (output, frames): (&File, u64),
     destination: &Path,
     control: &dyn Control,
@@ -369,7 +383,7 @@ fn write_trace(
             effective,
         })
         .map_err(|error| format!("cannot read the output for the trace: {error}"));
-    Ok(capture.and_then(|capture| trace::prepare(taken, capture, destination, control)))
+    Ok(capture.and_then(|capture| trace::prepare(taken, capture, temp?, destination)))
 }
 
 fn open_output(
@@ -389,6 +403,20 @@ fn open_output(
     stop_if(control.cancel_flag())?;
     let temp =
         prepared.unwrap_or_else(|| Err(output::output("The temporary file was not created.")))?;
+    report(Event::Working {
+        partial: WirePath::from_path(temp.path()),
+    });
+    Ok(temp)
+}
+
+/// Creates and announces the temporary file of the trace sidecar. The error
+/// says why the job has no trace file. It does not stop the job.
+fn open_trace(
+    destination: &Path,
+    control: &dyn Control,
+    report: &mut dyn FnMut(Event),
+) -> Result<tempfile::NamedTempFile, String> {
+    let temp = trace::create(destination, control)?;
     report(Event::Working {
         partial: WirePath::from_path(temp.path()),
     });

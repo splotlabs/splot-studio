@@ -57,6 +57,9 @@ fn restore(n: u64, selected: Option<u64>, filter: RowFilter) -> Restore {
         selected,
         filter,
         bytes_shown: false,
+        tab: 0,
+        layer: studio_domain::layers::LayerDecodeSelection::Default,
+        grain: studio_domain::preview::GrainPolicy::Apply,
     }
 }
 
@@ -704,4 +707,64 @@ fn only_a_real_choice_replaces_the_kept_view() {
         .and_then(|r| r.selected);
     assert_eq!(kept, selected(&analysis).map(|s| s.0));
     assert!(kept.is_some_and(|i| i != 151), "{kept:?}");
+}
+
+#[test]
+fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+    use studio_domain::preview::GrainPolicy;
+    let engine = Engine { rows: stream(200) };
+    let point = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    let view = |n| Restore {
+        tab: 5,
+        layer: point,
+        grain: GrainPolicy::Skip,
+        ..restore(n, None, RowFilter::default())
+    };
+    let kept = |analysis: &Analysis| {
+        analysis.saved().0[0]
+            .restore
+            .clone()
+            .map(|r| (r.tab, r.layer, r.grain))
+    };
+    let mut analysis = restored(vec![saved(Some(view(200)))], 0, 0);
+    // Before the read nothing applies, and the record stays.
+    assert_eq!(doc(&analysis).tab(), 0);
+    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
+    let effects = analysis.read_shown(&Everything(Kind::File));
+    engine.settle(&mut analysis, effects);
+    let shown = doc(&analysis);
+    assert!(shown.summary().is_some());
+    assert_eq!(
+        (shown.tab(), shown.layer_decode_selection(), shown.grain()),
+        (5, point, GrainPolicy::Skip)
+    );
+    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
+    // The layers tab and another grain policy are saved as they change.
+    let effects = analysis.input(Input::EvidenceView(3));
+    engine.settle(&mut analysis, effects);
+    let id = doc(&analysis).id();
+    analysis.set_grain(id, GrainPolicy::Apply);
+    assert_eq!(kept(&analysis), Some((3, point, GrainPolicy::Apply)));
+
+    // Another file at the path: nothing of the view applies. Read as New
+    // starts from the defaults.
+    let mut analysis = restored(vec![saved(Some(view(120)))], 0, 0);
+    let effects = analysis.read_shown(&Everything(Kind::File));
+    let after_open = engine.answer(&mut analysis, effects);
+    engine.settle(&mut analysis, after_open);
+    assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
+    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
+    let effects = analysis.input(Input::Resolve);
+    engine.settle(&mut analysis, effects);
+    let shown = doc(&analysis);
+    assert!(shown.summary().is_some());
+    assert_eq!(
+        (shown.tab(), shown.layer_decode_selection(), shown.grain()),
+        (0, LayerDecodeSelection::Default, GrainPolicy::Apply)
+    );
 }

@@ -99,6 +99,7 @@ fn item(id: ItemId, job: &JobSpec, ending: Option<Ending>) -> Item {
         request: 0,
         activity: None,
         partial: None,
+        trace_partial: None,
         ending: Some(ending),
     });
     item
@@ -253,6 +254,7 @@ fn outcomes_follow_the_jobs_once_and_completed_results_keep_their_timing() {
         cause: crate::queue::Cause::AppStopped,
         destination_present: false,
         partial: PartialFate::None,
+        trace_partial: PartialFate::None,
     });
     assert!(experiment.follow(&[item(3, &jobs[2], Some(interrupted))], Instant::now()));
     assert_eq!(

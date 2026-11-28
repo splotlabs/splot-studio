@@ -4,8 +4,10 @@
 //! The Encoder Decisions inspector in the real compiled window, with the
 //! real engine and real traces: a verified trace opens from Encode, its
 //! lists answer the keyboard, a decoded block of Analyze leads to its
-//! recorded decisions and back to its bytes, a decision is bookmarked and
-//! explained in text, and a partial or untraced capture says what it lacks.
+//! recorded decisions and back to its bytes, a decision is bookmarked,
+//! copied and exported as text, both depths explain a decoded block, a
+//! partial or untraced capture says what it lacks, and the stop of the
+//! process that holds the trace leaves a clear state.
 //!
 //! Runs headless on Slint's software renderer: one test function, because a
 //! process has one Slint platform. The engine is looked up next to the app
@@ -21,7 +23,7 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
+use slint::platform::{Clipboard, Key, Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
 use studio_app::analysis::{BlockOverlayInput, Input as AnalysisInput};
 use studio_app::decisions::{Input, List};
@@ -43,11 +45,20 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(120);
 const SIZE: (u32, u32) = (1100, 900);
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+struct Headless {
+    window: Rc<MinimalSoftwareWindow>,
+    clipboard: Rc<RefCell<String>>,
+}
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
-        Ok(self.0.clone())
+        Ok(self.window.clone())
+    }
+
+    fn set_clipboard_text(&self, text: &str, clipboard: Clipboard) {
+        if clipboard == Clipboard::DefaultClipboard {
+            text.clone_into(&mut self.clipboard.borrow_mut());
+        }
     }
 }
 
@@ -61,6 +72,24 @@ fn engine() -> PathBuf {
         path.display()
     );
     path
+}
+
+/// The engine behind a script that writes the process ID of each inspect
+/// process to `<launcher>.pid`, so the test can stop that process.
+#[cfg(unix)]
+fn inspect_pid_launcher(scratch: &Scratch) -> PathBuf {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+
+    let launcher = scratch.0.join("launch");
+    symlink(engine(), scratch.0.join("engine")).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(
+        &launcher,
+        "#!/bin/sh\nif [ \"$1\" = inspect ]; then printf '%s' \"$$\" > \"$0.pid\"; fi\nexec \"${0%/*}/engine\" \"$@\"\n",
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    launcher
 }
 
 /// A fresh directory, removed afterwards: `media/` and the app's `data/`.
@@ -96,15 +125,27 @@ impl Drop for Scratch {
 
 /// A progressive 8-bit 4:2:0 Y4M with a moving pattern, at 25 frames per second.
 fn write_y4m(path: &Path, frames: usize) {
+    write_y4m_depth(path, frames, 8);
+}
+
+/// [`write_y4m`] at 8 or 10 bits. A 10-bit sample is two bytes, little-endian.
+fn write_y4m_depth(path: &Path, frames: usize, depth: u8) {
     let (width, height) = (64_usize, 36_usize);
-    let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C420jpeg\n").into_bytes();
+    let color = if depth == 10 { "C420p10" } else { "C420jpeg" };
+    let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 {color}\n").into_bytes();
     let (cw, ch) = (width.div_ceil(2), height.div_ceil(2));
     for f in 0..frames {
         bytes.extend_from_slice(b"FRAME\n");
         for (w, h, offset) in [(width, height, 0), (cw, ch, 60), (cw, ch, 130)] {
             for y in 0..h {
                 for x in 0..w {
-                    bytes.push(u8::try_from((x * 7 + y * 3 + f * 5 + offset) % 256).unwrap_or(0));
+                    let value = (x * 7 + y * 3 + f * 5 + offset) % 256;
+                    if depth == 10 {
+                        let value = u16::try_from(value * 4 + x % 4).unwrap_or(0);
+                        bytes.extend_from_slice(&value.to_le_bytes());
+                    } else {
+                        bytes.push(u8::try_from(value).unwrap_or(0));
+                    }
                 }
             }
         }
@@ -129,13 +170,14 @@ impl Rig {
         platform: &Rc<MinimalSoftwareWindow>,
         window: &AppWindowHandle,
         scratch: &Scratch,
+        engine: PathBuf,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
         let post = Arc::new(move |route, delivery| {
             let _ = tx.send((route, delivery));
         });
         let state = AppState::new(scratch.startup());
-        let session = Session::new(state, Ok(engine()), post, None);
+        let session = Session::new(state, Ok(engine), post, None);
         let inputs: Rc<RefCell<Vec<Input>>> = Rc::default();
         studio_app::bind_decisions(window, {
             let inputs = inputs.clone();
@@ -279,6 +321,17 @@ impl Rig {
         window.dispatch_event(WindowEvent::KeyReleased { text });
     }
 
+    fn chord(&self, modifier: Key, key: &str) {
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+        self.press(key);
+        window.dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    }
+
     /// Presses `key` and returns what the window sent, without sending it.
     fn probe(&self, key: impl Into<SharedString>) -> Vec<Input> {
         self.press(key);
@@ -364,15 +417,24 @@ fn whole_frames(frame_count: u64) -> TraceRequest {
 fn real_traces_explain_decoded_blocks_in_the_running_window() {
     let scratch = Scratch::new();
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(platform.clone())))
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    let clipboard: Rc<RefCell<String>> = Rc::default();
+    slint::platform::set_platform(Box::new(Headless {
+        window: platform.clone(),
+        clipboard: clipboard.clone(),
+    }))
+    .unwrap_or_else(|e| unreachable!("{e}"));
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
     window
         .global::<studio_app::Palette>()
         .set_color_scheme(slint::language::ColorScheme::Light);
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
-    let mut rig = Rig::open(&platform, &window, &scratch);
+    #[cfg(unix)]
+    let launcher = inspect_pid_launcher(&scratch);
+    #[cfg(unix)]
+    let mut rig = Rig::open(&platform, &window, &scratch, launcher.clone());
+    #[cfg(not(unix))]
+    let mut rig = Rig::open(&platform, &window, &scratch, engine());
     rig.dispatch(Intent::PresetEdited(10));
     rig.dispatch(Intent::CrfEdited(40));
 
@@ -527,6 +589,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
         !text.contains(&scratch.0.to_string_lossy().into_owned()),
         "{text}"
     );
+    copy_and_export(&mut rig, &scratch, &clipboard);
 
     // Show Bytes selects the first byte of the coding in Analyze, and Back
     // returns to the earlier selection there.
@@ -618,6 +681,8 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     );
     rig.global().invoke_close();
 
+    explain_ten_bit(&mut rig, &scratch);
+
     // A frame outside the traced frames has no decision. Explain checks the
     // trace of the converted file first, then says what is missing.
     // Three frames: its output differs from the outputs of the other traces.
@@ -668,5 +733,173 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
         "decisions-untraced-light.ppm",
     );
 
+    #[cfg(unix)]
+    stop_the_trace_process(&mut rig, &launcher);
     rig.session.shutdown();
+}
+
+/// Ctrl+C in a list and Copy write the explanation of the selection with its
+/// provenance. Export writes the same text to a new file and never replaces
+/// one.
+fn copy_and_export(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>) {
+    let explanation = rig.global().get_explanation().to_string();
+    assert_eq!(
+        Some(explanation.as_str()),
+        rig.session
+            .decisions_explanation(env!("CARGO_PKG_VERSION"))
+            .as_deref()
+    );
+    assert!(explanation.contains("Provenance") && explanation.contains("Output SHA-256"));
+    clipboard.borrow_mut().clear();
+    for _ in 0..40 {
+        rig.press(Key::Tab);
+        rig.chord(Key::Control, "c");
+        if *clipboard.borrow() == explanation {
+            break;
+        }
+    }
+    assert_eq!(*clipboard.borrow(), explanation, "Ctrl+C in a list");
+
+    let target = scratch.media("explanation.txt");
+    let said = studio_app::decisions::export(&target, &explanation);
+    assert_eq!(said, ("Studio saved the explanation.".to_owned(), false));
+    assert_eq!(fs::read_to_string(&target).ok(), Some(explanation.clone()));
+    rig.session.decisions_said(said);
+    rig.settle("the saved notice", |_| true);
+    assert_eq!(rig.global().get_notice(), "Studio saved the explanation.");
+    assert!(!rig.global().get_notice_problem());
+
+    // An existing file is never replaced.
+    let again = studio_app::decisions::export(&target, "another text");
+    assert_eq!(
+        again,
+        (
+            "A file already uses this name. Choose a new name.".to_owned(),
+            true
+        )
+    );
+    assert_eq!(fs::read_to_string(&target).ok(), Some(explanation.clone()));
+    rig.session.decisions_said(again);
+    rig.settle("the refused notice", |_| true);
+    assert!(rig.global().get_notice_problem());
+
+    // A destination that cannot be created says why and leaves nothing.
+    let missing = scratch.media("missing").join("explanation.txt");
+    let failed = studio_app::decisions::export(&missing, &explanation);
+    assert!(
+        failed.1 && failed.0.starts_with("Cannot create the file."),
+        "{failed:?}"
+    );
+    assert!(!missing.exists());
+    let names: Vec<String> = fs::read_dir(scratch.media("")).map_or_else(
+        |_| Vec::new(),
+        |dir| {
+            dir.filter_map(Result::ok)
+                .map(|entry| entry.file_name().to_string_lossy().into_owned())
+                .collect()
+        },
+    );
+    assert!(
+        names.iter().all(|name| !name.ends_with(".partial")),
+        "{names:?}"
+    );
+    fs::remove_file(&target).unwrap_or_else(|e| unreachable!("{e}"));
+}
+
+/// A 10-bit trace explains a decoded block as an 8-bit trace does.
+fn explain_ten_bit(rig: &mut Rig, scratch: &Scratch) {
+    let deep = scratch.media("deep.y4m");
+    write_y4m_depth(&deep, 2, 10);
+    rig.convert(&deep, whole_frames(2));
+    assert!(matches!(
+        rig.verify("the 10-bit check"),
+        Verdict::Attached(_)
+    ));
+    rig.pick_block((20, 20));
+    let (coded_offset, block) = rig
+        .session
+        .analysis()
+        .selected_block()
+        .unwrap_or_else(|| unreachable!("a picked 10-bit block"));
+    rig.global().invoke_explain();
+    rig.settle("the decisions of the 10-bit block", |s| {
+        s.decisions().located().is_some() && s.decisions().events.total.is_some()
+    });
+    assert_eq!(rig.global().get_title(), "Encoder Decisions · deep.ivf");
+    assert!(rig.global().get_status().starts_with("Complete."));
+    let location = rig
+        .session
+        .decisions()
+        .located()
+        .copied()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(
+        (location.coded_offset, location.block),
+        (coded_offset, block)
+    );
+    assert!(location.committed.is_some(), "{location:?}");
+    rig.global().invoke_close();
+    rig.settle("the closed 10-bit inspector", |s| !s.decisions().is_open());
+}
+
+/// The inspect process that holds the trace stops while the inspector is
+/// open. The inspector says so, keeps no rows of the trace, asks nothing of
+/// a process, and can attach the trace again.
+#[cfg(unix)]
+fn stop_the_trace_process(rig: &mut Rig, launcher: &Path) {
+    let pid_file = launcher.with_extension("pid");
+    let _ = fs::remove_file(&pid_file);
+    assert!(matches!(
+        rig.verify("the check before the stop"),
+        Verdict::Attached(_)
+    ));
+    rig.global().invoke_open();
+    rig.settle("the lists before the stop", |s| {
+        s.decisions().codings.total.is_some()
+    });
+    let codings = rig.global().get_codings_total();
+    assert!(codings > 0 && rig.global().get_attached());
+    let pid = fs::read_to_string(&pid_file)
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .parse::<u32>()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(pid > 1);
+    let status = std::process::Command::new("kill")
+        .args(["-KILL", &pid.to_string()])
+        .status();
+    assert!(status.is_ok_and(|status| status.success()));
+    rig.settle("the stopped process", |s| {
+        s.decisions().attached().is_none()
+    });
+    let global = rig.global();
+    assert!(global.get_shown() && !global.get_attached());
+    assert!(
+        global
+            .get_notice()
+            .starts_with("The process that holds the trace ended."),
+        "{}",
+        global.get_notice()
+    );
+    assert!(global.get_notice_problem());
+    assert_eq!(global.get_codings().row_count(), 0);
+    assert_eq!(global.get_explanation(), "");
+    assert!(!global.get_can_bookmark() && !global.get_can_open());
+    // A selection asks nothing: no answer of the stopped process can come.
+    rig.global().invoke_select(0, 0);
+    rig.settle("a selection without a trace", |s| {
+        !s.decisions().busy() && s.decisions().attached().is_none()
+    });
+    assert_eq!(rig.global().get_codings().row_count(), 0);
+
+    // Verify Trace starts a new process, and the inspector opens again.
+    assert!(matches!(
+        rig.verify("the check after the stop"),
+        Verdict::Attached(_)
+    ));
+    rig.global().invoke_open();
+    rig.settle("the lists after the stop", |s| {
+        s.decisions().codings.total.is_some()
+    });
+    assert!(rig.global().get_attached());
+    assert_eq!(rig.global().get_codings_total(), codings);
 }

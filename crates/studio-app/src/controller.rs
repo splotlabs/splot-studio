@@ -59,9 +59,8 @@ pub struct Controller {
     preset_files: presets::PresetFiles,
     report_writers: Rc<timeline::ReportWriters>,
     batch_files: batch::BatchFiles,
-    /// A Save, Open or Report of the investigation runs. It holds the notes
-    /// and bookmarks as they were when it started.
-    investigation_task: RefCell<Option<crate::investigation::Record>>,
+    /// The Save, Open and Report tasks of the investigation.
+    investigation_task: RefCell<investigation::FileTasks>,
     export_draft: RefCell<Option<crate::export_setup::Draft>>,
     /// The window was not minimized when last looked at.
     visible: Cell<bool>,
@@ -173,7 +172,7 @@ impl Controller {
             preset_files: presets::PresetFiles::default(),
             report_writers: Rc::default(),
             batch_files: batch::BatchFiles::default(),
-            investigation_task: RefCell::new(None),
+            investigation_task: RefCell::default(),
             export_draft: RefCell::default(),
             visible: Cell::new(true),
         });

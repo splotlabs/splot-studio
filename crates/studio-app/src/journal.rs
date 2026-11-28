@@ -20,14 +20,21 @@
 //! of its report. Version 9 adds the selected position of the comparison.
 //! Version 10 adds the last quality measurement of the comparison, without
 //! its rows. Version 11 adds decision bookmarks to the investigation.
-//! Version 12 adds the experiment and the engine timing of a job report.
+//! Version 12 adds the trace temporary file of a job. Version 13 adds the
+//! details tab, the operating point and the film grain policy of a document
+//! view, the timeline layout of Analyze, and the decoder block of a stream
+//! bookmark. Version 14 adds the experiment and the engine timing of a job
+//! report.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
 //!
-//! Load rules: a missing file is an empty queue; a newer [`VERSION`] (or a
+//! Load rules: a field that this build does not know is ignored. An
+//! investigation file refuses it. The journal is the private state of this
+//! installation, and a newer journal is refused by its version.
+//! A missing file is an empty queue; a newer [`VERSION`] (or a
 //! file that cannot be read at all) is left untouched and this session does
 //! not save. When only the view does not parse, the file is copied aside as
 //! `queue.json.corrupt-<n>` and the queue and settings are restored with
@@ -51,10 +58,12 @@ use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
     Failure, FailureCode, JobReport, JobSpec, Omissions, SourceFacts, SourceFingerprint, WirePath,
 };
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
+use studio_domain::preview::GrainPolicy;
 use studio_domain::settings::EncoderSettings;
 
-use crate::analysis::{Origin, Restore, ResultOf, Saved};
+use crate::analysis::{Layout, Origin, Restore, ResultOf, Saved};
 use crate::compare::SavedComparison;
 use crate::investigation::Record;
 use crate::metrics::SavedMetrics;
@@ -64,7 +73,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 12;
+pub const VERSION: u32 = 14;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -113,7 +122,10 @@ pub struct JournalView {
     /// The last quality measurement of the comparison, absent before version 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<SavedMetrics>,
-    /// The experiment and its results, absent before version 12.
+    /// The panels of Analyze that were shown, absent before version 13.
+    #[serde(default)]
+    pub layout: Layout,
+    /// The experiment and its results, absent before version 14.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<crate::experiment::Experiment>,
 }
@@ -176,6 +188,15 @@ pub struct JournalRead {
     pub filter: RowFilter,
     /// The byte view was shown.
     pub bytes_shown: bool,
+    /// The tab of the details pane, absent before version 13.
+    #[serde(default)]
+    pub tab: i32,
+    /// The operating point requested for playback, absent before version 13.
+    #[serde(default)]
+    pub layer: LayerDecodeSelection,
+    /// The film grain policy of the picture view, absent before version 13.
+    #[serde(default)]
+    pub grain: GrainPolicy,
 }
 
 /// One item.
@@ -241,6 +262,9 @@ pub enum JournalState {
         job: JobSpec,
         /// The temporary file the engine announced.
         partial: Option<WirePath>,
+        /// The trace temporary file the engine announced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_partial: Option<WirePath>,
     },
     /// Converting, and the engine said it is publishing.
     Publishing {
@@ -248,6 +272,9 @@ pub enum JournalState {
         job: JobSpec,
         /// The temporary file the engine announced.
         partial: Option<WirePath>,
+        /// The trace temporary file the engine announced.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trace_partial: Option<WirePath>,
     },
     /// Published.
     Completed {
@@ -278,6 +305,9 @@ pub enum JournalState {
         publishing: bool,
         /// Its temporary file.
         partial: JournalPartial,
+        /// The temporary file of its decision trace.
+        #[serde(default, skip_serializing_if = "JournalPartial::is_none")]
+        trace_partial: JournalPartial,
     },
     /// The app closed or stopped while it converted.
     Interrupted {
@@ -291,14 +321,18 @@ pub enum JournalState {
         destination_present: bool,
         /// Its temporary file.
         partial: JournalPartial,
+        /// The temporary file of its decision trace.
+        #[serde(default, skip_serializing_if = "JournalPartial::is_none")]
+        trace_partial: JournalPartial,
     },
 }
 
 /// A [`PartialFate`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "fate", rename_all = "snake_case")]
 pub enum JournalPartial {
     /// None was announced.
+    #[default]
     None,
     /// Not dealt with yet.
     Pending {
@@ -319,6 +353,12 @@ pub enum JournalPartial {
         /// Why.
         reason: String,
     },
+}
+
+impl JournalPartial {
+    const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
 }
 
 /// A [`Cause`].
@@ -362,6 +402,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         comparison: None,
         investigation: Record::default(),
         metrics: None,
+        layout: Layout::default(),
         experiment: None,
         shown_document: shown,
         documents: saved
@@ -382,6 +423,9 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
                     selected_element: r.selected,
                     filter: r.filter,
                     bytes_shown: r.bytes_shown,
+                    tab: r.tab,
+                    layer: r.layer,
+                    grain: r.grain,
                 }),
             })
             .collect(),
@@ -415,6 +459,9 @@ pub fn saved(dto: &JournalDocument) -> Option<Saved> {
             selected: r.selected_element,
             filter: r.filter,
             bytes_shown: r.bytes_shown,
+            tab: r.tab,
+            layer: r.layer,
+            grain: r.grain,
         }),
     })
 }
@@ -461,6 +508,11 @@ fn state(item: &Item) -> JournalState {
             .and_then(|a| a.partial.as_deref())
             .map(WirePath::from_path)
     };
+    let trace_partial = || {
+        attempt
+            .and_then(|a| a.trace_partial.as_deref())
+            .map(WirePath::from_path)
+    };
     match (item.state, job, item.ending()) {
         (ItemState::Waiting, ..) => JournalState::Waiting,
         (ItemState::Unreadable, ..) => {
@@ -473,10 +525,12 @@ fn state(item: &Item) -> JournalState {
         (ItemState::Running, Some(job), _) => JournalState::Running {
             job,
             partial: partial(),
+            trace_partial: trace_partial(),
         },
         (ItemState::Publishing, Some(job), _) => JournalState::Publishing {
             job,
             partial: partial(),
+            trace_partial: trace_partial(),
         },
         (ItemState::Completed, Some(job), Some(Ending::Completed(report))) => {
             JournalState::Completed {
@@ -496,12 +550,14 @@ fn state(item: &Item) -> JournalState {
                 why,
                 publishing,
                 partial,
+                trace_partial,
             }),
         ) => JournalState::Lost {
             job,
             why: why.clone(),
             publishing: *publishing,
             partial: partial_dto(partial),
+            trace_partial: partial_dto(trace_partial),
         },
         (ItemState::Interrupted, Some(job), Some(Ending::Interrupted(i))) => {
             JournalState::Interrupted {
@@ -513,6 +569,7 @@ fn state(item: &Item) -> JournalState {
                 },
                 destination_present: i.destination_present,
                 partial: partial_dto(&i.partial),
+                trace_partial: partial_dto(&i.trace_partial),
             }
         }
         // Probing, and any state whose attempt data is missing (which the
@@ -584,19 +641,21 @@ pub const fn cause(dto: JournalCause) -> Cause {
     }
 }
 
-/// An interruption, with `partial` already converted.
+/// An interruption, with `partials` (the output and the trace temporary
+/// files) already converted.
 #[must_use]
-pub const fn interruption(
+pub fn interruption(
     publishing: bool,
     cause: Cause,
     destination_present: bool,
-    partial: PartialFate,
+    [partial, trace_partial]: [PartialFate; 2],
 ) -> Interruption {
     Interruption {
         publishing,
         cause,
         destination_present,
         partial,
+        trace_partial,
     }
 }
 
@@ -1053,6 +1112,8 @@ mod tests {
         }
     }
 
+    // One fixture holds each kind of journalled value.
+    #[allow(clippy::too_many_lines)]
     fn journal() -> Journal {
         let item = |id, state| JournalItem {
             id,
@@ -1101,6 +1162,9 @@ mod tests {
                                 layer: None,
                             },
                             bytes_shown: false,
+                            tab: 0,
+                            layer: studio_domain::layers::LayerDecodeSelection::Default,
+                            grain: studio_domain::preview::GrainPolicy::Apply,
                         }),
                     },
                 ],
@@ -1115,6 +1179,7 @@ mod tests {
                             offset: 44,
                             element: "OBU 3 \u{b7} OBU_FRAME".into(),
                             output: Some(1),
+                            block: None,
                         },
                     }],
                 },
@@ -1122,6 +1187,10 @@ mod tests {
                     &abs("/m/a.ivf"),
                     &abs("/m/1.ivf"),
                 )),
+                layout: Layout {
+                    timeline: true,
+                    timeline_table: false,
+                },
             },
             items: vec![
                 item(1, JournalState::Waiting),
@@ -1130,6 +1199,9 @@ mod tests {
                     JournalState::Running {
                         job: job(),
                         partial: Some(WirePath::from_path(&abs("/m/.2.ivf.Ab12Cd.partial"))),
+                        trace_partial: Some(WirePath::from_path(&abs(
+                            "/m/.2.ivf.splot-trace.Q1.partial",
+                        ))),
                     },
                 ),
                 item(
@@ -1143,6 +1215,7 @@ mod tests {
                             path: WirePath::Unix(vec![0xff]),
                             reason: "a folder".into(),
                         },
+                        trace_partial: JournalPartial::None,
                     },
                 ),
                 item(
@@ -1328,7 +1401,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {
@@ -1595,5 +1668,41 @@ mod tests {
         }
         drop(writer);
         assert_eq!(fs::read(&path).ok().as_deref(), Some(&b"199"[..]));
+    }
+
+    #[test]
+    fn a_version_11_view_opens_with_the_default_layout_and_view() -> serde_json::Result<()> {
+        let dir = Scratch::new("migrate-11");
+        let path = dir.path(FILE_NAME);
+        let mut value = serde_json::to_value(journal())?;
+        value["version"] = serde_json::json!(11);
+        let view = &mut value["view"];
+        if let Some(view) = view.as_object_mut() {
+            view.remove("layout");
+        }
+        if let Some(read) = view["documents"][1]["read"].as_object_mut() {
+            for name in ["tab", "layer", "grain"] {
+                read.remove(name);
+            }
+        }
+        // The journal is lenient: a field that this build does not know is ignored.
+        view["documents"][1]["read"]["later"] = serde_json::json!(true);
+        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
+        let Loaded::Found(migrated) = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.view.layout, Layout::default());
+        let read = migrated.view.documents[1].read.clone();
+        assert_eq!(
+            read.map(|r| (r.tab, r.layer, r.grain, r.selected_element)),
+            Some((
+                0,
+                LayerDecodeSelection::Default,
+                GrainPolicy::Apply,
+                Some(3)
+            ))
+        );
+        Ok(())
     }
 }

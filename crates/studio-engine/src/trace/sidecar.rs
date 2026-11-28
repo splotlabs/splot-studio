@@ -4,9 +4,9 @@
 //! Writes and reads the sidecar file of a decision trace.
 //!
 //! A sidecar that Studio reads is untrusted data. The reader bounds each size
-//! by the header limits before it allocates, checks the digest of the file,
-//! and decodes each record with its checks. It runs no command and writes no
-//! file.
+//! by the header limits before it allocates, and reads the file once: the
+//! records that it keeps are the bytes that the digest covers. It decodes
+//! each record with its checks. It runs no command and writes no file.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -26,9 +26,6 @@ use studio_domain::trace::{
 
 use super::decisions::{Decisions, output_units};
 use crate::artifact::hex;
-
-/// The most event records of one [`Sidecar::events`] call.
-pub const MAX_EVENTS_PER_READ: u32 = 4096;
 
 /// The records of one sidecar, ready to write.
 pub(super) struct Records {
@@ -149,39 +146,6 @@ fn stopped() -> io::Error {
     io::Error::other("The read was stopped.")
 }
 
-/// Hashes `limit` bytes of `reader`, or all bytes to its end.
-fn hash(
-    reader: &mut impl Read,
-    hash: &mut Sha256,
-    limit: Option<u64>,
-    cancelled: &dyn Fn() -> bool,
-) -> io::Result<u64> {
-    let mut buffer = [0; 16 * 1024];
-    let mut done = 0;
-    loop {
-        if cancelled() {
-            return Err(stopped());
-        }
-        let want = limit.map_or(buffer.len() as u64, |limit| {
-            (limit - done).min(buffer.len() as u64)
-        });
-        // `want` is at most the buffer length.
-        #[allow(clippy::cast_possible_truncation)]
-        let count = match reader.read(&mut buffer[..want as usize]) {
-            Ok(0) => break,
-            Ok(count) => count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-            Err(error) => return Err(error),
-        };
-        hash.update(&buffer[..count]);
-        done += count as u64;
-    }
-    match limit {
-        Some(limit) if done != limit => Err(io::ErrorKind::UnexpectedEof.into()),
-        _ => Ok(done),
-    }
-}
-
 /// The length and SHA-256 digest of all bytes of `file`.
 ///
 /// # Errors
@@ -189,7 +153,21 @@ fn hash(
 pub fn digest(mut file: &File, cancelled: &dyn Fn() -> bool) -> io::Result<FileDigest> {
     file.seek(SeekFrom::Start(0))?;
     let mut sha = Sha256::new();
-    let bytes = hash(&mut file, &mut sha, None, cancelled)?;
+    let mut buffer = [0; 16 * 1024];
+    let mut bytes = 0;
+    loop {
+        if cancelled() {
+            return Err(stopped());
+        }
+        let count = match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(count) => count,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
+        sha.update(&buffer[..count]);
+        bytes += count as u64;
+    }
     Ok(FileDigest {
         sha256: hex(&sha.finalize()),
         bytes,
@@ -235,30 +213,77 @@ struct Schema {
     schema: u32,
 }
 
-/// An open sidecar whose length, digest and manifest are checked.
+/// Reads a sidecar from its start and hashes each byte that it reads.
+struct HashedReader<'a> {
+    reader: io::BufReader<File>,
+    sha: Sha256,
+    cancelled: &'a dyn Fn() -> bool,
+}
+
+impl HashedReader<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> Result<(), TraceRefusal> {
+        if (self.cancelled)() {
+            return Err(unreadable("the trace file", &stopped()));
+        }
+        self.reader
+            .read_exact(bytes)
+            .map_err(|error| truncated(&error))?;
+        self.sha.update(&*bytes);
+        Ok(())
+    }
+
+    /// Reads and decodes `count` records of `N` bytes. The caller bounds
+    /// `count` with the header limits and the length of the file.
+    fn records<const N: usize, T, E>(
+        &mut self,
+        count: u64,
+        decode: impl Fn(&[u8; N]) -> Result<T, E>,
+    ) -> Result<Vec<T>, TraceRefusal> {
+        let mut records = Vec::with_capacity(usize::try_from(count).unwrap_or(0));
+        let mut record = [0; N];
+        for _ in 0..count {
+            self.read(&mut record)?;
+            let decoded = decode(&record)
+                .map_err(|_| TraceRefusal::corrupt("A record of the trace is not valid."))?;
+            records.push(decoded);
+        }
+        Ok(records)
+    }
+}
+
+/// A sidecar whose length, digest, manifest, records and tables are
+/// checked. Its records are in memory: they are the bytes that the digest
+/// covers, and a later change to the file does not change them.
 #[derive(Debug)]
 pub struct Sidecar {
-    file: File,
     header: SidecarHeader,
     manifest: TraceManifest,
+    records: Records,
     bytes: u64,
 }
 
 impl Sidecar {
-    /// Opens `path` and checks its header, length, digest and manifest.
+    /// Reads `path` once from its start to its end. It checks the header and
+    /// the length, hashes and decodes each record, and then checks the
+    /// digest, the manifest and the tables. The header limits bound each
+    /// allocation.
     ///
     /// # Errors
     /// [`TraceRefusal::Unreadable`] when the file cannot be read or the read
     /// was stopped, [`TraceRefusal::UnknownSchema`] for another schema, and
     /// [`TraceRefusal::Corrupt`] in all other cases.
     pub fn open(path: &Path, cancelled: &dyn Fn() -> bool) -> Result<Self, TraceRefusal> {
-        let mut file = open_regular(path).map_err(|error| unreadable("the trace file", &error))?;
+        let file = open_regular(path).map_err(|error| unreadable("the trace file", &error))?;
         let metadata = file
             .metadata()
             .map_err(|error| unreadable("the trace file", &error))?;
+        let mut reader = HashedReader {
+            reader: io::BufReader::with_capacity(64 * 1024, file),
+            sha: Sha256::new(),
+            cancelled,
+        };
         let mut encoded = [0; HEADER_BYTES];
-        file.read_exact(&mut encoded)
-            .map_err(|error| truncated(&error))?;
+        reader.read(&mut encoded)?;
         let header = SidecarHeader::decode(&encoded)?;
         if metadata.len() != header.file_bytes() {
             return Err(TraceRefusal::corrupt(
@@ -267,17 +292,18 @@ impl Sidecar {
         }
         // The header check bounds this allocation.
         let mut manifest = vec![0; header.manifest_bytes as usize];
-        file.read_exact(&mut manifest)
-            .map_err(|error| truncated(&error))?;
-        let mut sha = Sha256::new();
-        sha.update(encoded);
-        sha.update(&manifest);
-        let rest = header.digest_offset() - header.frames_offset();
-        hash(&mut file, &mut sha, Some(rest), cancelled).map_err(|error| truncated(&error))?;
+        reader.read(&mut manifest)?;
+        let frames =
+            reader.records::<FRAME_ENTRY_BYTES, _, _>(header.frames, FrameEntry::decode)?;
+        let superblocks = reader
+            .records::<SUPERBLOCK_ENTRY_BYTES, _, _>(header.superblocks, SuperblockEntry::decode)?;
+        let events = reader.records::<EVENT_BYTES, _, _>(header.events, TraceEvent::decode)?;
         let mut recorded = [0; DIGEST_BYTES];
-        file.read_exact(&mut recorded)
+        reader
+            .reader
+            .read_exact(&mut recorded)
             .map_err(|error| truncated(&error))?;
-        if sha.finalize().as_slice() != recorded {
+        if reader.sha.finalize().as_slice() != recorded {
             return Err(TraceRefusal::corrupt(
                 "The trace file does not match its digest.",
             ));
@@ -300,10 +326,19 @@ impl Sidecar {
                 "The manifest of the trace does not agree with its header.",
             ));
         }
+        let records = Records::index(events).map_err(TraceRefusal::corrupt)?;
+        if records.counts != manifest.counts
+            || records.frames != frames
+            || records.superblocks != superblocks
+        {
+            return Err(TraceRefusal::corrupt(
+                "The tables of the trace do not describe its events.",
+            ));
+        }
         Ok(Self {
-            file,
             header,
             manifest,
+            records,
             bytes: metadata.len(),
         })
     }
@@ -326,125 +361,37 @@ impl Sidecar {
         self.bytes
     }
 
-    /// Reads `count` records of `N` bytes from the part at `offset`, which
-    /// has `total` records.
-    fn records<const N: usize, T, E>(
-        &mut self,
-        (offset, total): (u64, u64),
-        (first, count): (u64, u32),
-        decode: impl Fn(&[u8; N]) -> Result<T, E>,
-    ) -> Result<Vec<T>, TraceRefusal> {
-        let end = first
-            .checked_add(u64::from(count))
-            .filter(|end| *end <= total)
-            .ok_or_else(|| TraceRefusal::corrupt("A record range is outside the trace."))?;
-        let read = |error: io::Error| truncated(&error);
-        self.file
-            .seek(SeekFrom::Start(offset + first * N as u64))
-            .map_err(read)?;
-        let mut reader = io::BufReader::new(&self.file);
-        let mut record = [0; N];
-        (first..end)
-            .map(|_| {
-                reader.read_exact(&mut record).map_err(read)?;
-                decode(&record)
-                    .map_err(|_| TraceRefusal::corrupt("A record of the trace is not valid."))
-            })
-            .collect()
-    }
-
-    /// The table of frame codings, in coding order. The header limit bounds
-    /// its length.
-    ///
-    /// # Errors
-    /// [`TraceRefusal::Unreadable`] or [`TraceRefusal::Corrupt`].
-    pub fn frames(&mut self) -> Result<Vec<FrameEntry>, TraceRefusal> {
-        let header = self.header;
-        // The header check bounds the count far below `u32::MAX`.
-        let count = u32::try_from(header.frames).unwrap_or(u32::MAX);
-        self.records::<FRAME_ENTRY_BYTES, _, _>(
-            (header.frames_offset(), header.frames),
-            (0, count),
-            FrameEntry::decode,
-        )
+    /// The table of frame codings, in coding order.
+    #[must_use]
+    pub fn frames(&self) -> &[FrameEntry] {
+        &self.records.frames
     }
 
     /// `count` superblock entries from entry `first`. A [`FrameEntry`] names
     /// the entries of its coding.
     ///
     /// # Errors
-    /// [`TraceRefusal::Unreadable`] or [`TraceRefusal::Corrupt`].
-    pub fn superblocks(
-        &mut self,
-        first: u64,
-        count: u32,
-    ) -> Result<Vec<SuperblockEntry>, TraceRefusal> {
-        let header = self.header;
-        self.records::<SUPERBLOCK_ENTRY_BYTES, _, _>(
-            (header.superblocks_offset(), header.superblocks),
-            (first, count),
-            SuperblockEntry::decode,
-        )
+    /// [`TraceRefusal::Corrupt`] for a range outside the table.
+    pub fn superblocks(&self, first: u64, count: u32) -> Result<&[SuperblockEntry], TraceRefusal> {
+        range(&self.records.superblocks, first, count)
     }
 
-    /// `count` events from event `first`, at most [`MAX_EVENTS_PER_READ`].
+    /// `count` events from event `first`.
     ///
     /// # Errors
-    /// [`TraceRefusal::Unreadable`] or [`TraceRefusal::Corrupt`].
-    pub fn events(&mut self, first: u64, count: u32) -> Result<Vec<TraceEvent>, TraceRefusal> {
-        if count > MAX_EVENTS_PER_READ {
-            return Err(TraceRefusal::corrupt(
-                "A record range is over the read limit.",
-            ));
-        }
-        let header = self.header;
-        self.records::<EVENT_BYTES, _, _>(
-            (header.events_offset(), header.events),
-            (first, count),
-            TraceEvent::decode,
-        )
+    /// [`TraceRefusal::Corrupt`] for a range outside the events.
+    pub fn events(&self, first: u64, count: u32) -> Result<&[TraceEvent], TraceRefusal> {
+        range(&self.records.events, first, count)
     }
+}
 
-    /// Decodes each record, and checks that the tables and the manifest
-    /// counts describe the events.
-    ///
-    /// # Errors
-    /// [`TraceRefusal::Unreadable`] or [`TraceRefusal::Corrupt`].
-    pub fn check(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), TraceRefusal> {
-        self.verified(cancelled).map(drop)
-    }
-
-    /// The records after the checks of [`Self::check`]. The header limits
-    /// bound their number.
-    pub(super) fn verified(
-        &mut self,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<Records, TraceRefusal> {
-        let mut events = Vec::new();
-        let total = self.header.events;
-        while (events.len() as u64) < total {
-            if cancelled() {
-                return Err(unreadable("the trace file", &stopped()));
-            }
-            let first = events.len() as u64;
-            // The read limit bounds the difference.
-            let count = u32::try_from(total - first)
-                .unwrap_or(u32::MAX)
-                .min(MAX_EVENTS_PER_READ);
-            events.append(&mut self.events(first, count)?);
-        }
-        let expected = Records::index(events).map_err(TraceRefusal::corrupt)?;
-        let superblocks = u32::try_from(self.header.superblocks).unwrap_or(u32::MAX);
-        if expected.counts != self.manifest.counts
-            || expected.frames != self.frames()?
-            || expected.superblocks != self.superblocks(0, superblocks)?
-        {
-            return Err(TraceRefusal::corrupt(
-                "The tables of the trace do not describe its events.",
-            ));
-        }
-        Ok(expected)
-    }
+/// `count` items of `all` from item `first`.
+fn range<T>(all: &[T], first: u64, count: u32) -> Result<&[T], TraceRefusal> {
+    usize::try_from(first)
+        .ok()
+        .and_then(|first| Some(first..first.checked_add(usize::try_from(count).ok()?)?))
+        .and_then(|range| all.get(range))
+        .ok_or_else(|| TraceRefusal::corrupt("A record range is outside the trace."))
 }
 
 /// Checks that the sidecar of `job` is a valid trace of exactly its output,
@@ -461,7 +408,7 @@ pub fn associate(
 }
 
 /// [`associate`], and the checked records with the temporal units of the
-/// output, read in the same pass as its digest.
+/// output, read in the same pass as the digest of the output.
 ///
 /// # Errors
 /// The reason that the sidecar is not evidence for the encode.
@@ -473,8 +420,7 @@ pub fn attach(
     let path = |path: &studio_domain::job::WirePath, what| {
         path.to_path_buf().map_err(|error| unreadable(what, &error))
     };
-    let mut sidecar = Sidecar::open(&path(&job.sidecar, "the trace file")?, cancelled)?;
-    let records = sidecar.verified(cancelled)?;
+    let sidecar = Sidecar::open(&path(&job.sidecar, "the trace file")?, cancelled)?;
     let (output, units) = open_regular(&path(&job.output, "the output")?)
         .and_then(|file| output_units(&file, cancelled))
         .map_err(|error| unreadable("the output", &error))?;
@@ -488,7 +434,7 @@ pub fn attach(
     })?;
     Ok(Decisions::new(
         TraceSummary::new(job.sidecar.clone(), sidecar.bytes, &sidecar.manifest),
-        records,
+        sidecar.records,
         units,
     ))
 }

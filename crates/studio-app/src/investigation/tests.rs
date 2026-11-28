@@ -49,7 +49,27 @@ fn document(path: &Path, origin: JournalOrigin) -> JournalDocument {
             selected_element: Some(3),
             filter: RowFilter::default(),
             bytes_shown: false,
+            tab: 5,
+            layer: operating_point(),
+            grain: studio_domain::preview::GrainPolicy::Skip,
         }),
+    }
+}
+
+/// The second operating point of set 1.
+const fn operating_point() -> LayerDecodeSelection {
+    LayerDecodeSelection::OperatingPoint {
+        scope: studio_domain::layers::LayerScope::Global,
+        set: 1,
+        point: 1,
+    }
+}
+
+/// The timeline and its table are shown.
+const fn layout() -> crate::analysis::Layout {
+    crate::analysis::Layout {
+        timeline: true,
+        timeline_table: true,
     }
 }
 
@@ -80,6 +100,7 @@ fn bookmark(name: &str, note: &str) -> Bookmark {
             offset: 44,
             element: "OBU 3 \u{b7} OBU_FRAME".into(),
             output: Some(1),
+            block: None,
         },
     }
 }
@@ -117,6 +138,7 @@ fn snapshot(media: &Path) -> Snapshot {
             comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
             investigation: record(),
             metrics: Some(saved_metrics(media)),
+            layout: layout(),
         },
         codec_revision: Some(CODEC.into()),
     }
@@ -129,6 +151,22 @@ fn saved_json(dir: &Scratch) -> Result<Value, Box<dyn std::error::Error>> {
         save(&path, snapshot(&dir.path("media")))?;
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+/// `value` without the values that format 5 adds: the layout, and the
+/// tab, the operating point and the grain policy of each document.
+fn without_format_5(value: &mut Value) {
+    let view = &mut value["view"];
+    if let Some(view) = view.as_object_mut() {
+        view.remove("layout");
+    }
+    for doc in view["documents"].as_array_mut().into_iter().flatten() {
+        if let Some(read) = doc["read"].as_object_mut() {
+            for name in ["tab", "layer", "grain"] {
+                read.remove(name);
+            }
+        }
+    }
 }
 
 fn parse_value(value: &Value, root: &Path) -> Result<Loaded, FileError> {
@@ -151,6 +189,9 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
         selected: Some(3),
         filter: RowFilter::default(),
         bytes_shown: false,
+        tab: 5,
+        layer: operating_point(),
+        grain: studio_domain::preview::GrainPolicy::Skip,
     });
     // A queue item of the saving system is not carried: each is a plain file.
     let documents: Vec<Saved> = ["a.ivf", "b.ivf"]
@@ -174,6 +215,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
                 comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
                 investigation: record(),
                 metrics: Some(saved_metrics(&media)),
+                layout: layout(),
             },
             codec_revision: Some(CODEC.into()),
             refused: 0,
@@ -193,6 +235,7 @@ fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
     if let Some(view) = value["view"].as_object_mut() {
         view.remove("metrics");
     }
+    without_format_5(&mut value);
     for version in OLDEST_VERSION..VERSION {
         value["version"] = json!(version);
         let loaded = parse_value(&value, &dir.0)?;
@@ -734,6 +777,9 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
             selected: Some(3),
             filter: RowFilter::default(),
             bytes_shown: true,
+            tab: 0,
+            layer: studio_domain::layers::LayerDecodeSelection::Default,
+            grain: studio_domain::preview::GrainPolicy::Apply,
         }),
     };
     let mut analysis = analysis::Analysis::restored(RestoredView {
@@ -755,6 +801,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &analysis,
         &Decisions::default(),
         &compare,
+        &crate::metrics::Metrics::default(),
         &provenance(),
     );
 
@@ -796,6 +843,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &analysis::Analysis::new(),
         &Decisions::default(),
         &Compare::default(),
+        &crate::metrics::Metrics::default(),
         &Provenance {
             codec_revision: None,
             ..provenance()
@@ -838,6 +886,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         &analysis,
         &Decisions::default(),
         &Compare::default(),
+        &crate::metrics::Metrics::default(),
         &provenance(),
     );
     assert_eq!(
@@ -918,6 +967,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
         &analysis,
         &Decisions::default(),
         &Compare::default(),
+        &crate::metrics::Metrics::default(),
         &provenance(),
     );
     assert!(
@@ -931,6 +981,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
     if let Some(marks) = value["view"]["investigation"]["bookmarks"].as_array_mut() {
         marks.pop();
     }
+    without_format_5(&mut value);
     value["version"] = json!(3);
     assert!(parse_value(&value, &dir.0).is_ok());
 
@@ -1001,7 +1052,7 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
     // A format without experiments cannot hold one.
     let mut old = value.clone();
-    old["version"] = json!(4);
+    old["version"] = json!(5);
     assert!(matches!(
         parse_value(&old, &dir.0),
         Err(FileError::Limit(_))
@@ -1042,5 +1093,288 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
         trial.outcome,
         Some(TrialOutcome::Completed { .. })
     ));
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // One report for each state of a measurement.
+fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
+    use crate::metrics::Metrics;
+    use crate::metrics::tests::{compared, measured, row, saved};
+    use studio_domain::analysis::AnalysisFailure;
+    use studio_domain::compare::metrics::MetricEnd;
+
+    let compare = compared((4, 8), (4, 8));
+    let text = |compare: &Compare, metrics: &Metrics| {
+        report(
+            &Record::default(),
+            &analysis::Analysis::new(),
+            &Decisions::default(),
+            compare,
+            metrics,
+            &provenance(),
+        )
+    };
+    let has = |text: &str, expected: &[&str]| {
+        for line in expected {
+            assert!(text.contains(line), "{line:?} is not in:\n{text}");
+        }
+    };
+    let rows = [0, 1, 2, 3].map(|n| row(n, [4, 0, 0]));
+
+    // Not computed.
+    has(
+        &text(&compare, &Metrics::default()),
+        &[
+            "    Read and verified in this session.\n",
+            "    Metrics: not computed.\n",
+        ],
+    );
+
+    // Complete, with its range, coverage, scope, aggregate and policy.
+    let complete = measured(&compare, &rows, Some(MetricEnd::Complete));
+    let done = [
+        "    Range: all rows of the alignment.\n",
+        "    Coverage: 4 rows. 4 matched pairs. 0 outputs of side A and 0 of side B have no \
+         match. 0 rows are outside the range.\n",
+        "    Scope: These values cover all 4 pictures of both sides.\n",
+        "    Aggregate. Y. Mean squared error: 1.000. PSNR: 48.13 dB.\n",
+        "    Aggregate. U. Mean squared error: 0.000. PSNR: infinite, the samples are identical.\n",
+        "    Aggregate. All planes. Mean squared error: 0.667.",
+        "    Policy: 8-bit samples: the peak is 255.",
+    ];
+    let measured_now = text(&compare, &complete);
+    has(
+        &measured_now,
+        &["    Metrics: complete. Measured 4 pairs. Measured in this session.\n"],
+    );
+    has(&measured_now, &done);
+    assert!(!measured_now.contains("not computed"), "{measured_now}");
+
+    // The same measurement, as the journal or a file kept it: it applies,
+    // and the report says that it was not measured in this session.
+    let kept = Metrics::restored(complete.saved().cloned());
+    let restored = text(&compare, &kept);
+    has(
+        &restored,
+        &[
+            "    Metrics: complete. Measured 4 pairs. Saved measurement. It applies: the files, \
+           the codec, the film grain policy and the alignment are the same. Studio did not \
+           measure it in this session.\n",
+        ],
+    );
+    has(&restored, &done);
+
+    // Partial: stopped, failed, or still running. A failure message can
+    // hold a path. It is not in the report.
+    let stopped = measured(&compare, &rows[..2], Some(MetricEnd::Cancelled));
+    has(
+        &text(&compare, &stopped),
+        &[
+            "    Metrics: partial. The user stopped the measurement after 2 of 4 pairs. \
+             Measured in this session.\n",
+            "    Scope: Partial result: 2 of 4 pairs. These values are not a score of the \
+             streams.\n",
+            "    Aggregate. Y. Mean squared error: 1.000.",
+        ],
+    );
+    let failed = measured(
+        &compare,
+        &rows[..2],
+        Some(MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: "/private-folder/b.ivf changed.".into(),
+        }),
+    );
+    let failed = text(&compare, &failed);
+    has(
+        &failed,
+        &["    Metrics: partial. The measurement failed after 2 of 4 pairs."],
+    );
+    assert!(!failed.contains("private-folder"), "{failed}");
+    let running = measured(&compare, &rows[..2], None);
+    has(
+        &text(&compare, &running),
+        &[
+            "    Metrics: in progress. 2 of 4 pairs are measured in this session. These values \
+           are not a result.\n",
+        ],
+    );
+
+    // A measurement of other files does not apply to this comparison.
+    let other = Metrics::restored(Some(saved(&abs("/m/x.ivf"), &abs("/m/y.ivf"))));
+    let other = text(&compare, &other);
+    has(
+        &other,
+        &["    Metrics: not applicable. The files, the codec"],
+    );
+    assert!(!other.contains("Aggregate"), "{other}");
+
+    // A comparison that is not read: a saved measurement is not verified.
+    let unread = Compare::restored(Some(comparison(&abs("/m/a.ivf"), &abs("/m/b.ivf"))));
+    has(
+        &text(&unread, &kept),
+        &[
+            "    Sample comparison and alignment: not computed.\n",
+            "    Metrics: not verified. A saved measurement applies only after Studio reads \
+             the pair again.\n",
+        ],
+    );
+}
+
+#[test]
+fn a_field_that_studio_does_not_write_is_refused_at_every_depth() -> TestResult {
+    let dir = Scratch::new("investigation-unknown-field");
+    let valid = saved_json(&dir)?;
+    // The forged names sit in the journal and domain values that the file
+    // embeds. Each of those readers ignores a field it does not know.
+    let forged: [&dyn Fn(&mut Value); 9] = [
+        &|v| v["view"]["evidence"] = json!(true),
+        &|v| v["view"]["documents"][0]["cache"] = json!("/tmp/x"),
+        &|v| v["view"]["documents"][0]["read"]["trusted"] = json!(true),
+        &|v| v["view"]["documents"][0]["read"]["filter"]["hidden"] = json!(1),
+        &|v| v["view"]["documents"][0]["read"]["fingerprint"]["inode"] = json!(7),
+        &|v| v["view"]["comparison"]["setup"]["b"]["exec"] = json!("sh"),
+        &|v| v["view"]["comparison"]["verified"] = json!(true),
+        &|v| v["view"]["metrics"]["request"]["identity"]["a"]["url"] = json!("http://x"),
+        &|v| v["view"]["layout"]["dock"] = json!("left"),
+    ];
+    for (at, change) in forged.into_iter().enumerate() {
+        let mut value = valid.clone();
+        change(&mut value);
+        // The journal form alone takes the field without a notice.
+        assert!(serde_json::from_value::<JournalView>(value["view"].clone()).is_ok());
+        let result = parse_value(&value, &dir.0);
+        assert!(
+            matches!(
+                result,
+                Err(FileError::Limit("a field that Studio does not write"))
+            ),
+            "{at}: {result:?}"
+        );
+    }
+    // A field that Studio does not write, with a value that changes nothing.
+    let mut value = valid.clone();
+    value["view"]["comparison"]["position"] = Value::Null;
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    assert!(parse_value(&valid, &dir.0).is_ok());
+    Ok(())
+}
+
+#[test]
+fn a_format_4_file_opens_with_the_default_view_and_no_block() -> TestResult {
+    let dir = Scratch::new("investigation-format-4");
+    let mut value = saved_json(&dir)?;
+    value["version"] = json!(4);
+    // Format 4 has no layout and no tab, operating point or grain policy.
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit("a view value in a format that has none"))
+    ));
+    without_format_5(&mut value);
+    let loaded = parse_value(&value, &dir.0)?;
+    assert_eq!(loaded.view.layout, crate::analysis::Layout::default());
+    for doc in &loaded.view.documents {
+        let restore = doc.restore.clone().ok_or("a view")?;
+        assert_eq!(
+            (restore.tab, restore.layer, restore.grain),
+            (
+                0,
+                LayerDecodeSelection::Default,
+                studio_domain::preview::GrainPolicy::Apply
+            )
+        );
+        // The rest of the view is kept.
+        assert_eq!(restore.selected, Some(3));
+    }
+    Ok(())
+}
+
+/// A coding block of the partition map, as Studio decoded it with [`CODEC`].
+fn saved_block() -> crate::analysis::SavedBlock {
+    serde_json::from_value(json!({
+        "codec_revision": CODEC,
+        "frame": {
+            "coded_offset": 44,
+            "sequence_offset": 12,
+            "layers": {"extended": 0, "embedded": 0, "temporal": 0}
+        },
+        "output": 1,
+        "layer": {"kind": "default"},
+        "key": {"coding": {"tile": 0, "tree": "shared", "coded": {"x": 16, "y": 0, "width": 16, "height": 16}}},
+        "point": [20, 4],
+        "map": "partitions",
+        "plane": null
+    }))
+    .unwrap_or_else(|e| unreachable!("{e}"))
+}
+
+#[test]
+fn a_block_bookmark_keeps_its_block_and_its_decoder_revision() -> TestResult {
+    let dir = Scratch::new("investigation-block");
+    let mut snapshot = snapshot(&dir.path("media"));
+    let mut mark = bookmark("a.ivf", "the seam block");
+    if let Target::Stream { block, .. } = &mut mark.target {
+        *block = Some(saved_block());
+    }
+    snapshot.view.investigation.bookmarks.push(mark.clone());
+    let file = dir.path("work.json");
+    save(&file, snapshot)?;
+    let loaded = load(&file)?;
+    assert_eq!(loaded.view.investigation.bookmarks[1], mark);
+    let text = report(
+        &loaded.view.investigation,
+        &analysis::Analysis::new(),
+        &Decisions::default(),
+        &Compare::default(),
+        &crate::metrics::Metrics::default(),
+        &provenance(),
+    );
+    assert!(text.contains("2. a.ivf, byte 44 (0x2C), OBU 3"), "{text}");
+
+    let saved: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = saved.clone();
+        edit(&mut value);
+        parse_value(&value, &dir.0)
+    };
+    assert!(saved["view"]["investigation"]["bookmarks"][1]["target"]["block"].is_object());
+    // Format 4 has no block bookmark.
+    assert!(matches!(
+        edit(&|v| {
+            without_format_5(v);
+            v["version"] = json!(4);
+        }),
+        Err(FileError::Limit(
+            "a block bookmark in a format that has none"
+        ))
+    ));
+    let refused: [&dyn Fn(&mut Value); 5] = [
+        &|v| v["view"]["investigation"]["bookmarks"][1]["target"]["block"]["map"] = json!("off"),
+        &|v| {
+            v["view"]["investigation"]["bookmarks"][1]["target"]["block"]["key"]["coding"]["coded"]
+                ["height"] = json!(0);
+        },
+        &|v| {
+            v["view"]["investigation"]["bookmarks"][1]["target"]["block"]["codec_revision"] =
+                json!("f".repeat(65));
+        },
+        &|v| {
+            v["view"]["investigation"]["bookmarks"][1]["target"]["block"]["codec_revision"] =
+                json!("abc\u{202e}");
+        },
+        &|v| v["view"]["documents"][0]["read"]["tab"] = json!(8),
+    ];
+    for (at, change) in refused.into_iter().enumerate() {
+        let result = edit(change);
+        assert!(
+            matches!(result, Err(FileError::Limit(_))),
+            "{at}: {result:?}"
+        );
+    }
+    assert!(edit(&|v| v["view"]["documents"][0]["read"]["tab"] = json!(-1)).is_err());
     Ok(())
 }

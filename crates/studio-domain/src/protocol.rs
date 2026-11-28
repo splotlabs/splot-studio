@@ -775,10 +775,12 @@ pub enum Event {
         /// The outcome and any published files.
         outcome: ExportOutcome,
     },
-    /// The job created its temporary file, beside the destination. Sent once,
-    /// before any output is written. If the worker dies without a terminal
-    /// event, this file is what it leaves behind; after any terminal event it
-    /// is gone.
+    /// The job created a temporary file beside the destination, before any
+    /// output is written. The first is the output. A job with a decision
+    /// trace then sends a second one for its sidecar
+    /// (`.<sidecar name>.<random>.partial`). If the worker dies without a
+    /// terminal event, these files are what it leaves behind. After any
+    /// terminal event they are gone.
     Working {
         /// The temporary file.
         partial: WirePath,

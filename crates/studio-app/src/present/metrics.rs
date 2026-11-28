@@ -112,7 +112,7 @@ pub struct View {
     pub notice: String,
 }
 
-fn pairs(count: u64) -> String {
+pub(crate) fn pairs(count: u64) -> String {
     if count == 1 {
         "1 pair".to_owned()
     } else {
@@ -146,7 +146,7 @@ fn mse_text(error: &SampleError) -> String {
 
 const PLANES: [&str; 3] = ["Y", "U", "V"];
 
-fn aggregate(scores: &Scores, format: &PictureFormat) -> Vec<ValueText> {
+pub(crate) fn aggregate(scores: &Scores, format: &PictureFormat) -> Vec<ValueText> {
     let line = |plane, error: &SampleError| {
         let psnr = error.psnr(format.peak());
         ValueText {
@@ -316,7 +316,11 @@ fn graph(rows: &[MetricRow], format: &PictureFormat, selected: Option<usize>) ->
     }
 }
 
-fn scope_text(request: &MetricRequest, measured: u64, end: Option<&MetricEnd>) -> (String, bool) {
+pub(crate) fn scope_text(
+    request: &MetricRequest,
+    measured: u64,
+    end: Option<&MetricEnd>,
+) -> (String, bool) {
     let coverage = request.coverage;
     match scope(request, measured, end) {
         Scope::WholeStreams => (
@@ -369,7 +373,7 @@ fn end_text(end: &MetricEnd, measured: u64, total: &str) -> (String, bool) {
     }
 }
 
-fn policy_lines(format: &PictureFormat) -> Vec<String> {
+pub(crate) fn policy_lines(format: &PictureFormat) -> Vec<String> {
     let policy = policy(format);
     vec![
         format!(

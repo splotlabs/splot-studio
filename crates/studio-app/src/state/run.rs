@@ -4,6 +4,7 @@
 //! The run: which file converts next, the video-only confirmation, Cancel,
 //! and what a job's events do to its item.
 
+use std::path::Path;
 use std::time::Instant;
 
 use studio_domain::job::{Failure, FailureCode, JobSpec, SourceReader, Stage, WirePath};
@@ -16,7 +17,7 @@ use crate::activity::{self, Activity, Changed, Phase};
 use crate::queue::{
     Acknowledgement, Attempt, Ending, Item, ItemId, ItemState, PartialFate, Submission, Transition,
 };
-use crate::recovery::Disk;
+use crate::recovery::{Disk, pending_partials};
 use crate::source::attached_pictures;
 
 impl AppState {
@@ -279,6 +280,7 @@ impl AppState {
             request,
             activity: Some(activity),
             partial: None,
+            trace_partial: None,
             ending: None,
         });
         if let Some(run) = &mut self.run {
@@ -316,6 +318,7 @@ impl AppState {
                         request: 0,
                         activity: None,
                         partial: None,
+                        trace_partial: None,
                         ending: Some(Ending::Failed(failure)),
                     });
                 }
@@ -379,9 +382,22 @@ impl AppState {
             return;
         };
         if let activity::Input::Event(Event::Working { partial }) = &input {
-            // Recorded once, while running; it is journalled with the item.
-            if item.state.is_active() && attempt.partial.is_none() {
-                attempt.partial = partial.to_path_buf().ok();
+            // Each is recorded once, while running; it is journalled with the
+            // item. The output comes first, and then the trace sidecar of a
+            // job that asks for a trace.
+            let slot = if attempt.partial.is_none() {
+                Some(&mut attempt.partial)
+            } else {
+                attempt
+                    .job
+                    .trace
+                    .is_some()
+                    .then_some(&mut attempt.trace_partial)
+            };
+            if item.state.is_active()
+                && let Some(slot) = slot.filter(|slot| slot.is_none())
+            {
+                *slot = partial.to_path_buf().ok();
             }
             return;
         }
@@ -404,15 +420,21 @@ impl AppState {
         // The worker is gone: what it left behind can be removed now.
         let item = &self.items[index];
         if worker_ended
-            && let (Some(Ending::Lost { partial, .. }), Some(attempt)) =
+            && let (Some(ending @ Ending::Lost { .. }), Some(attempt)) =
                 (item.ending(), &item.attempt)
-            && let PartialFate::Pending(path) = partial
         {
-            update.effects.push(Effect::CleanPartial {
-                item: item.id,
-                partial: path.clone(),
-                destination: attempt.job.destination.to_path_buf().unwrap_or_default(),
-            });
+            let destination = attempt.job.destination.to_path_buf().unwrap_or_default();
+            update
+                .effects
+                .extend(
+                    pending_partials(ending, &destination).map(|(partial, destination)| {
+                        Effect::CleanPartial {
+                            item: item.id,
+                            partial,
+                            destination,
+                        }
+                    }),
+                );
         }
     }
 
@@ -442,6 +464,7 @@ impl AppState {
                     why: why.clone(),
                     publishing: before == ItemState::Publishing || publishing,
                     partial: PartialFate::pending(attempt.partial.as_deref()),
+                    trace_partial: PartialFate::pending(attempt.trace_partial.as_deref()),
                 }),
             ),
             Phase::Starting | Phase::Running(_) | Phase::Cancelling { .. } => {
@@ -469,15 +492,14 @@ impl AppState {
         self.items[index].state != before
     }
 
-    /// [`Effect::CleanPartial`] was carried out for `id`.
-    pub(super) fn partial_cleaned(&mut self, id: ItemId, fate: PartialFate) {
+    /// [`Effect::CleanPartial`] was carried out for `partial` of `id`.
+    pub(super) fn partial_cleaned(&mut self, id: ItemId, partial: &Path, fate: PartialFate) {
         if let Some(ending) = self
             .item_mut(id)
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut())
-            && matches!(ending.partial(), Some(PartialFate::Pending(_)))
         {
-            ending.set_partial(fate);
+            ending.settle(partial, fate);
         }
     }
 
