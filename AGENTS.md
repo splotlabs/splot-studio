@@ -34,7 +34,9 @@ and shared Jobs are available. Read-only Analyze shows envelope and header
 facts, bytes, observed syntax and validation findings. Compare pairs a result
 with the verified source of its encode job, or two AV2 streams. It shows
 sample-domain compatibility, output alignment and recorded setting differences.
-Show Compare pictures, metrics and deeper Analyze features only when their
+It shows the pictures of one aligned row as A or B, side by side, wipe or exact
+sample differences, with one shared position, zoom and sample readout.
+Show Compare metrics and deeper Analyze features only when their
 workflows are available.
 Keep Analyze read-only. Preserve the source bitstream.
 Splot owns AV2 parsing, validation, and codec instrumentation.

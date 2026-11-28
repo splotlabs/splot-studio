@@ -44,6 +44,8 @@ pub struct Pane {
 }
 
 /// The picture area of the Compare workspace as display values.
+// Each flag is one independent fact for the window.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, Default)]
 pub struct PicturesView {
     /// The comparison is read. The area is hidden otherwise.
@@ -326,95 +328,107 @@ impl Pictures {
     }
 }
 
+impl Pictures {
+    /// The controls and the selected row, without the pictures.
+    fn controls(&self, rows: u64) -> PicturesView {
+        let modes = self.modes();
+        let surfaces = self.surfaces();
+        let (sample_lines, sample_problem) = self.sample_lines();
+        let mut view = PicturesView {
+            available: true,
+            mode: modes
+                .iter()
+                .position(|mode| *mode == self.mode)
+                .unwrap_or(0),
+            modes: modes.into_iter().map(mode_label).collect(),
+            single: self.mode == Mode::Single,
+            showing_b: self.single_side() == Side::B,
+            difference: self.mode == Mode::Difference,
+            surface: surfaces
+                .iter()
+                .position(|surface| *surface == self.surface)
+                .unwrap_or(0),
+            surfaces: surfaces.into_iter().map(surface_label).collect(),
+            zooms: ZOOMS
+                .iter()
+                .map(|zoom| match zoom {
+                    0 => "Fit".to_owned(),
+                    1 => "1:1".to_owned(),
+                    factor => format!("{factor}:1"),
+                })
+                .collect(),
+            zoom: ZOOMS
+                .iter()
+                .position(|zoom| *zoom == self.zoom)
+                .unwrap_or(0),
+            shared: self.shared_size().is_some(),
+            signed: self.display.signed,
+            gains: GAINS.iter().map(|gain| format!("×{gain}")).collect(),
+            gain: GAINS
+                .iter()
+                .position(|gain| *gain == self.display.gain)
+                .unwrap_or(0),
+            wipe: f32::from(self.wipe) / f32::from(WIPE_STEPS),
+            row: self.row,
+            rows,
+            notes: self.notes(),
+            sample_lines,
+            sample_problem,
+            marker: self.marker(),
+            ..PicturesView::default()
+        };
+        if let Some(sample) = &self.sample {
+            view.sample_x = sample.point.x.to_string();
+            view.sample_y = sample.point.y.to_string();
+            if matches!(sample.state, SampleState::Read(_)) {
+                view.sample_copy = view.sample_lines.join("\n");
+            }
+        }
+        if let Some(position) = self.position() {
+            view.row_text = format!("Row {} of {}", self.row + 1, view.rows);
+            view.row_status = row_status(position);
+            view.row_unmatched = !position.is_matched();
+        }
+        view
+    }
+
+    /// Why the area shows no picture, when it cannot show one.
+    fn blocked(&self, plan: &super::Plan, want: Option<&super::Key>) -> Option<String> {
+        let failure = want
+            .and_then(|key| self.failed.as_ref().filter(|(failed, _)| failed == key))
+            .map(|(_, message)| message.as_str());
+        [
+            self.broken.clone(),
+            plan.changed.then(|| {
+                "A file changed after Studio read it. Close this comparison and pair the files \
+                 again."
+                    .to_owned()
+            }),
+            plan.targets.as_ref().err().cloned(),
+            plan.mapping
+                .as_ref()
+                .err()
+                .map(|refusal| format!("{refusal} Studio shows no picture without an alignment.")),
+            (plan.rows() == 0 && plan.mapping.is_ok())
+                .then(|| "The two sides have no pictures.".to_owned()),
+            self.row_gap().map(str::to_owned),
+            failure.map(|message| format!("Studio cannot show this row. {message}")),
+        ]
+        .into_iter()
+        .flatten()
+        .next()
+    }
+}
+
 /// What the picture area shows.
 #[must_use]
 pub fn view(pictures: &Pictures) -> PicturesView {
     let Some(plan) = &pictures.plan else {
         return PicturesView::default();
     };
-    let modes = pictures.modes();
-    let surfaces = pictures.surfaces();
-    let position = pictures.position();
-    let (sample_lines, sample_problem) = pictures.sample_lines();
-    let mut view = PicturesView {
-        available: true,
-        mode: modes
-            .iter()
-            .position(|mode| *mode == pictures.mode)
-            .unwrap_or(0),
-        modes: modes.into_iter().map(mode_label).collect(),
-        single: pictures.mode == Mode::Single,
-        showing_b: pictures.single_side() == Side::B,
-        difference: pictures.mode == Mode::Difference,
-        surface: surfaces
-            .iter()
-            .position(|surface| *surface == pictures.surface)
-            .unwrap_or(0),
-        surfaces: surfaces.into_iter().map(surface_label).collect(),
-        zooms: ZOOMS
-            .iter()
-            .map(|zoom| match zoom {
-                0 => "Fit".to_owned(),
-                1 => "1:1".to_owned(),
-                factor => format!("{factor}:1"),
-            })
-            .collect(),
-        zoom: ZOOMS
-            .iter()
-            .position(|zoom| *zoom == pictures.zoom)
-            .unwrap_or(0),
-        shared: pictures.shared_size().is_some(),
-        signed: pictures.display.signed,
-        gains: GAINS.iter().map(|gain| format!("×{gain}")).collect(),
-        gain: GAINS
-            .iter()
-            .position(|gain| *gain == pictures.display.gain)
-            .unwrap_or(0),
-        wipe: f32::from(pictures.wipe) / f32::from(WIPE_STEPS),
-        row: pictures.row,
-        rows: plan.rows(),
-        notes: pictures.notes(),
-        sample_lines,
-        sample_problem,
-        marker: pictures.marker(),
-        ..PicturesView::default()
-    };
-    if let Some(sample) = &pictures.sample {
-        view.sample_x = sample.point.x.to_string();
-        view.sample_y = sample.point.y.to_string();
-        if matches!(sample.state, SampleState::Read(_)) {
-            view.sample_copy = view.sample_lines.join("\n");
-        }
-    }
-    if let Some(position) = position {
-        view.row_text = format!("Row {} of {}", pictures.row + 1, view.rows);
-        view.row_status = row_status(position);
-        view.row_unmatched = !position.is_matched();
-    }
+    let mut view = pictures.controls(plan.rows());
     let want = pictures.want();
-    let failure = want
-        .as_ref()
-        .and_then(|key| pictures.failed.as_ref().filter(|(failed, _)| failed == key))
-        .map(|(_, message)| message.as_str());
-    let blocked = [
-        pictures.broken.clone(),
-        plan.changed.then(|| {
-            "A file changed after Studio read it. Close this comparison and pair the files again."
-                .to_owned()
-        }),
-        plan.targets.as_ref().err().cloned(),
-        plan.mapping
-            .as_ref()
-            .err()
-            .map(|refusal| format!("{refusal} Studio shows no picture without an alignment.")),
-        (plan.rows() == 0 && plan.mapping.is_ok())
-            .then(|| "The two sides have no pictures.".to_owned()),
-        pictures.row_gap().map(str::to_owned),
-        failure.map(|message| format!("Studio cannot show this row. {message}")),
-    ]
-    .into_iter()
-    .flatten()
-    .next();
+    let blocked = pictures.blocked(plan, want.as_ref());
     // The pictures of the row before stay while the engine decodes the
     // selected row, so stepping does not flicker. They keep their own labels.
     let (current, usable) = match (&want, &pictures.shown) {

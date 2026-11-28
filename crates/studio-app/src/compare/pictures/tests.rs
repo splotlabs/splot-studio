@@ -450,7 +450,7 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
     assert!(matches!(request.view, PictureView::Zoom { x: 798, .. }));
     // The answer of the replaced pan is not shown.
     assert_eq!(pictures.pictures(answer(&moved, frame)), []);
-    assert!(!view(&pictures).message.is_empty());
+    assert_ne!(view(&pictures).message, "");
     // An answer whose sides have two origins is refused.
     let mut split = PairHeader {
         generation: request.generation,
@@ -675,7 +675,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     );
     // Another plane has other coordinates: the sample goes.
     let effects = pictures.input(Input::Surface(2));
-    assert!(view(&pictures).sample_lines.is_empty());
+    assert_eq!(view(&pictures).sample_lines, [""; 0]);
     // The U plane of a 64 x 48 picture in 4:2:0 has 32 x 24 samples.
     pictures.pictures(answer(&asked(&effects), (32, 24)));
     assert_eq!(view(&pictures).stage, Stage::Picture);
@@ -686,7 +686,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     ));
     assert!(view(&pictures).sample_problem);
     pictures.input(Input::ClearSample);
-    assert!(view(&pictures).sample_lines.is_empty());
+    assert_eq!(view(&pictures).sample_lines, [""; 0]);
 }
 
 #[test]

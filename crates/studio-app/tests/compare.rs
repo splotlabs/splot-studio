@@ -622,7 +622,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(lines[0], "U chroma (31, 17)");
     assert_eq!(
         values(&lines).0,
-        i32::try_from((31 * 7 + 17 * 3 + 60) % 256).ok(),
+        Some((31 * 7 + 17 * 3 + 60) % 256),
         "{lines:?}"
     );
     rig.pictured(

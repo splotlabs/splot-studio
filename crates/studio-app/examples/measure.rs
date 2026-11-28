@@ -31,6 +31,21 @@
 //! (rows are paged from the inspect process, so some moves wait for it).
 //! Closures are posted every 20 ms as above, and the resident memory of the
 //! app and of each engine process is sampled with `ps` every 100 ms.
+//!
+//! ```text
+//! cargo run --release -p studio-app --example measure -- compare [WIDTHxHEIGHT FRAMES]
+//! ```
+//!
+//! The pictures of a comparison (any desktop OS with `ps`): two clips are
+//! converted one after the other. When the first is done it is paired with
+//! its source, so Compare shows pictures while the second clip converts.
+//! Each view (A or B, side by side, wipe, difference) steps through every
+//! row through the window's own callback, recording how long each row took
+//! until its pictures were on screen, apart for the steps taken while the
+//! encoder ran. The rounds repeat once after the conversion ends. Closures
+//! are posted every 20 ms as above. The resident memory of the app and of
+//! the preview process of the comparison is sampled with `ps` every 100 ms,
+//! and once more after Compare is left, when that process must be gone.
 
 use std::cell::RefCell;
 use std::fs;
@@ -188,6 +203,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().is_some_and(|a| a == "concurrent") {
         return concurrent(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "compare") {
+        return compare(&args[1..]);
     }
     let (size, frames, passes) = match args.as_slice() {
         [size, frames] => (size.clone(), frames.parse::<usize>()?, PASSES),
@@ -536,6 +554,291 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "resident memory high-water (sampled every 100 ms): app {} KiB; engine processes \
              {:?} (role pid, KiB)",
             peak.0, peak.1
+        ));
+    }
+    for line in out.iter() {
+        println!("{line}");
+    }
+    let _ = fs::remove_dir_all(&scratch);
+    Ok(())
+}
+
+/// Where the comparison script is.
+enum Compared {
+    /// Waiting for the clips to be read, then converts them.
+    Ready,
+    /// The first clip converts.
+    Converting,
+    /// Compare with Source was asked for.
+    Pairing(Instant),
+    /// Stepping through the rows of one view.
+    Stepping {
+        round: u32,
+        view: i32,
+        /// Steps done in this view.
+        n: i32,
+        /// The row asked for and when. `None` after a change of view.
+        asked: Option<(i32, Instant)>,
+    },
+    /// Compare was left.
+    Left(Instant),
+}
+
+/// The step times of the comparison script.
+#[derive(Default)]
+struct StepTimes {
+    busy: Vec<Duration>,
+    idle: Vec<Duration>,
+}
+
+#[allow(clippy::too_many_lines)] // one script, read top to bottom
+fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use slint::{ComponentHandle as _, Model as _};
+    use studio_app::ComparePictures;
+
+    let (size, frames) = match args {
+        [size, frames] => (size.clone(), frames.parse::<usize>()?),
+        _ => ("1280x720".to_owned(), 30),
+    };
+    let (w, h) = size.split_once('x').ok_or("size is WIDTHxHEIGHT")?;
+    let (w, h): (usize, usize) = (w.parse()?, h.parse()?);
+    let scratch: PathBuf =
+        std::env::temp_dir().join(format!("studio-measure-{}", std::process::id()));
+    fs::create_dir_all(scratch.join("data"))?;
+    let (first, second) = (scratch.join("first.y4m"), scratch.join("second.y4m"));
+    write_y4m(&first, w, h, frames)?;
+    write_y4m(&second, w, h, frames * 4)?;
+
+    let Opening::Owner(prepared) = studio_app::prepare(Ok(scratch.join("data"))) else {
+        return Err("the scratch data folder is taken".into());
+    };
+    let studio = studio_app::build(*prepared, vec![first, second])?;
+    let out = Rc::new(RefCell::new(vec![format!(
+        "clips {w}x{h} 8-bit, {frames} and {} frames; scale factor {}",
+        frames * 4,
+        studio.window().window().scale_factor()
+    )]));
+    let lags = Arc::new(Mutex::new(StepTimes::default()));
+    // The app, and each engine process by role and process ID, in KiB.
+    let peaks = Arc::new(Mutex::new((0_u64, Vec::<(String, u64)>::new())));
+    let posting = Arc::new(AtomicBool::new(false));
+    let encoder = Arc::new(AtomicBool::new(false));
+
+    let driver = Timer::default();
+    let window = studio.window().as_weak();
+    let script = RefCell::new(Some(Compared::Ready));
+    let times = RefCell::new(StepTimes::default());
+    let before = RefCell::new(Vec::<String>::new());
+    let (log, flag, busy, high) = (out.clone(), posting.clone(), encoder.clone(), peaks.clone());
+    driver.start(TimerMode::Repeated, Duration::from_millis(1), move || {
+        let Some(win) = window.upgrade() else { return };
+        let Some(current) = script.borrow_mut().take() else {
+            return;
+        };
+        let area = win.global::<ComparePictures>();
+        let encoding = matches!(win.get_job_view(), JobView::Running | JobView::Cancelling);
+        busy.store(encoding, Ordering::SeqCst);
+        let shown = area.get_available()
+            && area.get_state() == StageState::Picture
+            && area.get_message().is_empty();
+        let logged = log.borrow().len();
+        let next = match current {
+            Compared::Ready if win.get_can_encode() => {
+                win.invoke_priority_selected(0);
+                win.invoke_encode_requested();
+                Some(Compared::Converting)
+            }
+            Compared::Converting => {
+                win.invoke_row_selected(0);
+                if win.get_can_compare_result() {
+                    let (own, engines) = resident(std::process::id());
+                    log.borrow_mut().push(format!(
+                        "before Compare: app {own} KiB; engine processes {engines:?}; encoder \
+                         running: {encoding}"
+                    ));
+                    *before.borrow_mut() = engines.into_iter().map(|(name, _)| name).collect();
+                    win.invoke_compare_result_requested();
+                    flag.store(true, Ordering::SeqCst);
+                    Some(Compared::Pairing(Instant::now()))
+                } else {
+                    Some(Compared::Converting)
+                }
+            }
+            Compared::Pairing(from) if shown => {
+                log.borrow_mut().push(format!(
+                    "first pictures of {} rows shown {:?} after Compare with Source; encoder \
+                     running: {encoding}",
+                    area.get_rows(),
+                    from.elapsed()
+                ));
+                Some(Compared::Stepping {
+                    round: 0,
+                    view: 0,
+                    n: 0,
+                    asked: None,
+                })
+            }
+            Compared::Stepping {
+                round,
+                view,
+                n,
+                asked,
+            } if shown && asked.is_none_or(|(row, _)| area.get_row() == row) => {
+                if let Some((_, at)) = asked {
+                    let mut times = times.borrow_mut();
+                    if encoding {
+                        times.busy.push(at.elapsed());
+                    } else {
+                        times.idle.push(at.elapsed());
+                    }
+                }
+                let (rows, views) = (
+                    area.get_rows(),
+                    i32::try_from(area.get_mode_labels().row_count()).unwrap_or(1),
+                );
+                if n < rows {
+                    // The last row steps back to the first one.
+                    let row = (area.get_row() + 1) % rows;
+                    area.invoke_seek(row);
+                    Some(Compared::Stepping {
+                        round,
+                        view,
+                        n: n + 1,
+                        asked: Some((row, Instant::now())),
+                    })
+                } else if view + 1 < views {
+                    area.invoke_choose_mode(view + 1);
+                    Some(Compared::Stepping {
+                        round,
+                        view: view + 1,
+                        n: 0,
+                        asked: None,
+                    })
+                } else if encoding || round == 0 {
+                    // Again, until one round ran with the encoder idle.
+                    area.invoke_choose_mode(0);
+                    Some(Compared::Stepping {
+                        round: round + u32::from(!encoding),
+                        view: 0,
+                        n: 0,
+                        asked: None,
+                    })
+                } else {
+                    let (own, engines) = resident(std::process::id());
+                    log.borrow_mut().push(format!(
+                        "in Compare after the steps: app {own} KiB; engine processes {engines:?}"
+                    ));
+                    win.invoke_workspace_chosen(0);
+                    Some(Compared::Left(Instant::now()))
+                }
+            }
+            Compared::Left(from) if from.elapsed() > Duration::from_secs(3) => {
+                let (own, engines) = resident(std::process::id());
+                let started: Vec<_> = high.lock().map_or_else(
+                    |_| Vec::new(),
+                    |peak| {
+                        peak.1
+                            .iter()
+                            .filter(|(name, _)| !before.borrow().contains(name))
+                            .cloned()
+                            .collect()
+                    },
+                );
+                log.borrow_mut().push(format!(
+                    "engine processes started for Compare, with their high-water: {started:?}"
+                ));
+                log.borrow_mut().push(format!(
+                    "3 s after Compare was left: app {own} KiB; engine processes {engines:?}"
+                ));
+                None
+            }
+            other => Some(other),
+        };
+        for line in &log.borrow()[logged..] {
+            eprintln!("{line}");
+        }
+        if next.is_none() {
+            flag.store(false, Ordering::SeqCst);
+            let mut times = times.borrow_mut();
+            log.borrow_mut().push(format!(
+                "rows shown while the encoder ran: {} steps, {}",
+                times.busy.len(),
+                summary(&mut times.busy)
+            ));
+            log.borrow_mut().push(format!(
+                "rows shown with the encoder idle: {} steps, {}",
+                times.idle.len(),
+                summary(&mut times.idle)
+            ));
+            let _ = slint::quit_event_loop();
+        }
+        *script.borrow_mut() = next;
+    });
+
+    let (store, flag, busy, high) = (
+        lags.clone(),
+        posting.clone(),
+        encoder.clone(),
+        peaks.clone(),
+    );
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = done.clone();
+    let poster = std::thread::spawn(move || {
+        let mut tick = 0_u32;
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+            if !flag.load(Ordering::SeqCst) {
+                continue;
+            }
+            tick += 1;
+            if tick.is_multiple_of(5) {
+                let (own, children) = resident(std::process::id());
+                if let Ok(mut peak) = high.lock() {
+                    peak.0 = peak.0.max(own);
+                    for (engine, rss) in children {
+                        match peak.1.iter_mut().find(|(e, _)| *e == engine) {
+                            Some(seen) => seen.1 = seen.1.max(rss),
+                            None => peak.1.push((engine, rss)),
+                        }
+                    }
+                }
+            }
+            let (sent, encoding) = (Instant::now(), busy.load(Ordering::SeqCst));
+            let store = store.clone();
+            let posted = slint::invoke_from_event_loop(move || {
+                if let Ok(mut times) = store.lock() {
+                    if encoding {
+                        times.busy.push(sent.elapsed());
+                    } else {
+                        times.idle.push(sent.elapsed());
+                    }
+                }
+            });
+            if posted.is_err() {
+                break;
+            }
+        }
+    });
+
+    studio.run()?;
+    done.store(true, Ordering::SeqCst);
+    let _ = poster.join();
+    let mut out = out.borrow_mut();
+    if let Ok(mut waits) = lags.lock() {
+        out.push(format!(
+            "closures posted every 20 ms while Compare stepped: {} with the encoder running \
+             waited {}; {} with the encoder idle waited {}",
+            waits.busy.len(),
+            summary(&mut waits.busy),
+            waits.idle.len(),
+            summary(&mut waits.idle)
+        ));
+    }
+    if let Ok(peak) = peaks.lock() {
+        out.push(format!(
+            "resident memory high-water while Compare was shown (sampled every 100 ms): app \
+             {} KiB",
+            peak.0
         ));
     }
     for line in out.iter() {

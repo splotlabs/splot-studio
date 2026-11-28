@@ -448,9 +448,8 @@ pub fn bind_compare_pictures(
     global.on_set_wipe({
         let send = send.clone();
         move |position| {
-            send(Input::Wipe(
-                u16::try_from(position.max(0)).unwrap_or(u16::MAX),
-            ))
+            let position = u16::try_from(position.max(0)).unwrap_or(u16::MAX);
+            send(Input::Wipe(position));
         }
     });
     global.on_set_signed({

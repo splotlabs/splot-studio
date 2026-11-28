@@ -594,12 +594,7 @@ impl Controller {
         if outcome.analysis {
             render_analysis(&window, session.analysis());
         }
-        if outcome.compare {
-            render_compare(&window, session.compare());
-        }
-        if outcome.pictures {
-            render_compare_pictures(&window, session.compare_pictures());
-        }
+        Self::draw_compare(&window, &session, outcome.compare, outcome.pictures);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
                 &window,

@@ -13,11 +13,12 @@
 
 use studio_domain::compare::{DifferenceHeader, PairContent, PairHeader, PairedOutput, Side};
 use studio_domain::preview::{
-    GrainPolicy, PictureFailure, PictureHeader, PictureTarget, SamplePlane, SamplePoint,
+    GrainPolicy, PictureFailure, PictureHeader, PictureOptions, PictureTarget, SamplePlane,
+    SamplePoint,
 };
-use studio_domain::protocol::Event;
+use studio_domain::protocol::{Command, Event};
 
-use super::{Context, Decoded, Display, Outcome, Previews, Stopped, open, render};
+use super::{Context, Decoded, Display, Outcome, Previews, Request, Stopped, open, render};
 use crate::picture::{self, Frame};
 
 /// The outputs of side A and side B in one row.
@@ -104,6 +105,46 @@ fn planes<'a>(
     Ok((a, b))
 }
 
+/// The request of a comparison command. `None` for another command.
+pub(super) fn request(command: Command) -> Option<Request> {
+    match command {
+        Command::ComparePictures {
+            generation,
+            a,
+            b,
+            grain,
+            surface,
+            content,
+            view,
+            size,
+        } => Some(Request::Pair {
+            generation,
+            sides: Box::new([a, b]),
+            content,
+            display: Display {
+                view,
+                size,
+                options: PictureOptions { surface, grain },
+            },
+        }),
+        Command::CompareSample {
+            generation,
+            a,
+            b,
+            grain,
+            point,
+            difference,
+        } => Some(Request::PairSample {
+            generation,
+            sides: Box::new([a, b]),
+            grain,
+            point,
+            difference,
+        }),
+        _ => None,
+    }
+}
+
 impl Previews {
     /// Decodes the output of `side` unless the row already holds it. The
     /// file is checked against its identity in both cases.
@@ -184,7 +225,7 @@ impl Previews {
         &mut self,
         context: &Context<'_>,
         sides: &Sides,
-        content: PairContent,
+        kind: PairContent,
         display: Display,
     ) -> Outcome<()> {
         display.check_view()?;
@@ -196,7 +237,7 @@ impl Previews {
             difference: None,
         };
         let mut pixels = Vec::new();
-        match content {
+        match kind {
             PairContent::Sides => {
                 if sides.iter().all(Option::is_none) {
                     return Err(invalid("The row names no side."));
@@ -225,21 +266,22 @@ impl Previews {
                 let grain = display.options.grain;
                 of_side(Side::A, self.hold(context, Side::A, a, grain))?;
                 of_side(Side::B, self.hold(context, Side::B, b, grain))?;
-                let (fa, fb) = (self.pair.frame(Side::A)?, self.pair.frame(Side::B)?);
-                let (pa, pb) = planes(&fa, &fb, plane)?;
+                let first = self.pair.frame(Side::A)?;
+                let second = self.pair.frame(Side::B)?;
+                let (minuend, subtrahend) = planes(&first, &second, plane)?;
                 let rendered = picture::render_difference(
-                    pa,
-                    pb,
-                    fa.bit_depth,
+                    minuend,
+                    subtrahend,
+                    first.bit_depth,
                     shown,
                     display.view,
                     display.size,
                 )
                 .ok_or_else(|| incomparable("The planes of the sides have different sizes."))?;
-                let (width, height) = pa.size();
+                let (width, height) = minuend.size();
                 header.difference = Some(DifferenceHeader {
                     plane,
-                    bit_depth: fa.bit_depth,
+                    bit_depth: first.bit_depth,
                     display: shown,
                     width: rendered.width,
                     height: rendered.height,
@@ -292,9 +334,10 @@ impl Previews {
         };
         let (a, b) = (value(Side::A)?, value(Side::B)?);
         let difference = if difference {
-            let (fa, fb) = (self.pair.frame(Side::A)?, self.pair.frame(Side::B)?);
-            let (pa, pb) = planes(&fa, &fb, point.plane)?;
-            picture::difference(pa, pb, point.x, point.y)
+            let first = self.pair.frame(Side::A)?;
+            let second = self.pair.frame(Side::B)?;
+            let (minuend, subtrahend) = planes(&first, &second, point.plane)?;
+            picture::difference(minuend, subtrahend, point.x, point.y)
         } else {
             None
         };

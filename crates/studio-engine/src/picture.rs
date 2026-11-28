@@ -382,15 +382,14 @@ pub fn render_difference(
     }
     let (ow, oh, used) = layout(width, height, view, size);
     // The part of the plane the picture shows: the crop, or all of it.
-    let (left, top, w, h) =
+    let (left, top, columns, rows) =
         crop_origin(used).map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
     let max = (1_u16 << bit_depth.clamp(1, 15)) - 1;
     let bias = if display.signed { i32::from(max) } else { 0 };
-    let mut values = Vec::with_capacity(w * h);
-    for y in top..top + h {
-        for x in left..left + w {
-            let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
-            let exact = difference(a, b, x, y)?;
+    let mut values = Vec::with_capacity(columns * rows);
+    for row in top..top + rows {
+        for column in left..left + columns {
+            let exact = difference(a, b, u32::try_from(column).ok()?, u32::try_from(row).ok()?)?;
             let shown = if display.signed {
                 exact + bias
             } else {
@@ -399,19 +398,16 @@ pub fn render_difference(
             values.push(u16::try_from(shown).unwrap_or(u16::MAX));
         }
     }
-    let plane = Plane::packed(&values, w, h)?;
+    let plane = Plane::packed(&values, columns, rows)?;
     let (bias, max, gain) = (
-        f32::from(max) * f32::from(u8::from(display.signed)),
+        f32::from(u16::try_from(bias).unwrap_or(0)),
         f32::from(max),
         f32::from(display.gain),
     );
+    let across = axis(columns, ow, 1, columns, None);
+    let down = axis(rows, oh, 1, rows, None);
     let mut pixels = Vec::with_capacity(ow * oh * 3);
-    for value in resample(
-        &plane,
-        &axis(w, ow, 1, w, None),
-        &axis(h, oh, 1, h, None),
-        ow,
-    ) {
+    for value in resample(&plane, &across, &down, ow) {
         let scaled = (value - bias) * gain / max;
         let level = if display.signed {
             0.5 + scaled / 2.0

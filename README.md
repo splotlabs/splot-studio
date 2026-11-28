@@ -62,6 +62,16 @@ codec is young.
   offset, and Studio shows it as your assumption. Settings come from the encode jobs
   in the list. Studio does not infer settings or a source from a stream. The pair and
   its policy are restored at the next start, after Studio reads both files again.
+- Compare shows the pictures of the pair. One selected row of the alignment gives the
+  picture of each side: side A or side B, both side by side, a wipe, or the exact sample
+  differences of one plane. All views share the row, the zoom and the position. A row
+  that has a picture of one side only shows that side and says so. Studio computes a
+  difference only when the sample values can be compared, from the decoded samples at
+  their own bit depth. The display amplification of a difference changes the picture,
+  not the values. A selected sample shows the exact value of each side and the
+  difference. When the two sides have different picture sizes or chroma layouts, Studio
+  scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
+  steps through the rows. It does not play them.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.
@@ -199,7 +209,7 @@ rotation or cropping, RGB or alpha, encrypted streams, network and playlist inpu
 
 **What it does not do yet**
 
-- Synchronized pictures, difference views and quality metrics in Compare, and more of
+- Quality metrics and playback in Compare, and more of
   Analyze. The approved direction is one AV2 workbench with three workspaces (Encode,
   Analyze and Compare) and shared Jobs; see the
   [roadmap](https://github.com/splotlabs/splot-studio/issues/33).

@@ -70,8 +70,9 @@ impl Segment {
     fn find(self, position: Position) -> Option<u64> {
         let first = self.row(0);
         let n = match (position.a, first.a, position.b, first.b) {
-            (Some(at), Some(from), _, _) => at.checked_sub(from)?,
-            (None, None, Some(at), Some(from)) => at.checked_sub(from)?,
+            (Some(at), Some(from), _, _) | (None, None, Some(at), Some(from)) => {
+                at.checked_sub(from)?
+            }
             _ => return None,
         };
         (n < self.rows() && self.row(n) == position).then_some(n)
@@ -194,7 +195,10 @@ mod tests {
         // A new offset: output 3 of side B is now alone in its row.
         let moved = align_by_offset(4, 5, -3);
         assert_eq!(moved.index_of(position), None);
-        assert_eq!(moved.index_near(position), moved.index_of_output(Side::B, 3));
+        assert_eq!(
+            moved.index_near(position),
+            moved.index_of_output(Side::B, 3)
+        );
         assert_eq!(
             moved.row(moved.index_near(position).unwrap_or(u64::MAX)),
             Some(Position {

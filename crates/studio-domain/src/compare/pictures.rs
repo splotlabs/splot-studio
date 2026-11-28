@@ -115,11 +115,11 @@ impl PairHeader {
         };
         let difference = match self.difference {
             Some(header) => {
-                let size = PictureBox {
+                let bounds = PictureBox {
                     width: header.width,
                     height: header.height,
                 };
-                (size.is_valid() && header.display.is_valid()).then(|| {
+                (bounds.is_valid() && header.display.is_valid()).then(|| {
                     u32::from(header.width) * u32::from(header.height) * PICTURE_BYTES_PER_PIXEL
                 })?
             }

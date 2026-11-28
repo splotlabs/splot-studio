@@ -19,6 +19,17 @@ impl Controller {
         self.handle(outcome);
     }
 
+    /// Draws the parts of the Compare workspace that changed: the text of
+    /// the `pair`, the `pictures`, or both.
+    pub(super) fn draw_compare(window: &AppWindow, session: &Session, pair: bool, pictures: bool) {
+        if pair {
+            crate::render_compare(window, session.compare());
+        }
+        if pictures {
+            crate::render_compare_pictures(window, session.compare_pictures());
+        }
+    }
+
     pub(super) fn wire_compare(self: &Rc<Self>, window: &AppWindow) {
         let weak = Rc::downgrade(self);
         crate::bind_compare(window, move |input| {

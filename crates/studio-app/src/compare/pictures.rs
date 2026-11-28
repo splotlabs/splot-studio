@@ -120,6 +120,8 @@ pub enum Input {
 }
 
 /// What the session must do for the model.
+// An effect lives for one call. A box would only add an allocation.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Effect {
     /// Send this to the preview process of the comparison. Start it first
@@ -269,6 +271,8 @@ fn surface_size(domain: SampleDomain, surface: PictureSurface) -> Option<(u32, u
 }
 
 /// The picture area of the Compare workspace.
+// Each flag is one independent state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug)]
 pub struct Pictures {
     plan: Option<Plan>,
@@ -867,13 +871,13 @@ impl Pictures {
                 width,
                 height,
             } => {
-                let at = self
-                    .shown
-                    .as_ref()
-                    .and_then(|shown| shown.geometry())
-                    .and_then(|(view, frame, _)| {
-                        position_in_view(view, frame, x, y, width, height)
-                    });
+                let at =
+                    self.shown
+                        .as_ref()
+                        .and_then(Shown::geometry)
+                        .and_then(|(view, frame, _)| {
+                            position_in_view(view, frame, x, y, width, height)
+                        });
                 if let Some((x, y)) = at {
                     self.set_sample(Some(x), Some(y));
                 }
@@ -897,7 +901,7 @@ impl Pictures {
                     let centre = self
                         .shown
                         .as_ref()
-                        .and_then(|shown| shown.geometry())
+                        .and_then(Shown::geometry)
                         .and_then(|(view, frame, _)| position_in_view(view, frame, 1, 1, 2, 2));
                     if let Some((x, y)) = centre {
                         self.set_sample(Some(x), Some(y));
@@ -1185,10 +1189,13 @@ impl Pictures {
     }
 }
 
+/// A view, the surface size in samples and the picture size in pixels.
+type Geometry = (PictureView, (u32, u32), (u16, u16));
+
 impl Shown {
     /// The view, the surface size in samples and the picture size in pixels
     /// of the pictures on screen.
-    fn geometry(&self) -> Option<(PictureView, (u32, u32), (u16, u16))> {
+    fn geometry(&self) -> Option<Geometry> {
         if let Some(difference) = &self.pictures.difference {
             let header = difference.header;
             return Some((

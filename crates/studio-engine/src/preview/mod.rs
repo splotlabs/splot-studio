@@ -197,39 +197,12 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 grain,
                 point,
             },
-            Command::ComparePictures {
-                generation,
-                a,
-                b,
-                grain,
-                surface,
-                content,
-                view,
-                size,
-            } => Request::Pair {
-                generation,
-                sides: Box::new([a, b]),
-                content,
-                display: Display {
-                    view,
-                    size,
-                    options: PictureOptions { surface, grain },
-                },
-            },
-            Command::CompareSample {
-                generation,
-                a,
-                b,
-                grain,
-                point,
-                difference,
-            } => Request::PairSample {
-                generation,
-                sides: Box::new([a, b]),
-                grain,
-                point,
-                difference,
-            },
+            command @ (Command::ComparePictures { .. } | Command::CompareSample { .. }) => {
+                match compare::request(command) {
+                    Some(request) => request,
+                    None => continue,
+                }
+            }
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);

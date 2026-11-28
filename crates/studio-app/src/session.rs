@@ -120,6 +120,8 @@ pub enum UiEffect {
 }
 
 /// What one dispatch changed, for the window.
+// Each flag names one part of the window to draw again.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// What only the window can do, in order.
