@@ -12,6 +12,12 @@
 //! of another version, or over a count or length limit, before any of it is
 //! used. A refused file changes nothing.
 //!
+//! Field rule. A file may hold only the fields that this build writes for
+//! its values, at every depth. A file with another field is refused whole.
+//! The journal reader is lenient instead: it is the private state of this
+//! installation, a newer journal is refused by its version, and an extra
+//! field there must not cost the user the saved view.
+//!
 //! Path policy. The file names media by absolute path. A path is used only
 //! when it is a plain local path of this system: absolute, on a disk, with
 //! no `..` part and no character that [`clean`] removes. When something is
@@ -44,8 +50,10 @@ use crate::recovery::{self, RestoredView};
 
 /// The investigation file format this build writes. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
-/// measurement. Format 4 adds decision bookmarks.
-pub const VERSION: u32 = 4;
+/// measurement. Format 4 adds decision bookmarks. Format 5 adds the details
+/// tab, the operating point and the film grain policy of each document, the
+/// timeline layout of Analyze, and the decoder block of a stream bookmark.
+pub const VERSION: u32 = 5;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -253,18 +261,12 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         return Err(FileError::Size);
     }
     let Header { version } = serde_json::from_slice(bytes)?;
-    // Format 4 adds decision bookmarks. An older file has none.
     if !(OLDEST_VERSION..=VERSION).contains(&version) {
         return Err(FileError::Version(version));
     }
     let mut file: InvestigationFile = serde_json::from_slice(bytes)?;
+    check_format(version, bytes, &file)?;
     check(&file)?;
-    let marks = &file.view.investigation.bookmarks;
-    if version < 4 && marks.iter().any(|mark| mark.target.decision().is_some()) {
-        return Err(FileError::Limit(
-            "a decision bookmark in a format that has none",
-        ));
-    }
 
     let record = &mut file.view.investigation;
     record.notes = clean(&record.notes, MAX_NOTES, true);
@@ -341,6 +343,45 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     })
 }
 
+/// Refuses a field that this build does not write, and a value that the
+/// format `version` of the file does not have.
+fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<(), FileError> {
+    // The embedded journal and domain types ignore a field that they do not
+    // know. A field that this build does not write back is such a field.
+    let given: serde_json::Value = serde_json::from_slice(bytes)?;
+    let written: serde_json::Value = serde_json::from_slice(&serde_json::to_vec(&file)?)?;
+    if !written_back(&given, &written) {
+        return Err(FileError::Limit("a field that Studio does not write"));
+    }
+    let view = &given["view"];
+    let format_5 = view.get("layout").is_some()
+        || view["documents"].as_array().is_some_and(|docs| {
+            docs.iter().any(|doc| {
+                ["tab", "layer", "grain"]
+                    .iter()
+                    .any(|n| doc["read"].get(n).is_some())
+            })
+        });
+    if version < 5 && format_5 {
+        return Err(FileError::Limit("a view value in a format that has none"));
+    }
+    let marks = &file.view.investigation.bookmarks;
+    if version < 4 && marks.iter().any(|mark| mark.target.decision().is_some()) {
+        return Err(FileError::Limit(
+            "a decision bookmark in a format that has none",
+        ));
+    }
+    let deep = marks
+        .iter()
+        .any(|mark| matches!(mark.target, Target::Stream { block: Some(_), .. }));
+    if version < 5 && deep {
+        return Err(FileError::Limit(
+            "a block bookmark in a format that has none",
+        ));
+    }
+    Ok(())
+}
+
 fn check(file: &InvestigationFile) -> Result<(), FileError> {
     let long = |text: &str, max: usize| text.chars().nth(max).is_some();
     let digest = |digest: &SourceDigest| {
@@ -363,6 +404,15 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     let view = &file.view;
     if view.documents.len() > MAX_DOCUMENTS {
         return Err(FileError::Limit("too many streams"));
+    }
+    let tabs = 0..=crate::analysis::DETAILS_TABS;
+    if !view
+        .documents
+        .iter()
+        .filter_map(|doc| doc.read.as_ref())
+        .all(|read| tabs.contains(&read.tab))
+    {
+        return Err(FileError::Limit("a details tab that Studio does not have"));
     }
     if !view
         .documents
@@ -387,13 +437,7 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         if !digest(target.digest()) {
             return Err(malformed());
         }
-        if let Target::Decision { block, request, .. } = target
-            && (block.is_some_and(|block| !block.coded.is_valid()) || !request.is_valid())
-        {
-            return Err(FileError::Limit(
-                "a decision bookmark with a value outside its limits",
-            ));
-        }
+        check_target(target)?;
     }
     if let Some(saved) = &view.comparison {
         let streams = match &saved.setup.a {
@@ -431,6 +475,29 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     Ok(())
 }
 
+/// The limits of the evidence identity of a bookmark.
+fn check_target(target: &Target) -> Result<(), FileError> {
+    match target {
+        Target::Decision { block, request, .. }
+            if block.is_some_and(|block| !block.coded.is_valid()) || !request.is_valid() =>
+        {
+            Err(FileError::Limit(
+                "a decision bookmark with a value outside its limits",
+            ))
+        }
+        Target::Stream {
+            block: Some(block), ..
+        } if !block.is_valid()
+            || clean(&block.codec_revision, MAX_REVISION, false) != block.codec_revision =>
+        {
+            Err(FileError::Limit(
+                "a block bookmark with a value outside its limits",
+            ))
+        }
+        _ => Ok(()),
+    }
+}
+
 /// The limits of a saved measurement, with the text and digest rules of [`check`].
 fn check_metrics(
     saved: &SavedMetrics,
@@ -459,6 +526,25 @@ fn check_metrics(
     saved
         .validate()
         .map_err(|_| FileError::Limit("a quality measurement that is not valid"))
+}
+
+/// Whether each field name of `given`, at each depth, is also a field of
+/// `written`: the same file as this build writes it.
+fn written_back(given: &serde_json::Value, written: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (given, written) {
+        (Value::Object(given), Value::Object(written)) => given.iter().all(|(name, value)| {
+            written
+                .get(name)
+                .is_some_and(|written| written_back(value, written))
+        }),
+        (Value::Array(given), Value::Array(written)) => {
+            given.len() == written.len()
+                && given.iter().zip(written).all(|(g, w)| written_back(g, w))
+        }
+        (Value::Object(_) | Value::Array(_), _) => false,
+        _ => true,
+    }
 }
 
 /// Whether each name and text in `value` is short and has nothing that

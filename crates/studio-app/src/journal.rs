@@ -20,13 +20,19 @@
 //! of its report. Version 9 adds the selected position of the comparison.
 //! Version 10 adds the last quality measurement of the comparison, without
 //! its rows. Version 11 adds decision bookmarks to the investigation.
+//! Version 12 adds the details tab, the operating point and the film grain
+//! policy of a document view, the timeline layout of Analyze, and the
+//! decoder block of a stream bookmark.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
 //!
-//! Load rules: a missing file is an empty queue; a newer [`VERSION`] (or a
+//! Load rules: a field that this build does not know is ignored. An
+//! investigation file refuses it. The journal is the private state of this
+//! installation, and a newer journal is refused by its version.
+//! A missing file is an empty queue; a newer [`VERSION`] (or a
 //! file that cannot be read at all) is left untouched and this session does
 //! not save. When only the view does not parse, the file is copied aside as
 //! `queue.json.corrupt-<n>` and the queue and settings are restored with
@@ -50,10 +56,12 @@ use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
     Failure, FailureCode, JobReport, JobSpec, Omissions, SourceFacts, SourceFingerprint, WirePath,
 };
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
+use studio_domain::preview::GrainPolicy;
 use studio_domain::settings::EncoderSettings;
 
-use crate::analysis::{Origin, Restore, ResultOf, Saved};
+use crate::analysis::{Layout, Origin, Restore, ResultOf, Saved};
 use crate::compare::SavedComparison;
 use crate::investigation::Record;
 use crate::metrics::SavedMetrics;
@@ -63,7 +71,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -112,6 +120,9 @@ pub struct JournalView {
     /// The last quality measurement of the comparison, absent before version 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<SavedMetrics>,
+    /// The panels of Analyze that were shown, absent before version 12.
+    #[serde(default)]
+    pub layout: Layout,
 }
 
 /// A [`Workspace`] that has a flow.
@@ -172,6 +183,15 @@ pub struct JournalRead {
     pub filter: RowFilter,
     /// The byte view was shown.
     pub bytes_shown: bool,
+    /// The tab of the details pane, absent before version 12.
+    #[serde(default)]
+    pub tab: i32,
+    /// The operating point requested for playback, absent before version 12.
+    #[serde(default)]
+    pub layer: LayerDecodeSelection,
+    /// The film grain policy of the picture view, absent before version 12.
+    #[serde(default)]
+    pub grain: GrainPolicy,
 }
 
 /// One item.
@@ -358,6 +378,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         comparison: None,
         investigation: Record::default(),
         metrics: None,
+        layout: Layout::default(),
         shown_document: shown,
         documents: saved
             .iter()
@@ -377,6 +398,9 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
                     selected_element: r.selected,
                     filter: r.filter,
                     bytes_shown: r.bytes_shown,
+                    tab: r.tab,
+                    layer: r.layer,
+                    grain: r.grain,
                 }),
             })
             .collect(),
@@ -410,6 +434,9 @@ pub fn saved(dto: &JournalDocument) -> Option<Saved> {
             selected: r.selected_element,
             filter: r.filter,
             bytes_shown: r.bytes_shown,
+            tab: r.tab,
+            layer: r.layer,
+            grain: r.grain,
         }),
     })
 }
@@ -1047,6 +1074,7 @@ mod tests {
         }
     }
 
+    #[allow(clippy::too_many_lines)] // One journal with every kind of value.
     fn journal() -> Journal {
         let item = |id, state| JournalItem {
             id,
@@ -1094,6 +1122,9 @@ mod tests {
                                 layer: None,
                             },
                             bytes_shown: false,
+                            tab: 0,
+                            layer: studio_domain::layers::LayerDecodeSelection::Default,
+                            grain: studio_domain::preview::GrainPolicy::Apply,
                         }),
                     },
                 ],
@@ -1108,6 +1139,7 @@ mod tests {
                             offset: 44,
                             element: "OBU 3 \u{b7} OBU_FRAME".into(),
                             output: Some(1),
+                            block: None,
                         },
                     }],
                 },
@@ -1115,6 +1147,10 @@ mod tests {
                     &abs("/m/a.ivf"),
                     &abs("/m/1.ivf"),
                 )),
+                layout: Layout {
+                    timeline: true,
+                    timeline_table: false,
+                },
             },
             items: vec![
                 item(1, JournalState::Waiting),
@@ -1588,5 +1624,41 @@ mod tests {
         }
         drop(writer);
         assert_eq!(fs::read(&path).ok().as_deref(), Some(&b"199"[..]));
+    }
+
+    #[test]
+    fn a_version_11_view_opens_with_the_default_layout_and_view() -> serde_json::Result<()> {
+        let dir = Scratch::new("migrate-11");
+        let path = dir.path(FILE_NAME);
+        let mut value = serde_json::to_value(journal())?;
+        value["version"] = serde_json::json!(11);
+        let view = &mut value["view"];
+        if let Some(view) = view.as_object_mut() {
+            view.remove("layout");
+        }
+        if let Some(read) = view["documents"][1]["read"].as_object_mut() {
+            for name in ["tab", "layer", "grain"] {
+                read.remove(name);
+            }
+        }
+        // The journal is lenient: a field that this build does not know is ignored.
+        view["documents"][1]["read"]["later"] = serde_json::json!(true);
+        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
+        let Loaded::Found(migrated) = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.view.layout, Layout::default());
+        let read = migrated.view.documents[1].read.clone();
+        assert_eq!(
+            read.map(|r| (r.tab, r.layer, r.grain, r.selected_element)),
+            Some((
+                0,
+                LayerDecodeSelection::Default,
+                GrainPolicy::Apply,
+                Some(3)
+            ))
+        );
+        Ok(())
     }
 }

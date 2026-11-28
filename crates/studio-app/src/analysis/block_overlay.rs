@@ -3,6 +3,7 @@
 
 //! Scoped block selection for the current Analyze picture.
 
+use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
     BlockCoefficients, BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame,
@@ -51,7 +52,8 @@ pub enum BlockOverlayInput {
     Stop,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Mode {
     #[default]
     Off,
@@ -83,7 +85,8 @@ impl Mode {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub(crate) enum Key {
     Partition(BlockId),
     Coding(BlockId),
@@ -112,6 +115,80 @@ pub(crate) struct History {
     pub(super) mode: Mode,
     pub(super) plane: Option<SamplePlane>,
     pub(super) view: Option<HistoryView>,
+}
+
+/// A decoder block selection as a stream bookmark keeps it. The identity
+/// of a block is a fact of one decoder revision. The selection applies
+/// again only with the same revision, on the file of the same SHA-256.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedBlock {
+    /// The Splot revision of the decoder that gave the identity.
+    pub codec_revision: String,
+    /// The coded frame that holds the block.
+    pub frame: BlockFrame,
+    /// The output picture of the frame.
+    pub output: u64,
+    /// The operating point of the decode.
+    pub layer: LayerDecodeSelection,
+    /// The partition, coding block or transform.
+    pub(crate) key: Key,
+    /// The point that selected it, in samples of the picture.
+    pub point: (u32, u32),
+    /// The map that showed the selection.
+    pub(crate) map: Mode,
+    /// The plane of the map, when the user chose one.
+    pub plane: Option<SamplePlane>,
+}
+
+impl SavedBlock {
+    /// The selected block. A transform names its coding block.
+    #[must_use]
+    pub const fn block(&self) -> BlockId {
+        match self.key {
+            Key::Partition(id) | Key::Coding(id) => id,
+            Key::Transform(transform) => transform.block,
+        }
+    }
+
+    /// The selected transform, when the selection is a transform.
+    #[must_use]
+    pub const fn transform(&self) -> Option<BlockTransformId> {
+        match self.key {
+            Key::Transform(transform) => Some(transform),
+            Key::Partition(_) | Key::Coding(_) => None,
+        }
+    }
+
+    /// Whether the values can come from a selection: a block with an area,
+    /// shown on a map that shows its kind.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let fits = match self.key {
+            Key::Partition(_) => self.map == Mode::Partitions,
+            Key::Coding(_) => !matches!(self.map, Mode::Off | Mode::Transforms),
+            Key::Transform(transform) => self.map == Mode::Transforms && transform.coded.is_valid(),
+        };
+        fits && self.block().coded.is_valid()
+    }
+
+    /// The selection in words, for a bookmark title.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        let rect = match self.key {
+            Key::Transform(transform) => transform.coded,
+            Key::Partition(id) | Key::Coding(id) => id.coded,
+        };
+        let kind = match self.key {
+            Key::Partition(_) => "partition",
+            Key::Coding(_) => "block",
+            Key::Transform(_) => "transform",
+        };
+        format!(
+            "{kind} {}\u{d7}{} at {}, {}",
+            rect.width, rect.height, rect.x, rect.y
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -301,6 +378,67 @@ impl Analysis {
             Key::Transform(transform) => transform.block,
         };
         Some((selected.frame.coded_offset, block))
+    }
+
+    /// The selected decoder block of the shown document as a bookmark
+    /// keeps it, with the decoder revision `codec_revision`.
+    #[must_use]
+    pub fn saved_block(&self, codec_revision: &str) -> Option<SavedBlock> {
+        let selected = self.overlay.selected?;
+        if self.shown()?.id() != selected.document || self.overlay.selected_record().is_none() {
+            return None;
+        }
+        Some(SavedBlock {
+            codec_revision: codec_revision.to_owned(),
+            frame: selected.frame,
+            output: selected.output,
+            layer: selected.policy,
+            key: selected.key,
+            point: selected.point,
+            map: selected.mode,
+            plane: selected.plane,
+        })
+    }
+
+    /// Selects the frame and the decoder block of `block` in the shown
+    /// document. The caller checked the file digest and the decoder
+    /// revision. The map shows the block when the evidence of the picture
+    /// arrives.
+    pub(crate) fn go_to_block(&mut self, block: &SavedBlock) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(at) = self.open_index() else {
+            return out;
+        };
+        self.dirty = true;
+        let doc = &mut self.documents[at];
+        doc.notice = None;
+        if doc.len().is_none_or(|len| block.frame.coded_offset >= len) {
+            doc.notice = Some("The bookmark names a byte that this file does not have.".into());
+            return out;
+        }
+        doc.layers.shown = false;
+        if doc.layers.select(block.layer) {
+            self.invalidate_timeline_policy(at, &mut out);
+        }
+        self.cancel_timeline_location(at);
+        self.select_byte_at(at, block.frame.coded_offset, &mut out);
+        let document = self.documents[at].id;
+        self.restore_block_selection(
+            Some(History {
+                document,
+                frame: block.frame,
+                output: block.output,
+                policy: block.layer,
+                key: block.key,
+                point: block.point,
+                mode: block.map,
+                plane: block.plane,
+                view: None,
+            }),
+            &mut out,
+        );
+        self.timeline_picture = Some((document, Some(block.output)));
+        out
     }
 
     pub(crate) fn sync_overlay(&mut self, picture: Option<BlockPicture>) -> Vec<Effect> {

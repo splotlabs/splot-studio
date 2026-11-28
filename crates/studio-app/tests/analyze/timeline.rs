@@ -24,7 +24,7 @@ pub(super) fn controls(rig: &mut Rig, scratch: &Scratch) {
     .unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.analysis_input(Input::Open(vec![ivf]));
     rig.idle("timeline fixture structure");
-    rig.window.global::<TimelineUi>().set_expanded(true);
+    rig.window.global::<TimelineUi>().invoke_layout(true, false);
     rig.window.global::<TimelineUi>().invoke_build();
     rig.settle("the complete coded timeline", |session| {
         session.analysis().shown().is_some_and(|doc| {
@@ -150,7 +150,9 @@ fn check_table(rig: &mut Rig) {
     use slint::language::ColorScheme;
     use studio_app::TimelineUi;
 
-    rig.window.global::<TimelineUi>().set_show_table(true);
+    rig.window.global::<TimelineUi>().invoke_layout(true, true);
+    rig.idle("the table shown");
+    assert!(rig.window.global::<TimelineUi>().get_show_table());
     rig.tab_to(Key::Return, |input| {
         matches!(
             input,
@@ -167,7 +169,8 @@ fn check_table(rig: &mut Rig) {
         1.0,
         "timeline-table-keyboard-light-1x.ppm",
     );
-    rig.window.global::<TimelineUi>().set_show_table(false);
+    rig.window.global::<TimelineUi>().invoke_layout(true, false);
+    rig.idle("the table hidden");
 }
 
 fn check_output_order(rig: &mut Rig) {

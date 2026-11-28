@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::{DocumentSummary, Element, Row, RowFilter, SourceDigest, Span};
 use studio_domain::job::SourceFingerprint;
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::GrainPolicy;
 use studio_domain::timeline::TimelineSelection;
 
 use super::evidence::{Evidence, Pick};
@@ -98,6 +100,12 @@ pub struct Restore {
     pub filter: RowFilter,
     /// The byte view was shown.
     pub bytes_shown: bool,
+    /// The tab of the details pane, as [`super::Input::EvidenceView`] takes it.
+    pub tab: i32,
+    /// The operating point requested for playback and decoder evidence.
+    pub layer: LayerDecodeSelection,
+    /// The film grain policy of the picture view.
+    pub grain: GrainPolicy,
 }
 
 /// A document as the journal keeps it: no facts, only where to read them
@@ -245,6 +253,8 @@ pub struct Document {
     pub(crate) evidence: Evidence,
     pub(super) timeline: Timeline,
     pub(crate) layers: super::layers::LayerInspector,
+    /// The film grain policy of the picture view of this document.
+    pub(super) grain: GrainPolicy,
     pub(crate) stages: super::stages::Stages,
     pub(crate) blocks: super::blocks::Blocks,
     pub(crate) references: super::references::References,
@@ -286,6 +296,7 @@ impl Document {
             evidence: Evidence::default(),
             timeline: Timeline::default(),
             layers: super::layers::LayerInspector::default(),
+            grain: GrainPolicy::default(),
             stages: super::stages::Stages::default(),
             blocks: super::blocks::Blocks::default(),
             references: super::references::References::default(),
@@ -338,6 +349,9 @@ impl Document {
             // A restored view this read could not apply, until replaced.
             Phase::Open(_) if self.restore.is_some() => self.restore.clone().map(|r| Restore {
                 bytes_shown: self.bytes.shown,
+                tab: self.tab(),
+                layer: self.layers.selection,
+                grain: self.grain,
                 ..r
             }),
             Phase::Open(summary) => Some(Restore {
@@ -346,6 +360,9 @@ impl Document {
                 selected: self.selected.as_ref().map(|s| s.row.index),
                 filter: self.filter,
                 bytes_shown: self.bytes.shown,
+                tab: self.tab(),
+                layer: self.layers.selection,
+                grain: self.grain,
             }),
             _ => self.restore.clone(),
         }
@@ -398,6 +415,22 @@ impl Document {
     #[must_use]
     pub const fn layer_decode_selection(&self) -> studio_domain::layers::LayerDecodeSelection {
         self.layers.selection
+    }
+
+    /// The film grain policy of the picture view of this document.
+    #[must_use]
+    pub const fn grain(&self) -> GrainPolicy {
+        self.grain
+    }
+
+    /// The tab of the details pane, as [`super::Input::EvidenceView`] takes it.
+    #[must_use]
+    pub const fn tab(&self) -> i32 {
+        if self.layers.shown {
+            super::layers::TAB
+        } else {
+            self.evidence.tab
+        }
     }
 
     /// The file.

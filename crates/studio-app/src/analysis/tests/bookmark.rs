@@ -53,6 +53,9 @@ fn moved() -> Saved {
             selected: Some(151),
             filter: RowFilter::default(),
             bytes_shown: true,
+            tab: 0,
+            layer: studio_domain::layers::LayerDecodeSelection::Default,
+            grain: studio_domain::preview::GrainPolicy::Apply,
         }),
     }
 }
@@ -227,4 +230,123 @@ fn a_place_names_the_selection_by_content_and_leads_back_to_it() {
     assert_eq!(effects, []);
     assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
     assert!(doc(&analysis).notice().is_some());
+}
+
+#[test]
+#[allow(clippy::too_many_lines)] // The block, its restore and the refused values.
+fn a_bookmarked_block_selects_its_frame_and_its_block_again() {
+    use studio_domain::blocks::{BlockFrame, BlockId, BlockRect, BlockTransformId, BlockTree};
+    use studio_domain::identity::DecodeLayers;
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+    use studio_domain::preview::SamplePlane;
+
+    use crate::analysis::block_overlay::{Key, Mode, SavedBlock};
+
+    let id = BlockId {
+        tile: 0,
+        tree: BlockTree::Shared,
+        coded: BlockRect {
+            x: 16,
+            y: 0,
+            width: 16,
+            height: 16,
+        },
+    };
+    let point = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    let block = SavedBlock {
+        codec_revision: "658ace72".into(),
+        frame: BlockFrame {
+            coded_offset: 90,
+            sequence_offset: 0,
+            layers: DecodeLayers {
+                extended: 0,
+                embedded: 0,
+                temporal: 0,
+            },
+        },
+        output: 2,
+        layer: point,
+        key: Key::Coding(id),
+        point: (20, 4),
+        map: Mode::Quantizer,
+        plane: Some(SamplePlane::Y),
+    };
+    assert!(block.is_valid());
+    assert_eq!(block.block(), id);
+    assert_eq!(block.transform(), None);
+    assert_eq!(block.describe(), "block 16\u{d7}16 at 16, 0");
+
+    let (mut analysis, engine) = opened(200);
+    let document = doc(&analysis).id();
+    let effects = analysis.go_to_block(&block);
+    engine.settle(&mut analysis, effects);
+    // The frame is selected, under the operating point of the block, and
+    // the picture of the frame is asked for.
+    assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
+    assert_eq!(doc(&analysis).layer_decode_selection(), point);
+    assert_eq!(analysis.take_timeline_picture(), Some((document, Some(2))));
+    let selection = analysis.overlay().selected;
+    assert_eq!(
+        selection.map(|s| (s.key, s.frame, s.output, s.policy, s.point, s.mode, s.plane)),
+        Some((
+            block.key,
+            block.frame,
+            2,
+            point,
+            (20, 4),
+            Mode::Quantizer,
+            Some(SamplePlane::Y)
+        ))
+    );
+    assert_eq!(analysis.overlay().mode, Mode::Quantizer);
+    // No decoder evidence holds the block yet: it is not offered as a
+    // selection to bookmark.
+    assert_eq!(analysis.saved_block("658ace72"), None);
+
+    // A frame past the end of the file selects nothing.
+    let far = SavedBlock {
+        frame: BlockFrame {
+            coded_offset: 200 * 9,
+            ..block.frame
+        },
+        ..block.clone()
+    };
+    assert_eq!(analysis.go_to_block(&far), []);
+    assert!(doc(&analysis).notice().is_some());
+
+    // A selection that no map can show is not valid.
+    let transform = BlockTransformId {
+        block: id,
+        plane: SamplePlane::U,
+        coded: BlockRect {
+            x: 8,
+            y: 0,
+            width: 8,
+            height: 8,
+        },
+    };
+    let shown_by = |key, map| {
+        SavedBlock {
+            key,
+            map,
+            ..block.clone()
+        }
+        .is_valid()
+    };
+    assert!(shown_by(Key::Transform(transform), Mode::Transforms));
+    assert!(!shown_by(Key::Transform(transform), Mode::Partitions));
+    assert!(!shown_by(Key::Partition(id), Mode::Quantizer));
+    assert!(!shown_by(Key::Coding(id), Mode::Off));
+    let empty = BlockId {
+        coded: BlockRect {
+            width: 0,
+            ..id.coded
+        },
+        ..id
+    };
+    assert!(!shown_by(Key::Coding(empty), Mode::Partitions));
 }

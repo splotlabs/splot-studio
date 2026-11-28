@@ -877,9 +877,157 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     let record = rig.session.investigation().record().clone();
     let Rig { session, .. } = rig;
     drop(session);
-    let rig = Rig::open(&platform, &window, &scratch);
+    let mut rig = Rig::open(&platform, &window, &scratch);
     assert_eq!(*rig.session.investigation().record(), record);
     assert!(rig.session.investigation().unsaved());
     assert_eq!(rig.global().get_notes(), "Seam in picture 2. Confirmed.");
     assert_eq!(rig.global().get_label(), "Investigation \u{b7} 2");
+
+    block_bookmark(&mut rig, &a, &work);
+}
+
+/// Opens `a` alone in Analyze, shows its first picture without film grain
+/// and picks a block of the partition map.
+fn pick_block(rig: &mut Rig, a: &Path) {
+    use studio_app::analysis::BlockOverlayInput;
+    use studio_app::preview::{Input as PreviewInput, StageState};
+    use studio_domain::preview::{GrainPolicy, PictureBox};
+
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(analysis::Input::Close);
+    }
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    rig.session
+        .analysis_input(analysis::Input::Open(vec![a.to_path_buf()]));
+    rig.read("stream a for a block");
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(128, 72),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    rig.session.analysis_input(analysis::Input::TogglePlayback);
+    rig.settle("the paused picture", ANSWER_TIMEOUT, |s| {
+        s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
+    });
+    // The picture view of the user.
+    rig.session
+        .preview_input(PreviewInput::Grain(GrainPolicy::Skip));
+    rig.settle("the picture without film grain", ANSWER_TIMEOUT, |s| {
+        s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
+    });
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(1));
+    rig.settle("the partition map", ANSWER_TIMEOUT, |s| {
+        s.preview().view().viewer.can_sample && !s.analysis().waiting()
+    });
+    rig.session.block_overlay_input(BlockOverlayInput::Pick {
+        x: 64,
+        y: 36,
+        width: 128,
+        height: 72,
+    });
+    rig.settle("the picked block", ANSWER_TIMEOUT, |s| {
+        s.analysis().selected_block().is_some()
+    });
+}
+
+/// The decoder block of a picture, with the picture view and the layout of
+/// Analyze, is saved and opened again. Under another codec revision the
+/// bookmark leads to the frame that holds the block and says why.
+fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
+    use studio_app::analysis::{BlockOverlayInput, Layout};
+    use studio_app::preview::Input as PreviewInput;
+    use studio_domain::preview::GrainPolicy;
+
+    pick_block(rig, a);
+    let picked = rig.session.analysis().selected_block();
+    let codec = rig
+        .session
+        .state()
+        .capabilities()
+        .and_then(|c| c.options.as_ref())
+        .map(|o| o.codec_revision.clone());
+    // The panels of the user.
+    rig.session.analysis_input(analysis::Input::EvidenceView(5));
+    // A bookmark names an element too.
+    rig.session.analysis_input(analysis::Input::RowClicked(1));
+    let layout = Layout {
+        timeline: true,
+        timeline_table: true,
+    };
+    rig.session
+        .analysis_input(analysis::Input::TimelineLayout(layout));
+    rig.settle("the block still selected", ANSWER_TIMEOUT, |s| {
+        s.analysis().selected_block() == picked && !s.analysis().waiting()
+    });
+    rig.inputs.borrow_mut().push(Input::Add);
+    rig.settle("the block bookmark", ANSWER_TIMEOUT, |_| true);
+    let marks = rig.session.investigation().record().bookmarks.len();
+    let Target::Stream {
+        block: Some(block), ..
+    } = rig.session.investigation().record().bookmarks[marks - 1]
+        .target
+        .clone()
+    else {
+        unreachable!("the bookmark has no block");
+    };
+    assert_eq!(Some(&block.codec_revision), codec.as_ref());
+    assert_eq!(picked.map(|p| p.1), Some(block.block()));
+    assert!(rig.rows()[marks - 1].title.contains(&block.describe()));
+    let file = work.join("block.json");
+    ok(rig.save(&file));
+
+    // The user moves on. The file brings the block, the view and the layout back.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
+    rig.session
+        .preview_input(PreviewInput::Grain(GrainPolicy::Apply));
+    rig.session
+        .analysis_input(analysis::Input::TimelineLayout(Layout::default()));
+    rig.analyze(analysis::Input::EvidenceView(0), "the details tab");
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    ok(rig.open_file(&file));
+    rig.read("stream a with its view");
+    let shown = rig.session.analysis().shown();
+    assert_eq!(
+        shown.map(|d| (d.tab(), d.grain())),
+        Some((5, GrainPolicy::Skip))
+    );
+    assert_eq!(rig.session.analysis().layout(), layout);
+    let timeline = rig.window.global::<studio_app::TimelineUi>();
+    assert!(timeline.get_expanded() && timeline.get_show_table());
+    rig.global()
+        .invoke_go(i32::try_from(marks - 1).unwrap_or(0));
+    rig.settle("the bookmarked block", ANSWER_TIMEOUT, |s| {
+        s.analysis().selected_block().is_some()
+    });
+    assert_eq!(rig.session.analysis().selected_block(), picked);
+    assert!(
+        !rig.global().get_status_problem(),
+        "{}",
+        rig.global().get_status()
+    );
+
+    // Another codec revision gave the block identity: the frame only.
+    let other = work.join("block-other-codec.json");
+    rewrite(&file, &other, |v| {
+        v["view"]["investigation"]["bookmarks"][marks - 1]["target"]["block"]["codec_revision"] =
+            "f".repeat(40).into();
+    });
+    ok(rig.open_file(&other));
+    rig.read("stream a again");
+    rig.global()
+        .invoke_go(i32::try_from(marks - 1).unwrap_or(0));
+    rig.settle("the frame of the block", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
+    let status = rig.global().get_status();
+    assert!(
+        rig.global().get_status_problem()
+            && status.contains("Studio selected the frame that holds the bookmarked")
+            && status.contains(
+                " The block identity comes from codec ffffffffffff. This engine has codec "
+            ),
+        "{status}"
+    );
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    let frame = rig.session.analysis().shown().and_then(|d| d.selected());
+    assert!(frame.is_some(), "no frame is selected");
 }

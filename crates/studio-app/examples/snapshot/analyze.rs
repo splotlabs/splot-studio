@@ -283,6 +283,9 @@ fn restored(path: PathBuf) -> AppState {
             selected: Some(7),
             filter: RowFilter::default(),
             bytes_shown: true,
+            tab: 0,
+            layer: studio_domain::layers::LayerDecodeSelection::Default,
+            grain: studio_domain::preview::GrainPolicy::Apply,
         }),
     };
     AppState::new(Startup {
@@ -302,6 +305,7 @@ fn restored(path: PathBuf) -> AppState {
                 comparison: None,
                 investigation: studio_app::investigation::Record::default(),
                 metrics: None,
+                layout: studio_app::analysis::Layout::default(),
             },
         }),
         problem: None,
