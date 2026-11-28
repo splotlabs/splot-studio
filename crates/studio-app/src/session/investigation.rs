@@ -237,6 +237,7 @@ impl Session {
         let workspace = view.workspace;
         let record: Record = std::mem::take(&mut view.investigation);
         let comparison = view.comparison.take();
+        let metrics = view.metrics.take();
 
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;
@@ -246,6 +247,8 @@ impl Session {
         self.compare_pictures.restore(comparison.as_ref());
         let effects = self.compare.replace(comparison);
         self.run_compare(effects);
+        let effects = self.metrics.replace(metrics);
+        self.run_metrics(effects);
         self.investigation.opened(record, status.join(" "));
 
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(workspace), now);
@@ -255,6 +258,7 @@ impl Session {
         self.sync_block_overlay();
         outcome.analysis |= self.analysis.take_dirty();
         outcome.compare |= self.compare.take_dirty();
+        outcome.compare |= self.metrics.take_dirty();
         outcome.preview = self.preview.take_dirty();
         outcome
     }

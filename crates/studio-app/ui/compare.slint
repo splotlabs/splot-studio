@@ -8,6 +8,7 @@
 
 import { CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
 import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { MetricsSection } from "metrics.slint";
 import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
 import { Tokens } from "tokens.slint";
 
@@ -306,6 +307,8 @@ export component CompareView inherits VerticalLayout {
             }
         }
     }
+
+    if Comparison.state == CompareState.ready: MetricsSection { }
 
     if Comparison.state != CompareState.empty: HorizontalLayout {
         alignment: start;

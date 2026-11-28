@@ -12,6 +12,7 @@ mod compare;
 mod decisions;
 mod export;
 mod investigation;
+mod metrics;
 mod presets;
 mod timeline;
 mod trace;
@@ -32,7 +33,7 @@ use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
     render, render_analysis, render_compare, render_compare_pictures, render_counters, render_jobs,
-    render_preview, render_trace,
+    render_metrics, render_preview, render_trace,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -243,6 +244,7 @@ impl Controller {
         ctl.wire_batch(window);
         ctl.wire_export(window);
         ctl.wire_compare(window);
+        ctl.wire_metrics(window);
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
@@ -265,6 +267,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        render_metrics(window, session.compare(), session.metrics());
         render_compare_pictures(window, session.compare_pictures());
         crate::render_investigation(window, &session);
         render_trace(window, session.state(), session.trace());
@@ -538,6 +541,9 @@ impl Controller {
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
                 UiEffect::ShowLocateDialog => self.show_locate_dialog(&window),
                 UiEffect::ShowCompareDialog => self.show_compare_dialog(&window),
+                UiEffect::ShowMetricsSaveDialog { file_name, format } => {
+                    self.show_metrics_save_dialog(&window, &file_name, format);
+                }
                 UiEffect::ShowSaveDialog {
                     directory,
                     file_name,
@@ -605,7 +611,7 @@ impl Controller {
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
-        if outcome.analysis || outcome.changed != Changed::Nothing {
+        if outcome.analysis || outcome.compare || outcome.changed != Changed::Nothing {
             render_jobs(&window, &session.jobs());
         }
         drop(session);

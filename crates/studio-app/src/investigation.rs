@@ -35,7 +35,9 @@ mod report;
 #[cfg(test)]
 mod tests;
 
-pub use file::{FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, Snapshot, VERSION, load, save};
+pub use file::{
+    FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, OLDEST_VERSION, Snapshot, VERSION, load, save,
+};
 pub use report::{Provenance, report};
 
 /// The most characters the notes keep.
@@ -68,7 +70,7 @@ pub enum Target {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<u64>,
     },
-    /// A place in the decision trace of an encode. Format 3 and later.
+    /// A place in the decision trace of an encode. Format 4 and later.
     Decision {
         /// The output file name when the bookmark was made. For display only.
         name: String,

@@ -227,6 +227,7 @@ impl Activity {
         step
     }
 
+    #[allow(clippy::too_many_lines)] // Most lines name each ignored event: the match stays exhaustive.
     fn event(&mut self, event: Event) -> Step {
         match event {
             Event::Stage { stage } => {
@@ -328,6 +329,10 @@ impl Activity {
             | Event::AnalysisLayerPage { .. }
             | Event::CompareDescribed { .. }
             | Event::CompareFailed { .. }
+            | Event::CompareMetricRows { .. }
+            | Event::CompareMeasured { .. }
+            | Event::CompareMetricsExportPrepared { .. }
+            | Event::CompareMetricsExported { .. }
             | Event::TraceAssociated { .. }
             | Event::TraceRefused { .. }
             | Event::TracePage { .. }

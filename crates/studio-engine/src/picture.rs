@@ -93,6 +93,39 @@ impl<'a> Plane<'a> {
         }
     }
 
+    /// The sum of squared differences of the code values of this plane and
+    /// `other`, exactly. `None` when the sizes differ or the sum does not
+    /// fit 64 bits.
+    #[must_use]
+    pub fn squared_error(&self, other: &Self) -> Option<u64> {
+        if self.size() != other.size() {
+            return None;
+        }
+        let mut sum = 0_u64;
+        for y in 0..self.height {
+            let (a, b) = (
+                self.offset + y * self.stride,
+                other.offset + y * other.stride,
+            );
+            let row = match (self.samples, other.samples) {
+                (Samples::Narrow(a_all), Samples::Narrow(b_all)) => {
+                    row_error(a_all.get(a..a + self.width)?, b_all.get(b..b + self.width)?)
+                }
+                (Samples::Narrow(a_all), Samples::Wide(b_all)) => {
+                    row_error(a_all.get(a..a + self.width)?, b_all.get(b..b + self.width)?)
+                }
+                (Samples::Wide(a_all), Samples::Narrow(b_all)) => {
+                    row_error(a_all.get(a..a + self.width)?, b_all.get(b..b + self.width)?)
+                }
+                (Samples::Wide(a_all), Samples::Wide(b_all)) => {
+                    row_error(a_all.get(a..a + self.width)?, b_all.get(b..b + self.width)?)
+                }
+            }?;
+            sum = sum.checked_add(row)?;
+        }
+        Some(sum)
+    }
+
     /// Adds `weight` times the samples `lo..hi` of row `y` to `acc[0..]`.
     fn add_row(&self, y: usize, lo: usize, hi: usize, weight: f32, acc: &mut [f32]) {
         let start = self.offset + y * self.stride;
@@ -113,6 +146,15 @@ impl<'a> Plane<'a> {
             }
         }
     }
+}
+
+/// The sum of squared differences of two rows of samples. A difference of
+/// two 16-bit values squared fits 32 bits.
+fn row_error<A: Copy + Into<u32>, B: Copy + Into<u32>>(a: &[A], b: &[B]) -> Option<u64> {
+    a.iter().zip(b).try_fold(0_u64, |sum, (&a, &b)| {
+        let difference = a.into().abs_diff(b.into());
+        sum.checked_add(u64::from(difference * difference))
+    })
 }
 
 /// A frame to show: luma, and chroma unless monochrome.

@@ -127,15 +127,7 @@ pub(super) fn export(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<u64, Stop> {
     check_cancelled(cancelled)?;
-    #[cfg(windows)]
-    if destination.file_name().is_some_and(|name| {
-        let name = name.to_string_lossy();
-        name.ends_with([' ', '.']) || name.contains(':')
-    }) {
-        return Err(output::output(
-            "Choose a report name without trailing spaces, periods, or a colon.",
-        ));
-    }
+    check_name(destination)?;
     check_source_slot(report.source, destination)?;
     let metadata = Metadata::new(report)?;
     let mut temp = match report.source_id {
@@ -157,9 +149,26 @@ pub(super) fn export(
     output::publish(temp, destination)
 }
 
+/// Windows changes or reinterprets these names.
+#[allow(clippy::unnecessary_wraps)] // Only Windows refuses a name.
+pub(super) fn check_name(destination: &Path) -> Result<(), Stop> {
+    #[cfg(windows)]
+    if destination.file_name().is_some_and(|name| {
+        let name = name.to_string_lossy();
+        name.ends_with([' ', '.']) || name.contains(':')
+    }) {
+        return Err(output::output(
+            "Choose a report name without trailing spaces, periods, or a colon.",
+        ));
+    }
+    #[cfg(not(windows))]
+    let _ = destination;
+    Ok(())
+}
+
 // The source can disappear after validation. Its directory entry still
 // identifies a location that a report must not occupy.
-fn check_source_slot(source: &Path, destination: &Path) -> Result<(), Stop> {
+pub(super) fn check_source_slot(source: &Path, destination: &Path) -> Result<(), Stop> {
     if output::same_destination_slot(source, destination) {
         return Err(Stop::failed(
             FailureCode::SourceIsDestination,

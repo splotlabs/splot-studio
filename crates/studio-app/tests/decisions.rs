@@ -564,8 +564,16 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
     assert_eq!(rig.session.decisions().place(), place);
 
     // A changed output: the check refuses it, and the trace is no longer
-    // evidence. The bookmark says so.
+    // evidence. The bookmark says so. Analyze lets the file go first: Windows
+    // does not write a file that another process has open.
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(AnalysisInput::Close);
+    }
     let output = scratch.media("clip.ivf");
+    // Close releases the file asynchronously. Wait for the readers' handles.
+    rig.settle("the released output", |s| {
+        s.analysis().documents().is_empty() && fs::File::options().write(true).open(&output).is_ok()
+    });
     let good = fs::read(&output).unwrap_or_else(|e| unreachable!("{e}"));
     let mut other = good.clone();
     let last = other.len() - 1;

@@ -25,6 +25,7 @@ impl Controller {
     pub(super) fn draw_compare(window: &AppWindow, session: &Session, pair: bool, pictures: bool) {
         if pair {
             crate::render_compare(window, session.compare());
+            crate::render_metrics(window, session.compare(), session.metrics());
         }
         if pictures {
             crate::render_compare_pictures(window, session.compare_pictures());

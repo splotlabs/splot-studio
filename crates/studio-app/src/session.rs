@@ -49,6 +49,7 @@ mod compare_pictures;
 mod decisions;
 mod export;
 mod investigation;
+mod metrics;
 mod preflight;
 mod related;
 mod trace;
@@ -79,6 +80,8 @@ pub enum Route {
     Batch(u64),
     /// The process that reads a comparison, by spawn number.
     Compare(u64),
+    /// The process that measures a comparison, by spawn number.
+    Metrics(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
     /// The process that checks a decision trace, by spawn number.
@@ -102,6 +105,14 @@ pub enum UiEffect {
     /// Show the native Open dialog for one AV2 file of a comparison. Answer
     /// with [`Session::compare_picked`].
     ShowCompareDialog,
+    /// Show the native Save dialog for a metric report. Answer with
+    /// [`Session::metrics_export_picked`].
+    ShowMetricsSaveDialog {
+        /// The suggested file name.
+        file_name: String,
+        /// The file format.
+        format: studio_domain::compare::metrics::MetricReportFormat,
+    },
     /// Show the native Open dialog for one file: where the shown missing
     /// document is now. Answer with [`Session::locate_picked`].
     ShowLocateDialog,
@@ -220,6 +231,10 @@ pub struct Session {
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
+    metrics: crate::metrics::Metrics,
+    /// The inspect process that measures the comparison, with its spawn number.
+    metrics_worker: Option<(u64, Worker)>,
+    metrics_workers_started: u64,
     compare_pictures: crate::compare::pictures::Pictures,
     /// The preview process of the comparison, with its spawn number.
     compare_previewer: Option<(u64, Worker)>,
@@ -264,6 +279,7 @@ impl Session {
     ) -> Self {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
+        let metrics = view.metrics.take();
         let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
@@ -298,6 +314,9 @@ impl Session {
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
+            metrics: crate::metrics::Metrics::restored(metrics),
+            metrics_worker: None,
+            metrics_workers_started: 0,
             compare_pictures: crate::compare::pictures::Pictures::default(),
             compare_previewer: None,
             compare_previewers_started: 0,
@@ -685,6 +704,7 @@ impl Session {
         jobs.extend(self.batch.files.iter().map(jobs::validation));
         jobs.extend(self.exports.rows().iter().map(jobs::export));
         jobs.extend(jobs::comparison(&self.compare));
+        jobs.extend(jobs::measurement(&self.metrics));
         jobs
     }
 
@@ -705,7 +725,7 @@ impl Session {
                 }
                 return outcome;
             }
-            Some(Work::Compare(_)) => {
+            Some(Work::Compare(_) | Work::Measure(_)) => {
                 return self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
             }
             Some(Work::Convert(item)) => Some((Workspace::Encode, self.index_of_item(item.id()))),
@@ -744,6 +764,7 @@ impl Session {
             Some(Work::Validate(file)) => self.cancel_batch_file(file.id, now),
             Some(Work::Export(job)) => self.cancel_export_file(job.id, now),
             Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Close, now),
+            Some(Work::Measure(_)) => self.metrics_input(crate::metrics::Input::Stop),
             None => Outcome::nothing(),
         }
     }
@@ -940,6 +961,7 @@ impl Session {
             Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
+            Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
@@ -1241,6 +1263,7 @@ impl Session {
                 ..saved
             }),
             investigation: self.investigation.record().clone(),
+            metrics: self.metrics.saved().cloned(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }
@@ -1325,6 +1348,7 @@ impl Session {
             self.inspector.take().map(|(_, w)| w),
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
+            self.metrics_worker.take().map(|(_, w)| w),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
             self.take_export_worker(),
@@ -1333,6 +1357,7 @@ impl Session {
             worker.shutdown(engine::EXIT_GRACE);
         }
         let _ = self.cleanup_batch_partial();
+        let _ = self.cleanup_metrics_partial();
         self.exports.clean_up();
         self.persist();
         if let Some(writer) = &self.journal {

@@ -71,12 +71,14 @@ impl Session {
                 if let Some(basis) = basis_at(&self.compare, index) {
                     self.compare.set_basis(basis);
                 }
+                self.sync_metrics();
                 outcome.compare = self.compare.take_dirty();
                 return outcome;
             }
             Input::Offset(offset) => {
                 self.compare
                     .set_basis(AlignmentBasis::AssumedOffset { offset });
+                self.sync_metrics();
                 outcome.compare = self.compare.take_dirty();
                 return outcome;
             }
@@ -86,6 +88,7 @@ impl Session {
                 } else {
                     GrainPolicy::Skip
                 });
+                self.sync_metrics();
                 outcome.compare = self.compare.take_dirty();
                 return outcome;
             }
@@ -147,6 +150,7 @@ impl Session {
 
     fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {
         self.run_compare(effects);
+        self.sync_metrics();
         self.persist_view();
         Outcome {
             compare: self.compare.take_dirty(),
