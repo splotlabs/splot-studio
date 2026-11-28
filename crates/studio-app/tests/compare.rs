@@ -1135,7 +1135,16 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     if let Some(byte) = changed.last_mut() {
         *byte ^= 0xff;
     }
-    fs::write(&foreign, changed).unwrap_or_else(|e| unreachable!("{e}"));
+    // Windows denies a write while a process reads the file. Another
+    // workspace lets the preview process go, and its handle closes when it ends.
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
+    assert!(!rig.session.comparing_pictures());
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    while let Err(e) = fs::write(&foreign, &changed) {
+        assert!(Instant::now() < deadline, "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
     let gone = rig.unpictured("the changed file", &[PictureInput::Step(1)]);
     assert!(
         gone.message
