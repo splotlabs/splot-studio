@@ -747,9 +747,11 @@ mod tests {
         assert_eq!(Some(&saved.setup.b), trial.result());
         let metrics = trial.metrics.unwrap_or_else(|| unreachable!());
         assert_eq!(saved.identity.as_ref(), Some(&metrics.request.identity));
-        assert_eq!(session.metrics().saved(), Some(&metrics));
-        // Without an engine the read fails and says so. The trial stays.
+        // Without an engine the read fails and says so. The measurement of
+        // the trial waits for a read with its identity.
         assert!(matches!(session.compare().status(), Status::Failed { .. }));
+        assert_eq!(session.metrics().saved(), None);
+        assert!(session.metrics().earlier().contains(&metrics));
         // Clone Settings needs the job of the trial in the list.
         assert!(
             session
