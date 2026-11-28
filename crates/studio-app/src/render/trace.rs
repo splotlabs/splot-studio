@@ -37,9 +37,10 @@ pub fn render_trace(window: &AppWindow, state: &AppState, session: &Trace) {
     global.set_error(session.error.as_str().into());
     global.set_revision(session.revision);
 
-    let view = state
-        .trace_outcome()
-        .map(|(item, outcome)| trace::result_view(outcome, session.verdict(item)));
+    let view = state.trace_outcome().map(|(item, outcome)| {
+        let source = trace::SourceMatch::of_item(state, item);
+        trace::result_view(outcome, session.verdict(item), source)
+    });
     global.set_shown(view.is_some());
     let view = view.unwrap_or_default();
     global.set_status(view.status.into());

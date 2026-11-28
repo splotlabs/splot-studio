@@ -426,7 +426,20 @@ fn a_decoded_block_selects_its_coding_superblock_and_node() {
         })
     );
     // The explanation names the output by name only.
-    let text = text::explanation(&decisions, "9.9").unwrap_or_default();
+    let text = text::explanation(&decisions, "9.9", crate::trace::SourceMatch::SizeAndTime)
+        .unwrap_or_default();
+    assert!(
+        text.contains("The source matched by size and modification time only, not by its content."),
+        "{text}"
+    );
+    // A file system without modification times: the size is all that matched.
+    let size_only = text::explanation(&decisions, "9.9", crate::trace::SourceMatch::SizeOnly)
+        .unwrap_or_default();
+    assert!(
+        size_only.contains("The source matched by size only, not by its content.")
+            && !size_only.contains("modification"),
+        "{size_only}"
+    );
     for expected in [
         "Output: out.ivf",
         "Output SHA-256: abab",

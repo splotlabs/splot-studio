@@ -702,9 +702,14 @@ fn section(text: &mut String, title: &str, facts: &[Fact]) {
 }
 
 /// The plain text explanation of the selection, with its provenance. It
-/// names files by name only and holds no media.
+/// names files by name only and holds no media. `source` says what the
+/// check compared of the source.
 #[must_use]
-pub fn explanation(decisions: &Decisions, app_version: &str) -> Option<String> {
+pub fn explanation(
+    decisions: &Decisions,
+    app_version: &str,
+    source: crate::trace::SourceMatch,
+) -> Option<String> {
     let summary = &decisions.attached()?.summary;
     let coding = decisions.codings.current()?;
     let mut text = String::from("Splot Studio encoder decision explanation\n");
@@ -719,12 +724,21 @@ pub fn explanation(decisions: &Decisions, app_version: &str) -> Option<String> {
             ("Output", output_name(summary)),
             (
                 "Output SHA-256",
-                format!("{} ({} bytes)", summary.output.sha256, count(summary.output.bytes)),
+                format!(
+                    "{} ({} bytes)",
+                    summary.output.sha256,
+                    count(summary.output.bytes)
+                ),
             ),
             ("Status", status_text),
             (
                 "Evidence",
-                "In this session, Studio compared the trace with the job. The output matched by SHA-256 digest and size. The source matched by size and modification time only, not by its content. The settings and the codec revision matched.".to_owned(),
+                format!(
+                    "In this session, Studio compared the trace with the job. The output matched \
+                     by SHA-256 digest and size. The source matched by {}, not by its content. \
+                     The settings and the codec revision matched.",
+                    source.text()
+                ),
             ),
         ],
     );

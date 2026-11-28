@@ -48,7 +48,9 @@ impl Session {
     /// The plain text explanation of the selection of the inspector.
     #[must_use]
     pub fn decisions_explanation(&self, app_version: &str) -> Option<String> {
-        text::explanation(&self.decisions, app_version)
+        let source =
+            crate::trace::SourceMatch::of_item(&self.state, self.decisions.attached()?.item);
+        text::explanation(&self.decisions, app_version, source)
     }
 
     /// Shows what an export said.
