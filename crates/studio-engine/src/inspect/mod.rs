@@ -52,6 +52,7 @@ use studio_domain::references::{ReferenceEvidence, ReferenceQuery};
 use studio_domain::syntax::SYNTAX_SCHEMA;
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 use studio_domain::trace::TraceAssociation;
+use studio_domain::trace::query::TraceQuery;
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, ValidationSettings};
 
 use self::document::{Document, OpeningDocument, Refusal};
@@ -123,6 +124,7 @@ enum Request {
     Batch(batch::Request),
     Compare(DescribeInput),
     Trace(Box<TraceAssociation>),
+    TraceRead(TraceQuery),
     Close,
     ClearCache,
 }
@@ -715,6 +717,17 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                 );
             }
         }
+        Command::TraceRead { query } => {
+            if requests
+                .try_send((id, 0, Request::TraceRead(query)))
+                .is_err()
+            {
+                shared.send(
+                    id,
+                    refusal(ErrorCode::Busy, "The inspection queue is full."),
+                );
+            }
+        }
         command => queue_query(shared, requests, id, &command),
     }
 }
@@ -983,6 +996,7 @@ fn work<'scope, W: Write + Send>(
         replies,
         documents: Vec::new(),
         batch: batch::Archive::default(),
+        trace: None,
         scans: VecDeque::new(),
         waiting: VecDeque::new(),
         active: None,
@@ -1032,6 +1046,8 @@ struct Scheduler<'scope, 'env, W> {
     replies: &'scope SyncSender<Queued>,
     documents: Vec<(u64, OpeningDocument<'scope>)>,
     batch: batch::Archive,
+    /// The decision trace that the last association attached.
+    trace: Option<crate::trace::Decisions>,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
     active: Option<(Pending, thread::ScopedJoinHandle<'scope, ()>)>,
@@ -1051,7 +1067,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
             // Only the end of the input stops this read.
             Request::Compare(input) => compare::describe(&input, &|| shared.stopped()),
-            Request::Trace(job) => trace::associate(&job, &|| shared.stopped()),
+            Request::Trace(job) => trace::associate(&job, &mut self.trace, &|| shared.stopped()),
+            Request::TraceRead(query) => trace::read(self.trace.as_ref(), &query),
             Request::Open {
                 source,
                 progressive,

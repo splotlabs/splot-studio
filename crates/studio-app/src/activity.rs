@@ -328,6 +328,7 @@ impl Activity {
             | Event::CompareFailed { .. }
             | Event::TraceAssociated { .. }
             | Event::TraceRefused { .. }
+            | Event::TracePage { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }
     }

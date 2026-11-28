@@ -248,6 +248,7 @@ fn serve<'scope>(
             | Command::BatchForget { .. }
             | Command::CompareDescribe { .. }
             | Command::TraceAssociate { .. }
+            | Command::TraceRead { .. }
             | Command::AnalysisClose { .. } => {
                 reject_mode(outbox, id, "Use the inspect process for analysis.");
             }

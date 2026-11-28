@@ -40,13 +40,14 @@ use crate::references::{ReferenceEvidence, ReferenceQuery};
 use crate::settings::OutputKind;
 use crate::syntax::{SyntaxEvent, SyntaxSummary};
 use crate::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
+use crate::trace::query::{TracePage, TraceQuery};
 use crate::trace::{TraceAssociation, TraceRefusal, TraceSummary};
 use crate::validation::{
     BatchOutcome, Finding, ReportFormat, ValidationSettings, ValidationSummary,
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 29;
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -585,6 +586,14 @@ pub enum Command {
         /// The job and its files.
         job: Box<TraceAssociation>,
     },
+    /// Inspect process only. Reads the records of the trace that the last
+    /// [`Event::TraceAssociated`] of this process attached. Answered by
+    /// [`Event::TracePage`], or by [`Event::Error`] when no trace is attached
+    /// or the query is outside the trace.
+    TraceRead {
+        /// The list or the block to read.
+        query: TraceQuery,
+    },
     /// Inspect process only. Closes a document. Answered by
     /// [`Event::AnalysisClosed`] or [`Event::AnalysisFailed`].
     AnalysisClose {
@@ -1012,6 +1021,11 @@ pub enum Event {
     TraceRefused {
         /// Why the sidecar does not attach.
         refusal: TraceRefusal,
+    },
+    /// Answers [`Command::TraceRead`].
+    TracePage {
+        /// The rows that were asked for.
+        page: Box<TracePage>,
     },
     /// Answers [`Command::AnalysisClose`].
     AnalysisClosed {

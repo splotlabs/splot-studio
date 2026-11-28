@@ -24,6 +24,7 @@ use studio_domain::trace::{
     TraceCounts, TraceEvidence, TraceManifest, TraceRefusal, TraceSummary,
 };
 
+use super::decisions::{Decisions, output_units};
 use crate::artifact::hex;
 
 /// The most event records of one [`Sidecar::events`] call.
@@ -410,6 +411,15 @@ impl Sidecar {
     /// # Errors
     /// [`TraceRefusal::Unreadable`] or [`TraceRefusal::Corrupt`].
     pub fn check(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), TraceRefusal> {
+        self.verified(cancelled).map(drop)
+    }
+
+    /// The records after the checks of [`Self::check`]. The header limits
+    /// bound their number.
+    pub(super) fn verified(
+        &mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Records, TraceRefusal> {
         let mut events = Vec::new();
         let total = self.header.events;
         while (events.len() as u64) < total {
@@ -433,7 +443,7 @@ impl Sidecar {
                 "The tables of the trace do not describe its events.",
             ));
         }
-        Ok(())
+        Ok(expected)
     }
 }
 
@@ -447,13 +457,26 @@ pub fn associate(
     engine: &OptionsIdentity,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<TraceSummary, TraceRefusal> {
+    attach(job, engine, cancelled).map(|decisions| decisions.summary)
+}
+
+/// [`associate`], and the checked records with the temporal units of the
+/// output, read in the same pass as its digest.
+///
+/// # Errors
+/// The reason that the sidecar is not evidence for the encode.
+pub fn attach(
+    job: &TraceAssociation,
+    engine: &OptionsIdentity,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Decisions, TraceRefusal> {
     let path = |path: &studio_domain::job::WirePath, what| {
         path.to_path_buf().map_err(|error| unreadable(what, &error))
     };
     let mut sidecar = Sidecar::open(&path(&job.sidecar, "the trace file")?, cancelled)?;
-    sidecar.check(cancelled)?;
-    let output = open_regular(&path(&job.output, "the output")?)
-        .and_then(|file| digest(&file, cancelled))
+    let records = sidecar.verified(cancelled)?;
+    let (output, units) = open_regular(&path(&job.output, "the output")?)
+        .and_then(|file| output_units(&file, cancelled))
         .map_err(|error| unreadable("the output", &error))?;
     let source = fs::metadata(path(&job.source, "the source")?)
         .map_err(|error| unreadable("the source", &error))?;
@@ -463,9 +486,9 @@ pub fn associate(
         job,
         engine,
     })?;
-    Ok(TraceSummary::new(
-        job.sidecar.clone(),
-        sidecar.bytes,
-        &sidecar.manifest,
+    Ok(Decisions::new(
+        TraceSummary::new(job.sidecar.clone(), sidecar.bytes, &sidecar.manifest),
+        records,
+        units,
     ))
 }
