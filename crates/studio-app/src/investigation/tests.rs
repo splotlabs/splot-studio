@@ -1032,6 +1032,7 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     let dir = Scratch::new("investigation-experiment");
     let media = dir.path("media");
     let experiment = crate::experiment::tests::sample(&media);
+    assert_eq!(experiment.validate(), Ok(()));
     assert!(experiment.trials.iter().all(|t| t.item.is_some()));
     let mut snapshot = snapshot(&media);
     snapshot.view.experiment = Some(experiment.clone());
@@ -1075,6 +1076,7 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     {
         trial["job"]["source"] = wire.clone();
         trial["outcome"]["result"]["encode"]["source"]["path"] = wire.clone();
+        trial["metrics"]["request"]["identity"]["a"]["input"]["source"]["path"] = wire.clone();
     }
     let loaded = parse_value(&foreign, &dir.0)?;
     assert_eq!(loaded.view.experiment, None);

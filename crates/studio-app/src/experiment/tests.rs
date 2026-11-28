@@ -403,6 +403,6 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     let back: Result<Experiment, _> = serde_json::from_str(&text);
     assert_eq!(back.ok(), Some(good));
     // An unknown field is refused.
-    let extra = text.replacen("\"frames\"", "\"extra\":1,\"frames\"", 1);
+    let extra = text.replacen("\"codec\"", "\"extra\":1,\"codec\"", 1);
     assert!(serde_json::from_str::<Experiment>(&extra).is_err());
 }
