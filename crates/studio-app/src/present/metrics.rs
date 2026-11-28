@@ -34,6 +34,8 @@ pub struct ValueText {
     pub mse: String,
     /// The PSNR in dB.
     pub psnr: String,
+    /// The line in words.
+    pub label: String,
 }
 
 /// One measured pair in the table.
@@ -65,6 +67,7 @@ pub struct Graph {
 }
 
 /// Everything the metrics section shows.
+#[allow(clippy::struct_excessive_bools)] // Each one is the state of one control or line.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct View {
     /// The comparison is read: the section is shown.
@@ -145,10 +148,18 @@ const PLANES: [&str; 3] = ["Y", "U", "V"];
 
 fn aggregate(rows: &[MetricRow], format: &PictureFormat) -> Vec<ValueText> {
     let scores = Scores::of(rows, format);
-    let line = |plane, error: &SampleError| ValueText {
-        plane,
-        mse: mse_text(error),
-        psnr: psnr_text(error.psnr(format.peak())),
+    let line = |plane, error: &SampleError| {
+        let psnr = error.psnr(format.peak());
+        ValueText {
+            plane,
+            mse: mse_text(error),
+            psnr: psnr_text(psnr),
+            label: format!(
+                "{plane}. Mean squared error: {}. PSNR: {}.",
+                mse_text(error),
+                psnr_words(psnr)
+            ),
+        }
     };
     let mut lines: Vec<_> = (0..format.planes())
         .map(|plane| line(PLANES[plane], &scores.planes[plane]))
@@ -174,8 +185,8 @@ fn frame(index: usize, row: &MetricRow, format: &PictureFormat) -> FrameText {
         row.b,
         psnr_words(all)
     );
-    for at in 0..format.planes() {
-        let _ = write!(label, " {}: {}.", PLANES[at], psnr_words(plane(at)));
+    for (at, name) in PLANES.iter().enumerate().take(format.planes()) {
+        let _ = write!(label, " {name}: {}.", psnr_words(plane(at)));
     }
     let _ = write!(label, " MSE of all planes: {}.", mse_text(&scores.all));
     FrameText {
@@ -222,6 +233,7 @@ fn worst_rows(rows: &[MetricRow], format: &PictureFormat) -> Vec<usize> {
 
 /// The row that the graph shows at `share` of its width.
 #[must_use]
+#[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
 pub fn row_at(metrics: &Metrics, share: f32) -> Option<usize> {
     let measurement = metrics.measurement()?;
     let worst = worst_rows(measurement.rows(), &measurement.request().format);
@@ -232,6 +244,7 @@ pub fn row_at(metrics: &Metrics, share: f32) -> Option<usize> {
     worst.get(column.min(last)).copied()
 }
 
+#[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
 fn graph(rows: &[MetricRow], format: &PictureFormat, selected: Option<usize>) -> Graph {
     let worst = worst_rows(rows, format);
     if worst.is_empty() {
@@ -298,7 +311,9 @@ fn graph(rows: &[MetricRow], format: &PictureFormat, selected: Option<usize>) ->
         caption,
         marker: selected
             .filter(|at| *at < rows.len())
-            .map(|at| ((at * columns / rows.len()) as f32 + 0.5) / columns as f32),
+            // The column whose rows hold the selected row.
+            .map(|at| ((at + 1) * columns).div_ceil(rows.len()) - 1)
+            .map(|column| (column as f32 + 0.5) / columns as f32),
     }
 }
 
@@ -406,6 +421,10 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     let request = measurement.request();
     let (rows, format) = (measurement.rows(), &request.format);
     (view.status, view.problem) = status(measurement);
+    if measurement.end().is_some() && !measurement.held() {
+        view.status
+            .push_str(" The engine process ended. Measure again to export a report.");
+    }
     view.running = measurement.active();
     view.can_stop = *measurement.phase() == Phase::Running;
     view.can_measure = !view.running;

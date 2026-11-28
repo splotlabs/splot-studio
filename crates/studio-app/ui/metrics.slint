@@ -15,6 +15,7 @@ export struct MetricValue {
     plane: string,
     mse: string,
     psnr: string,
+    label: string,
 }
 
 // One measured pair. `index` is its place in the measurement.
@@ -52,6 +53,8 @@ export global QualityMetrics {
     in property <float> graph-marker: -1;
 
     in property <[MetricFrame]> frames;
+    // The number of measured pairs.
+    in property <int> total;
     in property <bool> chroma;
     in property <string> page;
     in property <bool> earlier;
@@ -149,19 +152,20 @@ export component MetricsSection inherits VerticalLayout {
         alignment: start;
         spacing: Tokens.space-4;
 
-        if QualityMetrics.can-measure: LinkButton {
-            text: QualityMetrics.measured ? "Measure Again" : "Measure";
-            description: "Decode both sides and measure the sample error and the PSNR of each matched pair of pictures";
+        // One control starts and stops: the keyboard focus stays on it.
+        LinkButton {
+            property <bool> stops: QualityMetrics.running;
+            text: self.stops ? "Stop Measurement" : QualityMetrics.measured ? "Measure Again" : "Measure";
+            description: self.stops
+                ? "Stop the measurement. The pairs measured before the stop stay as a partial result."
+                : "Decode both sides and measure the sample error and the PSNR of each matched pair of pictures";
+            enabled: QualityMetrics.can-measure || QualityMetrics.can-stop;
             clicked => {
-                QualityMetrics.measure();
-            }
-        }
-
-        if QualityMetrics.can-stop: LinkButton {
-            text: "Stop Measurement";
-            description: "Stop the measurement. The pairs measured before the stop stay as a partial result.";
-            clicked => {
-                QualityMetrics.stop();
+                if QualityMetrics.can-stop {
+                    QualityMetrics.stop();
+                } else if QualityMetrics.can-measure {
+                    QualityMetrics.measure();
+                }
             }
         }
 
@@ -210,7 +214,7 @@ export component MetricsSection inherits VerticalLayout {
         for value[i] in QualityMetrics.aggregate: HorizontalLayout {
             spacing: Tokens.space-2;
             accessible-role: list-item;
-            accessible-label: value.plane + ". Mean squared error " + value.mse + ". PSNR " + value.psnr + " dB.";
+            accessible-label: value.label;
             accessible-item-index: i;
             accessible-item-count: QualityMetrics.aggregate.length;
 
@@ -348,6 +352,7 @@ export component MetricsSection inherits VerticalLayout {
                 accessible-item-selectable: true;
                 accessible-item-selected: self.on;
                 accessible-item-index: frame.index;
+                accessible-item-count: QualityMetrics.total;
                 accessible-action-default => {
                     QualityMetrics.select(frame.index);
                 }

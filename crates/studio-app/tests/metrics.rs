@@ -208,7 +208,7 @@ impl Rig {
                             };
                             assert!(file_name.ends_with(extension), "{file_name}");
                             let destination = self.saves.pop_front().flatten();
-                            self.session.metrics_export_picked(destination);
+                            self.session.metrics_export_picked(destination.as_deref());
                         }
                         other => unreachable!("{other:?}"),
                     }

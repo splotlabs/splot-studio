@@ -62,6 +62,15 @@ codec is young.
   offset, and Studio shows it as your assumption. Settings come from the encode jobs
   in the list. Studio does not infer settings or a source from a stream. The pair and
   its policy are restored at the next start, after Studio reads both files again.
+- **Measure** in Compare decodes both sides and measures each matched pair of pictures:
+  the squared error of the code values, the mean squared error (MSE) and PSNR, for each
+  plane and for all planes. The peak is 255 for 8-bit and 1023 for 10-bit samples. The
+  value for more than one picture comes from the summed error. It is not a mean of PSNR
+  values. Studio shows the pairs in a graph and a table, and says what the values cover:
+  pictures without a match are not measured, and a stopped measurement is a partial
+  result. **Export JSON** and **Export CSV** save the policy, the coverage and all values.
+  A report names files, not folders. A changed file, film grain policy or alignment
+  drops the measurement. Studio does not measure SSIM or VMAF.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.
@@ -199,7 +208,7 @@ rotation or cropping, RGB or alpha, encrypted streams, network and playlist inpu
 
 **What it does not do yet**
 
-- Synchronized pictures, difference views and quality metrics in Compare, and more of
+- Synchronized pictures and difference views in Compare, and more of
   Analyze. The approved direction is one AV2 workbench with three workspaces (Encode,
   Analyze and Compare) and shared Jobs; see the
   [roadmap](https://github.com/splotlabs/splot-studio/issues/33).

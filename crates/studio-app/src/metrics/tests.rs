@@ -200,7 +200,8 @@ fn a_stop_and_a_failure_keep_only_the_valid_rows() {
     let effects = metrics.stop();
     assert!(matches!(
         effects.as_slice(),
-        [Effect::Send(_, Command::CompareMeasureCancel { measurement })] if *measurement == id
+        [Effect::Send(_, command)]
+            if **command == Command::CompareMeasureCancel { measurement: id }
     ));
     assert_eq!(*phase(&metrics), Phase::Stopping);
     // One stop is sent.
@@ -335,18 +336,16 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
         Some("quality-metrics.json")
     );
     let effects = metrics.export(Some(destination));
-    let [
-        Effect::Send(
-            request,
-            Command::CompareMetricsExport {
-                measurement,
-                format,
-                ..
-            },
-        ),
-    ] = effects.as_slice()
-    else {
+    let [Effect::Send(request, command)] = effects.as_slice() else {
         unreachable!("{effects:?}");
+    };
+    let Command::CompareMetricsExport {
+        measurement,
+        format,
+        ..
+    } = &**command
+    else {
+        unreachable!("{command:?}");
     };
     assert_eq!((*measurement, *format), (id, MetricReportFormat::Json));
     // One export at a time.
@@ -402,10 +401,16 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
         ))
     );
     metrics.interrupted("exit status 9");
-    assert!(matches!(phase(&metrics), Phase::Interrupted(_)));
-    // The rows stay on screen, but the process that held them is gone.
+    // The rows and the end stay, but the process that held the rows is gone.
+    assert_eq!(*phase(&metrics), Phase::Ended(MetricEnd::Cancelled));
     assert_eq!(metrics.measurement().map(|m| m.rows().len()), Some(1));
+    assert_eq!(metrics.measurement().map(Measurement::held), Some(false));
     assert!(!metrics.can_export() && !metrics.needs_worker());
+    // A measurement that still ran has no end.
+    let mut running = measured(&compare, &rows, None);
+    running.interrupted("exit status 9");
+    assert!(matches!(phase(&running), Phase::Interrupted(_)));
+    assert!(!running.needs_worker());
     // A new measurement can start.
     assert!(matches!(
         metrics.measure(Some(session(&compare))).as_slice(),

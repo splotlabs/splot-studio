@@ -12,6 +12,7 @@
 //! PSNR has no finite value when the error is zero. JSON then holds `null`
 //! and `"identical": true`. CSV holds `inf`.
 
+use std::fmt::Write as _;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
@@ -145,9 +146,19 @@ impl<T> Planes<T> {
     }
 }
 
+/// A sum as a JSON integer. A sum that does not fit 64 bits is a string of digits.
+fn sum<S: serde::Serializer>(value: &u128, serializer: S) -> Result<S::Ok, S::Error> {
+    match u64::try_from(*value) {
+        Ok(value) => serializer.serialize_u64(value),
+        Err(_) => serializer.serialize_str(&value.to_string()),
+    }
+}
+
 #[derive(Serialize)]
 struct Value4 {
+    #[serde(serialize_with = "sum")]
     sse: u128,
+    #[serde(serialize_with = "sum")]
     samples: u128,
     mse: Option<f64>,
     psnr_db: Option<f64>,
@@ -279,10 +290,11 @@ impl<'a> Metadata<'a> {
                 height: format.height,
                 bit_depth: format.bit_depth,
                 chroma: format.chroma,
+                // At most three planes of 2^32 samples.
                 samples_per_picture: Planes::new(
                     format,
                     format.plane_samples(),
-                    format.plane_samples().iter().sum(),
+                    format.plane_samples()[..format.planes()].iter().sum(),
                 ),
             },
             range: request.range,
@@ -438,8 +450,7 @@ fn csv(
 ) -> Result<(), Stop> {
     let format = &report.request.format;
     // The metadata of the JSON report, one leaf in each record.
-    let metadata = serde_json::to_vec(&Metadata::new(report))
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes))
+    let metadata = serde_json::to_value(Metadata::new(report))
         .map_err(|error| output::output(format!("Cannot write the metric report. {error}")))?;
     let mut leaves = Vec::new();
     flatten("", &metadata, &mut leaves);
@@ -451,7 +462,7 @@ fn csv(
     let mut header = "\na_output,b_output".to_owned();
     for measure in ["sse", "mse", "psnr_db"] {
         for plane in planes {
-            header.push_str(&format!(",{measure}_{plane}"));
+            let _ = write!(header, ",{measure}_{plane}");
         }
     }
     writeln!(writer, "{header}").map_err(write_failed)?;
@@ -464,17 +475,17 @@ fn csv(
             .collect();
         let mut line = format!("{},{}", row.a, row.b);
         for error in &errors {
-            line.push_str(&format!(",{}", error.sse));
+            let _ = write!(line, ",{}", error.sse);
         }
         for error in &errors {
-            line.push_str(&format!(",{}", number(error.mse())));
+            let _ = write!(line, ",{}", number(error.mse()));
         }
         for error in &errors {
             let psnr = match error.psnr(format.peak()) {
                 Psnr::Infinite => "inf".to_owned(),
                 other => number(other.decibels()),
             };
-            line.push_str(&format!(",{psnr}"));
+            let _ = write!(line, ",{psnr}");
         }
         writeln!(writer, "{line}").map_err(write_failed)?;
     }

@@ -81,7 +81,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
         &|| false,
         &AtomicBool::new(false),
         &mut |first, page| {
-            assert_eq!(first as usize, pages.len());
+            assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
             assert!(page.len() <= MAX_METRIC_ROWS_PER_MESSAGE && !page.is_empty());
             pages.extend_from_slice(page);
         },
@@ -131,7 +131,7 @@ fn the_kernel_sums_exact_squared_differences() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What FFmpeg 9.1 reports for one pair of AVM outputs: the `psnr` filter
+/// What `FFmpeg` 9.1 reports for one pair of AVM outputs: the `psnr` filter
 /// with `shortest=1` on the `.yuv` files beside the fixtures, read as
 /// 64 x 64 `yuv420p` or `yuv420p10le`. The log has two decimals for each
 /// picture. The summary has six decimals for the whole run.
@@ -175,7 +175,7 @@ const REFERENCES: [Expected; 2] = [
 ];
 
 /// An independent decoder and an independent metric: AVM decoded the
-/// pictures and FFmpeg measured them. Studio decodes with Splot and
+/// pictures and `FFmpeg` measured them. Studio decodes with Splot and
 /// measures with its own arithmetic.
 #[test]
 fn values_match_ffmpeg_on_avm_outputs_at_both_depths() -> TestResult {
@@ -307,14 +307,14 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
             },
             &stop,
             &mut |first, page| {
-                assert_eq!(first as usize, pages.len());
+                assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
                 pages.extend_from_slice(page);
             },
         );
         assert_eq!(end, MetricEnd::Cancelled, "{limit}");
         assert_eq!(pages, rows);
         if limit == 0 {
-            assert!(rows.is_empty());
+            assert_eq!(rows, []);
         }
         assert_eq!(
             scope(&request, rows.len() as u64, Some(&end)),
@@ -376,8 +376,52 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     // Another size is refused before a picture is decoded.
     fs::write(&a.path, b"replaced")?;
     assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+    // A stop does not hide a changed input.
+    let (rows, end) = measure(&request, &|| true, &AtomicBool::new(true), &mut |_, _| {});
+    assert_eq!(rows, []);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
+    );
     fs::remove_file(&a.path)?;
     assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+    Ok(())
+}
+
+/// A file that changes while the measurement runs, then a stop: the rows
+/// before the stop come from a file that is not the file of the comparison.
+/// Windows does not let another handle write while the engine reads.
+#[cfg(unix)]
+#[test]
+fn a_stop_after_an_input_changed_keeps_no_row() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let rows = Cell::new(0);
+    let later = fs::metadata(&b.path)?.modified()? + std::time::Duration::from_secs(5);
+    let outcome = run(
+        &request,
+        &|| {
+            if rows.get() < 2 {
+                return false;
+            }
+            let touched = fs::File::options()
+                .write(true)
+                .open(&b.path)
+                .and_then(|file| file.set_modified(later));
+            assert!(touched.is_ok());
+            true
+        },
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert_eq!(rows.get(), 2);
+    assert_eq!(
+        outcome.err().map(|refusal| refusal.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
     Ok(())
 }
 
@@ -430,6 +474,7 @@ fn reported(name_a: &str, name_b: &str) -> Result<(MetricRequest, Vec<MetricRow>
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn json_and_csv_reports_agree_and_state_policy_and_coverage() -> TestResult {
     let (request, rows) = reported("a.ivf", "b.obu")?;
     let end = MetricEnd::Cancelled;

@@ -139,14 +139,17 @@ impl Archive {
                     },
                 );
                 let measured = rows.len() as u64;
-                self.newest = Some((
-                    id,
-                    Measured {
-                        request: *request,
-                        rows,
-                        end: end.clone(),
-                    },
-                ));
+                // A report is made from a request that passed the checks only.
+                if request.validate().is_ok() {
+                    self.newest = Some((
+                        id,
+                        Measured {
+                            request: *request,
+                            rows,
+                            end: end.clone(),
+                        },
+                    ));
+                }
                 // Serialize the terminal answer with a late cancel.
                 let mut ledger = shared.ledger();
                 ledger.settle(operation);
@@ -235,13 +238,12 @@ pub(super) fn measure(
     });
     let end = match outcome {
         Ok(()) => MetricEnd::Complete,
-        Err(_) if cancelled() => MetricEnd::Cancelled,
-        Err(Refusal { code, message }) => {
-            if code == AnalysisFailure::SourceChanged {
-                rows.clear();
-            }
+        Err(Refusal { code, message }) if code == AnalysisFailure::SourceChanged => {
+            rows.clear();
             MetricEnd::Failed { code, message }
         }
+        Err(_) if cancelled() => MetricEnd::Cancelled,
+        Err(Refusal { code, message }) => MetricEnd::Failed { code, message },
     };
     for page in rows
         .get(sent..)
@@ -281,13 +283,24 @@ fn run(
         stop,
         on_row,
     );
-    if cancelled() {
-        return Err(cancelled_read());
-    }
     // The bytes after the last measured picture are part of the identity.
-    // A failure does not excuse the check: rows of a changed file are dropped.
-    let digest_a = hashed_a.map(|hashed| rest(hashed, cancelled)).transpose()?;
-    let digest_b = rest(hashed_b, cancelled)?;
+    // A stop ends the read of those bytes. A failure does not.
+    let digests = if cancelled() {
+        drop((hashed_a, hashed_b));
+        None
+    } else {
+        let digest_a = hashed_a.map(|hashed| rest(hashed, cancelled)).transpose();
+        Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, cancelled)?))))
+    };
+    // A changed input comes before every other end: its rows are dropped.
+    if matches!(&outcome, Err(refusal) if refusal.code == AnalysisFailure::SourceChanged) {
+        return outcome;
+    }
+    if let Some(file) = &file_a {
+        file.unchanged()?;
+    }
+    file_b.unchanged()?;
+    let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
     if let (Some(file), Some(digest)) = (&file_a, digest_a) {
         file.verify(&digest)?;
     }
@@ -307,9 +320,9 @@ fn pairs(
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
     let mut a = match (stream_a, &identity.a.input) {
-        (Some(hashed), DescribeInput::Stream { selection, .. }) => {
-            Pictures::Stream(StreamSide::new(hashed, identity.grain, *selection)?)
-        }
+        (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
+            StreamSide::new(hashed, identity.grain, *selection)?,
+        )),
         (_, DescribeInput::Source { source }) => {
             Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
         }
@@ -318,8 +331,12 @@ fn pairs(
     let DescribeInput::Stream { selection, .. } = &identity.b.input else {
         return Err(invalid("Side B must be an AV2 stream."));
     };
-    let mut b = Pictures::Stream(StreamSide::new(stream_b, identity.grain, *selection)?);
-    for (ordinal_a, ordinal_b) in request.pairs() {
+    let mut b = Pictures::Stream(Box::new(StreamSide::new(
+        stream_b,
+        identity.grain,
+        *selection,
+    )?));
+    let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
         let sse = pair_error(
@@ -331,8 +348,11 @@ fn pairs(
             b: ordinal_b,
             sse,
         });
-    }
-    a.unchanged()
+        Ok(())
+    });
+    // The source is checked after a stop or a failure too.
+    a.unchanged()?;
+    measured
 }
 
 fn cancelled_read() -> Refusal {
@@ -404,13 +424,23 @@ impl StreamFile {
         HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
     }
 
-    fn verify(&self, read: &SourceDigest) -> Result<(), Refusal> {
+    /// The file still has the size and the modification time of the comparison.
+    fn unchanged(&self) -> Result<(), Refusal> {
         let unchanged = self
             .file
             .metadata()
             .is_ok_and(|after| SourceFingerprint::of(&after) == self.fingerprint);
-        if *read == self.digest && unchanged {
+        if unchanged {
             Ok(())
+        } else {
+            Err(changed(self.side))
+        }
+    }
+
+    /// The bytes read have the digest of the comparison.
+    fn verify(&self, read: &SourceDigest) -> Result<(), Refusal> {
+        if *read == self.digest {
+            self.unchanged()
         } else {
             Err(changed(self.side))
         }
@@ -420,13 +450,13 @@ impl StreamFile {
 /// The pictures of one side in display order.
 enum Pictures<R: Read> {
     Source(Box<SourceSide>),
-    Stream(StreamSide<R>),
+    Stream(Box<StreamSide<R>>),
 }
 
 /// One picture. A source frame is packed. A decoded picture keeps its own planes.
 enum Held {
     Planes([Vec<u16>; 3]),
-    Picture(Picture),
+    Picture(Box<Picture>),
 }
 
 impl<R: Read> Pictures<R> {
@@ -610,7 +640,7 @@ impl<R: Read> StreamSide<R> {
                 {
                     let at = self.next;
                     self.next += 1;
-                    return Ok(Some((at, Held::Picture(picture))));
+                    return Ok(Some((at, Held::Picture(Box::new(picture)))));
                 }
                 self.sent = false;
             }

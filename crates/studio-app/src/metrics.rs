@@ -65,7 +65,7 @@ pub(crate) enum Effect {
     /// Start a new inspect process and send this measurement under this ID.
     Start(u64, Box<MetricRequest>),
     /// Send a command to the process of the measurement.
-    Send(u64, Command),
+    Send(u64, Box<Command>),
     /// Let the process go.
     Stop,
 }
@@ -90,9 +90,17 @@ pub struct Measurement {
     request: MetricRequest,
     rows: Vec<MetricRow>,
     phase: Phase,
+    /// The engine process lives: it measures, or it holds the rows for a report.
+    held: bool,
 }
 
 impl Measurement {
+    /// The engine process holds the rows. A report needs them.
+    #[must_use]
+    pub const fn held(&self) -> bool {
+        self.held
+    }
+
     /// What was asked.
     #[must_use]
     pub const fn request(&self) -> &MetricRequest {
@@ -175,14 +183,18 @@ impl Metrics {
     pub(crate) fn needs_worker(&self) -> bool {
         self.measurement
             .as_ref()
-            .is_some_and(|m| !matches!(m.phase, Phase::Interrupted(_)))
+            .is_some_and(|m| m.held && !matches!(m.phase, Phase::Interrupted(_)))
     }
 
     /// A report can be exported: the engine ended the measurement and holds
     /// its rows, and no export runs.
     #[must_use]
     pub fn can_export(&self) -> bool {
-        self.export.is_none() && self.measurement.as_ref().is_some_and(|m| m.end().is_some())
+        self.export.is_none()
+            && self
+                .measurement
+                .as_ref()
+                .is_some_and(|m| m.held && m.end().is_some())
     }
 
     fn next(&mut self) -> u64 {
@@ -208,6 +220,7 @@ impl Metrics {
             request: request.clone(),
             rows: Vec::new(),
             phase: Phase::Running,
+            held: true,
         });
         vec![Effect::Start(id, Box::new(request))]
     }
@@ -226,7 +239,7 @@ impl Metrics {
         self.dirty = true;
         vec![Effect::Send(
             self.next(),
-            Command::CompareMeasureCancel { measurement },
+            Box::new(Command::CompareMeasureCancel { measurement }),
         )]
     }
 
@@ -311,11 +324,11 @@ impl Metrics {
         self.dirty = true;
         vec![Effect::Send(
             request,
-            Command::CompareMetricsExport {
+            Box::new(Command::CompareMetricsExport {
                 measurement,
                 destination: WirePath::from_path(destination),
                 format,
-            },
+            }),
         )]
     }
 
@@ -331,7 +344,11 @@ impl Metrics {
         self.export = None;
         self.asking = None;
         if let Some(measurement) = &mut self.measurement {
-            measurement.phase = Phase::Interrupted(format!("The engine stopped. {detail}"));
+            // An ended measurement keeps its end: the values stay what they were.
+            if measurement.active() {
+                measurement.phase = Phase::Interrupted(format!("The engine stopped. {detail}"));
+            }
+            measurement.held = false;
             self.dirty = true;
         }
     }
@@ -339,6 +356,7 @@ impl Metrics {
     fn fail(&mut self, message: &str) -> Vec<Effect> {
         if let Some(measurement) = &mut self.measurement {
             measurement.phase = Phase::Interrupted(message.to_owned());
+            measurement.held = false;
         }
         self.dirty = true;
         vec![Effect::Stop]

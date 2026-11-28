@@ -44,6 +44,9 @@ pub const METRICS_IMPLEMENTATION: &str = "splot-studio integer sample error";
 /// at most this number of outputs.
 pub const MAX_METRIC_PAIRS: u64 = 1 << 20;
 
+/// The largest width and height of a measured picture, the limit of AV2.
+pub const MAX_PICTURE_SIDE: u32 = 65_536;
+
 /// The most rows one protocol message carries.
 pub const MAX_METRIC_ROWS_PER_MESSAGE: usize = 256;
 
@@ -173,6 +176,9 @@ pub enum MetricRefusal {
     /// The basis gives no mapping.
     #[error("The pictures are not aligned. {0}")]
     Unaligned(AlignmentRefusal),
+    /// The pictures are not 8-bit or 10-bit, or their size is not valid.
+    #[error("Studio measures 8-bit and 10-bit pictures only.")]
+    Unsupported,
     /// The first row is after the last row.
     #[error("The first row is after the last row.")]
     InvalidRange,
@@ -265,14 +271,17 @@ impl MetricRequest {
         if coverage.pairs > MAX_METRIC_PAIRS {
             return Err(MetricRefusal::TooManyPairs);
         }
-        Ok(Self {
+        let request = Self {
             schema: METRICS_SCHEMA,
             identity,
             format: PictureFormat::of(&domain),
             range,
             runs,
             coverage,
-        })
+        };
+        // The facts came from the engine: the format is checked like a request.
+        request.validate().map_err(|_| MetricRefusal::Unsupported)?;
+        Ok(request)
     }
 
     /// Checks a request that came from another process.
@@ -287,7 +296,11 @@ impl MetricRequest {
             return Err("Side B must be an AV2 stream.");
         }
         let format = self.format;
-        if !matches!(format.bit_depth, 8 | 10) || format.width == 0 || format.height == 0 {
+        let side = 1..=MAX_PICTURE_SIDE;
+        if !matches!(format.bit_depth, 8 | 10)
+            || !side.contains(&format.width)
+            || !side.contains(&format.height)
+        {
             return Err("The picture format is not valid.");
         }
         if self.runs.is_empty() || self.runs.len() > MAX_ALIGNMENT_SEGMENTS {

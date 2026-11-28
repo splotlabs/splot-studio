@@ -146,6 +146,7 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 /// Reads commands until the end of input, then cancels and joins the job.
 /// The flag is `true` when the job was abandoned instead and must not be
 /// joined.
+#[allow(clippy::too_many_lines)] // One arm names every command of the other processes.
 fn serve<'scope>(
     input: &mut impl Read,
     outbox: &'scope Outbox,

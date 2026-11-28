@@ -5,7 +5,7 @@
 //! while it measures and while it holds the rows for a report. Letting it go
 //! closes its input, which stops its work.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use studio_domain::protocol::Command;
 
@@ -74,8 +74,8 @@ impl Session {
     }
 
     /// The Save dialog of a metric report closed. `None` means that it was cancelled.
-    pub fn metrics_export_picked(&mut self, destination: Option<PathBuf>) -> Outcome {
-        let effects = self.metrics.export(destination.as_deref());
+    pub fn metrics_export_picked(&mut self, destination: Option<&Path>) -> Outcome {
+        let effects = self.metrics.export(destination);
         self.run_metrics(effects);
         Outcome {
             compare: self.metrics.take_dirty(),
@@ -144,7 +144,7 @@ impl Session {
                     }
                     self.send_metrics(id, Command::CompareMeasure { request });
                 }
-                Effect::Send(id, command) => self.send_metrics(id, command),
+                Effect::Send(id, command) => self.send_metrics(id, *command),
             }
         }
         if !self.metrics.needs_worker() {

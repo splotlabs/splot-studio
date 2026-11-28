@@ -152,6 +152,15 @@ fn a_partial_or_unmatched_result_is_not_called_a_score_of_the_streams() {
         &measured(&compare, &[], Some(MetricEnd::Cancelled)),
     );
     assert!(none.aggregate.is_empty() && none.frames.is_empty() && none.scope.is_empty());
+    // The process ends after a complete measurement: the values are still complete.
+    let mut ended = measured(&compare, &rows, Some(MetricEnd::Complete));
+    ended.interrupted("exit status 9");
+    let ended = view(&compare, &ended);
+    assert_eq!(
+        ended.status,
+        "Measured 3 pairs. The engine process ended. Measure again to export a report."
+    );
+    assert!(!ended.partial && !ended.can_export && ended.can_measure);
     let mut interrupted = measured(&compare, &rows[..1], None);
     interrupted.interrupted("exit status 9");
     let interrupted = view(&compare, &interrupted);
@@ -216,8 +225,8 @@ fn the_graph_has_one_point_for_each_pair_and_selects_it() {
     let points = path_points(&shown.graph.commands);
     assert_eq!(points.len(), 4);
     // One column for each pair, at its centre.
-    for (at, point) in points.iter().enumerate() {
-        assert!((point.0 - (at as f32 + 0.5) * GRAPH_WIDTH / 4.0).abs() < 0.01);
+    for (point, centre) in points.iter().zip([0.5_f32, 1.5, 2.5, 3.5]) {
+        assert!((point.0 - centre * GRAPH_WIDTH / 4.0).abs() < 0.01);
         assert!((1.0..=GRAPH_HEIGHT - 1.0).contains(&point.1), "{point:?}");
     }
     // A higher PSNR is higher on the screen. The identical pair is at the top edge.
@@ -281,6 +290,18 @@ fn a_column_of_more_pairs_shows_and_selects_its_lowest_value() {
     );
     assert_eq!(row_at(&metrics, 0.0), Some(1));
     assert_eq!(row_at(&metrics, 0.999), Some(rows.len() - 1));
+    // One pair more than columns: the last pair is in the last column.
+    let odd = (GRAPH_COLUMNS + 1) as u64;
+    let compare_odd = compared((odd, 8), (odd, 8));
+    let odd_rows: Vec<_> = (0..odd).map(|n| row(n, [1, 0, 0])).collect();
+    let mut odd_metrics = measured(&compare_odd, &odd_rows, Some(MetricEnd::Complete));
+    odd_metrics.select(GRAPH_COLUMNS);
+    assert_eq!(row_at(&odd_metrics, 0.9999), Some(GRAPH_COLUMNS - 1));
+    let marker = view(&compare_odd, &odd_metrics)
+        .graph
+        .marker
+        .unwrap_or(f32::NAN);
+    assert!((marker * GRAPH_WIDTH - points[GRAPH_COLUMNS - 1].0).abs() < 0.01);
     // The marker of a selected pair is in the column that holds it.
     metrics.select(rows.len() - 2);
     let marker = view(&compare, &metrics).graph.marker.unwrap_or(f32::NAN);

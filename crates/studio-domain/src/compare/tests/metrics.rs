@@ -271,6 +271,17 @@ fn a_session_without_comparable_aligned_pairs_has_no_request() {
         refusal(&deep, MetricRange::All),
         Some(MetricRefusal::Incompatible)
     );
+    // A depth that Studio does not measure, on both sides.
+    let mut twelve = offset_session(4, 4, 0);
+    for facts in [&mut twelve.a, &mut twelve.b] {
+        if let Some(domain) = &mut facts.domain {
+            domain.bit_depth = 12;
+        }
+    }
+    assert_eq!(
+        refusal(&twelve, MetricRange::All),
+        Some(MetricRefusal::Unsupported)
+    );
     // A stream whose picture size changes has no single format.
     let mut varies = offset_session(4, 4, 0);
     varies.a.domain = None;
@@ -377,6 +388,7 @@ fn a_request_from_another_process_is_checked() {
     assert!(broken(&|r| r.identity.schema += 1));
     assert!(broken(&|r| r.format.bit_depth = 12));
     assert!(broken(&|r| r.format.width = 0));
+    assert!(broken(&|r| r.format.height = 65_537));
     assert!(broken(&|r| r.runs.clear()));
     assert!(broken(&|r| r.runs[0].count = 0));
     assert!(broken(&|r| r.runs[0].a = u64::MAX));

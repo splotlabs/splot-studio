@@ -515,6 +515,7 @@ impl Controller {
         });
     }
 
+    #[allow(clippy::too_many_lines)] // One arm for each effect of the window.
     fn handle(self: &Rc<Self>, outcome: Outcome) {
         let Some(window) = self.window.upgrade() else {
             return;

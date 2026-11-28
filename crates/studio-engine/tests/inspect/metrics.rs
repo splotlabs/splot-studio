@@ -39,7 +39,7 @@ fn measure(
         assert_eq!(answer.request_id, id);
         match answer.body {
             Event::CompareMetricRows { first, rows: page } => {
-                assert_eq!(first as usize, rows.len());
+                assert_eq!(usize::try_from(first).ok(), Some(rows.len()));
                 assert!(!page.is_empty() && page.len() <= MAX_METRIC_ROWS_PER_MESSAGE);
                 rows.extend(page);
             }
@@ -135,6 +135,7 @@ fn an_encode_is_measured_against_its_source_at_both_depths() -> TestResult {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
@@ -260,7 +261,7 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     // The source changed after the comparison was read: nothing is measured.
     Clip::new(64, 48, "420", 5).write(&job.source.to_path_buf()?)?;
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
         "{end:?}"

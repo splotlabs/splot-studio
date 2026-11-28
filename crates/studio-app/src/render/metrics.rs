@@ -6,7 +6,7 @@
 
 use slint::ComponentHandle;
 
-use super::model;
+use super::{model, refill};
 use crate::compare::Compare;
 use crate::metrics::Metrics;
 use crate::present::metrics::{self as text, GRAPH_HEIGHT, GRAPH_WIDTH};
@@ -27,16 +27,20 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
     global.set_progress(view.progress);
     global.set_scope(view.scope.into());
     global.set_partial(view.partial);
-    global.set_aggregate(model(
-        view.aggregate
-            .into_iter()
-            .map(|value| MetricValue {
-                plane: value.plane.into(),
-                mse: value.mse.into(),
-                psnr: value.psnr.into(),
-            })
-            .collect(),
-    ));
+    let aggregate = view
+        .aggregate
+        .into_iter()
+        .map(|value| MetricValue {
+            plane: value.plane.into(),
+            mse: value.mse.into(),
+            psnr: value.psnr.into(),
+            label: value.label.into(),
+        })
+        .collect();
+    // The rows stay in place while a measurement adds pairs.
+    if let Some(aggregate) = refill(&global.get_aggregate(), aggregate) {
+        global.set_aggregate(aggregate);
+    }
     global.set_policy(model(
         view.policy
             .iter()
@@ -53,25 +57,32 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
             .measurement()
             .is_some_and(|m| m.request().format.planes() == 3),
     );
-    global.set_frames(model(
-        view.frames
-            .into_iter()
-            .map(|frame| {
-                let [y, u, v, all] = frame.psnr;
-                MetricFrame {
-                    index: i32::try_from(frame.index).unwrap_or(i32::MAX),
-                    a: frame.a.into(),
-                    b: frame.b.into(),
-                    y: y.into(),
-                    u: u.into(),
-                    v: v.into(),
-                    all: all.into(),
-                    mse: frame.mse.into(),
-                    label: frame.label.into(),
-                }
-            })
-            .collect(),
-    ));
+    let frames = view
+        .frames
+        .into_iter()
+        .map(|frame| {
+            let [y, u, v, all] = frame.psnr;
+            MetricFrame {
+                index: i32::try_from(frame.index).unwrap_or(i32::MAX),
+                a: frame.a.into(),
+                b: frame.b.into(),
+                y: y.into(),
+                u: u.into(),
+                v: v.into(),
+                all: all.into(),
+                mse: frame.mse.into(),
+                label: frame.label.into(),
+            }
+        })
+        .collect();
+    if let Some(frames) = refill(&global.get_frames(), frames) {
+        global.set_frames(frames);
+    }
+    global.set_total(
+        metrics
+            .measurement()
+            .map_or(0, |m| i32::try_from(m.rows().len()).unwrap_or(i32::MAX)),
+    );
     global.set_page(view.page.into());
     global.set_earlier(view.earlier);
     global.set_later(view.later);

@@ -49,7 +49,7 @@ impl Controller {
         let spawned = slint::spawn_local(async move {
             let path = selected.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| {
-                ctl.metrics(|session| session.metrics_export_picked(path));
+                ctl.metrics(|session| session.metrics_export_picked(path.as_deref()));
             });
         });
         if spawned.is_err() {
