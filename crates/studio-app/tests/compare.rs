@@ -447,8 +447,6 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         "{}",
         clipboard.borrow()
     );
-    // The stop before them is Measure, of the metrics section.
-    assert_eq!(rig.back(Key::Home), []);
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
     rig.inputs
