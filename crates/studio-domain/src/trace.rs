@@ -149,9 +149,9 @@ impl TraceRequest {
     }
 
     /// The largest sidecar that this request can make, in bytes. The
-    /// capture records at most `max_events` events. Each event has one
-    /// record and at most one table entry, and a frame entry is the larger
-    /// entry. The header, the largest manifest and the digest are added.
+    /// engine writes and reads no sidecar with more than `max_events`
+    /// events. Each event has one record and at most one table entry, and a
+    /// frame entry is the larger entry. The header, the largest manifest and the digest are added.
     /// `max_bytes` limits the memory of the encoder, not the file.
     #[must_use]
     pub const fn max_sidecar_bytes(&self) -> u64 {

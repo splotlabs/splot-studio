@@ -265,15 +265,66 @@ fn a_stream_against_itself_has_no_error_at_both_depths() -> TestResult {
     Ok(())
 }
 
+/// An encode of `frames` small moving pictures by the job path, in its own
+/// directory.
+fn encoded(frames: usize) -> Result<Copy, Box<dyn Error>> {
+    use std::collections::BTreeMap;
+
+    use studio_domain::job::{JobPurpose, JobSpec};
+    use studio_domain::options::OptionRequest;
+    use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
+
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.y4m");
+    let mut bytes = b"YUV4MPEG2 W16 H16 F30:1 Ip C420\n".to_vec();
+    for frame in 0..frames {
+        bytes.extend_from_slice(b"FRAME\n");
+        for at in 0..16 * 16 * 3 / 2 {
+            bytes.push(u8::try_from((at + 3 * frame) % 200 + 16)?);
+        }
+    }
+    fs::write(&source, bytes)?;
+    let facts = crate::source::probe(&source, None)?;
+    let path = directory.path().join("output.ivf");
+    let job = JobSpec {
+        purpose: JobPurpose::Encode,
+        source: WirePath::from_path(&source),
+        fingerprint: facts.fingerprint,
+        video_stream: facts.video_stream,
+        omissions_acknowledged: false,
+        destination: WirePath::from_path(&path),
+        settings: OptionRequest {
+            base: EncoderSettings {
+                output: OutputKind::Ivf,
+                preset: SpeedPreset::new(10)?,
+                crf: Crf::new(40)?,
+            },
+            values: BTreeMap::new(),
+        },
+        identity: Some(crate::job::options_identity()),
+        pass_artifact: None,
+        pass_digest: None,
+        trace: None,
+    };
+    match crate::job::run(&job, &AtomicBool::new(false), &mut |_| {}) {
+        Event::Completed { .. } => Ok(Copy {
+            _directory: directory,
+            path,
+        }),
+        end => Err(format!("{end:?}").into()),
+    }
+}
+
 /// The end of the process skips the check of the inputs. Then no end is
 /// sent, so rows that were not checked never end as a stopped measurement.
 #[test]
 fn the_end_of_the_process_sends_no_end() -> TestResult {
-    let (a, b) = (
-        copy("syn-frame-sef-families-64x64.ivf")?,
-        copy("syn-mlayer2-derived-sef-8bit.obu")?,
-    );
-    let request = request(&a.path, &b.path)?;
+    // More pairs than one page: pages go out before the end of the process.
+    let pairs = MAX_METRIC_ROWS_PER_MESSAGE + 44;
+    let a = encoded(pairs)?;
+    let b = a.path.with_file_name("copy.ivf");
+    fs::copy(&a.path, &b)?;
+    let request = request(&a.path, &b)?;
     let stop = AtomicBool::new(false);
     // The polls of a whole measurement: the decode, then the hash of the rest.
     let polls = Cell::new(0_u32);
@@ -287,12 +338,12 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
     });
     assert_eq!(
         full.map(|(rows, end)| (rows.len(), end)),
-        Some((4, MetricEnd::Complete))
+        Some((pairs, MetricEnd::Complete))
     );
-    assert_eq!(sent, 4);
+    assert_eq!(sent, pairs);
     let total = polls.get();
     // The process ends before the first picture, during the decode and
-    // during the hash of the rest.
+    // after the last pair.
     for limit in [0, total / 2, total - 1] {
         let polls = Cell::new(0_u32);
         let ended = || {
@@ -309,6 +360,13 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
             pages.iter().all(|(_, after_end)| !after_end),
             "{limit} of {total}: {pages:?}"
         );
+        // After the last pair, at least one full page went out before the end.
+        if limit == total - 1 {
+            assert!(
+                pages.iter().map(|(rows, _)| rows).sum::<usize>() >= MAX_METRIC_ROWS_PER_MESSAGE,
+                "{pages:?}"
+            );
+        }
     }
     Ok(())
 }

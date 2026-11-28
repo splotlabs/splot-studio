@@ -681,7 +681,7 @@ impl Session {
     /// An investigation file brought `experiment`. It replaces the current
     /// one unless that one has trials that wait or run. Returns what to say.
     pub(super) fn experiment_opened(&mut self, experiment: Option<Experiment>) -> Option<String> {
-        let experiment = experiment?;
+        let mut experiment = experiment?;
         if self.lab.experiment.as_ref().is_some_and(|e| !e.ended()) {
             return Some(
                 "Studio kept the current experiment, because its trials wait or run. Stop it \
@@ -690,6 +690,10 @@ impl Session {
             );
         }
         self.stop_measuring();
+        // A file saved while trials ran holds trials without an outcome, and a
+        // trial of a file has no queue item. They end as not run before the
+        // copy that the file holds is kept, so the next Open does not ask.
+        experiment.follow(&[], Instant::now());
         self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;
@@ -919,6 +923,20 @@ mod tests {
         let mut from_file = ended.clone();
         from_file.trials.truncate(1);
         assert!(session.experiment_opened(Some(from_file)).is_some());
+        assert!(!session.open_replaces_unsaved());
+        // Also a file saved while a trial ran: that trial did not run here.
+        let mut saved_early = ended.clone();
+        for trial in &mut saved_early.trials {
+            trial.item = None;
+        }
+        saved_early.trials[1].outcome = None;
+        assert!(session.experiment_opened(Some(saved_early)).is_some());
+        let _ = session.settle_experiment(Instant::now());
+        let opened = session.experiment().experiment();
+        assert!(opened.is_some_and(|e| matches!(
+            e.trials[1].outcome,
+            Some(crate::experiment::TrialOutcome::NotRun { .. })
+        )));
         assert!(!session.open_replaces_unsaved());
         // Open keeps an experiment whose trials wait or run: nothing to ask.
         let mut running = ended;

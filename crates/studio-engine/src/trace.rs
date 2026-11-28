@@ -176,7 +176,7 @@ pub(crate) fn prepare(
         .map(events::event)
         .collect::<Option<Vec<_>>>()
         .ok_or(UNKNOWN)?;
-    let records = sidecar::Records::index(events)?;
+    let records = sidecar::Records::index(events, capture.request.max_events)?;
     let preprocessing: BTreeMap<_, _> = capture
         .effective
         .iter()
@@ -230,6 +230,8 @@ pub(crate) fn publish(pending: Result<Pending, String>, destination: &Path) -> T
 mod tests {
     use std::io::{self, Write};
 
+    use studio_domain::trace::record::{TraceEvent, TraceFrame, TraceFrameOutcome, TraceFrameType};
+
     use super::sidecar::{Records, write};
 
     /// Accepts `room` bytes, as a disk that fills.
@@ -253,7 +255,7 @@ mod tests {
 
     #[test]
     fn a_sink_that_fails_gives_an_error_at_each_part_of_the_file() -> Result<(), &'static str> {
-        let records = Records::index(Vec::new())?;
+        let records = Records::index(Vec::new(), 1)?;
         let manifest = br#"{"schema":1}"#;
         let complete = 40 + manifest.len() + 32;
         assert_eq!(
@@ -272,5 +274,32 @@ mod tests {
         let huge = vec![b' '; 1024 * 1024 + 1];
         assert!(write(Full { room: usize::MAX }, &huge, &records).is_err());
         Ok(())
+    }
+
+    #[test]
+    fn a_trace_with_more_events_than_its_request_is_not_written() {
+        let frame = TraceEvent::Frame(TraceFrame {
+            coding_index: 0,
+            display_index: 0,
+            planned_type: TraceFrameType::Key,
+            layer: 0,
+            complexity: 1,
+            min_complexity: 1,
+            qindex_offset: 0,
+            bit_depth: 8,
+            pts: 0,
+            attempt: 0,
+            qindex: 100,
+            bits: 8,
+            buffer_room_bits: None,
+            outcome: TraceFrameOutcome::Recoded,
+        });
+        // The codec says that it keeps at most the limit of the request. A
+        // trace with more is refused, and the job reports why it has no sidecar.
+        assert!(Records::index(vec![frame; 3], 3).is_ok());
+        assert_eq!(
+            Records::index(vec![frame; 4], 3).err(),
+            Some("The trace has more events than the event limit of its request.")
+        );
     }
 }

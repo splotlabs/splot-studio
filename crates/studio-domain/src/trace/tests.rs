@@ -535,8 +535,10 @@ fn the_sidecar_path_appends_to_the_whole_output_name() {
     );
 }
 
+/// The header arithmetic only. The engine reader refuses a file with more
+/// events than its request, or more frames and superblocks than events.
 #[test]
-fn the_sidecar_bound_holds_for_every_file_that_a_reader_accepts() {
+fn the_sidecar_bound_holds_for_a_header_whose_tables_fit_its_events() {
     let request = TraceRequest {
         max_events: 1000,
         ..TraceRequest::default()
