@@ -388,7 +388,7 @@ fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession)
     if !saved.applies_to(session.identity().as_ref()) {
         view.status = "The saved measurement does not apply. The files, the codec, the film \
                        grain policy or the alignment changed after it was measured. Measure again."
-            .to_owned();
+            .into();
         view.problem = true;
         return view;
     }

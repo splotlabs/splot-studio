@@ -113,7 +113,7 @@ fn snapshot(media: &Path) -> Snapshot {
             ],
             comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
             investigation: record(),
-            metrics: Some(saved_metrics(&media)),
+            metrics: Some(saved_metrics(media)),
         },
         codec_revision: Some(CODEC.into()),
     }

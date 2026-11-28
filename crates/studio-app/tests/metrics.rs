@@ -681,8 +681,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         serde_json::from_str(&text).unwrap_or_else(|e| unreachable!("{e}"));
     let fields: Vec<&String> = kept["view"]["metrics"]
         .as_object()
-        .map(|fields| fields.keys().collect())
-        .unwrap_or_default();
+        .map_or_else(Vec::new, |fields| fields.keys().collect());
     // No row: the summed error of each plane only.
     assert_eq!(fields, ["end", "measured", "request", "sse"]);
     let loaded = investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
