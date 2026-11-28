@@ -535,6 +535,8 @@ impl Session {
                     self.lab_worker = None;
                     Ok(())
                 }
+                // Only a check of a shown session says this. A trial read is no check.
+                compare::Effect::Checked => Ok(()),
             };
             if let Err(error) = sent {
                 self.end_measuring(Err(error), now);
