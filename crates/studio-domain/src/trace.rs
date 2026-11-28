@@ -210,14 +210,15 @@ impl TraceCounts {
         }
     }
 
-    /// The number of event records.
+    /// The number of event records. A loaded manifest is untrusted: the sum
+    /// saturates, and a reader compares it with the bounded header count.
     #[must_use]
     pub const fn events(&self) -> u64 {
         self.frames
-            + self.superblocks
-            + self.partition_trials
-            + self.mode_trials
-            + self.committed_nodes
+            .saturating_add(self.superblocks)
+            .saturating_add(self.partition_trials)
+            .saturating_add(self.mode_trials)
+            .saturating_add(self.committed_nodes)
     }
 }
 

@@ -320,6 +320,14 @@ fn the_header_bounds_each_count_before_a_reader_allocates() {
         SidecarHeader::decode(&version),
         Err(TraceRefusal::UnknownSchema { found: 2 })
     );
+
+    // Manifest counts are untrusted: their sum saturates and does not panic.
+    let huge = TraceCounts {
+        frames: u64::MAX,
+        superblocks: u64::MAX,
+        ..TraceCounts::default()
+    };
+    assert_eq!(huge.events(), u64::MAX);
 }
 
 #[test]

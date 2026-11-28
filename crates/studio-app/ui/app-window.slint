@@ -2237,7 +2237,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
-                                    if root.advanced-expert-enabled: TraceSetup { }
+                                    // A capture that is on stays visible after Expert is turned off.
+                                    if root.advanced-expert-enabled || DecisionTraces.enabled: TraceSetup { }
 
                                     VerticalLayout {
                                         spacing: Tokens.space-1;
