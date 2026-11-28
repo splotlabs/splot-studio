@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
-    PairingRefusal, Reference, Side, SideFacts, StreamInput,
+    PairingRefusal, Position, Reference, Side, SideFacts, StreamInput,
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Event;
@@ -33,6 +33,10 @@ pub struct SavedComparison {
     pub setup: ComparisonSetup,
     /// The identity of the facts last read for them, when both sides were read.
     pub identity: Option<EvidenceIdentity>,
+    /// The selected row of the alignment, absent before journal version 8.
+    /// It is selected again only when a new read has the same identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
 }
 
 impl SavedComparison {
@@ -176,6 +180,18 @@ impl Compare {
         compare
     }
 
+    /// Takes the comparison of an opened investigation in place of the
+    /// current pair. Nothing is read yet. Request ids go on counting, so an
+    /// answer for the replaced pair changes nothing.
+    pub(crate) fn replace(&mut self, saved: Option<SavedComparison>) -> Vec<Effect> {
+        *self = Self {
+            next_request: self.next_request,
+            dirty: true,
+            ..Self::restored(saved)
+        };
+        vec![Effect::Stop]
+    }
+
     /// What the journal records.
     #[must_use]
     pub fn saved(&self) -> Option<SavedComparison> {
@@ -186,6 +202,8 @@ impl Compare {
                 Pair::Ready(session) => session.identity(),
                 _ => self.expected.clone(),
             },
+            // The picture area owns the position. The session adds it.
+            position: None,
         })
     }
 

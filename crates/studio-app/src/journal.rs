@@ -14,7 +14,12 @@
 //! settings, frozen submissions and effective attempt policies. Version 4 adds
 //! the job purpose and verified pass digest. Version 5 adds export jobs and
 //! their publication receipts. Version 6 adds the Compare workspace and its
-//! saved comparison. Older journals keep their items and reports. Legacy settings become Simple
+//! saved comparison. Version 7 adds the notes and bookmarks of the
+//! investigation, and the digest of the file a document view was made on.
+//! Version 8 adds the selected position of the comparison.
+//! An investigation file embeds [`JournalView`]: a change to its form also
+//! needs a new [`crate::investigation::VERSION`].
+//! Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
 //!
@@ -38,7 +43,7 @@ use std::thread::{self, JoinHandle};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
-use studio_domain::analysis::RowFilter;
+use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
     Failure, FailureCode, JobReport, JobSpec, Omissions, SourceFacts, SourceFingerprint, WirePath,
 };
@@ -47,13 +52,14 @@ use studio_domain::settings::EncoderSettings;
 
 use crate::analysis::{Origin, Restore, ResultOf, Saved};
 use crate::compare::SavedComparison;
+use crate::investigation::Record;
 use crate::queue::{
     Acknowledgement, Cause, Ending, Interruption, Item, ItemId, ItemState, PartialFate, Submission,
 };
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 8;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -96,6 +102,9 @@ pub struct JournalView {
     /// version 6. The engine reads its files again; no fact about them is kept.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<SavedComparison>,
+    /// The notes and bookmarks of the investigation, absent before version 7.
+    #[serde(default, skip_serializing_if = "Record::is_empty")]
+    pub investigation: Record,
 }
 
 /// A [`Workspace`] that has a flow.
@@ -142,10 +151,14 @@ pub enum JournalOrigin {
 }
 
 /// A [`Restore`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct JournalRead {
     /// The file as it was read.
     pub fingerprint: SourceFingerprint,
+    /// SHA-256 of the whole file, absent before version 7 and when the
+    /// read did not reach the end of the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub digest: Option<SourceDigest>,
     /// The selected element, by index.
     pub selected_element: Option<u64>,
     /// The navigator's filter.
@@ -336,6 +349,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
             Workspace::Compare => JournalWorkspace::Compare,
         },
         comparison: None,
+        investigation: Record::default(),
         shown_document: shown,
         documents: saved
             .iter()
@@ -349,8 +363,9 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
                         bytes: result.bytes,
                     },
                 },
-                read: saved.restore.map(|r| JournalRead {
+                read: saved.restore.clone().map(|r| JournalRead {
                     fingerprint: r.fingerprint,
+                    digest: r.digest,
                     selected_element: r.selected,
                     filter: r.filter,
                     bytes_shown: r.bytes_shown,
@@ -381,8 +396,9 @@ pub fn saved(dto: &JournalDocument) -> Option<Saved> {
     Some(Saved {
         path,
         origin,
-        restore: dto.read.map(|r| Restore {
+        restore: dto.read.clone().map(|r| Restore {
             fingerprint: r.fingerprint,
+            digest: r.digest,
             selected: r.selected_element,
             filter: r.filter,
             bytes_shown: r.bytes_shown,
@@ -979,6 +995,13 @@ mod tests {
         }
     }
 
+    fn digest() -> SourceDigest {
+        SourceDigest {
+            sha256: "ab".repeat(32),
+            bytes: 82,
+        }
+    }
+
     /// A result paired with the source of its job, under a user assumption.
     fn comparison() -> SavedComparison {
         use studio_domain::compare::{
@@ -1006,6 +1029,11 @@ mod tests {
         SavedComparison {
             setup,
             identity: None,
+            // An unmatched row: only side B has an output.
+            position: Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(4),
+            }),
         }
     }
 
@@ -1045,6 +1073,7 @@ mod tests {
                             bytes: 82,
                         },
                         read: Some(JournalRead {
+                            digest: Some(digest()),
                             fingerprint: SourceFingerprint {
                                 len: 82,
                                 modified: Some((5, 6)),
@@ -1059,6 +1088,19 @@ mod tests {
                     },
                 ],
                 comparison: Some(comparison()),
+                investigation: Record {
+                    notes: "The second frame has a seam.\nCheck the tile edge.".into(),
+                    bookmarks: vec![crate::investigation::Bookmark {
+                        note: "Seam starts here".into(),
+                        target: crate::investigation::Target::Stream {
+                            name: "1.ivf".into(),
+                            digest: digest(),
+                            offset: 44,
+                            element: "OBU 3 \u{b7} OBU_FRAME".into(),
+                            output: Some(1),
+                        },
+                    }],
+                },
             },
             items: vec![
                 item(1, JournalState::Waiting),
@@ -1190,6 +1232,7 @@ mod tests {
         let mut legacy: Value = serde_json::from_str(VERSION_1)?;
         let analyze = JournalView {
             comparison: None,
+            investigation: Record::default(),
             ..journal().view
         };
         for (version, view) in [(1, JournalView::default()), (2, analyze)] {
@@ -1361,12 +1404,40 @@ mod tests {
     fn a_newer_version_is_left_untouched_and_not_saved_over() {
         let dir = Scratch::new("too-new");
         let path = dir.path(FILE_NAME);
-        let future = br#"{"version": 7, "items": "renamed", "view": {"tabs": []}}"#;
+        let version = VERSION + 1;
+        let future =
+            format!(r#"{{"version": {version}, "items": "renamed", "view": {{"tabs": []}}}}"#);
+        let future = future.as_bytes();
         assert!(fs::write(&path, future).is_ok());
         let loaded = load(&path);
-        assert_eq!(loaded, Loaded::TooNew { version: 7 });
+        assert_eq!(loaded, Loaded::TooNew { version });
         assert!(!loaded.may_save());
-        assert_eq!(fs::read(&path).ok().as_deref(), Some(&future[..]));
+        assert_eq!(fs::read(&path).ok().as_deref(), Some(future));
+    }
+
+    #[test]
+    fn a_version_6_journal_gains_an_empty_investigation_and_no_digest() -> serde_json::Result<()> {
+        let dir = Scratch::new("version-6");
+        let path = dir.path(FILE_NAME);
+        let mut old = serde_json::to_value(journal())?;
+        old["version"] = 6.into();
+        let removed = old["view"]
+            .as_object_mut()
+            .and_then(|view| view.remove("investigation"))
+            .is_some()
+            && old["view"]["documents"][1]["read"]
+                .as_object_mut()
+                .and_then(|read| read.remove("digest"))
+                .is_some();
+        assert!(removed, "the fixture has no version 7 field");
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let mut expected = journal();
+        expected.view.investigation = Record::default();
+        if let Some(read) = &mut expected.view.documents[1].read {
+            read.digest = None;
+        }
+        assert_eq!(load(&path), Loaded::Found(expected));
+        Ok(())
     }
 
     #[test]

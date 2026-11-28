@@ -1174,6 +1174,7 @@ fn a_key_press_restarts_paging_that_failed() {
     assert!(selected(&analysis).is_some());
 }
 
+mod bookmark;
 mod layers;
 mod lifecycle;
 

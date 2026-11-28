@@ -36,6 +36,7 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::Command;
 
+use super::SavedComparison;
 use crate::engine::PairPictures;
 use crate::preview::{MAX_DEATHS, ZOOMS, position_in_view};
 
@@ -291,6 +292,8 @@ pub struct Pictures {
     wipe: u16,
     display: DifferenceDisplay,
     row: u64,
+    /// A saved position, selected when the pair of this identity is read.
+    restore: Option<(EvidenceIdentity, Position)>,
     sample: Option<Sample>,
     next_generation: u64,
     inflight: Option<(u64, Key)>,
@@ -324,6 +327,7 @@ impl Default for Pictures {
                 gain: 1,
             },
             row: 0,
+            restore: None,
             sample: None,
             next_generation: 1,
             inflight: None,
@@ -354,6 +358,21 @@ impl Pictures {
     #[must_use]
     pub const fn sized(&self) -> bool {
         self.area.is_some()
+    }
+
+    /// The position to save: the selected row, or a restored position whose
+    /// pair is not read yet.
+    #[must_use]
+    pub fn saved_position(&self) -> Option<Position> {
+        self.position()
+            .or_else(|| self.restore.as_ref().map(|(_, position)| *position))
+    }
+
+    /// Selects the position of `saved` once its pair is read again with the
+    /// identity that `saved` recorded. A saved position without an identity
+    /// is not used.
+    pub(crate) fn restore(&mut self, saved: Option<&SavedComparison>) {
+        self.restore = saved.and_then(|saved| Some((saved.identity.clone()?, saved.position?)));
     }
 
     /// The number of rows of the alignment.
@@ -627,9 +646,23 @@ impl Pictures {
             let position = self.position();
             self.plan = session.and_then(Plan::new);
             self.epoch += 1;
+            // A restored position applies only to the facts it was saved for.
+            let restored = match (&self.plan, self.restore.take()) {
+                (Some(plan), Some((identity, saved))) => {
+                    (plan.identity == identity).then_some(saved)
+                }
+                (None, pending) => {
+                    self.restore = pending;
+                    None
+                }
+                (Some(_), None) => None,
+            };
             self.row = self
                 .mapping()
-                .and_then(|mapping| mapping.index_near(position?))
+                .and_then(|mapping| match restored {
+                    Some(saved) => mapping.index_of(saved),
+                    None => mapping.index_near(position?),
+                })
                 .unwrap_or(0);
             self.shown = None;
             self.failed = None;

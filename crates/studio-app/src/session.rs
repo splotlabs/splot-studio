@@ -32,6 +32,7 @@ use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Changed};
 use crate::analysis::{self, Analysis};
+use crate::compare::SavedComparison;
 use crate::engine::{self, Delivery, Ending, EngineStatus, Role, Worker};
 use crate::jobs::{self, Work};
 use crate::journal::{self, JournalView, Writer};
@@ -46,6 +47,7 @@ mod batch;
 mod compare;
 mod compare_pictures;
 mod export;
+mod investigation;
 mod preflight;
 mod related;
 
@@ -208,6 +210,7 @@ pub struct Session {
     /// The preview process of the comparison, with its spawn number.
     compare_previewer: Option<(u64, Worker)>,
     compare_previewers_started: u64,
+    investigation: crate::investigation::Investigation,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
@@ -247,6 +250,7 @@ impl Session {
     ) -> Self {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
+        let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
             state,
@@ -272,13 +276,14 @@ impl Session {
             export_notice: None,
             batch_worker: None,
             batch_workers_started: 0,
-            compare: crate::compare::Compare::restored(comparison),
+            compare: crate::compare::Compare::restored(comparison.clone()),
             compare_worker: None,
             compare_workers_started: 0,
             compare_dialog: None,
             compare_pictures: crate::compare::pictures::Pictures::default(),
             compare_previewer: None,
             compare_previewers_started: 0,
+            investigation: crate::investigation::Investigation::restored(record),
             inspector: None,
             inspectors_started: 0,
             inspect_data_dir,
@@ -289,6 +294,7 @@ impl Session {
             saved_view: None,
             shut_down: false,
         };
+        session.compare_pictures.restore(comparison.as_ref());
         session.note_storage();
         session.read_if_shown();
         session.persist();
@@ -1211,7 +1217,11 @@ impl Session {
     fn view(&self) -> JournalView {
         let (saved, shown) = self.analysis.saved();
         JournalView {
-            comparison: self.compare.saved(),
+            comparison: self.compare.saved().map(|saved| SavedComparison {
+                position: self.compare_pictures.saved_position(),
+                ..saved
+            }),
+            investigation: self.investigation.record().clone(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }
@@ -1229,6 +1239,9 @@ impl Session {
                     read.filter = RowFilter::default();
                     read.bytes_shown = true;
                 }
+            }
+            if let Some(comparison) = &mut view.comparison {
+                comparison.position = None;
             }
             view
         };

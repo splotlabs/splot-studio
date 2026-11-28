@@ -71,7 +71,23 @@ codec is young.
   not the values. A selected sample shows the exact value of each side and the
   difference. When the two sides have different picture sizes or chroma layouts, Studio
   scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
-  steps through the rows. It does not play them.
+  steps through the rows. It does not play them. The next start and an investigation
+  file keep the selected row. Studio selects it again only when both files read again
+  with the same identity.
+- **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
+  A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
+  It also names the output picture when the timeline selected one. **Save…** writes a
+  new investigation file with the open documents and their selection, the comparison
+  with its policy and selected row, the notes and the bookmarks. The file names your media files. It does
+  not contain them. **Open…** reads an investigation file. It replaces the documents,
+  the comparison, the notes and the bookmarks. The queue and its jobs do not change.
+  Studio reads each media file again before it shows the file. A saved selection and a
+  bookmark apply only to a file with the same content. A file name is not proof. Studio
+  looks for a moved file only in the folder of the investigation file. For a missing
+  file, use **Locate…**. When a file changed, your notes stay and its bookmarks cannot
+  be used. **Report…** writes a text report. The report names each file by its file
+  name only and includes no media. It says what Studio verified in this session, which
+  files are missing or changed, and which analysis was not computed.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.

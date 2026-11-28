@@ -810,6 +810,47 @@ fn a_policy_change_starts_a_new_epoch_and_keeps_the_outputs() {
 }
 
 #[test]
+fn a_saved_position_is_selected_again_only_for_the_same_facts() {
+    // Offset 2: rows 0 and 1 have side B only, row 6 does not exist.
+    let session = alike(2);
+    let unmatched = Position {
+        a: None,
+        b: Some(1),
+    };
+    let saved = |position, identity| SavedComparison {
+        setup: session.setup.clone(),
+        identity,
+        position: Some(position),
+    };
+    let mut pictures = Pictures::default();
+    pictures.restore(Some(&saved(unmatched, session.identity())));
+    // Before the read the restored position is what a save keeps.
+    assert_eq!(pictures.saved_position(), Some(unmatched));
+    assert_eq!(pictures.input(AREA), []);
+    assert_eq!(pictures.sync(None, true), []);
+    let effects = pictures.sync(Some(&session), true);
+    let request = asked(&effects);
+    assert_eq!((request.a, request.b), (None, Some(1)));
+    assert_eq!(pictures.position(), Some(unmatched));
+    assert_eq!(pictures.saved_position(), Some(unmatched));
+
+    // Other facts: the saved row is not used.
+    let mut other = Pictures::default();
+    let mut changed = session.identity();
+    if let Some(identity) = &mut changed {
+        identity.codec_revision = "other".into();
+    }
+    other.restore(Some(&saved(unmatched, changed)));
+    assert_eq!(other.input(AREA), []);
+    let request = asked(&other.sync(Some(&session), true));
+    assert_eq!((request.a, request.b), (None, Some(0)));
+    // A position without an identity is never used.
+    let mut unread = Pictures::default();
+    unread.restore(Some(&saved(unmatched, None)));
+    assert_eq!(unread.saved_position(), None);
+}
+
+#[test]
 fn the_area_keeps_no_picture_and_no_process_when_hidden_or_closed() {
     let session = alike(0);
     let (mut pictures, effects) = shown(&session);

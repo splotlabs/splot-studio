@@ -166,10 +166,12 @@ fn render_phase<'a>(global: &Global<'_>, doc: &'a Document) -> Option<&'a Docume
             None
         }
         Phase::Changed { now, .. } => {
-            let was = doc.restore().map(|r| r.fingerprint.len);
+            let view = doc.restore();
+            let was = view.as_ref().map(|r| r.fingerprint.len);
+            let hashed = view.is_some_and(|r| r.digest.is_some());
             global.set_state(AnalysisState::Attention);
             global.set_heading("This file changed".into());
-            global.set_message(text::changed(&name, doc.path(), was, now.len).into());
+            global.set_message(text::changed(&name, doc.path(), was, now.len, hashed).into());
             global.set_action("Read as New".into());
             global.set_action_description(
                 "Read the file as it is now; the earlier selection and filters are dropped".into(),

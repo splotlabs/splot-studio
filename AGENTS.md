@@ -36,6 +36,8 @@ with the verified source of its encode job, or two AV2 streams. It shows
 sample-domain compatibility, output alignment and recorded setting differences.
 It shows the pictures of one aligned row as A or B, side by side, wipe or exact
 sample differences, with one shared position, zoom and sample readout.
+An investigation file saves notes, bookmarks and the view. It holds references
+to media and their identities, never media.
 Show Compare metrics and deeper Analyze features only when their
 workflows are available.
 Keep Analyze read-only. Preserve the source bitstream.

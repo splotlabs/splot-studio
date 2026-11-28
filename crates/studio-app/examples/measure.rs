@@ -391,6 +391,7 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 read: None,
             }],
             comparison: None,
+            investigation: studio_app::investigation::Record::default(),
         },
     };
     fs::write(

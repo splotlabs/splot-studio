@@ -968,6 +968,34 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(exact, a.zip(b).map(|(a, b)| a - b), "{lines:?}");
     rig.pictured("the single view again", &[mode("A or B")]);
 
+    // An investigation saved on the unmatched tail opens on that row again.
+    let tail_row = studio_domain::compare::Position {
+        a: None,
+        b: Some(6),
+    };
+    rig.pictured("the tail again", &[PictureInput::Seek(6)]);
+    assert_eq!(rig.session.compare_position(), Some(tail_row));
+    let file = scratch.media("work.splot-investigation.json");
+    studio_app::investigation::save(&file, rig.session.investigation_snapshot())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.pictured("the first row", &[PictureInput::Seek(0)]);
+    let loaded = studio_app::investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(
+        loaded.view.comparison.as_ref().and_then(|c| c.position),
+        Some(tail_row)
+    );
+    rig.session.investigation_opened(loaded, Instant::now());
+    rig.settle("the reopened investigation", ANSWER_TIMEOUT, |s| {
+        let view = pictures::view(s.compare_pictures());
+        s.compare_position() == Some(tail_row)
+            && view.stage == pictures::Stage::Picture
+            && view.message.is_empty()
+    });
+    let reopened = pictures::view(rig.session.compare_pictures());
+    assert!(reopened.row_unmatched, "{}", reopened.row_status);
+    assert_eq!(reopened.panes[0].label, "Side B · output 6");
+    assert!(reopened.panes[0].pixels.is_some());
+
     // A stream that no job of the list published, with another picture size.
     rig.picks.push_back(foreign.clone());
     rig.inputs.borrow_mut().push(Input::Pick(Side::B));
@@ -1079,10 +1107,21 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     // The pictures come back from a new process.
     let restored = rig.pictured("the restored pictures", &[]);
     assert!(rig.session.comparing_pictures());
+    // The journal kept the selected row of the fitted pair.
+    let fitted_row = studio_domain::compare::Position {
+        a: Some(1),
+        b: Some(0),
+    };
+    assert_eq!(rig.session.compare_position(), Some(fitted_row));
+    assert!(!restored.row_unmatched, "{}", restored.row_status);
     // The first row has output 0 of side A only. The single view shows side B.
-    assert!(restored.row_unmatched);
-    assert_eq!(restored.panes[0].label, "Side B has no picture in this row");
-    assert!(restored.panes[0].pixels.is_none());
+    let unmatched_row = rig.pictured("the first restored row", &[PictureInput::Seek(0)]);
+    assert!(unmatched_row.row_unmatched);
+    assert_eq!(
+        unmatched_row.panes[0].label,
+        "Side B has no picture in this row"
+    );
+    assert!(unmatched_row.panes[0].pixels.is_none());
     // A file changes after the read: no picture of the pair stays.
     let mut changed = FOREIGN.to_vec();
     if let Some(byte) = changed.last_mut() {

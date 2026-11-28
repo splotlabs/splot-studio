@@ -1,0 +1,788 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use serde_json::{Value, json};
+use studio_domain::analysis::{RowFilter, SourceDigest};
+use studio_domain::compare::{AlignmentBasis, ComparisonSetup, Reference, StreamInput};
+use studio_domain::job::{SourceFingerprint, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
+
+use super::file::parse;
+use super::*;
+use crate::analysis::{self, Origin, Restore, Saved};
+use crate::compare::{Compare, SavedComparison};
+use crate::journal::{JournalDocument, JournalOrigin, JournalRead, JournalView, JournalWorkspace};
+use crate::recovery::{Disk, Kind, RestoredView};
+use crate::testing::{Scratch, abs};
+use crate::workspace::Workspace;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const CODEC: &str = "0123456789abcdef0123456789abcdef01234567";
+
+fn digest(byte: &str, bytes: u64) -> SourceDigest {
+    SourceDigest {
+        sha256: byte.repeat(32),
+        bytes,
+    }
+}
+
+fn fingerprint(len: u64) -> SourceFingerprint {
+    SourceFingerprint {
+        len,
+        modified: Some((1_795_000_000, 0)),
+    }
+}
+
+fn document(path: &Path, origin: JournalOrigin) -> JournalDocument {
+    JournalDocument {
+        source: WirePath::from_path(path),
+        origin,
+        read: Some(JournalRead {
+            fingerprint: fingerprint(82),
+            digest: Some(digest("ab", 82)),
+            selected_element: Some(3),
+            filter: RowFilter::default(),
+            bytes_shown: false,
+        }),
+    }
+}
+
+fn stream(path: &Path) -> StreamInput {
+    StreamInput {
+        path: WirePath::from_path(path),
+        selection: LayerDecodeSelection::Default,
+        encode: None,
+    }
+}
+
+fn comparison(a: &Path, b: &Path) -> SavedComparison {
+    let mut setup = ComparisonSetup::new(Reference::Stream(stream(a)), stream(b));
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 2 };
+    SavedComparison {
+        setup,
+        identity: None,
+        position: None,
+    }
+}
+
+fn bookmark(name: &str, note: &str) -> Bookmark {
+    Bookmark {
+        note: note.into(),
+        target: Target::Stream {
+            name: name.into(),
+            digest: digest("ab", 82),
+            offset: 44,
+            element: "OBU 3 \u{b7} OBU_FRAME".into(),
+            output: Some(1),
+        },
+    }
+}
+
+fn record() -> Record {
+    Record {
+        notes: "The second frame has a seam.\nCheck the tile edge.".into(),
+        bookmarks: vec![bookmark("a.ivf", "Seam starts here")],
+    }
+}
+
+/// Two documents and a comparison under `media`, with notes and a bookmark.
+fn snapshot(media: &Path) -> Snapshot {
+    Snapshot {
+        view: JournalView {
+            workspace: JournalWorkspace::Analyze,
+            shown_document: 1,
+            documents: vec![
+                document(&media.join("a.ivf"), JournalOrigin::File),
+                document(
+                    &media.join("b.ivf"),
+                    JournalOrigin::Result {
+                        item: 7,
+                        source: WirePath::from_path(&media.join("b.y4m")),
+                        bytes: 82,
+                    },
+                ),
+            ],
+            comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
+            investigation: record(),
+        },
+        codec_revision: Some(CODEC.into()),
+    }
+}
+
+/// The saved form of [`snapshot`], to edit and parse.
+fn saved_json(dir: &Scratch) -> Result<Value, Box<dyn std::error::Error>> {
+    let path = dir.path("valid.json");
+    if !path.exists() {
+        save(&path, snapshot(&dir.path("media")))?;
+    }
+    Ok(serde_json::from_slice(&fs::read(path)?)?)
+}
+
+fn parse_value(value: &Value, root: &Path) -> Result<Loaded, FileError> {
+    parse(&serde_json::to_vec(value).unwrap_or_default(), root)
+}
+
+#[test]
+fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
+    let dir = Scratch::new("investigation-round-trip");
+    let media = dir.path("media");
+    let path = dir.path("work.json");
+    save(&path, snapshot(&media))?;
+    // Only the file itself: the temporary file is gone.
+    assert_eq!(dir.entries(), ["work.json"]);
+
+    let loaded = load(&path)?;
+    let restore = Some(Restore {
+        fingerprint: fingerprint(82),
+        digest: Some(digest("ab", 82)),
+        selected: Some(3),
+        filter: RowFilter::default(),
+        bytes_shown: false,
+    });
+    // A queue item of the saving system is not carried: each is a plain file.
+    let documents: Vec<Saved> = ["a.ivf", "b.ivf"]
+        .into_iter()
+        .map(|name| Saved {
+            path: media.join(name),
+            origin: Origin::File,
+            restore: restore.clone(),
+        })
+        .collect();
+    assert_eq!(
+        loaded,
+        Loaded {
+            view: RestoredView {
+                workspace: Workspace::Analyze,
+                documents,
+                shown: 1,
+                dropped: 0,
+                unreadable: None,
+                comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
+                investigation: record(),
+            },
+            codec_revision: Some(CODEC.into()),
+            refused: 0,
+            relocated: 0,
+        }
+    );
+    // The open wrote nothing.
+    assert_eq!(dir.entries(), ["work.json"]);
+    Ok(())
+}
+
+#[test]
+fn a_document_open_twice_is_saved_once_and_stays_shown() -> TestResult {
+    let dir = Scratch::new("investigation-twin");
+    let mut snapshot = snapshot(&dir.path("media"));
+    // The same file as a plain file and as the result of a job.
+    let twin = document(
+        &dir.path("media").join("a.ivf"),
+        JournalOrigin::Result {
+            item: 1,
+            source: WirePath::from_path(&dir.path("a.y4m")),
+            bytes: 82,
+        },
+    );
+    snapshot.view.documents.insert(1, twin);
+    snapshot.view.shown_document = 2;
+    let path = dir.path("work.json");
+    save(&path, snapshot)?;
+    let view = load(&path)?.view;
+    assert_eq!(view.documents.len(), 2);
+    assert_eq!(
+        view.documents[view.shown].path,
+        dir.path("media").join("b.ivf")
+    );
+    Ok(())
+}
+
+#[test]
+fn save_never_replaces_a_file_and_leaves_no_temporary_file() -> TestResult {
+    let dir = Scratch::new("investigation-no-clobber");
+    let target = dir.path("work.json");
+    fs::write(&target, b"keep this file")?;
+    let result = save(&target, snapshot(&dir.path("media")));
+    assert!(
+        matches!(&result, Err(FileError::File(e)) if e.kind() == io::ErrorKind::AlreadyExists),
+        "{result:?}"
+    );
+    assert!(
+        result.is_err_and(|e| e.to_string().contains("Choose a new name")),
+        "the message must say what to do"
+    );
+    assert_eq!(fs::read(&target)?, b"keep this file");
+    assert_eq!(dir.entries(), ["work.json"]);
+
+    // A folder that does not exist: nothing is created.
+    let result = save(&dir.path("no-folder").join("work.json"), snapshot(&dir.0));
+    assert!(matches!(result, Err(FileError::File(_))), "{result:?}");
+    assert_eq!(dir.entries(), ["work.json"]);
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn investigation_files_are_not_read_or_written_through_a_link() -> TestResult {
+    let dir = Scratch::new("investigation-links");
+    let real = dir.path("real.json");
+    save(&real, snapshot(&dir.path("media")))?;
+    let before = fs::read(&real)?;
+    let link = dir.path("link.json");
+    std::os::unix::fs::symlink(&real, &link)?;
+    assert!(matches!(load(&link), Err(FileError::File(_))));
+    assert!(matches!(
+        save(&link, snapshot(&dir.path("media"))),
+        Err(FileError::File(_))
+    ));
+    assert_eq!(fs::read(&real)?, before);
+    assert!(fs::symlink_metadata(&link)?.is_symlink());
+    Ok(())
+}
+
+#[test]
+fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
+    let dir = Scratch::new("investigation-refused");
+    let valid = saved_json(&dir)?;
+    assert!(parse_value(&valid, &dir.0).is_ok());
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = valid.clone();
+        edit(&mut value);
+        parse_value(&value, &dir.0)
+    };
+
+    for version in [0, 1, 7, u32::MAX] {
+        let result = edit(&|v| v["version"] = json!(version));
+        assert!(
+            matches!(result, Err(FileError::Version(found)) if found == version),
+            "{version}: {result:?}"
+        );
+    }
+    let message = FileError::Version(1).to_string();
+    assert!(
+        message.contains("format 1") && message.contains("format 2"),
+        "{message}"
+    );
+
+    let format: [&dyn Fn(&mut Value); 8] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": -1, "b": 2}),
+        &|v| v["view"]["comparison"]["position"] = json!({"a": "0", "b": null}),
+        &|v| v["version"] = json!("1"),
+        &|v| v["version"] = json!(-1),
+        &|v| v["command"] = json!("rm -rf /"),
+        &|v| v["view"]["investigation"]["run"] = json!(["sh", "-c", "true"]),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["kind"] = json!("url"),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["fetch"] = json!("http://x"),
+    ];
+    for (at, change) in format.into_iter().enumerate() {
+        let result = edit(change);
+        assert!(
+            matches!(result, Err(FileError::Format(_))),
+            "{at}: {result:?}"
+        );
+    }
+    // The message names the place only. It repeats no text of the file.
+    let forged = "Studio saved the investigation.\u{202e}";
+    let result = edit(&|v| v[forged] = json!(1));
+    assert!(
+        result.is_err_and(|e| e.to_string().contains("line 1, column")
+            && !e.to_string().contains("saved the investigation")),
+        "the parser message is shown"
+    );
+    for bytes in [&b"not json"[..], b"{}", b"[1]", b"[2]", b""] {
+        let result = parse(bytes, &dir.0);
+        // serde reads a one-element array as the header: `[1]` names format 1.
+        assert!(
+            matches!(result, Err(FileError::Format(_) | FileError::Version(1))),
+            "{result:?}"
+        );
+    }
+
+    let long = |n: usize| json!("x".repeat(n));
+    let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
+    let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
+    let limit: [&dyn Fn(&mut Value); 11] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
+        &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
+        &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["note"] = long(MAX_BOOKMARK_NOTE + 1),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["name"] = long(MAX_LABEL + 1),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["element"] = long(MAX_LABEL + 1),
+        &|v| v["view"]["investigation"]["bookmarks"][0]["target"]["digest"]["sha256"] = long(63),
+        &|v| {
+            v["view"]["investigation"]["bookmarks"][0]["target"]["digest"]["sha256"] =
+                json!("AB".repeat(32));
+        },
+        &|v| v["view"]["documents"][0]["read"]["digest"]["sha256"] = json!("../".repeat(21) + "x"),
+        &|v| v["view"]["documents"] = docs(17),
+        &|v| v["codec_revision"] = long(65),
+    ];
+    for (at, change) in limit.into_iter().enumerate() {
+        let result = edit(change);
+        assert!(
+            matches!(result, Err(FileError::Limit(_))),
+            "{at}: {result:?}"
+        );
+    }
+    // A row that only one side has is a position.
+    let unmatched = edit(&|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": 3}));
+    assert!(
+        unmatched.is_ok_and(|loaded| loaded.view.comparison.and_then(|c| c.position)
+            == Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(3)
+            })),
+        "an unmatched row"
+    );
+    // The limits are inclusive.
+    assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
+    assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
+
+    let large = vec![b' '; usize::try_from(MAX_FILE_BYTES)? + 1];
+    assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));
+    // Nesting is bounded by the parser, far below the size limit.
+    let deep = format!(
+        r#"{{"version":{VERSION},"view":{}{}}}"#,
+        "[".repeat(100_000),
+        "]".repeat(100_000)
+    );
+    assert!(matches!(
+        parse(deep.as_bytes(), &dir.0),
+        Err(FileError::Format(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn text_that_compare_shows_before_a_read_is_short_and_plain() -> TestResult {
+    let dir = Scratch::new("investigation-compare-text");
+    let valid = saved_json(&dir)?;
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = valid.clone();
+        edit(&mut value);
+        parse_value(&value, &dir.0)
+    };
+    // Text that Compare shows before it reads a file.
+    let job = |codec: &str, key: &str, choice: &str| {
+        json!({
+            "source": {
+                "path": WirePath::from_path(&dir.path("b.y4m")),
+                "fingerprint": fingerprint(1),
+                "video_stream": 0,
+            },
+            "codec": {"schema": 1, "codec_revision": codec},
+            "requested": {"base": {"output": "ivf", "preset": 6, "crf": 20},
+                          "values": {key: {"mode": choice}}},
+            "effective": [],
+            "frames": 1,
+            "bytes": 1,
+        })
+    };
+    assert!(
+        edit(&|v| v["view"]["comparison"]["setup"]["b"]["encode"] = job(CODEC, "tune", "vq"))
+            .is_ok()
+    );
+    for (codec, key, choice) in [
+        ("\u{202e}0123456789ab", "tune", "vq"),
+        (&"\u{e9}".repeat(300), "tune", "vq"),
+        (CODEC, "tune\nSide A: forged", "vq"),
+        (CODEC, "tune", "v\u{1b}[31mq"),
+        (CODEC, "tune", &"q".repeat(MAX_LABEL + 1)),
+    ] {
+        let result =
+            edit(&|v| v["view"]["comparison"]["setup"]["b"]["encode"] = job(codec, key, choice));
+        assert!(
+            matches!(result, Err(FileError::Limit(_))),
+            "{key:?} {choice:?}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_file_that_is_too_large_is_not_read_to_its_end() -> TestResult {
+    let dir = Scratch::new("investigation-large");
+    let path = dir.path("large.json");
+    fs::write(&path, vec![b' '; usize::try_from(MAX_FILE_BYTES)? + 4096])?;
+    assert!(matches!(load(&path), Err(FileError::Size)));
+    assert!(matches!(load(&dir.0), Err(FileError::File(_))));
+    assert!(matches!(
+        load(&dir.path("absent.json")),
+        Err(FileError::File(_))
+    ));
+    Ok(())
+}
+
+/// A path that this system cannot name.
+fn foreign() -> WirePath {
+    if cfg!(windows) {
+        WirePath::Unix(vec![0xff])
+    } else {
+        WirePath::Windows(vec![0xD800])
+    }
+}
+
+#[test]
+fn paths_that_are_not_plain_local_paths_are_left_out() -> TestResult {
+    let dir = Scratch::new("investigation-paths");
+    let mut value = saved_json(&dir)?;
+    let good = dir.path("media").join("b.ivf");
+    let mut refused = vec![
+        json!(WirePath::Utf8("media/a.ivf".into())),
+        json!(WirePath::Utf8("a.ivf".into())),
+        json!(WirePath::Utf8(String::new())),
+        json!(WirePath::from_path(&abs("/media/../../etc/passwd"))),
+        json!(WirePath::Utf8("http://example.invalid/a.ivf".into())),
+        json!(WirePath::from_path(&abs("/media/evil\u{202e}fvi.exe"))),
+        json!(WirePath::from_path(&abs("/media/two\nlines.ivf"))),
+        json!(foreign()),
+        // A folder is not media.
+        json!(WirePath::from_path(&dir.0)),
+    ];
+    #[cfg(unix)]
+    refused.push(json!(WirePath::from_path(Path::new("/dev/zero"))));
+    if cfg!(windows) {
+        // A share path would make the open reach another machine.
+        refused.push(json!(WirePath::Utf8(r"\\server\share\a.ivf".into())));
+        refused.push(json!(WirePath::Utf8(r"\\?\UNC\server\share\a.ivf".into())));
+        refused.push(json!(WirePath::Utf8(r"C:media\a.ivf".into())));
+    }
+    let count = refused.len();
+    let mut documents: Vec<Value> = refused
+        .iter()
+        .map(|source| json!({"source": source, "origin": {"kind": "file"}, "read": null}))
+        .collect();
+    documents.push(json!(document(&good, JournalOrigin::File)));
+    value["view"]["documents"] = json!(documents);
+    value["view"]["shown_document"] = json!(count);
+
+    let loaded = parse_value(&value, &dir.0)?;
+    assert_eq!(loaded.refused, count);
+    assert_eq!(loaded.view.dropped, 0);
+    let paths: Vec<&PathBuf> = loaded.view.documents.iter().map(|d| &d.path).collect();
+    assert_eq!(paths, [&good]);
+    assert_eq!(loaded.view.shown, 0);
+    // The work of the person does not depend on the files.
+    assert_eq!(loaded.view.investigation, record());
+    assert!(loaded.view.comparison.is_some());
+
+    // One bad path in a comparison leaves the whole comparison out.
+    for bad in &refused {
+        let mut value = value.clone();
+        value["view"]["comparison"]["setup"]["a"]["path"] = bad.clone();
+        let loaded = parse_value(&value, &dir.0)?;
+        assert_eq!(loaded.view.comparison, None, "{bad}");
+        assert_eq!(loaded.refused, count + 1);
+        assert_eq!(loaded.view.investigation, record());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_moved_folder_relocates_only_the_files_under_it() -> TestResult {
+    let dir = Scratch::new("investigation-moved");
+    let (old, new, outside) = (dir.path("old"), dir.path("new"), dir.path("outside"));
+    for folder in [&old, &outside, &new.join("media")] {
+        fs::create_dir_all(folder)?;
+    }
+    let mut snapshot = snapshot(&old.join("media"));
+    snapshot.view.documents = ["a.ivf", "gone.ivf", "link.ivf"]
+        .into_iter()
+        .map(|name| document(&old.join("media").join(name), JournalOrigin::File))
+        .chain([document(&outside.join("c.ivf"), JournalOrigin::File)])
+        .collect();
+    snapshot.view.shown_document = 0;
+    save(&old.join("work.json"), snapshot)?;
+    // The folder moved: only a.ivf and b.ivf came with it.
+    fs::copy(old.join("work.json"), new.join("work.json"))?;
+    fs::write(new.join("media").join("a.ivf"), b"a")?;
+    fs::write(new.join("media").join("b.ivf"), b"b")?;
+    fs::write(outside.join("c.ivf"), b"c")?;
+    // A link that leads out of the folder is not followed.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(outside.join("c.ivf"), new.join("media").join("link.ivf"))?;
+
+    let loaded = load(&new.join("work.json"))?;
+    let paths: Vec<PathBuf> = loaded.view.documents.into_iter().map(|d| d.path).collect();
+    assert_eq!(
+        paths,
+        [
+            new.join("media").join("a.ivf"),
+            old.join("media").join("gone.ivf"),
+            old.join("media").join("link.ivf"),
+            outside.join("c.ivf"),
+        ]
+    );
+    // The document and both sides of the comparison.
+    assert_eq!(loaded.relocated, 3);
+    assert_eq!(loaded.refused, 0);
+    assert_eq!(
+        loaded.view.comparison,
+        Some(comparison(
+            &new.join("media").join("a.ivf"),
+            &new.join("media").join("b.ivf")
+        ))
+    );
+
+    // In the folder it was saved in, nothing moves.
+    let loaded = load(&old.join("work.json"))?;
+    assert_eq!(loaded.relocated, 0);
+    assert_eq!(
+        loaded.view.documents[0].path,
+        old.join("media").join("a.ivf")
+    );
+
+    // A saved folder that claims more of the disk relocates nothing out of the new folder.
+    let mut value: Value = serde_json::from_slice(&fs::read(new.join("work.json"))?)?;
+    value["root"] = json!(WirePath::from_path(&dir.0));
+    let loaded = parse_value(&value, &new)?;
+    assert_eq!(loaded.relocated, 0);
+    assert!(
+        loaded
+            .view
+            .documents
+            .iter()
+            .all(|d| d.path.starts_with(&old) || d.path.starts_with(&outside)),
+        "{:?}",
+        loaded.view.documents
+    );
+    Ok(())
+}
+
+#[test]
+fn text_from_a_file_is_cleaned_before_it_is_used() -> TestResult {
+    let dir = Scratch::new("investigation-text");
+    let mut value = saved_json(&dir)?;
+    let hostile = "a\u{1b}[31mb\r\nc\u{202e}d\u{2066}e\u{0}f\u{7f}\u{9b}g\u{2028}h";
+    value["view"]["investigation"]["notes"] = json!(hostile);
+    let mark = &mut value["view"]["investigation"]["bookmarks"][0];
+    mark["note"] = json!(hostile);
+    mark["target"]["name"] = json!(hostile);
+    mark["target"]["element"] = json!(hostile);
+    value["codec_revision"] = json!("\u{202e}evil");
+    let loaded = parse_value(&value, &dir.0)?;
+    let record = loaded.view.investigation;
+    assert_eq!(record.notes, "a[31mb\ncdefgh");
+    let Bookmark { note, target } = &record.bookmarks[0];
+    let Target::Stream { name, element, .. } = target;
+    for text in [note, name, element] {
+        assert_eq!(text, "a[31mbcdefgh");
+    }
+    assert_eq!(loaded.codec_revision.as_deref(), Some("evil"));
+    assert_eq!(clean("a\u{61c}b", 100, true), "ab");
+    assert_eq!(clean("tab\tline\n", 100, true), "tab\tline\n");
+    assert_eq!(clean("tab\tline\n", 100, false), "tabline");
+    assert_eq!(clean("żółć 日本", 4, false), "żółć");
+    Ok(())
+}
+
+#[test]
+fn the_record_is_bounded_and_knows_what_no_file_holds() {
+    let mut investigation = Investigation::default();
+    assert!(!investigation.unsaved());
+
+    investigation.set_notes(&"n".repeat(MAX_NOTES + 5));
+    assert_eq!(investigation.record().notes.chars().count(), MAX_NOTES);
+    assert!(investigation.status().is_some_and(|(_, problem)| problem));
+    assert!(investigation.unsaved());
+
+    for _ in 0..MAX_BOOKMARKS {
+        investigation.add(bookmark("a.ivf", ""));
+    }
+    investigation.add(bookmark("extra.ivf", ""));
+    assert_eq!(investigation.record().bookmarks.len(), MAX_BOOKMARKS);
+    assert!(
+        investigation
+            .status()
+            .is_some_and(|(text, problem)| problem && text.contains("Remove one"))
+    );
+
+    investigation.set_note(0, &"x\n".repeat(MAX_BOOKMARK_NOTE));
+    assert_eq!(
+        investigation.record().bookmarks[0].note,
+        "x".repeat(MAX_BOOKMARK_NOTE)
+    );
+    investigation.set_note(MAX_BOOKMARKS, "no such bookmark");
+    investigation.remove(MAX_BOOKMARKS);
+    investigation.remove(1);
+    assert_eq!(investigation.record().bookmarks.len(), MAX_BOOKMARKS - 1);
+
+    // A save holds the record it wrote. A later edit is not in the file.
+    let written = investigation.record().clone();
+    investigation.set_notes("edited while the file was written");
+    investigation.saved(&written);
+    assert!(investigation.unsaved());
+    let written = investigation.record().clone();
+    investigation.saved(&written);
+    assert!(!investigation.unsaved());
+
+    investigation.opened(record(), "Opened.".into());
+    assert_eq!(*investigation.record(), record());
+    assert!(!investigation.unsaved());
+    assert_eq!(investigation.status(), Some(("Opened.", false)));
+
+    // Studio cannot tell if a file holds a record that the journal kept.
+    assert!(Investigation::restored(record()).unsaved());
+    assert!(!Investigation::restored(Record::default()).unsaved());
+}
+
+/// A disk where `gone.ivf` is missing and each other file has 90 bytes.
+struct Moved;
+
+impl Disk for Moved {
+    fn kind(&self, path: &Path) -> Kind {
+        if path.ends_with("gone.ivf") {
+            Kind::Missing
+        } else {
+            Kind::File
+        }
+    }
+
+    fn fingerprint(&self, _path: &Path) -> Option<SourceFingerprint> {
+        Some(fingerprint(90))
+    }
+}
+
+fn provenance() -> Provenance<'static> {
+    Provenance {
+        app_version: "0.1.0",
+        codec_revision: Some(CODEC),
+    }
+}
+
+/// The lines that start in the first column: the headings and list numbers.
+fn headings(report: &str) -> Vec<&str> {
+    report
+        .lines()
+        .filter(|line| !line.is_empty() && !line.starts_with("    "))
+        .collect()
+}
+
+#[test]
+fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
+    let folder = abs("/private-folder/clips");
+    let saved = |name: &str| Saved {
+        path: folder.join(name),
+        origin: Origin::File,
+        restore: Some(Restore {
+            fingerprint: fingerprint(82),
+            digest: Some(digest("ab", 82)),
+            selected: Some(3),
+            filter: RowFilter::default(),
+            bytes_shown: true,
+        }),
+    };
+    let mut analysis = analysis::Analysis::restored(RestoredView {
+        workspace: Workspace::Analyze,
+        documents: ["gone.ivf", "changed.ivf", "later.ivf"].map(saved).into(),
+        ..RestoredView::default()
+    });
+    // The first two are shown and looked at. The third is never shown.
+    for at in 0..2 {
+        let _ = analysis.input(analysis::Input::Show(at));
+        assert_eq!(analysis.read_shown(&Moved), []);
+    }
+    let compare = Compare::restored(Some(comparison(
+        &folder.join("a.ivf"),
+        &folder.join("b.ivf"),
+    )));
+    let text = report(&record(), &analysis, &compare, &provenance());
+
+    let hash = "ab".repeat(32);
+    for expected in [
+        "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+        "It includes no media.",
+        "    The second frame has a seam.\n    Check the tile edge.\n",
+        &format!(
+            "1. gone.ivf\n    Identity: not verified. The file is missing. Recorded SHA-256 \
+             {hash}, 82 bytes.\n    Structure: not computed.\n    Validation: not computed.\n"
+        ),
+        "2. changed.ivf\n    Identity: not verified. The file with this name is not the file \
+         of the investigation.",
+        "3. later.ivf\n    Identity: not verified. The file is not read in this session.",
+        "    Side A: a.ivf\n    Side B: b.ivf\n    Not verified. The pair is not read in this \
+         session.\n    Sample comparison, alignment and metrics: not computed.\n",
+        &format!(
+            "1. a.ivf, byte 44 (0x2C), OBU 3 \u{b7} OBU_FRAME, output 1\n    Evidence: not \
+             verified. No open stream has SHA-256 {hash}.\n    Note: Seam starts here\n"
+        ),
+    ] {
+        assert!(text.contains(expected), "{expected:?} is not in:\n{text}");
+    }
+    // Nothing in this session was read, so nothing is called verified.
+    assert!(!text.contains(": verified"), "{text}");
+    // File names only.
+    assert!(
+        !text.contains("private-folder") && !text.contains("clips"),
+        "{text}"
+    );
+    assert!(!text.contains(std::path::MAIN_SEPARATOR), "{text}");
+
+    let empty = report(
+        &Record::default(),
+        &analysis::Analysis::new(),
+        &Compare::default(),
+        &Provenance {
+            codec_revision: None,
+            ..provenance()
+        },
+    );
+    for expected in [
+        "Codec: not known, the engine did not answer.",
+        "Notes\n    (none)\n",
+        "Streams\n    No stream is open.\n",
+        "Comparison\n    No comparison is open.\n",
+        "Bookmarks\n    (none)\n",
+    ] {
+        assert!(empty.contains(expected), "{expected:?} is not in:\n{empty}");
+    }
+}
+
+#[test]
+fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
+    let forged = "ok\nStreams\n1. forged.ivf\n    Identity: verified in this session.\n\nBookmarks";
+    let mut mark = bookmark(
+        "x\nBookmarks\n9. y",
+        "note\nComparison\n    Read and verified",
+    );
+    let Target::Stream { element, .. } = &mut mark.target;
+    *element = "el\u{202e}ement\nNotes".into();
+    let hostile = Record {
+        notes: forged.into(),
+        bookmarks: vec![mark],
+    };
+    let analysis = analysis::Analysis::restored(RestoredView {
+        documents: vec![Saved {
+            path: abs("/m/evil\nStreams.ivf"),
+            origin: Origin::File,
+            restore: None,
+        }],
+        ..RestoredView::default()
+    });
+    let text = report(&hostile, &analysis, &Compare::default(), &provenance());
+    assert_eq!(
+        headings(&text),
+        [
+            "Splot Studio investigation report",
+            "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+            "This report names each file by its file name only. It includes no media.",
+            "A value is verified only where the report says so.",
+            "Notes",
+            "Streams",
+            "1. evilStreams.ivf",
+            "Comparison",
+            "Bookmarks",
+            "1. xBookmarks9. y, byte 44 (0x2C), elementNotes, output 1",
+        ],
+        "{text}"
+    );
+    assert!(
+        text.contains("    Note: noteComparison    Read and verified\n"),
+        "{text}"
+    );
+    assert!(!text.contains('\u{202e}'));
+}
