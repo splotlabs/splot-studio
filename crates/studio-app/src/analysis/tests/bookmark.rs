@@ -385,9 +385,12 @@ fn a_compared_output_uses_the_open_document_and_builds_its_timeline() {
     assert_eq!(effects, []);
 }
 
+/// A document read from other bytes than Compare read may be older than a
+/// change of the file. It is read again. When the new read still differs,
+/// nothing is selected.
 #[test]
 fn a_compared_output_of_a_changed_file_is_not_selected() {
-    let (mut analysis, _) = opened(40);
+    let (mut analysis, engine) = opened(40);
     let changed = SourceFingerprint {
         modified: Some((9, 0)),
         ..summary(40).fingerprint
@@ -397,7 +400,19 @@ fn a_compared_output_of_a_changed_file_is_not_selected() {
         Origin::File,
         compared(changed),
     );
-    assert_eq!(effects, []);
+    assert!(
+        matches!(
+            commands(&effects)[..],
+            [
+                Command::AnalysisClose { document: 1 },
+                Command::AnalysisOpenProgressive { document: 2, .. }
+            ]
+        ),
+        "{effects:?}"
+    );
+    assert_eq!(analysis.documents().len(), 1);
+    // The engine reads the file as it was before: Compare read other bytes.
+    engine.settle(&mut analysis, effects);
     assert!(
         doc(&analysis)
             .notice()
@@ -405,6 +420,132 @@ fn a_compared_output_of_a_changed_file_is_not_selected() {
         "{:?}",
         doc(&analysis).notice()
     );
+}
+
+/// The same request, and the new read has the bytes that Compare read:
+/// the timeline build starts.
+#[test]
+fn a_document_older_than_the_compared_file_is_read_again_and_used() {
+    let (mut analysis, _) = opened(40);
+    let now = SourceFingerprint {
+        modified: Some((9, 0)),
+        ..summary(40).fingerprint
+    };
+    let effects = analysis.open_output(Path::new("/media/clip.obu"), Origin::File, compared(now));
+    let Some(open) = effects
+        .iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+    else {
+        unreachable!("{effects:?}")
+    };
+    let effects = analysis.event(
+        open.request_id,
+        Event::AnalysisOpened {
+            document: 2,
+            summary: DocumentSummary {
+                fingerprint: now,
+                ..summary(40)
+            },
+        },
+    );
+    let engine = Engine { rows: stream(40) };
+    let mut started = scans(&effects);
+    let mut effects = effects;
+    while !effects.is_empty() {
+        effects = engine.answer(&mut analysis, effects);
+        started += scans(&effects);
+    }
+    assert_eq!(started, 1, "the timeline build starts once");
+    assert_eq!(doc(&analysis).notice(), None);
+}
+
+/// With a verified timeline the output is selected only when the engine
+/// locates it. The engine checks the file first: a file that changed after
+/// both reads fails the document, and nothing is selected.
+#[test]
+fn a_compared_output_waits_for_the_engine_check_of_the_file() {
+    use studio_domain::identity::{IDENTITY_SCHEMA, IdentityCompletion, IdentitySummary};
+
+    let (mut analysis, _) = opened(40);
+    let effects = analysis.input(Input::TimelineBuild);
+    let scan = effects[0].request_id;
+    let verified = IdentitySummary {
+        schema: IDENTITY_SCHEMA,
+        codec_revision: "codec".into(),
+        spec_revision: "spec".into(),
+        fingerprint: summary(40).fingerprint,
+        grain: studio_domain::preview::GrainPolicy::Skip,
+        selection: studio_domain::layers::LayerDecodeSelection::Default,
+        digest: None,
+        matches_structure: true,
+        completion: IdentityCompletion::Complete,
+        temporal: 1,
+        coded: 9,
+        continuations: 0,
+        outputs: 4,
+    };
+    let _ = analysis.event(
+        scan,
+        Event::AnalysisIdentityScanned {
+            document: 1,
+            summary: Box::new(verified),
+        },
+    );
+    let effects = analysis.open_output(
+        Path::new("/media/clip.obu"),
+        Origin::File,
+        compared(summary(40).fingerprint),
+    );
+    let Some(locate) = effects.iter().find(|e| {
+        matches!(
+            e.command,
+            Command::AnalysisTimelineLocate {
+                target: TimelineTarget::Output { index: 3 },
+                ..
+            }
+        )
+    }) else {
+        unreachable!("{effects:?}")
+    };
+    assert!(doc(&analysis).timeline().selection().is_none());
+    let _ = analysis.event(
+        locate.request_id,
+        Event::AnalysisFailed {
+            document: 1,
+            code: AnalysisFailure::SourceChanged,
+            message: "the file changed or was replaced since it was opened".into(),
+        },
+    );
+    assert!(matches!(doc(&analysis).phase(), Phase::Failed { .. }));
+    assert!(doc(&analysis).timeline().selection().is_none());
+}
+
+/// Jobs Open in Analyze uses a document that reads the file already, also
+/// one opened as a plain file. The document takes the converted result.
+#[test]
+fn a_result_opens_in_the_document_of_its_file_whatever_its_origin() {
+    let (mut analysis, _) = opened(40);
+    let result = ResultOf {
+        item: 7,
+        source: PathBuf::from("/media/clip.y4m"),
+        output: PathBuf::from("/media/clip.obu"),
+        bytes: 999,
+    };
+    let effects = analysis.input(Input::OpenResult(result.clone()));
+    assert_eq!(effects, []);
+    assert_eq!(analysis.documents().len(), 1);
+    assert_eq!(*doc(&analysis).origin(), Origin::Result(result));
+    assert!(
+        doc(&analysis)
+            .caution()
+            .is_some_and(|n| n.contains("999 bytes")),
+        "{:?}",
+        doc(&analysis).caution()
+    );
+    // A plain open of the same file shows that document too.
+    let effects = analysis.input(Input::Open(vec![PathBuf::from("/media/clip.obu")]));
+    assert_eq!(effects, []);
+    assert_eq!(analysis.documents().len(), 1);
 }
 
 #[test]

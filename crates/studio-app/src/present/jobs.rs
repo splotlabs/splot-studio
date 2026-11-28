@@ -51,7 +51,10 @@ pub fn line(job: &Job<'_>) -> Line {
         Work::Inspect(_, doc) => ("Inspect", file_name(doc.path()), read(doc, job.state), None),
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
         Work::Compare(status) => {
-            let (name, detail) = super::compare::job(status);
+            let (name, mut detail) = super::compare::job(status);
+            if job.state == State::Running && matches!(status, crate::compare::Status::Ready(_)) {
+                "Reading both files again to check them.".clone_into(&mut detail);
+            }
             ("Compare", name, detail, None)
         }
         Work::Measure(measurement) => {

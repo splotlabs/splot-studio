@@ -130,7 +130,21 @@ impl Session {
             }
             Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => Vec::new(),
         };
-        self.run_compare_pictures(effects)
+        let mut outcome = self.run_compare_pictures(effects);
+        if self.compare_pictures.changed() {
+            // The measurement of a changed file is not valid from now on.
+            let identity = match self.compare.status() {
+                Status::Ready(session) => session.identity(),
+                _ => None,
+            };
+            let effects = self.metrics.invalidate(identity.as_ref());
+            if !effects.is_empty() {
+                self.run_metrics(effects);
+                self.persist();
+            }
+            outcome.compare |= self.metrics.take_dirty();
+        }
+        outcome
     }
 
     /// Sends the requests of the picture area. Starts the process when

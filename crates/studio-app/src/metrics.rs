@@ -10,7 +10,10 @@
 //!
 //! A measurement belongs to the [`EvidenceIdentity`] of its request.
 //! [`Metrics::sync`] drops it when the session has another identity: the
-//! files, the codec, the film grain policy or the alignment changed.
+//! files, the codec, the film grain policy or the alignment changed. Its
+//! ended form stays in a small store of earlier measurements, at most
+//! [`EARLIER_MEASUREMENTS`], and comes back when the session has its
+//! identity again. A pair never shows the values of another identity.
 //!
 //! The journal and an investigation file keep an ended measurement as a
 //! [`SavedMetrics`]: its request, its coverage and the summed error of each
@@ -29,6 +32,10 @@ use studio_domain::protocol::{Command, Event};
 
 /// The rows the table shows at one time.
 pub const TABLE_ROWS: usize = 8;
+
+/// The most ended measurements of other pairs that Studio keeps. The oldest
+/// is dropped first.
+pub const EARLIER_MEASUREMENTS: usize = 8;
 
 /// A move of the selected row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -234,6 +241,13 @@ pub struct Metrics {
     /// The last ended measurement, or the one the journal or an
     /// investigation file kept.
     saved: Option<SavedMetrics>,
+    /// Ended measurements of other identities, oldest first. Each identity
+    /// is here once.
+    earlier: Vec<SavedMetrics>,
+    /// The identity of a session whose files changed after they were read.
+    /// Its kept measurement is not shown until the session has another
+    /// identity: a read of the files again, or another pair.
+    changed: Option<EvidenceIdentity>,
     selected: Option<usize>,
     export: Option<Export>,
     /// The format of the report whose Save dialog is open.
@@ -257,12 +271,32 @@ impl Metrics {
         self.saved.as_ref()
     }
 
-    /// The model with a measurement that the journal kept.
+    /// The ended measurements of other pairs, oldest first.
     #[must_use]
-    pub fn restored(saved: Option<SavedMetrics>) -> Self {
-        Self {
+    pub fn earlier(&self) -> &[SavedMetrics] {
+        &self.earlier
+    }
+
+    /// The model with the measurements that the journal kept.
+    #[must_use]
+    pub fn restored(saved: Option<SavedMetrics>, earlier: Vec<SavedMetrics>) -> Self {
+        let mut metrics = Self {
             saved,
             ..Self::default()
+        };
+        for kept in earlier {
+            metrics.keep(kept);
+        }
+        metrics
+    }
+
+    /// Puts an ended measurement into the store of earlier ones.
+    fn keep(&mut self, saved: SavedMetrics) {
+        self.earlier
+            .retain(|kept| kept.request.identity != saved.request.identity);
+        self.earlier.push(saved);
+        if self.earlier.len() > EARLIER_MEASUREMENTS {
+            self.earlier.remove(0);
         }
     }
 
@@ -273,6 +307,9 @@ impl Metrics {
         } else {
             Vec::new()
         };
+        if let Some(earlier) = self.saved.take() {
+            self.keep(earlier);
+        }
         self.saved = saved;
         self.selected = None;
         self.asking = None;
@@ -369,24 +406,72 @@ impl Metrics {
         )]
     }
 
-    /// Drops a measurement that `identity` does not own. `None` means that
-    /// the comparison is not read.
+    /// Drops a measurement that `identity` does not own, and keeps its
+    /// ended form. Shows the kept measurement of `identity`, when there is
+    /// one. `None` means that the comparison is not read.
     pub(crate) fn sync(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        if self.changed.as_ref() != identity {
+            self.changed = None;
+        }
         let stale = self
             .measurement
             .as_ref()
             .is_some_and(|m| identity != Some(&m.request.identity));
-        if !stale {
+        if stale {
+            self.measurement = None;
+            self.selected = None;
+            // The session ends the export when it lets the process go.
+            self.asking = None;
+            self.dirty = true;
+            effects.push(Effect::Stop);
+        }
+        if let Some(other) = self.saved.take_if(|saved| !saved.applies_to(identity)) {
+            self.keep(other);
+            self.dirty = true;
+        }
+        let kept = identity
+            .filter(|_| self.saved.is_none() && self.measurement.is_none())
+            .filter(|identity| self.changed.as_ref() != Some(*identity))
+            .and_then(|identity| {
+                self.earlier
+                    .iter()
+                    .position(|kept| kept.request.identity == *identity)
+            });
+        if let Some(at) = kept {
+            // The section says that it shows a saved measurement.
+            self.saved = Some(self.earlier.remove(at));
+            self.notice = None;
+            self.dirty = true;
+        } else if stale {
+            self.notice = identity.map(|_| {
+                "The comparison changed. The earlier measurement does not apply. Measure again."
+                    .into()
+            });
+        }
+        effects
+    }
+
+    /// A file of the comparison of `identity` changed after the engine read
+    /// it. The measurement of the shown pair does not apply to the files
+    /// now. Its ended form stays kept for its identity, and comes back
+    /// only after the files are read again with that identity.
+    pub(crate) fn invalidate(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
+        if identity.is_none() || (self.measurement.is_none() && self.saved.is_none()) {
             return Vec::new();
         }
+        self.changed = identity.cloned();
         self.measurement = None;
-        self.saved = None;
+        if let Some(saved) = self.saved.take() {
+            self.keep(saved);
+        }
         self.selected = None;
-        // The session ends the export when it lets the process go.
         self.asking = None;
-        self.notice = identity.map(|_| {
-            "The comparison changed. The earlier measurement does not apply. Measure again.".into()
-        });
+        self.notice = Some(
+            "A file changed after Studio read it. The measurement does not apply. \
+             Compare the files again."
+                .into(),
+        );
         self.dirty = true;
         vec![Effect::Stop]
     }
