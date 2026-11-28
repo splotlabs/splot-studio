@@ -58,30 +58,7 @@ impl Session {
             Input::Notes(text) => self.investigation.set_notes(&text),
             Input::Note(index, text) => self.investigation.set_note(index, &text),
             Input::Remove(index) => self.investigation.remove(index),
-            Input::Add => {
-                let place = self
-                    .analysis
-                    .shown()
-                    .and_then(|doc| Some((doc.path(), doc.place()?)));
-                match (place, self.bookmark_refusal()) {
-                    (Some((path, place)), _) => {
-                        let name = path.file_name().map_or_else(String::new, |name| {
-                            clean(&name.to_string_lossy(), MAX_LABEL, false)
-                        });
-                        self.investigation.add(Bookmark {
-                            note: String::new(),
-                            target: Target::Stream {
-                                name,
-                                digest: place.digest,
-                                offset: place.offset,
-                                element: clean(&row_title(&place.row), MAX_LABEL, false),
-                                output: place.output,
-                            },
-                        });
-                    }
-                    (None, refusal) => self.investigation.say(refusal.unwrap_or_default(), true),
-                }
-            }
+            Input::Add => self.bookmark_selection(),
             Input::Go(index) => {
                 let Some(mark) = self.investigation.record().bookmarks.get(index) else {
                     return outcome;
@@ -103,31 +80,100 @@ impl Session {
                     self.persist();
                     return outcome;
                 }
-                let Target::Stream {
-                    name,
-                    offset,
-                    output,
-                    ..
-                } = &mark.target
-                else {
-                    return outcome;
-                };
-                let (offset, output) = (*offset, *output);
-                if let Some(at) = document_of(&self.analysis, &mark.target) {
-                    outcome.merge(self.show_place(at, offset, output, now));
-                } else {
-                    let text = format!(
-                        "Studio cannot verify the file of this bookmark. Open the stream \
-                         {name} in Analyze and let Studio read it to its end. Studio then \
-                         compares its SHA-256 with the bookmark."
-                    );
-                    self.investigation.say(text, true);
-                }
+                outcome.merge(self.go_to_stream(index, now));
             }
         }
         // Notes are the work of a person: the journal takes each edit.
         self.persist();
         outcome
+    }
+
+    /// Goes to the stream bookmark at `index`. A decoder block is selected
+    /// again only with the codec revision that gave its identity. Otherwise
+    /// the frame that holds it is selected, and the panel says why.
+    fn go_to_stream(&mut self, index: usize, now: Instant) -> Outcome {
+        let Some(mark) = self.investigation.record().bookmarks.get(index) else {
+            return Outcome::nothing();
+        };
+        let Target::Stream {
+            name,
+            offset,
+            output,
+            block,
+            ..
+        } = &mark.target
+        else {
+            return Outcome::nothing();
+        };
+        let Some(at) = document_of(&self.analysis, &mark.target) else {
+            let text = format!(
+                "Studio cannot verify the file of this bookmark. Open the stream {name} in \
+                 Analyze and let Studio read it to its end. Studio then compares its SHA-256 \
+                 with the bookmark."
+            );
+            self.investigation.say(text, true);
+            return Outcome::nothing();
+        };
+        let (offset, output, block) = (*offset, *output, block.clone());
+        let current = self.codec_revision().map(str::to_owned);
+        match block {
+            Some(block) if current.as_deref() == Some(&block.codec_revision) => {
+                self.show_in_analyze(at, now, |analysis| analysis.go_to_block(&block))
+            }
+            Some(block) => {
+                let frame = block.frame.coded_offset;
+                let outcome = self.show_place(at, frame, Some(block.output), now);
+                self.investigation.say(
+                    format!(
+                        "Studio selected the frame that holds the bookmarked {}. The block \
+                         identity comes from codec {}. This engine has codec {}. A block \
+                         identity applies only to the codec that gave it. Select the block again.",
+                        block.describe(),
+                        short(&block.codec_revision),
+                        current.as_deref().map_or("not known", short),
+                    ),
+                    true,
+                );
+                outcome
+            }
+            None => self.show_place(at, offset, output, now),
+        }
+    }
+
+    /// Bookmarks the selection of the shown document, with its decoder
+    /// block when one is selected.
+    fn bookmark_selection(&mut self) {
+        let place = self
+            .analysis
+            .shown()
+            .and_then(|doc| Some((doc.path(), doc.place()?)));
+        match (place, self.bookmark_refusal()) {
+            (Some((path, place)), _) => {
+                let name = path.file_name().map_or_else(String::new, |name| {
+                    clean(&name.to_string_lossy(), MAX_LABEL, false)
+                });
+                // A block identity is kept only with the decoder revision that gave it.
+                let block = self
+                    .codec_revision()
+                    .and_then(|revision| self.analysis.saved_block(revision));
+                let mut element = row_title(&place.row);
+                if let Some(block) = &block {
+                    element = format!("{element} \u{b7} {}", block.describe());
+                }
+                self.investigation.add(Bookmark {
+                    note: String::new(),
+                    target: Target::Stream {
+                        name,
+                        digest: place.digest,
+                        offset: place.offset,
+                        element: clean(&element, MAX_LABEL, false),
+                        output: place.output,
+                        block,
+                    },
+                });
+            }
+            (None, refusal) => self.investigation.say(refusal.unwrap_or_default(), true),
+        }
     }
 
     /// Shows document `at` in Analyze and selects the element at byte
@@ -139,8 +185,18 @@ impl Session {
         output: Option<u64>,
         now: Instant,
     ) -> Outcome {
+        self.show_in_analyze(at, now, |analysis| analysis.go_to_place(offset, output))
+    }
+
+    /// Shows document `at` in Analyze and goes to a place in it with `go`.
+    fn show_in_analyze(
+        &mut self,
+        at: usize,
+        now: Instant,
+        go: impl FnOnce(&mut crate::analysis::Analysis) -> Vec<analysis::Effect>,
+    ) -> Outcome {
         let mut outcome = self.analysis_input(analysis::Input::Show(int(at)));
-        let effects = self.analysis.go_to_place(offset, output);
+        let effects = go(&mut self.analysis);
         self.send_inspect(effects);
         // A selected output picture is shown, as for a timeline selection.
         self.sync_analysis_preview();
@@ -184,6 +240,7 @@ impl Session {
             &self.analysis,
             &self.decisions,
             &self.compare,
+            &self.metrics,
             &Provenance {
                 app_version: env!("CARGO_PKG_VERSION"),
                 codec_revision: self.codec_revision(),

@@ -6,9 +6,10 @@
 //!
 //! The report says for each stream, comparison and bookmark if Studio
 //! verified it in this session, if its file is missing or changed, or if an
-//! analysis was not computed. It names a file by its file name only and
-//! includes no media and no engine message, because a message can hold a
-//! path. Each heading and each list number starts in the first column. All
+//! analysis was not computed. A quality measurement is complete, partial,
+//! in progress, not applicable to the comparison now, or not computed. The
+//! report names a file by its file name only and includes no media and no
+//! engine message, because a message can hold a path. Each heading and each list number starts in the first column. All
 //! other lines are indented, and text from the user or from a file is
 //! cleaned of line breaks, so such text cannot make a heading.
 
@@ -16,6 +17,8 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use studio_domain::analysis::{DocumentSummary, ScanOutcome};
+use studio_domain::compare::ComparisonSession;
+use studio_domain::compare::metrics::{MetricEnd, MetricRange, Scores};
 use studio_domain::validation::ValidationCompletion;
 
 use super::{
@@ -24,8 +27,10 @@ use super::{
 use crate::analysis::{Analysis, Document, Phase};
 use crate::compare::{Compare, Status};
 use crate::decisions::Decisions;
+use crate::metrics::{Metrics, Phase as Measuring};
 use crate::present::analysis::{offset, summary_line};
 use crate::present::compare as compare_text;
+use crate::present::metrics as compare_metrics;
 
 /// Who made the report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -131,7 +136,95 @@ fn stream(text: &mut String, doc: &Document) {
     }
 }
 
-fn comparison(text: &mut String, compare: &Compare) {
+/// The state of an ended measurement of `measured` of `total` pairs.
+fn ended(end: &MetricEnd, measured: u64, total: &str) -> String {
+    match end {
+        MetricEnd::Complete => format!("complete. Measured {total}."),
+        MetricEnd::Cancelled => {
+            format!("partial. The user stopped the measurement after {measured} of {total}.")
+        }
+        // The message of the engine can hold a path. It is not reported.
+        MetricEnd::Failed { .. } => {
+            format!("partial. The measurement failed after {measured} of {total}.")
+        }
+    }
+}
+
+/// The quality measurement of the ready comparison `session`: its state,
+/// and the range, coverage, scope and aggregate of the measured pairs.
+fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics) {
+    let identity = session.identity();
+    let not_applicable = "Metrics: not applicable. The files, the codec, the film grain policy \
+                          or the alignment changed after the measurement. Measure again.";
+    let (state, request, scores, end) = match (metrics.measurement(), metrics.saved()) {
+        (Some(m), _) if identity.as_ref() == Some(&m.request().identity) => {
+            let request = m.request();
+            let measured = m.rows().len() as u64;
+            let total = compare_metrics::pairs(request.coverage.pairs);
+            let state = match m.phase() {
+                Measuring::Running | Measuring::Stopping => format!(
+                    "in progress. {measured} of {total} are measured in this session. These \
+                     values are not a result."
+                ),
+                Measuring::Ended(end) => {
+                    format!("{} Measured in this session.", ended(end, measured, &total))
+                }
+                Measuring::Interrupted(_) => {
+                    format!("partial. The engine process ended after {measured} of {total}.")
+                }
+            };
+            (
+                state,
+                request,
+                Scores::of(m.rows(), &request.format),
+                m.end(),
+            )
+        }
+        (None, Some(saved)) if saved.applies_to(identity.as_ref()) => {
+            let total = compare_metrics::pairs(saved.request.coverage.pairs);
+            let state = format!(
+                "{} Saved measurement. It applies: the files, the codec, the film grain policy \
+                 and the alignment are the same. Studio did not measure it in this session.",
+                ended(&saved.end, saved.measured, &total)
+            );
+            (state, &saved.request, saved.scores(), Some(&saved.end))
+        }
+        (None, None) => {
+            let _ = writeln!(text, "    Metrics: not computed.");
+            return;
+        }
+        // A measurement of another identity.
+        _ => {
+            let _ = writeln!(text, "    {not_applicable}");
+            return;
+        }
+    };
+    let _ = writeln!(text, "    Metrics: {state}");
+    let range = match request.range {
+        MetricRange::All => "all rows of the alignment.".to_owned(),
+        MetricRange::Rows { first, last } => format!("rows {first} to {last} of the alignment."),
+    };
+    let _ = writeln!(text, "    Range: {range}");
+    let coverage = request.coverage;
+    let _ = writeln!(
+        text,
+        "    Coverage: {} rows. {} matched pairs. {} outputs of side A and {} of side B have no \
+         match. {} rows are outside the range.",
+        coverage.rows, coverage.pairs, coverage.only_a, coverage.only_b, coverage.outside
+    );
+    if scores.pairs > 0 {
+        let (scope, _) = compare_metrics::scope_text(request, scores.pairs, end);
+        let _ = writeln!(text, "    Scope: {scope}");
+        for line in compare_metrics::aggregate(&scores, &request.format) {
+            let _ = writeln!(text, "    Aggregate. {}", line.label);
+        }
+    }
+    for line in compare_metrics::policy_lines(&request.format) {
+        let _ = writeln!(text, "    Policy: {line}");
+    }
+}
+
+fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics) {
     let mut view = compare_text::view(compare);
     // The exact values of a side are its digest and its path.
     for side in [&mut view.a, &mut view.b] {
@@ -142,12 +235,12 @@ fn comparison(text: &mut String, compare: &Compare) {
         Status::Empty(_) => {
             let _ = writeln!(text, "    No comparison is open.");
         }
-        Status::Ready(_) => {
+        Status::Ready(session) => {
             let _ = writeln!(text, "    Read and verified in this session.");
             for line in compare_text::summary(&view).lines() {
                 let _ = writeln!(text, "    {}", clean(line, MAX_NOTES, false));
             }
-            let _ = writeln!(text, "    Metrics: not computed.");
+            measurement(text, session, metrics);
         }
         status => {
             let _ = writeln!(text, "    Side A: {}", view.a.name);
@@ -161,10 +254,19 @@ fn comparison(text: &mut String, compare: &Compare) {
                     "Not verified. The pair is not read in this session."
                 }
             );
-            let _ = writeln!(
-                text,
-                "    Sample comparison, alignment and metrics: not computed."
-            );
+            if metrics.saved().is_some() {
+                let _ = writeln!(text, "    Sample comparison and alignment: not computed.");
+                let _ = writeln!(
+                    text,
+                    "    Metrics: not verified. A saved measurement applies only after Studio \
+                     reads the pair again."
+                );
+            } else {
+                let _ = writeln!(
+                    text,
+                    "    Sample comparison, alignment and metrics: not computed."
+                );
+            }
         }
     }
 }
@@ -217,6 +319,7 @@ pub fn report(
     analysis: &Analysis,
     decisions: &Decisions,
     compare: &Compare,
+    metrics: &Metrics,
     provenance: &Provenance<'_>,
 ) -> String {
     let mut text = String::from("Splot Studio investigation report\n");
@@ -251,7 +354,7 @@ pub fn report(
     }
 
     text.push_str("\nComparison\n");
-    comparison(&mut text, compare);
+    comparison(&mut text, compare, metrics);
 
     text.push_str("\nBookmarks\n");
     if record.bookmarks.is_empty() {

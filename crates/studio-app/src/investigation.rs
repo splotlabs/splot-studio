@@ -17,6 +17,11 @@
 //! - A view of a document applies again only to the same file. See
 //!   [`crate::analysis::Restore::applies_to`]. The inspect process hashes
 //!   the file. The window thread compares two digests.
+//! - A stream bookmark can keep the selected decoder block or transform
+//!   ([`SavedBlock`]). Its identity is a fact of one decoder revision. Go
+//!   to selects it again only on the file of the same digest with the same
+//!   codec revision. Otherwise it selects the frame that holds the block
+//!   and says why.
 //! - Notes and bookmark notes are kept when a file is missing or changed.
 //!
 //! To add a kind of evidence reference, add a variant to [`Target`] with
@@ -28,7 +33,7 @@ use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::BlockId;
 use studio_domain::trace::TraceRequest;
 
-use crate::analysis::Analysis;
+use crate::analysis::{Analysis, SavedBlock};
 
 mod file;
 mod report;
@@ -69,6 +74,9 @@ pub enum Target {
         /// The output picture, when the timeline selection named one.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         output: Option<u64>,
+        /// The selected decoder block, when there was one. Format 5 and later.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        block: Option<SavedBlock>,
     },
     /// A place in the decision trace of an encode. Format 4 and later.
     Decision {
