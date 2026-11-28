@@ -401,7 +401,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         parse_value(&value, &dir.0)
     };
 
-    for version in [0, VERSION + 1, 7, u32::MAX] {
+    for version in [0, VERSION + 1, 8, u32::MAX] {
         let result = edit(&|v| v["version"] = json!(version));
         assert!(
             matches!(result, Err(FileError::Version(found)) if found == version),
