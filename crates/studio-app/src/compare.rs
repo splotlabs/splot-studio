@@ -120,6 +120,8 @@ struct Reading {
     /// The request of each side, A then B.
     requests: [u64; 2],
     facts: [Option<SideFacts>; 2],
+    /// The bytes read of each stream and its size, as the engine last sent them.
+    progress: [Option<(u64, u64)>; 2],
     codec_revision: Option<String>,
 }
 
@@ -164,6 +166,17 @@ impl Pair {
             _ => None,
         }
     }
+}
+
+/// How far the engine has read the stream of one side.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadProgress {
+    /// The side that the engine reads now.
+    pub side: Side,
+    /// The bytes read so far.
+    pub read: u64,
+    /// The size of the file.
+    pub total: u64,
 }
 
 /// What the workspace shows.
@@ -290,6 +303,22 @@ impl Compare {
         matches!(self.pair, Some(Pair::Reading(_) | Pair::Checking { .. }))
     }
 
+    /// The progress of the side that the engine reads now. The engine reads
+    /// the sides one after the other. A source is probed and sends none.
+    #[must_use]
+    pub fn progress(&self) -> Option<ReadProgress> {
+        let Some(Pair::Reading(reading) | Pair::Checking { reading, .. }) = &self.pair else {
+            return None;
+        };
+        [Side::A, Side::B]
+            .into_iter()
+            .zip(reading.facts.iter().zip(reading.progress))
+            .find_map(|(side, (facts, progress))| match (facts, progress) {
+                (None, Some((read, total))) => Some(ReadProgress { side, read, total }),
+                _ => None,
+            })
+    }
+
     /// Whether both files of the shown pair are read again.
     #[must_use]
     pub const fn checking(&self) -> bool {
@@ -341,6 +370,7 @@ impl Compare {
                 setup: session.setup.clone(),
                 requests,
                 facts: [None, None],
+                progress: [None, None],
                 codec_revision: None,
             }),
             session,
@@ -406,6 +436,7 @@ impl Compare {
                     setup,
                     requests,
                     facts: [None, None],
+                    progress: [None, None],
                     codec_revision: None,
                 })));
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
@@ -524,6 +555,11 @@ impl Compare {
                 reading.codec_revision = Some(codec_revision);
                 self.dirty = true;
                 self.resolve()
+            }
+            Event::CompareProgress { read, total } => {
+                reading.progress[at] = Some((read, total));
+                self.dirty = true;
+                Vec::new()
             }
             Event::CompareFailed { code, message } => {
                 let source = matches!(reading.setup.a, Reference::EncodeSource) && side == Side::A;
