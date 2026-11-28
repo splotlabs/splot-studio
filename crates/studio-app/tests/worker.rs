@@ -748,6 +748,7 @@ fn inspect_documents_end_with_their_process() {
     let open = Command::AnalysisOpen {
         document: 1,
         source: WirePath::from_path(&source),
+        expected: None,
     };
     assert!(first.send(1, open).is_ok());
     let opened = event(&rx, 1, ANSWER_TIMEOUT);

@@ -295,6 +295,7 @@ impl Activity {
             | Event::CompareSample { .. }
             | Event::PlaybackEnded { .. }
             | Event::AnalysisOpened { .. }
+            | Event::AnalysisChanged { .. }
             | Event::AnalysisOpenProgress { .. }
             | Event::AnalysisCacheCleared
             | Event::AnalysisPage { .. }

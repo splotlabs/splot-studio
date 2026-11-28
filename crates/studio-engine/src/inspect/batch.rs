@@ -303,7 +303,7 @@ impl Entry {
             })
         })();
         self.outcome = report
-            .unwrap_or_else(|Refusal { code, message }| BatchOutcome::Failed { code, message });
+            .unwrap_or_else(|Refusal { code, message, .. }| BatchOutcome::Failed { code, message });
     }
 }
 

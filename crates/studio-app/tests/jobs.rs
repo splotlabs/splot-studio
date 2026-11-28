@@ -995,9 +995,10 @@ fn restart(rig: &mut Rig, scratch: &Scratch) {
         !reading(s) && selected(s).is_some()
     });
     assert_eq!(selected(rig.session()), chosen);
-    // The replaced one, once shown: its size differs, so it waits as
-    // changed with no read, and Jobs has no read of it.
+    // The replaced one, once shown: its size differs, so the engine refuses
+    // it before it scans. It waits as changed, and Jobs has no read of it.
     rig.input(Input::Show(0));
+    rig.settle("the replaced file checked", |s| !reading(s));
     let session = rig.session();
     assert!(matches!(phase(session, 0), Some(Phase::Changed { .. })));
     assert!(!reading(session));
