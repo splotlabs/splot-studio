@@ -25,6 +25,7 @@
 
 use std::cmp::Ordering;
 use std::ops::RangeInclusive;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -628,6 +629,11 @@ pub struct Lab {
     pub(crate) source_changed: bool,
     /// The number of the last check of the source identity.
     pub(crate) source_check: u64,
+    /// The output folder of the preview and the answer of the last check
+    /// of its free space. The answer is `None` while the check runs.
+    pub(crate) space: Option<(PathBuf, Option<Result<u64, String>>)>,
+    /// The number of the last check of the free space.
+    pub(crate) space_check: u64,
 }
 
 impl Lab {
@@ -704,6 +710,13 @@ impl Lab {
     #[must_use]
     pub const fn source_changed(&self) -> bool {
         self.source_changed
+    }
+
+    /// The free space of the output folder of the preview: `None` while
+    /// Studio checks it or when there is no folder to check.
+    #[must_use]
+    pub fn space(&self) -> Option<&Result<u64, String>> {
+        self.space.as_ref()?.1.as_ref()
     }
 
     /// Whether the panel changed since the last call.

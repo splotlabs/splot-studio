@@ -172,7 +172,12 @@ codec is young.
 - **Experiment** in the toolbar (or File > Experiment…, `Ctrl+E`) encodes the selected
   checked source with a small matrix: up to 4 rate factors and up to 3 speed presets,
   so at most 12 trials. Before you queue it, the panel shows the number of trials, the
-  output names and an upper storage estimate with its basis. Each trial is an ordinary
+  output names and an upper storage estimate with its basis. It also shows the free
+  space of the output folder, as Studio reads it on another thread when the panel
+  opens or the folder changes. When the estimate is larger than the free space, the
+  panel shows a warning. When Studio cannot read the free space, the panel says so.
+  Neither blocks Queue, because the estimate is an upper bound and the free space can
+  change. Each trial is an ordinary
   job in the list: it has the preflight, the verification and the safe publication of
   every encode, and its output gets a name that no file uses. Studio runs one trial at
   a time. When no encode runs, Studio measures each completed output against the

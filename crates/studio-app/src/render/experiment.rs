@@ -258,9 +258,49 @@ fn trace_basis(traced: usize) -> String {
     }
 }
 
-fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
+/// What the preview says about the free space of the output folder, and
+/// whether it is a warning. It never blocks Queue: the estimate is an upper
+/// bound, and the free space can change after the check.
+fn space_text(estimate: Option<u64>, space: Option<&Result<u64, String>>) -> (String, bool) {
+    match space {
+        None => (
+            "Free space in the output folder: Studio checks it.".into(),
+            false,
+        ),
+        Some(Err(why)) => (
+            format!(
+                "Studio could not read the free space of the output folder. {}. You can still queue the trials.",
+                why.trim_end_matches('.')
+            ),
+            true,
+        ),
+        Some(Ok(free)) if estimate.is_some_and(|bytes| bytes > *free) => (
+            format!(
+                "Warning: the storage estimate is larger than the free space in the output folder, {}. A trial fails if the disk becomes full. The estimate is an upper bound, so you can still queue the trials.",
+                present::bytes(*free)
+            ),
+            true,
+        ),
+        Some(Ok(free)) => (
+            format!(
+                "Free space in the output folder: {}.",
+                present::bytes(*free)
+            ),
+            false,
+        ),
+    }
+}
+
+/// The preview lines, whether they say why there is no plan, the Queue
+/// text, and the free-space line with whether it is a warning.
+fn plan_lines(session: &Session) -> (Vec<String>, bool, String, (String, bool)) {
     match session.experiment_plan() {
-        Err(why) => (vec![why], true, "Queue Trials".into()),
+        Err(why) => (
+            vec![why],
+            true,
+            "Queue Trials".into(),
+            (String::new(), false),
+        ),
         Ok(plan) => {
             let count = plan.jobs.len();
             let distinct = |value: fn(&studio_domain::job::JobSpec) -> u8| {
@@ -322,6 +362,7 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
                 } else {
                     format!("Queue {count} Trials")
                 },
+                space_text(plan.estimate, session.experiment().space()),
             )
         }
     }
@@ -429,13 +470,20 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     }
     global.set_source(source_text(state).into());
     // The preview checks the destinations on disk: only while the panel shows it.
-    let (plan, problem, queue_text) = if lab.shown() {
+    let (plan, problem, queue_text, (space, space_problem)) = if lab.shown() {
         plan_lines(session)
     } else {
-        (Vec::new(), true, "Queue Trials".into())
+        (
+            Vec::new(),
+            true,
+            "Queue Trials".into(),
+            (String::new(), false),
+        )
     };
     global.set_plan(model(plan.into_iter().map(SharedString::from).collect()));
     global.set_plan_problem(problem);
+    global.set_space(space.into());
+    global.set_space_problem(space_problem);
     global.set_can_queue(!problem && !state.running());
     global.set_queue_text(queue_text.into());
     let (notice, notice_problem) = lab.notice().unwrap_or(("", false));
@@ -545,6 +593,37 @@ mod tests {
         assert!(x > 0.9 && y < 0.1, "{x} {y}");
         // One point is not a plot.
         assert_eq!(plot(&rows[..1], None).0, "");
+    }
+
+    #[test]
+    fn the_free_space_warns_only_when_the_estimate_is_larger_and_never_blocks() {
+        let free = Ok(1_000_000);
+        let (text, warning) = space_text(Some(999_999), Some(&free));
+        assert!(
+            !warning && text.starts_with("Free space in the output folder: "),
+            "{text}"
+        );
+        let (text, warning) = space_text(Some(1_000_000), Some(&free));
+        assert!(!warning && text.starts_with("Free space"), "{text}");
+        let (text, warning) = space_text(Some(1_000_001), Some(&free));
+        assert!(
+            warning && text.starts_with("Warning: the storage estimate is larger"),
+            "{text}"
+        );
+        assert!(text.contains("you can still queue"), "{text}");
+        // No estimate: nothing to compare.
+        let (text, warning) = space_text(None, Some(&free));
+        assert!(!warning && text.starts_with("Free space"), "{text}");
+        let failed = Err("No such file or directory (os error 2)".to_owned());
+        let (text, warning) = space_text(Some(1), Some(&failed));
+        assert!(warning, "{text}");
+        assert_eq!(
+            text,
+            "Studio could not read the free space of the output folder. No such file or \
+             directory (os error 2). You can still queue the trials."
+        );
+        let (text, warning) = space_text(Some(1), None);
+        assert!(!warning && text.contains("Studio checks it"), "{text}");
     }
 
     #[test]

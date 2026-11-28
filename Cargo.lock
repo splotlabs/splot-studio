@@ -4364,12 +4364,15 @@ version = "0.1.0"
 dependencies = [
  "directories",
  "rfd",
+ "rustix 1.1.6",
  "serde",
  "serde_json",
  "slint",
  "slint-build",
  "studio-domain",
+ "thiserror 2.0.21",
  "winapi-util",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
