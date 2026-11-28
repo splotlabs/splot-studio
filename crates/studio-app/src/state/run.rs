@@ -10,6 +10,7 @@ use std::time::Instant;
 use studio_domain::job::{Failure, FailureCode, JobSpec, SourceReader, Stage, WirePath};
 use studio_domain::options::EffectiveOption;
 use studio_domain::protocol::Event;
+use studio_domain::trace::sidecar_path;
 
 use super::files::RetryKind;
 use super::{AppState, Asked, Confirmation, Effect, Run, Update};
@@ -17,7 +18,7 @@ use crate::activity::{self, Activity, Changed, Phase};
 use crate::queue::{
     Acknowledgement, Attempt, Ending, Item, ItemId, ItemState, PartialFate, Submission, Transition,
 };
-use crate::recovery::{Disk, pending_partials};
+use crate::recovery::{Disk, check_partial_path, pending_partials};
 use crate::source::attached_pictures;
 
 impl AppState {
@@ -383,21 +384,28 @@ impl AppState {
         };
         if let activity::Input::Event(Event::Working { partial }) = &input {
             // Each is recorded once, while running; it is journalled with the
-            // item. The output comes first, and then the trace sidecar of a
-            // job that asks for a trace.
-            let slot = if attempt.partial.is_none() {
-                Some(&mut attempt.partial)
-            } else {
-                attempt
-                    .job
-                    .trace
-                    .is_some()
-                    .then_some(&mut attempt.trace_partial)
+            // item. Its name says whose temporary file it is: the output's,
+            // or the trace sidecar's of a job that asks for a trace.
+            let path = partial.to_path_buf().ok();
+            let destination = attempt.job.destination.to_path_buf().ok();
+            let names = |file: &Path| {
+                path.as_deref()
+                    .is_some_and(|p| check_partial_path(p, file).is_ok())
             };
-            if item.state.is_active()
-                && let Some(slot) = slot.filter(|slot| slot.is_none())
-            {
-                *slot = partial.to_path_buf().ok();
+            let slot = match &destination {
+                Some(output) if names(output) => Some(&mut attempt.partial),
+                Some(output) if attempt.job.trace.is_some() && names(&sidecar_path(output)) => {
+                    Some(&mut attempt.trace_partial)
+                }
+                _ => None,
+            };
+            match slot {
+                Some(slot) if item.state.is_active() && slot.is_none() => *slot = path,
+                Some(_) => {}
+                None => eprintln!(
+                    "{}: ignoring an unknown temporary file that job {id} announced: {partial:?}",
+                    crate::APP_NAME
+                ),
             }
             return;
         }

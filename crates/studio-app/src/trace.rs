@@ -10,6 +10,7 @@
 //! that the trace does not have is shown as not recorded, never as zero.
 
 use studio_domain::blocks::BlockRect;
+use studio_domain::job::SourceFingerprint;
 use studio_domain::protocol::Event;
 use studio_domain::trace::{
     MAX_TRACE_BYTES, MAX_TRACE_EVENTS, TRACE_SCHEMA_VERSION, TraceOutcome, TraceRefusal,
@@ -473,9 +474,54 @@ pub fn refusal_text(refusal: &TraceRefusal) -> String {
     }
 }
 
-/// The trace of a converted file as the window shows it.
+/// What a check compares of the source file: the size, and the
+/// modification time when the file system reported one for the job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceMatch {
+    /// The size and the modification time.
+    SizeAndTime,
+    /// The size only. The file system reported no modification time.
+    SizeOnly,
+}
+
+impl SourceMatch {
+    /// What a check compares of a source that the job recorded as `job`.
+    #[must_use]
+    pub const fn of(job: SourceFingerprint) -> Self {
+        if job.modified.is_some() {
+            Self::SizeAndTime
+        } else {
+            Self::SizeOnly
+        }
+    }
+
+    /// What a check compares of the source of item `item`. An item without
+    /// a recorded job is said to match by size only.
+    #[must_use]
+    pub fn of_item(state: &crate::state::AppState, item: ItemId) -> Self {
+        state
+            .trace_job_of(item)
+            .map_or(Self::SizeOnly, |(_, job)| Self::of(job.fingerprint))
+    }
+
+    /// "The source matched by …" in words.
+    #[must_use]
+    pub const fn text(self) -> &'static str {
+        match self {
+            Self::SizeAndTime => "size and modification time only",
+            Self::SizeOnly => "size only",
+        }
+    }
+}
+
+/// The trace of a converted file as the window shows it. `source` says
+/// what a check compares of the source.
 #[must_use]
-pub fn result_view(outcome: &TraceOutcome, verdict: Option<&Verdict>) -> ResultView {
+pub fn result_view(
+    outcome: &TraceOutcome,
+    verdict: Option<&Verdict>,
+    source: SourceMatch,
+) -> ResultView {
     let summary = match (outcome, verdict) {
         // After a check, the facts are those that the engine read from the file.
         (_, Some(Verdict::Attached(summary))) | (TraceOutcome::Written { summary }, _) => summary,
@@ -496,9 +542,11 @@ pub fn result_view(outcome: &TraceOutcome, verdict: Option<&Verdict>) -> ResultV
             false,
         ),
         Some(Verdict::Attached(_)) => (
-            "Verified. The trace file names this output (SHA-256 digest), these settings and \
-             this codec. The source matched by size and modification time only."
-                .to_owned(),
+            format!(
+                "Verified. The trace file names this output (SHA-256 digest), these settings \
+                 and this codec. The source matched by {}.",
+                source.text()
+            ),
             false,
         ),
         Some(Verdict::Refused(refusal)) => {
