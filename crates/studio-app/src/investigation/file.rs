@@ -53,7 +53,9 @@ use crate::recovery::{self, RestoredView};
 /// measurement. Format 4 adds decision bookmarks. Format 5 adds the details
 /// tab, the operating point and the film grain policy of each document, the
 /// timeline layout of Analyze, and the decoder block of a stream bookmark.
-pub const VERSION: u32 = 5;
+/// Format 6 adds the surface and the zoom of each document view, and the
+/// picture view of the comparison.
+pub const VERSION: u32 = 6;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -362,7 +364,15 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
                     .any(|n| doc["read"].get(n).is_some())
             })
         });
-    if version < 5 && format_5 {
+    let format_6 = view["comparison"].get("view").is_some()
+        || view["documents"].as_array().is_some_and(|docs| {
+            docs.iter().any(|doc| {
+                ["surface", "zoom"]
+                    .iter()
+                    .any(|n| doc["read"].get(n).is_some())
+            })
+        });
+    if (version < 5 && format_5) || (version < 6 && format_6) {
         return Err(FileError::Limit("a view value in a format that has none"));
     }
     let marks = &file.view.investigation.bookmarks;
@@ -414,6 +424,7 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     {
         return Err(FileError::Limit("a details tab that Studio does not have"));
     }
+    check_picture_views(view)?;
     if !view
         .documents
         .iter()
@@ -471,6 +482,29 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     }
     if let Some(saved) = &view.metrics {
         check_metrics(saved, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+/// The limits of the picture views: a zoom that the viewer offers, and a
+/// comparison view whose zoom, wipe and gain are values of the area.
+fn check_picture_views(view: &JournalView) -> Result<(), FileError> {
+    if !view
+        .documents
+        .iter()
+        .filter_map(|doc| doc.read.as_ref())
+        .all(|read| crate::preview::ZOOMS.contains(&read.zoom))
+    {
+        return Err(FileError::Limit("a picture zoom that Studio does not have"));
+    }
+    if view
+        .comparison
+        .as_ref()
+        .is_some_and(|saved| !saved.view.is_valid())
+    {
+        return Err(FileError::Limit(
+            "a comparison view with a value outside its limits",
+        ));
     }
     Ok(())
 }

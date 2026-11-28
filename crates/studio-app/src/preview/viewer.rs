@@ -31,6 +31,11 @@ impl HistoryView {
     pub(crate) const fn output(self) -> Option<u64> {
         self.output
     }
+
+    /// The film grain policy, the surface and the zoom.
+    pub(crate) const fn picture(self) -> (GrainPolicy, PictureSurface, u8) {
+        (self.options.grain, self.options.surface, self.zoom)
+    }
 }
 
 #[derive(Debug, Default)]

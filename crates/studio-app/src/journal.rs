@@ -25,7 +25,9 @@
 //! view, the timeline layout of Analyze, and the decoder block of a stream
 //! bookmark.
 //! Version 14 adds the ended measurements of earlier pairs, outside the
-//! view, so an investigation file does not hold them.
+//! view, so an investigation file does not hold them. Version 15 adds the
+//! surface and the zoom of a document view, and the picture view of the
+//! comparison.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -61,7 +63,7 @@ use studio_domain::job::{
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
-use studio_domain::preview::GrainPolicy;
+use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::settings::EncoderSettings;
 
 use crate::analysis::{Layout, Origin, Restore, ResultOf, Saved};
@@ -74,7 +76,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -200,6 +202,12 @@ pub struct JournalRead {
     /// The film grain policy of the picture view, absent before version 13.
     #[serde(default)]
     pub grain: GrainPolicy,
+    /// The surface of the picture view, absent before version 15.
+    #[serde(default)]
+    pub surface: PictureSurface,
+    /// The zoom of the picture view, absent before version 15. Zero is Fit.
+    #[serde(default)]
+    pub zoom: u8,
 }
 
 /// One item.
@@ -429,6 +437,8 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
                     tab: r.tab,
                     layer: r.layer,
                     grain: r.grain,
+                    surface: r.surface,
+                    zoom: r.zoom,
                 }),
             })
             .collect(),
@@ -465,6 +475,13 @@ pub fn saved(dto: &JournalDocument) -> Option<Saved> {
             tab: r.tab,
             layer: r.layer,
             grain: r.grain,
+            surface: r.surface,
+            // The journal is lenient. A zoom that the viewer does not offer is Fit.
+            zoom: if crate::preview::ZOOMS.contains(&r.zoom) {
+                r.zoom
+            } else {
+                0
+            },
         }),
     })
 }
@@ -1111,6 +1128,13 @@ mod tests {
                 a: None,
                 b: Some(4),
             }),
+            view: crate::compare::pictures::SavedView {
+                mode: crate::compare::pictures::Mode::Difference,
+                surface: studio_domain::preview::PictureSurface::Y,
+                zoom: 8,
+                origin: Some((16, 2)),
+                ..crate::compare::pictures::SavedView::default()
+            },
         }
     }
 
@@ -1170,6 +1194,8 @@ mod tests {
                             tab: 0,
                             layer: studio_domain::layers::LayerDecodeSelection::Default,
                             grain: studio_domain::preview::GrainPolicy::Apply,
+                            surface: studio_domain::preview::PictureSurface::Y,
+                            zoom: 2,
                         }),
                     },
                 ],
@@ -1732,6 +1758,53 @@ mod tests {
                 Some(3)
             ))
         );
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_14_view_opens_with_the_default_picture_views() -> serde_json::Result<()> {
+        let dir = Scratch::new("migrate-14");
+        let path = dir.path(FILE_NAME);
+        let mut value = serde_json::to_value(journal())?;
+        value["version"] = serde_json::json!(14);
+        let view = &mut value["view"];
+        if let Some(comparison) = view["comparison"].as_object_mut() {
+            comparison.remove("view");
+        }
+        if let Some(read) = view["documents"][1]["read"].as_object_mut() {
+            for name in ["surface", "zoom"] {
+                read.remove(name);
+            }
+        }
+        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
+        let Loaded::Found(migrated) = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert_eq!(migrated.version, VERSION);
+        assert_eq!(
+            migrated.view.comparison.map(|saved| saved.view),
+            Some(crate::compare::pictures::SavedView::default())
+        );
+        let read = migrated.view.documents[1].read.clone();
+        assert_eq!(
+            read.map(|r| (r.surface, r.zoom, r.tab, r.selected_element)),
+            Some((PictureSurface::Rgb, 0, 0, Some(3)))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_journalled_zoom_that_the_viewer_does_not_offer_is_fit() -> serde_json::Result<()> {
+        let mut value = serde_json::to_value(journal())?;
+        value["view"]["documents"][1]["read"]["zoom"] = serde_json::json!(3);
+        let journal: Journal = serde_json::from_value(value)?;
+        let restore = |journal: &Journal| saved(&journal.view.documents[1]).and_then(|s| s.restore);
+        assert_eq!(restore(&journal).map(|r| r.zoom), Some(0));
+        let mut valid = journal.clone();
+        if let Some(read) = &mut valid.view.documents[1].read {
+            read.zoom = 16;
+        }
+        assert_eq!(restore(&valid).map(|r| r.zoom), Some(16));
         Ok(())
     }
 }

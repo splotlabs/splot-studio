@@ -51,7 +51,7 @@ use studio_domain::analysis::{
     RowFilter, ScanOutcome,
 };
 use studio_domain::job::WirePath;
-use studio_domain::preview::GrainPolicy;
+use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
@@ -448,11 +448,21 @@ impl Analysis {
         self.layout
     }
 
-    /// The picture view of document `document` uses `grain`.
-    pub(crate) fn set_grain(&mut self, document: u64, grain: GrainPolicy) {
-        if let Some(at) = self.index_of(document) {
-            self.documents[at].grain = grain;
-        }
+    /// The picture view of document `document` uses `grain`, `surface` and
+    /// `zoom`. Returns whether that changed the view.
+    pub(crate) fn set_picture_view(
+        &mut self,
+        document: u64,
+        grain: GrainPolicy,
+        surface: PictureSurface,
+        zoom: u8,
+    ) -> bool {
+        let Some(doc) = self.index_of(document).map(|at| &mut self.documents[at]) else {
+            return false;
+        };
+        let changed = (doc.grain, doc.surface, doc.zoom) != (grain, surface, zoom);
+        (doc.grain, doc.surface, doc.zoom) = (grain, surface, zoom);
+        changed
     }
 
     /// Every document as the journal keeps it, and the shown one's index.
@@ -1577,6 +1587,8 @@ impl Analysis {
         let doc = &mut self.documents[at];
         doc.bytes.shown = restore.bytes_shown;
         doc.grain = restore.grain;
+        doc.surface = restore.surface;
+        doc.zoom = restore.zoom;
         // The same file declares the same operating points. The decoder
         // reports a request that it cannot serve.
         if doc.layers.select(restore.layer) {

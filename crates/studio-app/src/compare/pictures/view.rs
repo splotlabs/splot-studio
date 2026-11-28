@@ -116,7 +116,7 @@ pub struct PicturesView {
     pub spoken: String,
 }
 
-const fn mode_label(mode: Mode) -> &'static str {
+pub(super) const fn mode_label(mode: Mode) -> &'static str {
     match mode {
         Mode::Single => "A or B",
         Mode::SideBySide => "Side by Side",
@@ -172,7 +172,7 @@ fn fraction(at: u32, origin: u32, visible: u32) -> Option<f32> {
 
 impl Pictures {
     fn notes(&self) -> Vec<String> {
-        let mut notes = Vec::new();
+        let mut notes: Vec<String> = self.view_note.iter().cloned().collect();
         let Some(plan) = &self.plan else {
             return notes;
         };
