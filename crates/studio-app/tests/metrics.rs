@@ -537,6 +537,44 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         "metrics-selected-dark-2x.ppm",
     );
 
+    // Compare with Source again, then Cancel of the check in Jobs: only the
+    // check stops. The pair, its row and its measurement stay.
+    let now = Instant::now();
+    rig.session.compare_input(CompareInput::PairResult, now);
+    assert!(rig.session.compare().checking() && rig.session.comparing());
+    let check = rig
+        .session
+        .jobs()
+        .iter()
+        .position(|job| matches!(job.work, Work::Compare(_)) && job.can_cancel())
+        .unwrap_or_else(|| unreachable!("Jobs offers Cancel of the check"));
+    rig.session.cancel_job(check, now);
+    assert!(!rig.session.compare().checking() && !rig.session.comparing());
+    assert!(matches!(rig.session.compare().status(), Status::Ready(_)));
+    assert_eq!(
+        rig.session.compare().notice(),
+        Some("Studio did not check the files again. You stopped the check.")
+    );
+    assert_eq!(rig.session.compare_position(), Some(pair(2, 2)));
+    let kept = rig.session.metrics().measurement();
+    assert_eq!(kept.map(|m| m.rows().to_vec()), Some(rows.clone()));
+    assert_eq!(kept.and_then(|m| m.end()), Some(&MetricEnd::Complete));
+    assert!(rig.session.measuring());
+    rig.settle("the stopped check", ANSWER_TIMEOUT, |s| {
+        !s.compare().checking() && !s.comparing()
+    });
+    assert_eq!(rig.metrics().get_selected(), 2);
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "metrics-check-stopped-light.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "metrics-check-stopped-dark-2x.ppm",
+    );
+
     // The reports hold the values of the table and of the aggregate.
     let (json, csv) = (
         scratch.report("metrics.json"),

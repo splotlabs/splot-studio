@@ -354,7 +354,12 @@ fn status(measurement: &Measurement) -> (String, bool) {
             format!("Measuring. {measured} of {total} are measured."),
             false,
         ),
-        Phase::Stopping => ("Stopping.".to_owned(), false),
+        Phase::Stopping => (
+            "Stopping. Studio reads the rest of each file to check that it did not change. \
+             Then it keeps the measured pairs."
+                .to_owned(),
+            false,
+        ),
         Phase::Ended(end) => end_text(end, measured, &total),
         Phase::Interrupted(message) => {
             (format!("{message} Measure again to export a report."), true)

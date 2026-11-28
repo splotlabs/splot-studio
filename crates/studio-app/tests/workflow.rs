@@ -736,7 +736,9 @@ fn validation_and_back(rig: &Rig) {
 /// Compare with Source on the shown pair after a file changed outside
 /// Studio: once with the same size and time and other content, once with
 /// a normal change. The pair fails and names side B. With the file as it
-/// was, the pair is read again and its measurement comes back.
+/// was, the pair is read again and its measurement comes back. A change
+/// that only the picture views found ends when a check passes.
+#[allow(clippy::too_many_lines)]
 fn changed_result(rig: &Rig, report: &JobReport) {
     let window = rig.window();
     let path = report.destination.to_path_buf().unwrap_or_default();
@@ -822,6 +824,36 @@ fn changed_result(rig: &Rig, report: &JobReport) {
             rig.metrics().get_aggregate().iter().collect::<Vec<_>>() == measured
         });
     }
+    // The picture views find a change, and the file is as it was before the
+    // check. The check passes with the same identity, so the measurement
+    // and the pictures of the pair apply again.
+    write(&same_size, modified);
+    window.invoke_workspace_chosen(2);
+    rig.until("the pictures of the changed file", ANSWER_TIMEOUT, |rig| {
+        rig.pictures()
+            .get_message()
+            .starts_with("A file changed after Studio read it.")
+    });
+    assert_eq!(rig.metrics().get_aggregate().row_count(), 0);
+    write(&original, modified);
+    check("the check of the restored file");
+    assert_eq!(rig.compare().get_state(), CompareState::Ready);
+    assert_eq!(
+        rig.compare().get_notice(),
+        "Studio read both files again. They did not change."
+    );
+    rig.until(
+        "the measurement and the pictures after the check",
+        ANSWER_TIMEOUT,
+        |rig| {
+            rig.metrics().get_aggregate().iter().collect::<Vec<_>>() == measured
+                && rig.metrics().get_notice().is_empty()
+                && !rig
+                    .pictures()
+                    .get_message()
+                    .starts_with("A file changed after Studio read it.")
+        },
+    );
 }
 
 /// The file name of `path`, as Compare shows it.

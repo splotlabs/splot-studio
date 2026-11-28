@@ -252,6 +252,26 @@ impl Session {
         outcome
     }
 
+    /// Cancel of the check in Jobs: stops the check only. The pair, its
+    /// position and its measurement stay.
+    pub(super) fn stop_compare_check(&mut self) -> Outcome {
+        let effects = self.compare.stop_check();
+        let mut outcome = self.perform_compare(effects);
+        outcome.pictures |= self.sync_compare_pictures();
+        outcome
+    }
+
+    /// A check found the files of the shown session as they were read. A
+    /// change that the picture views found before does not apply to them now.
+    fn confirm_compare(&mut self) {
+        if let Status::Ready(session) = self.compare.status()
+            && let Some(identity) = session.identity()
+        {
+            self.metrics.confirm(&identity);
+            self.compare_pictures.confirm(&identity);
+        }
+    }
+
     fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {
         self.run_compare(effects);
         self.sync_metrics();
@@ -266,8 +286,13 @@ impl Session {
         for effect in effects {
             // Dropping the worker ends its input. It stops its read and exits.
             self.compare_worker = None;
-            let Effect::Read(requests) = effect else {
-                continue;
+            let requests = match effect {
+                Effect::Read(requests) => requests,
+                Effect::Stop => continue,
+                Effect::Checked => {
+                    self.confirm_compare();
+                    continue;
+                }
             };
             let spawn = self.compare_workers_started;
             self.compare_workers_started += 1;

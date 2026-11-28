@@ -126,7 +126,7 @@ impl Archive {
                 let operation = Pending::Metrics(id);
                 self.newest = None;
                 let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
-                let (rows, end) = measure(
+                let measured = measure(
                     &request,
                     &|| shared.cancelled(operation),
                     &|| shared.stopped(),
@@ -141,6 +141,11 @@ impl Archive {
                         );
                     },
                 );
+                let Some((rows, end)) = measured else {
+                    // The process ends. The inputs were not checked, so no end is sent.
+                    shared.ledger().settle(operation);
+                    return;
+                };
                 let measured = rows.len() as u64;
                 // A report is made from a request that passed the checks only.
                 if request.validate().is_ok() {
@@ -216,17 +221,19 @@ impl Archive {
 /// Measures the pairs of `request` in order. `emit` receives the index of
 /// the first row and at most [`MAX_METRIC_ROWS_PER_MESSAGE`] rows.
 ///
-/// The rows that stay valid are returned: all of them for a complete
-/// measurement, those before the stop or the failure otherwise, and none
-/// when an input changed. `cancelled` is a stop of this measurement or the
-/// end of the process. `ended` is the end of the process only.
+/// The rows that stay valid are returned with the end: all of them for a
+/// complete measurement, those before the stop or the failure otherwise,
+/// and none when an input changed. `cancelled` is a stop of this
+/// measurement or the end of the process. `ended` is the end of the process
+/// only. It skips the check of the inputs, so it gives no end and no
+/// further rows: `None`.
 pub(super) fn measure(
     request: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     emit: &mut dyn FnMut(u64, &[MetricRow]),
-) -> (Vec<MetricRow>, MetricEnd) {
+) -> Option<(Vec<MetricRow>, MetricEnd)> {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
     let mut reported = Instant::now();
@@ -241,6 +248,10 @@ pub(super) fn measure(
             reported = Instant::now();
         }
     });
+    // The end of the process does not go back, so it also covers the checks in `run`.
+    if ended() {
+        return None;
+    }
     let end = match outcome {
         Ok(()) => MetricEnd::Complete,
         Err(Refusal { code, message }) if code == AnalysisFailure::SourceChanged => {
@@ -262,7 +273,7 @@ pub(super) fn measure(
         emit(sent as u64, page);
         sent += page.len();
     }
-    (rows, end)
+    Some((rows, end))
 }
 
 fn run(
