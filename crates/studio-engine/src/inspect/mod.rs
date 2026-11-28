@@ -19,6 +19,7 @@ mod compare;
 pub mod document;
 mod identity;
 mod layers;
+mod metrics;
 mod references;
 mod report;
 mod syntax;
@@ -93,6 +94,10 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
             Ok(work) => {
                 let read = serve(input, &requests, shared);
                 shared.stopped.store(true, Ordering::SeqCst);
+                // A source reader sees the flag of its request only.
+                for (_, flag) in &shared.ledger().pending {
+                    flag.store(true, Ordering::SeqCst);
+                }
                 // The validation producer may still send a result through the queue.
                 let _ = requests.send((0, 0, Request::ReaderStopped));
                 // The work body has no panics to report.
@@ -120,6 +125,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Metrics(metrics::Request),
     Close,
     ClearCache,
 }
@@ -407,6 +413,7 @@ struct Out<W> {
 enum Pending {
     Open(u64),
     BatchValidation(u64),
+    Metrics(u64),
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -608,6 +615,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         },
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
+        Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
         _ => return None,
     })
 }
@@ -730,6 +738,8 @@ fn queue_query<W: Write>(
 ) {
     if let Some(request) = batch::Request::from_command(command) {
         batch::queue(shared, requests, id, request);
+    } else if let Some(request) = metrics::Request::from_command(command) {
+        metrics::queue(shared, requests, id, request);
     } else if let Some((document, request)) = queued_request(command) {
         if requests.try_send((id, document, request)).is_err() {
             busy(shared, id, document);
@@ -972,6 +982,7 @@ fn work<'scope, W: Write + Send>(
         replies,
         documents: Vec::new(),
         batch: batch::Archive::default(),
+        metrics: metrics::Archive::default(),
         scans: VecDeque::new(),
         waiting: VecDeque::new(),
         active: None,
@@ -1021,6 +1032,7 @@ struct Scheduler<'scope, 'env, W> {
     replies: &'scope SyncSender<Queued>,
     documents: Vec<(u64, OpeningDocument<'scope>)>,
     batch: batch::Archive,
+    metrics: metrics::Archive,
     scans: VecDeque<Scan>,
     waiting: VecDeque<Queued>,
     active: Option<(Pending, thread::ScopedJoinHandle<'scope, ()>)>,
@@ -1036,6 +1048,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let answer = match request {
             Request::Batch(request) => {
                 self.batch.work(shared, id, request);
+                return;
+            }
+            Request::Metrics(request) => {
+                self.metrics.work(shared, id, request);
                 return;
             }
             // Only the end of the input stops this read.

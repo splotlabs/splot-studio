@@ -1,0 +1,660 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The sample error of the matched pictures of a comparison.
+//!
+//! Both sides are read once, in display order, each through the reader that
+//! made its facts: a source through the reader of an encode job, a stream
+//! through the Splot decoder. One picture of each side is held at a time.
+//! The sum of squared differences is exact integer arithmetic on the native
+//! planes. It is not a codec algorithm. `splot_encode::stats::psnr` gives a
+//! floating-point PSNR of packed planes only, which cannot be aggregated.
+//!
+//! A stream must still have the size, the modification time and the SHA-256
+//! digest that the comparison recorded. A source must still match its
+//! fingerprint. Rows from an input that changed are dropped.
+//!
+//! The process keeps the rows of its newest measurement for the report.
+
+mod report;
+
+use std::fs::File;
+use std::io::{self, BufReader, Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::SyncSender;
+use std::time::Instant;
+
+use splot_core::stream_reader::TemporalUnitReader;
+use splot_decode::{DataProps, Decoder, Picture, SendStatus};
+use studio_domain::analysis::{AnalysisFailure, SourceDigest};
+use studio_domain::compare::metrics::{
+    MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricReportFormat, MetricRequest, MetricRow,
+    PictureFormat,
+};
+use studio_domain::compare::{DescribeInput, InputIdentity, Side};
+use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{GrainPolicy, SourceRef};
+use studio_domain::protocol::{Command, ErrorCode, Event};
+
+use super::document::{Checked, HashReader, Refusal};
+use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
+use crate::job::Stop;
+use crate::picture::Frame;
+use crate::source::{self, Selection, Source};
+use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
+
+#[derive(Debug)]
+pub(super) enum Request {
+    Measure(Box<MetricRequest>),
+    Export {
+        measurement: u64,
+        destination: WirePath,
+        format: MetricReportFormat,
+    },
+}
+
+impl Request {
+    pub(super) fn from_command(command: &Command) -> Option<Self> {
+        Some(match command {
+            Command::CompareMeasure { request } => Self::Measure(request.clone()),
+            Command::CompareMetricsExport {
+                measurement,
+                destination,
+                format,
+            } => Self::Export {
+                measurement: *measurement,
+                destination: destination.clone(),
+                format: *format,
+            },
+            _ => return None,
+        })
+    }
+}
+
+pub(super) fn queue<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+) {
+    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let queued = (id, 0, super::Request::Metrics(request));
+    if matches!(queued.2, super::Request::Metrics(Request::Measure(_))) {
+        let operation = Pending::Metrics(id);
+        let mut ledger = shared.ledger();
+        if ledger.contains(operation) {
+            drop(ledger);
+            shared.send(
+                id,
+                refusal(
+                    ErrorCode::WrongState,
+                    "This measurement is already pending.",
+                ),
+            );
+        } else if requests.try_send(queued).is_ok() {
+            ledger.queue(operation);
+        } else {
+            drop(ledger);
+            shared.send(id, busy());
+        }
+    } else if requests.try_send(queued).is_err() {
+        shared.send(id, busy());
+    }
+}
+
+/// The newest measurement. An older one is dropped before the next starts,
+/// so the process holds the rows of one measurement.
+#[derive(Default)]
+pub(super) struct Archive {
+    newest: Option<(u64, Measured)>,
+}
+
+struct Measured {
+    request: MetricRequest,
+    rows: Vec<MetricRow>,
+    end: MetricEnd,
+}
+
+impl Archive {
+    pub(super) fn work<W: Write>(&mut self, shared: &Shared<W>, id: u64, request: Request) {
+        match request {
+            Request::Measure(request) => {
+                let operation = Pending::Metrics(id);
+                self.newest = None;
+                let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
+                let (rows, end) = measure(
+                    &request,
+                    &|| shared.cancelled(operation),
+                    &stop,
+                    &mut |first, rows| {
+                        shared.send(
+                            id,
+                            Event::CompareMetricRows {
+                                first,
+                                rows: rows.to_vec(),
+                            },
+                        );
+                    },
+                );
+                let measured = rows.len() as u64;
+                self.newest = Some((
+                    id,
+                    Measured {
+                        request: *request,
+                        rows,
+                        end: end.clone(),
+                    },
+                ));
+                // Serialize the terminal answer with a late cancel.
+                let mut ledger = shared.ledger();
+                ledger.settle(operation);
+                shared.send(id, Event::CompareMeasured { measured, end });
+                drop(ledger);
+            }
+            Request::Export {
+                measurement,
+                destination,
+                format,
+            } => {
+                let event = self.export(shared, id, measurement, &destination, format);
+                shared.send(id, event);
+            }
+        }
+    }
+
+    fn export<W: Write>(
+        &self,
+        shared: &Shared<W>,
+        request: u64,
+        measurement: u64,
+        destination: &WirePath,
+        format: MetricReportFormat,
+    ) -> Event {
+        let Some((_, measured)) = self.newest.as_ref().filter(|(id, _)| *id == measurement) else {
+            return refusal(ErrorCode::WrongState, "The measurement is unavailable.");
+        };
+        let destination = match destination.to_path_buf() {
+            Ok(path) => path,
+            Err(error) => return refusal(ErrorCode::Malformed, error.to_string()),
+        };
+        let report = report::Report {
+            request: &measured.request,
+            rows: &measured.rows,
+            end: &measured.end,
+        };
+        let prepared = |partial: &std::path::Path| {
+            shared.send(
+                request,
+                Event::CompareMetricsExportPrepared {
+                    measurement,
+                    partial: WirePath::from_path(partial),
+                },
+            );
+            if shared.stopped() {
+                Err(Stop::Cancelled)
+            } else {
+                Ok(())
+            }
+        };
+        match report::export(&destination, &report, format, &prepared, &|| {
+            shared.stopped()
+        }) {
+            Ok(bytes) => Event::CompareMetricsExported { measurement, bytes },
+            Err(error) => refusal(ErrorCode::WrongState, error.to_string()),
+        }
+    }
+}
+
+/// Measures the pairs of `request` in order. `emit` receives the index of
+/// the first row and at most [`MAX_METRIC_ROWS_PER_MESSAGE`] rows.
+///
+/// The rows that stay valid are returned: all of them for a complete
+/// measurement, those before the stop or the failure otherwise, and none
+/// when an input changed.
+pub(super) fn measure(
+    request: &MetricRequest,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    emit: &mut dyn FnMut(u64, &[MetricRow]),
+) -> (Vec<MetricRow>, MetricEnd) {
+    let mut rows: Vec<MetricRow> = Vec::new();
+    let mut sent = 0;
+    let mut reported = Instant::now();
+    let outcome = run(request, cancelled, stop, &mut |row| {
+        rows.push(row);
+        let waiting = rows.len() - sent;
+        if waiting >= MAX_METRIC_ROWS_PER_MESSAGE
+            || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL)
+        {
+            emit(sent as u64, &rows[sent..]);
+            sent = rows.len();
+            reported = Instant::now();
+        }
+    });
+    let end = match outcome {
+        Ok(()) => MetricEnd::Complete,
+        Err(_) if cancelled() => MetricEnd::Cancelled,
+        Err(Refusal { code, message }) => {
+            if code == AnalysisFailure::SourceChanged {
+                rows.clear();
+            }
+            MetricEnd::Failed { code, message }
+        }
+    };
+    for page in rows
+        .get(sent..)
+        .unwrap_or_default()
+        .chunks(MAX_METRIC_ROWS_PER_MESSAGE)
+    {
+        emit(sent as u64, page);
+        sent += page.len();
+    }
+    (rows, end)
+}
+
+fn run(
+    request: &MetricRequest,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    on_row: &mut dyn FnMut(MetricRow),
+) -> Result<(), Refusal> {
+    let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
+    request.validate().map_err(invalid)?;
+    let identity = &request.identity;
+    if identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
+        return Err(invalid(
+            "Another codec revision read this comparison. Read both files again.",
+        ));
+    }
+    let mut file_a = StreamFile::open(Side::A, &identity.a)?;
+    let mut file_b = StreamFile::open(Side::B, &identity.b)?
+        .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
+    let mut hashed_a = file_a.as_mut().map(|file| file.hashed(cancelled));
+    let mut hashed_b = file_b.hashed(cancelled);
+    let outcome = pairs(
+        request,
+        hashed_a.as_mut(),
+        &mut hashed_b,
+        cancelled,
+        stop,
+        on_row,
+    );
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    // The bytes after the last measured picture are part of the identity.
+    // A failure does not excuse the check: rows of a changed file are dropped.
+    let digest_a = hashed_a.map(|hashed| rest(hashed, cancelled)).transpose()?;
+    let digest_b = rest(hashed_b, cancelled)?;
+    if let (Some(file), Some(digest)) = (&file_a, digest_a) {
+        file.verify(&digest)?;
+    }
+    file_b.verify(&digest_b)?;
+    outcome
+}
+
+/// Measures every pair of the request from the two open inputs.
+fn pairs(
+    request: &MetricRequest,
+    stream_a: Option<&mut Hashed<'_>>,
+    stream_b: &mut Hashed<'_>,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    on_row: &mut dyn FnMut(MetricRow),
+) -> Result<(), Refusal> {
+    let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
+    let identity = &request.identity;
+    let mut a = match (stream_a, &identity.a.input) {
+        (Some(hashed), DescribeInput::Stream { selection, .. }) => {
+            Pictures::Stream(StreamSide::new(hashed, identity.grain, *selection)?)
+        }
+        (_, DescribeInput::Source { source }) => {
+            Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
+        }
+        (None, DescribeInput::Stream { .. }) => return Err(invalid("Side A has no file.")),
+    };
+    let DescribeInput::Stream { selection, .. } = &identity.b.input else {
+        return Err(invalid("Side B must be an AV2 stream."));
+    };
+    let mut b = Pictures::Stream(StreamSide::new(stream_b, identity.grain, *selection)?);
+    for (ordinal_a, ordinal_b) in request.pairs() {
+        let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
+        let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
+        let sse = pair_error(
+            &held_a.frame(Side::A, &request.format)?,
+            &held_b.frame(Side::B, &request.format)?,
+        )?;
+        on_row(MetricRow {
+            a: ordinal_a,
+            b: ordinal_b,
+            sse,
+        });
+    }
+    a.unchanged()
+}
+
+fn cancelled_read() -> Refusal {
+    Refusal::new(AnalysisFailure::Cancelled, "The measurement was stopped.")
+}
+
+fn changed(side: Side) -> Refusal {
+    Refusal::new(
+        AnalysisFailure::SourceChanged,
+        format!("The file of side {side} changed after Studio read it. Read both files again."),
+    )
+}
+
+type Hashed<'a> = HashReader<Checked<'a, io::Take<&'a mut File>>>;
+
+/// Reads the bytes that the decoder did not need and returns the digest of the file.
+fn rest(mut hashed: Hashed<'_>, cancelled: &dyn Fn() -> bool) -> Result<SourceDigest, Refusal> {
+    io::copy(&mut hashed, &mut io::sink()).map_err(|error| {
+        if cancelled() {
+            cancelled_read()
+        } else {
+            Refusal::new(
+                AnalysisFailure::Io,
+                format!("Cannot read the file. {error}"),
+            )
+        }
+    })?;
+    Ok(hashed.finish())
+}
+
+/// A stream file that still has the fingerprint of the comparison.
+struct StreamFile {
+    side: Side,
+    file: File,
+    fingerprint: SourceFingerprint,
+    digest: SourceDigest,
+}
+
+impl StreamFile {
+    /// `None` for a source: its own reader checks it.
+    fn open(side: Side, identity: &InputIdentity) -> Result<Option<Self>, Refusal> {
+        let DescribeInput::Stream { path, .. } = &identity.input else {
+            return Ok(None);
+        };
+        let digest = identity.digest.clone().ok_or_else(|| {
+            Refusal::new(
+                AnalysisFailure::InvalidRequest,
+                "The comparison has no digest of a stream.",
+            )
+        })?;
+        let path: PathBuf = path
+            .to_path_buf()
+            .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
+        let file = source::open_verified(&path).map_err(|_| changed(side))?;
+        let metadata = file.metadata().map_err(|_| changed(side))?;
+        if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
+            return Err(changed(side));
+        }
+        Ok(Some(Self {
+            side,
+            file,
+            fingerprint: identity.fingerprint,
+            digest,
+        }))
+    }
+
+    fn hashed<'a>(&'a mut self, cancelled: &'a dyn Fn() -> bool) -> Hashed<'a> {
+        let len = self.fingerprint.len;
+        HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
+    }
+
+    fn verify(&self, read: &SourceDigest) -> Result<(), Refusal> {
+        let unchanged = self
+            .file
+            .metadata()
+            .is_ok_and(|after| SourceFingerprint::of(&after) == self.fingerprint);
+        if *read == self.digest && unchanged {
+            Ok(())
+        } else {
+            Err(changed(self.side))
+        }
+    }
+}
+
+/// The pictures of one side in display order.
+enum Pictures<R: Read> {
+    Source(Box<SourceSide>),
+    Stream(StreamSide<R>),
+}
+
+/// One picture. A source frame is packed. A decoded picture keeps its own planes.
+enum Held {
+    Planes([Vec<u16>; 3]),
+    Picture(Picture),
+}
+
+impl<R: Read> Pictures<R> {
+    /// The picture at `ordinal`. Ordinals must increase from call to call.
+    fn picture(
+        &mut self,
+        side: Side,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Held, Refusal> {
+        loop {
+            if cancelled() {
+                return Err(cancelled_read());
+            }
+            let (at, held) = match self {
+                Self::Source(source) => source.next()?,
+                Self::Stream(stream) => stream.next(cancelled)?,
+            }
+            .ok_or_else(|| {
+                Refusal::new(
+                    AnalysisFailure::SourceChanged,
+                    format!("Side {side} ends before picture {ordinal}. Read both files again."),
+                )
+            })?;
+            if at == ordinal {
+                return Ok(held);
+            }
+        }
+    }
+
+    fn unchanged(&self) -> Result<(), Refusal> {
+        match self {
+            Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
+            Self::Stream(_) => Ok(()),
+        }
+    }
+}
+
+impl Held {
+    /// The planes, when the picture has the format of the comparison.
+    fn frame(&self, side: Side, format: &PictureFormat) -> Result<Frame<'_>, Refusal> {
+        let sizes = format
+            .plane_sizes()
+            .map(|(width, height)| (width as usize, height as usize));
+        let frame = match self {
+            Self::Planes(planes) => Frame::packed(planes, sizes, format.bit_depth),
+            Self::Picture(picture) => stream::frame(picture),
+        };
+        frame
+            .filter(|frame| {
+                frame.bit_depth == format.bit_depth
+                    && frame.luma.size() == sizes[0]
+                    && match &frame.chroma {
+                        None => format.planes() == 1,
+                        Some(chroma) => {
+                            format.planes() == 3 && chroma.iter().all(|p| p.size() == sizes[1])
+                        }
+                    }
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    AnalysisFailure::Unsupported,
+                    format!(
+                        "A picture of side {side} does not have the sample format of the comparison."
+                    ),
+                )
+            })
+    }
+}
+
+/// The sum of squared differences of each plane of two frames of one format.
+fn pair_error(a: &Frame<'_>, b: &Frame<'_>) -> Result<[u64; 3], Refusal> {
+    let too_large = || {
+        Refusal::new(
+            AnalysisFailure::LimitReached,
+            "The error sum of one picture does not fit 64 bits.",
+        )
+    };
+    let mut sse = [a.luma.squared_error(&b.luma).ok_or_else(too_large)?, 0, 0];
+    if let (Some(a), Some(b)) = (&a.chroma, &b.chroma) {
+        for plane in 0..2 {
+            sse[plane + 1] = a[plane].squared_error(&b[plane]).ok_or_else(too_large)?;
+        }
+    }
+    Ok(sse)
+}
+
+fn stopped(stop: Stop) -> Refusal {
+    match stop {
+        Stop::Cancelled => cancelled_read(),
+        Stop::Failed(failure) => Refusal::new(
+            match failure.code {
+                FailureCode::SourceChanged => AnalysisFailure::SourceChanged,
+                FailureCode::InvalidSource => AnalysisFailure::Io,
+                _ => AnalysisFailure::Unsupported,
+            },
+            failure.message,
+        ),
+    }
+}
+
+/// The frames of a source, as an encode job reads them.
+struct SourceSide {
+    source: Source,
+}
+
+impl SourceSide {
+    fn open(
+        reference: &SourceRef,
+        format: &PictureFormat,
+        stop: &AtomicBool,
+    ) -> Result<Self, Refusal> {
+        let path = reference
+            .path
+            .to_path_buf()
+            .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
+        let selection = Selection {
+            fingerprint: Some(reference.fingerprint),
+            video_stream: Some(reference.video_stream),
+        };
+        let mut source = source::open(&path, selection).map_err(stopped)?;
+        let facts = &source.facts;
+        if (facts.width, facts.height, facts.bit_depth, facts.chroma)
+            != (format.width, format.height, format.bit_depth, format.chroma)
+        {
+            return Err(Refusal::new(
+                AnalysisFailure::Unsupported,
+                "The source does not have the sample format of the comparison.",
+            ));
+        }
+        source.start(stop).map_err(stopped)?;
+        Ok(Self { source })
+    }
+
+    fn next(&mut self) -> Result<Option<(u64, Held)>, Refusal> {
+        let at = self.source.position();
+        let frame = self.source.read_frame().map_err(stopped)?;
+        Ok(frame.map(|planes| (at, Held::Planes(planes))))
+    }
+}
+
+/// The pictures of a stream in display order, decoded as they are needed.
+struct StreamSide<R: Read> {
+    reader: TemporalUnitReader<BufReader<R>>,
+    decoder: Decoder,
+    next: u64,
+    /// The decoder holds units whose pictures are not all taken.
+    sent: bool,
+    ended: bool,
+}
+
+impl<R: Read> StreamSide<R> {
+    fn new(
+        reader: R,
+        grain: GrainPolicy,
+        selection: LayerDecodeSelection,
+    ) -> Result<Self, Refusal> {
+        let decoder = document_decoder(PREVIEW_DECODE_THREADS, grain, selection)
+            .map_err(|error| decode_failed(&error))?;
+        Ok(Self {
+            reader: TemporalUnitReader::with_max_unit_bytes(BufReader::new(reader), MAX_UNIT_BYTES),
+            decoder,
+            next: 0,
+            sent: false,
+            ended: false,
+        })
+    }
+
+    fn next(&mut self, cancelled: &dyn Fn() -> bool) -> Result<Option<(u64, Held)>, Refusal> {
+        let unsupported = |message: String| Refusal::new(AnalysisFailure::Unsupported, message);
+        loop {
+            if cancelled() {
+                return Err(cancelled_read());
+            }
+            // Every picture of the units sent so far, before another unit is read.
+            if self.sent {
+                if let Some(picture) = self
+                    .decoder
+                    .wait_picture()
+                    .map_err(|error| decode_failed(&error))?
+                {
+                    let at = self.next;
+                    self.next += 1;
+                    return Ok(Some((at, Held::Picture(picture))));
+                }
+                self.sent = false;
+            }
+            if self.ended {
+                return Ok(None);
+            }
+            self.sent = true;
+            let Some(unit) = self.reader.next_temporal_unit().map_err(|error| {
+                if cancelled() {
+                    cancelled_read()
+                } else {
+                    unsupported(format!("Cannot read the stream. {error}"))
+                }
+            })?
+            else {
+                if let Some(warning) = self.reader.ivf_warning() {
+                    return Err(unsupported(format!(
+                        "The IVF file ends inside a record. ({})",
+                        warning.rule_id()
+                    )));
+                }
+                self.decoder.drain();
+                self.ended = true;
+                continue;
+            };
+            let sent = self
+                .decoder
+                .send_data(unit.bytes, DataProps::default())
+                .map_err(|error| decode_failed(&error))?;
+            if sent != SendStatus::Accepted {
+                return Err(unsupported(
+                    "The decoder refused a temporal unit.".to_owned(),
+                ));
+            }
+        }
+    }
+}
+
+fn decode_failed(error: &splot_decode::DecodeError) -> Refusal {
+    Refusal::new(
+        AnalysisFailure::Unsupported,
+        format!("Cannot decode the stream. {error}"),
+    )
+}
+
+#[cfg(test)]
+mod tests;

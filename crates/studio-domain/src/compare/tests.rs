@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 
+mod metrics;
+
 use super::*;
 use crate::job::Rational;
 use crate::options::OptionValue;

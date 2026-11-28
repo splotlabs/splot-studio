@@ -26,6 +26,7 @@ use std::fmt;
 
 mod align;
 mod config;
+pub mod metrics;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;

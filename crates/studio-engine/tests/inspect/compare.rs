@@ -24,7 +24,7 @@ use super::common::{run_job, spec};
 use super::{Clip, Inspect, TestResult};
 
 /// Encodes `clip` and returns the job and what it recorded.
-fn encoded(
+pub(super) fn encoded(
     dir: &Path,
     clip: &Clip,
     name: &str,
@@ -45,7 +45,7 @@ fn encoded(
     Ok((job, provenance))
 }
 
-fn stream(job: &JobSpec, encode: Option<EncodeProvenance>) -> StreamInput {
+pub(super) fn stream(job: &JobSpec, encode: Option<EncodeProvenance>) -> StreamInput {
     StreamInput {
         path: job.destination.clone(),
         selection: LayerDecodeSelection::Default,
@@ -64,7 +64,10 @@ fn described(inspect: &mut Inspect, input: DescribeInput) -> Result<(String, Sid
 }
 
 /// Describes both sides of `setup` and resolves the session.
-fn session(inspect: &mut Inspect, setup: ComparisonSetup) -> Result<ComparisonSession, String> {
+pub(super) fn session(
+    inspect: &mut Inspect,
+    setup: ComparisonSetup,
+) -> Result<ComparisonSession, String> {
     let side = |inspect: &mut Inspect, side| {
         described(inspect, setup.describe(side).map_err(|e| e.to_string())?)
     };
