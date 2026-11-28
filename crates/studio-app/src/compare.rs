@@ -19,10 +19,12 @@ use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
-    PairingRefusal, Reference, Side, SideFacts, StreamInput,
+    PairingRefusal, Position, Reference, Side, SideFacts, StreamInput,
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Event;
+
+pub mod pictures;
 
 /// The comparison the journal records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -31,6 +33,10 @@ pub struct SavedComparison {
     pub setup: ComparisonSetup,
     /// The identity of the facts last read for them, when both sides were read.
     pub identity: Option<EvidenceIdentity>,
+    /// The selected row of the alignment, absent before journal version 9.
+    /// It is selected again only when a new read has the same identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub position: Option<Position>,
 }
 
 impl SavedComparison {
@@ -196,6 +202,8 @@ impl Compare {
                 Pair::Ready(session) => session.identity(),
                 _ => self.expected.clone(),
             },
+            // The picture area owns the position. The session adds it.
+            position: None,
         })
     }
 

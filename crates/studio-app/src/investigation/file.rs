@@ -38,8 +38,9 @@ use crate::journal::{JournalOrigin, JournalView};
 use crate::portable_preset::publish;
 use crate::recovery::{self, RestoredView};
 
-/// The investigation file format this build writes and reads.
-pub const VERSION: u32 = 1;
+/// The investigation file format this build writes and reads. Version 2
+/// adds the selected position of the comparison.
+pub const VERSION: u32 = 2;
 
 /// The file name the Save dialog suggests.
 pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
@@ -373,6 +374,14 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
                     "an encoder setting text that Studio cannot show",
                 ));
             }
+        }
+        if saved
+            .position
+            .is_some_and(|position| position.a.is_none() && position.b.is_none())
+        {
+            return Err(FileError::Limit(
+                "a comparison position that names no picture",
+            ));
         }
         let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
         if revision.is_some_and(|text| long(text, MAX_REVISION)) {

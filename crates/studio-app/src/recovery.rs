@@ -904,6 +904,7 @@ mod tests {
                 },
             ),
             identity: None,
+            position: None,
         };
         // A comparison is restored as where to read its files again.
         let native = comparison(WirePath::from_path(&abs("/out/other.obu")));

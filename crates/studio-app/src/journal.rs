@@ -19,7 +19,7 @@
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Version 8 adds the decision trace request of a job and the trace outcome
-//! of its report.
+//! of its report. Version 9 adds the selected position of the comparison.
 //! Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
@@ -60,7 +60,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -1032,6 +1032,11 @@ mod tests {
         SavedComparison {
             setup,
             identity: None,
+            // An unmatched row: only side B has an output.
+            position: Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(4),
+            }),
         }
     }
 

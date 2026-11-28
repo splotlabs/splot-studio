@@ -146,6 +146,8 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 /// Reads commands until the end of input, then cancels and joins the job.
 /// The flag is `true` when the job was abandoned instead and must not be
 /// joined.
+// One arm for each command of the protocol.
+#[allow(clippy::too_many_lines)]
 fn serve<'scope>(
     input: &mut impl Read,
     outbox: &'scope Outbox,
@@ -212,6 +214,8 @@ fn serve<'scope>(
             Command::Picture { .. }
             | Command::Play { .. }
             | Command::PictureSample { .. }
+            | Command::ComparePictures { .. }
+            | Command::CompareSample { .. }
             | Command::StopPlayback
             | Command::CloseDocumentPlayback { .. } => {
                 reject_mode(outbox, id, "Use the preview process for pictures.");

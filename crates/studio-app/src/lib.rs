@@ -73,15 +73,16 @@ use crate::state::{AppState, JournalProblem, Startup};
 
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
-    render, render_analysis, render_compare, render_counters, render_investigation, render_jobs,
-    render_preview, render_trace,
+    render, render_analysis, render_compare, render_compare_pictures, render_counters,
+    render_investigation, render_jobs, render_preview, render_trace,
 };
 pub use ui::{
     Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks, ByteRegion,
-    CheckRow, CoefficientView, CompareState, Comparison, DecisionTraces, DecodeExport, EntropyView,
-    ExportForm, ExportPurpose, ExportSourceRow, Fact, JobAction, JobRow, JobView, NavStep, Notice,
-    NoticeWindow, Palette, Playback, QueueRow, References, RowState, SourceView, StageInspector,
-    StageState, TimelineUi, Tone, ViewMode, WorkspaceView,
+    CheckRow, CoefficientView, CompareArrangement, ComparePictures, CompareState, Comparison,
+    DecisionTraces, DecodeExport, EntropyView, ExportForm, ExportPurpose, ExportSourceRow, Fact,
+    JobAction, JobRow, JobView, NavStep, Notice, NoticeWindow, Palette, Playback, QueueRow,
+    References, RowState, SourceView, StageInspector, StageState, TimelineUi, Tone, ViewMode,
+    WorkspaceView,
 };
 pub use ui::{BookmarkRow, Investigation, LayerDetail, Layers};
 
@@ -328,6 +329,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     ));
     render::render_analysis(&window, &analysis::Analysis::new());
     render::render_compare(&window, &compare::Compare::default());
+    render::render_compare_pictures(&window, &compare::pictures::Pictures::default());
     Ok(window)
 }
 
@@ -395,6 +397,112 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         move |apply| send(Input::Grain(apply))
     });
     global.on_close(move || send(Input::Close));
+}
+
+/// Wires the callbacks of the picture area of Compare to `send`, as the app
+/// does. UI tests use it to drive a session the way the window does.
+pub fn bind_compare_pictures(
+    window: &AppWindow,
+    send: impl Fn(compare::pictures::Input) + Clone + 'static,
+) {
+    use compare::pictures::Input;
+    use studio_domain::compare::Side;
+    let global = window.global::<ComparePictures>();
+    let index = |send: &dyn Fn(Input), make: fn(usize) -> Input, value: i32| {
+        if let Ok(value) = usize::try_from(value) {
+            send(make(value));
+        }
+    };
+    global.on_choose_mode({
+        let send = send.clone();
+        move |mode| index(&send, Input::Mode, mode)
+    });
+    global.on_choose_surface({
+        let send = send.clone();
+        move |surface| index(&send, Input::Surface, surface)
+    });
+    global.on_choose_zoom({
+        let send = send.clone();
+        move |zoom| index(&send, Input::Zoom, zoom)
+    });
+    global.on_choose_gain({
+        let send = send.clone();
+        move |gain| index(&send, Input::Gain, gain)
+    });
+    global.on_show_side({
+        let send = send.clone();
+        move |side| send(Input::Show(if side == 0 { Side::A } else { Side::B }))
+    });
+    global.on_hold({
+        let send = send.clone();
+        move |held| send(Input::Hold(held))
+    });
+    global.on_pan({
+        let send = send.clone();
+        let weak = window.as_weak();
+        move |dx, dy| {
+            let scale = weak.upgrade().map_or(1.0, |w| w.window().scale_factor());
+            // A pan is a few thousand pixels at most, so the cast cannot truncate.
+            #[allow(clippy::cast_possible_truncation)]
+            let physical = |logical: f32| (f64::from(logical) * f64::from(scale)).round() as i64;
+            send(Input::Pan(physical(dx), physical(dy)));
+        }
+    });
+    global.on_set_wipe({
+        let send = send.clone();
+        move |position| {
+            let position = u16::try_from(position.max(0)).unwrap_or(u16::MAX);
+            send(Input::Wipe(position));
+        }
+    });
+    global.on_set_signed({
+        let send = send.clone();
+        move |signed| send(Input::Signed(signed))
+    });
+    global.on_step({
+        let send = send.clone();
+        move |rows| send(Input::Step(i64::from(rows)))
+    });
+    global.on_seek({
+        let send = send.clone();
+        move |row| {
+            if let Ok(row) = u64::try_from(row) {
+                send(Input::Seek(row));
+            }
+        }
+    });
+    global.on_resized({
+        let send = send.clone();
+        move |width, height, gap| {
+            if let (Ok(width), Ok(height), Ok(gap)) = (
+                u32::try_from(width),
+                u32::try_from(height),
+                u32::try_from(gap),
+            ) {
+                send(Input::Resized { width, height, gap });
+            }
+        }
+    });
+    global.on_pick({
+        let send = send.clone();
+        move |x, y, width, height| {
+            send(Input::Pick {
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    });
+    global.on_read_sample({
+        let send = send.clone();
+        move |x, y| send(Input::Sample(x.trim().parse().ok(), y.trim().parse().ok()))
+    });
+    global.on_move_sample({
+        let send = send.clone();
+        move |dx, dy| send(Input::MoveSample(i64::from(dx), i64::from(dy)))
+    });
+    global.on_clear_sample(move || send(Input::ClearSample));
 }
 
 /// Wires the notes and bookmarks of the investigation panel to `send`, as

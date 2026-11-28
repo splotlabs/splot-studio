@@ -66,6 +66,7 @@ fn comparison(a: &Path, b: &Path) -> SavedComparison {
     SavedComparison {
         setup,
         identity: None,
+        position: None,
     }
 }
 
@@ -254,20 +255,22 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         parse_value(&value, &dir.0)
     };
 
-    for version in [0, 2, 7, u32::MAX] {
+    for version in [0, 1, 7, u32::MAX] {
         let result = edit(&|v| v["version"] = json!(version));
         assert!(
             matches!(result, Err(FileError::Version(found)) if found == version),
             "{version}: {result:?}"
         );
     }
-    let message = FileError::Version(2).to_string();
+    let message = FileError::Version(1).to_string();
     assert!(
-        message.contains("format 2") && message.contains("format 1"),
+        message.contains("format 1") && message.contains("format 2"),
         "{message}"
     );
 
-    let format: [&dyn Fn(&mut Value); 6] = [
+    let format: [&dyn Fn(&mut Value); 8] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": -1, "b": 2}),
+        &|v| v["view"]["comparison"]["position"] = json!({"a": "0", "b": null}),
         &|v| v["version"] = json!("1"),
         &|v| v["version"] = json!(-1),
         &|v| v["command"] = json!("rm -rf /"),
@@ -290,15 +293,20 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             && !e.to_string().contains("saved the investigation")),
         "the parser message is shown"
     );
-    for bytes in [&b"not json"[..], b"{}", b"[1]", b""] {
+    for bytes in [&b"not json"[..], b"{}", b"[1]", b"[2]", b""] {
         let result = parse(bytes, &dir.0);
-        assert!(matches!(result, Err(FileError::Format(_))), "{result:?}");
+        // serde reads a one-element array as the header: `[1]` names format 1.
+        assert!(
+            matches!(result, Err(FileError::Format(_) | FileError::Version(1))),
+            "{result:?}"
+        );
     }
 
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
     let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 10] = [
+    let limit: [&dyn Fn(&mut Value); 11] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["note"] = long(MAX_BOOKMARK_NOTE + 1),
@@ -320,6 +328,16 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             "{at}: {result:?}"
         );
     }
+    // A row that only one side has is a position.
+    let unmatched = edit(&|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": 3}));
+    assert!(
+        unmatched.is_ok_and(|loaded| loaded.view.comparison.and_then(|c| c.position)
+            == Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(3)
+            })),
+        "an unmatched row"
+    );
     // The limits are inclusive.
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
     assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
@@ -328,7 +346,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));
     // Nesting is bounded by the parser, far below the size limit.
     let deep = format!(
-        r#"{{"version":1,"view":{}{}}}"#,
+        r#"{{"version":{VERSION},"view":{}{}}}"#,
         "[".repeat(100_000),
         "]".repeat(100_000)
     );
@@ -676,7 +694,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
 
     let hash = "ab".repeat(32);
     for expected in [
-        "Investigation format 1. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+        "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
         "It includes no media.",
         "    The second frame has a seam.\n    Check the tile edge.\n",
         &format!(
@@ -750,7 +768,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         headings(&text),
         [
             "Splot Studio investigation report",
-            "Investigation format 1. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+            "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
             "This report names each file by its file name only. It includes no media.",
             "A value is verified only where the report says so.",
             "Notes",

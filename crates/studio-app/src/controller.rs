@@ -30,8 +30,8 @@ use crate::activity::{self, Changed};
 use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
-    render, render_analysis, render_compare, render_counters, render_jobs, render_preview,
-    render_trace,
+    render, render_analysis, render_compare, render_compare_pictures, render_counters, render_jobs,
+    render_preview, render_trace,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -49,6 +49,8 @@ pub struct Controller {
     cancel_deadline: Timer,
     /// Fires [`RESIZE_SETTLE`] after the picture area's size last changed.
     resize_settle: Timer,
+    /// Fires [`RESIZE_SETTLE`] after the Compare picture area's size last changed.
+    compare_resize_settle: Timer,
     advanced: RefCell<advanced::Editor>,
     advanced_settle: Timer,
     preset_files: presets::PresetFiles,
@@ -113,7 +115,7 @@ const FIT_SETTLE: Duration = Duration::from_millis(300);
 
 /// How long the picture area's size must hold before pictures are asked
 /// for at the new size (moving between screens can change it repeatedly).
-const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 
 /// The picture area and a row thumbnail, in physical pixels.
 fn geometry(window: &AppWindow) -> Input {
@@ -162,6 +164,7 @@ impl Controller {
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
+            compare_resize_settle: Timer::default(),
             advanced: RefCell::default(),
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
@@ -260,6 +263,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        render_compare_pictures(window, session.compare_pictures());
         crate::render_investigation(window, &session);
         render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
@@ -603,9 +607,7 @@ impl Controller {
         if outcome.analysis {
             investigation::render_documents(&window, &session);
         }
-        if outcome.compare {
-            render_compare(&window, session.compare());
-        }
+        Self::draw_compare(&window, &session, outcome.compare, outcome.pictures);
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
                 &window,
@@ -771,6 +773,7 @@ impl Controller {
         self.clock.stop();
         self.cancel_deadline.stop();
         self.resize_settle.stop();
+        self.compare_resize_settle.stop();
         self.session.borrow_mut().shutdown();
         self.report_writers.finish();
     }

@@ -32,6 +32,7 @@ use studio_domain::settings::OutputKind;
 
 use crate::activity::{self, Changed};
 use crate::analysis::{self, Analysis};
+use crate::compare::SavedComparison;
 use crate::engine::{self, Delivery, Ending, EngineStatus, Role, Worker};
 use crate::jobs::{self, Work};
 use crate::journal::{self, JournalView, Writer};
@@ -44,6 +45,7 @@ use crate::workspace::Workspace;
 mod advanced;
 mod batch;
 mod compare;
+mod compare_pictures;
 mod export;
 mod investigation;
 mod preflight;
@@ -76,6 +78,8 @@ pub enum Route {
     Batch(u64),
     /// The process that reads a comparison, by spawn number.
     Compare(u64),
+    /// The preview process of a comparison, by spawn number.
+    ComparePictures(u64),
     /// The process that checks a decision trace, by spawn number.
     Trace(u64),
     /// The export worker for this job ID.
@@ -121,6 +125,8 @@ pub enum UiEffect {
 }
 
 /// What one dispatch changed, for the window.
+// Each flag names one part of the window to draw again.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     /// What only the window can do, in order.
@@ -135,6 +141,8 @@ pub struct Outcome {
     pub advanced: bool,
     /// The Compare workspace changed.
     pub compare: bool,
+    /// The picture area of the Compare workspace changed.
+    pub pictures: bool,
 }
 
 impl Outcome {
@@ -150,6 +158,7 @@ impl Outcome {
             analysis: false,
             advanced: false,
             compare: false,
+            pictures: false,
         }
     }
 
@@ -163,6 +172,7 @@ impl Outcome {
         self.analysis |= other.analysis;
         self.advanced |= other.advanced;
         self.compare |= other.compare;
+        self.pictures |= other.pictures;
     }
 }
 
@@ -203,6 +213,10 @@ pub struct Session {
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
+    compare_pictures: crate::compare::pictures::Pictures,
+    /// The preview process of the comparison, with its spawn number.
+    compare_previewer: Option<(u64, Worker)>,
+    compare_previewers_started: u64,
     investigation: crate::investigation::Investigation,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
@@ -269,13 +283,16 @@ impl Session {
             export_notice: None,
             batch_worker: None,
             batch_workers_started: 0,
-            compare: crate::compare::Compare::restored(comparison),
+            compare: crate::compare::Compare::restored(comparison.clone()),
             compare_worker: None,
             compare_workers_started: 0,
             trace: crate::trace::Trace::default(),
             trace_worker: None,
             trace_workers_started: 0,
             compare_dialog: None,
+            compare_pictures: crate::compare::pictures::Pictures::default(),
+            compare_previewer: None,
+            compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
             inspector: None,
             inspectors_started: 0,
@@ -287,6 +304,7 @@ impl Session {
             saved_view: None,
             shut_down: false,
         };
+        session.compare_pictures.restore(comparison.as_ref());
         session.note_storage();
         session.read_if_shown();
         session.persist();
@@ -458,6 +476,7 @@ impl Session {
             self.read_if_shown();
             outcome.analysis |= self.analysis.take_dirty();
             outcome.compare |= self.compare.take_dirty();
+            outcome.pictures |= self.sync_compare_pictures();
         }
         if outcome.changed == Changed::Phase || self.state.workspace() != workspace {
             self.sync_preview();
@@ -795,7 +814,10 @@ impl Session {
             return Outcome::nothing();
         }
         let effects = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
             Delivery::Event(envelope) => self.analysis.event(envelope.request_id, envelope.body),
@@ -842,7 +864,10 @@ impl Session {
             }
             Route::Probe(id) => {
                 let result = match delivery {
-                    Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+                    Delivery::Advanced(_)
+                    | Delivery::JournalSaved(_)
+                    | Delivery::Related(_)
+                    | Delivery::Pairs(_) => {
                         return nothing;
                     }
                     Delivery::Event(e) if e.request_id != id => return nothing,
@@ -907,6 +932,7 @@ impl Session {
             Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
+            Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
@@ -928,7 +954,10 @@ impl Session {
             return self.deliver_preflight(id, delivery, now);
         }
         let input = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => {
@@ -992,7 +1021,10 @@ impl Session {
     fn deliver_preview(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
         let current = self.previewer.as_ref().is_some_and(|(n, _)| *n == spawn);
         let effects = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
             Delivery::Pictures(slot) => match slot.take() {
@@ -1196,7 +1228,10 @@ impl Session {
     fn view(&self) -> JournalView {
         let (saved, shown) = self.analysis.saved();
         JournalView {
-            comparison: self.compare.saved(),
+            comparison: self.compare.saved().map(|saved| SavedComparison {
+                position: self.compare_pictures.saved_position(),
+                ..saved
+            }),
             investigation: self.investigation.record().clone(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
@@ -1215,6 +1250,9 @@ impl Session {
                     read.filter = RowFilter::default();
                     read.bytes_shown = true;
                 }
+            }
+            if let Some(comparison) = &mut view.comparison {
+                comparison.position = None;
             }
             view
         };
@@ -1279,6 +1317,7 @@ impl Session {
             self.inspector.take().map(|(_, w)| w),
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
+            self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
             self.take_export_worker(),
         ];

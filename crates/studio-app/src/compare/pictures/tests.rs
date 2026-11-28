@@ -1,0 +1,915 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::{
+    AlignmentBasis, Clock, ComparisonSetup, DifferenceHeader, PairHeader, SideFacts,
+};
+use studio_domain::job::{SourceFingerprint, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{ColorBasis, ColorMatrix, PictureOptions};
+
+use super::*;
+
+const AREA: Input = Input::Resized {
+    width: 716,
+    height: 403,
+    gap: 4,
+};
+
+fn stream(name: &str) -> StreamInput {
+    StreamInput {
+        path: WirePath::Utf8(format!("/media/{name}")),
+        selection: LayerDecodeSelection::Default,
+        encode: None,
+    }
+}
+
+fn domain(width: u32, height: u32, bit_depth: u8) -> SampleDomain {
+    SampleDomain {
+        width,
+        height,
+        bit_depth,
+        chroma: ChromaLayout::Yuv420,
+        primaries: None,
+        transfer: None,
+        matrix: None,
+        full_range: None,
+        chroma_position: None,
+        film_grain: false,
+    }
+}
+
+fn facts(len: u64, outputs: u64, domain: SampleDomain) -> SideFacts {
+    SideFacts {
+        fingerprint: SourceFingerprint {
+            len,
+            modified: Some((1_800_000_000, 0)),
+        },
+        digest: Some(SourceDigest {
+            sha256: format!("{len:064x}"),
+            bytes: len,
+        }),
+        outputs: Some(outputs),
+        domain: Some(domain),
+        clock: Clock::Absent,
+    }
+}
+
+/// Side A has 4 outputs and side B has 5. Output `n` of side A matches
+/// output `n + offset` of side B.
+fn session(offset: i64, a: SampleDomain, b: SampleDomain) -> ComparisonSession {
+    let mut setup = ComparisonSetup::new(Reference::Stream(stream("a.ivf")), stream("b.ivf"));
+    setup.basis = AlignmentBasis::AssumedOffset { offset };
+    ComparisonSession::resolve(setup, "rev".into(), facts(700, 4, a), facts(900, 5, b))
+        .unwrap_or_else(|refusal| unreachable!("{refusal}"))
+}
+
+fn alike(offset: i64) -> ComparisonSession {
+    session(offset, domain(64, 48, 10), domain(64, 48, 10))
+}
+
+/// The area of a shown comparison, with the effects of its first sync.
+fn shown(session: &ComparisonSession) -> (Pictures, Vec<Effect>) {
+    let mut pictures = Pictures::default();
+    assert_eq!(pictures.input(AREA), []);
+    let effects = pictures.sync(Some(session), true);
+    (pictures, effects)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Asked {
+    generation: u64,
+    a: Option<u64>,
+    b: Option<u64>,
+    surface: PictureSurface,
+    content: PairContent,
+    view: PictureView,
+    size: PictureBox,
+    grain: GrainPolicy,
+}
+
+/// The newest picture request in `effects`. A request names document 1 for
+/// side A and document 2 for side B.
+fn asked(effects: &[Effect]) -> Asked {
+    let request = effects.iter().rev().find_map(|effect| match effect {
+        Effect::Send(
+            id,
+            Command::ComparePictures {
+                generation,
+                a,
+                b,
+                grain,
+                surface,
+                content,
+                view,
+                size,
+            },
+        ) => {
+            assert_eq!(id, generation);
+            for (side, document) in [(a, 1), (b, 2)] {
+                assert!(side.as_ref().is_none_or(|output| matches!(
+                    output.target,
+                    PictureTarget::Document { document: id, .. } if id == document
+                )));
+            }
+            Some(Asked {
+                generation: *generation,
+                a: a.as_ref().map(|output| output.ordinal),
+                b: b.as_ref().map(|output| output.ordinal),
+                surface: *surface,
+                content: *content,
+                view: *view,
+                size: *size,
+                grain: *grain,
+            })
+        }
+        _ => None,
+    });
+    request.unwrap_or_else(|| unreachable!("no picture request in {effects:?}"))
+}
+
+/// Whether `effects` ask the engine for no picture and no sample.
+fn sends_nothing(effects: &[Effect]) -> bool {
+    effects
+        .iter()
+        .all(|effect| matches!(effect, Effect::Send(_, Command::StopPlayback)))
+}
+
+/// The picture size and view the engine gives a `frame` for a request.
+fn rendered(asked: &Asked, frame: (u32, u32)) -> (u16, u16, PictureView) {
+    let factor = match asked.view {
+        PictureView::Zoom { factor, .. } => u32::from(factor),
+        _ => 1,
+    };
+    let fit = |frame: u32, pixels: u16| {
+        u16::try_from(frame.min(u32::from(pixels) / factor)).unwrap_or(u16::MAX)
+    };
+    (
+        fit(frame.0, asked.size.width),
+        fit(frame.1, asked.size.height),
+        asked.view,
+    )
+}
+
+fn side(asked: &Asked, ordinal: u64, frame: (u32, u32)) -> Box<PictureHeader> {
+    let (width, height, view) = rendered(asked, frame);
+    Box::new(PictureHeader {
+        generation: asked.generation,
+        origin: PictureOrigin::Document,
+        output: None,
+        options: PictureOptions {
+            surface: asked.surface,
+            grain: asked.grain,
+        },
+        document_info: None,
+        frame: ordinal,
+        time: None,
+        frame_count: None,
+        width,
+        height,
+        frame_width: frame.0,
+        frame_height: frame.1,
+        view,
+        basis: ColorBasis {
+            matrix: ColorMatrix::Bt709,
+            assumed: true,
+        },
+    })
+}
+
+/// The answer the engine gives a request for sides of `frame` samples.
+fn answer(asked: &Asked, frame: (u32, u32)) -> PairPictures {
+    let mut header = PairHeader {
+        generation: asked.generation,
+        a: None,
+        b: None,
+        difference: None,
+    };
+    match asked.content {
+        PairContent::Sides => {
+            header.a = asked.a.map(|ordinal| side(asked, ordinal, frame));
+            header.b = asked.b.map(|ordinal| side(asked, ordinal, frame));
+        }
+        PairContent::Difference { display } => {
+            let (width, height, view) = rendered(asked, frame);
+            header.difference = Some(DifferenceHeader {
+                plane: plane(asked.surface),
+                bit_depth: 10,
+                display,
+                width,
+                height,
+                frame_width: frame.0,
+                frame_height: frame.1,
+                view,
+            });
+        }
+    }
+    built(header)
+}
+
+fn built(header: PairHeader) -> PairPictures {
+    let bytes = header
+        .payload_lens()
+        .map_or(0, |lens| lens.iter().sum::<u32>() as usize);
+    PairPictures::new(header.generation, header, &vec![0; bytes])
+        .unwrap_or_else(|| unreachable!("an invalid header"))
+}
+
+const FRAME: (u32, u32) = (64, 48);
+
+/// Shows the row that `effects` asks for.
+fn show(pictures: &mut Pictures, effects: &[Effect]) -> Vec<Effect> {
+    let request = asked(effects);
+    pictures.pictures(answer(&request, FRAME))
+}
+
+fn mode(mode: Mode, pictures: &Pictures) -> Input {
+    let index = pictures.modes().iter().position(|m| *m == mode);
+    Input::Mode(index.unwrap_or_else(|| unreachable!("{mode:?} is not offered")))
+}
+
+/// The sample request in `effects`: its generation, the outputs of side A
+/// and side B, the coordinate and whether it asks for the difference.
+fn sample_asked(effects: &[Effect]) -> (u64, [Option<u64>; 2], SamplePoint, bool) {
+    let [
+        Effect::Send(
+            id,
+            Command::CompareSample {
+                generation,
+                a,
+                b,
+                point,
+                difference,
+                ..
+            },
+        ),
+    ] = effects
+    else {
+        unreachable!("no single sample request in {effects:?}")
+    };
+    assert_eq!(id, generation);
+    let ordinals = [a, b].map(|side| side.as_ref().map(|output| output.ordinal));
+    (*generation, ordinals, *point, *difference)
+}
+
+#[test]
+fn a_row_asks_for_the_outputs_that_the_mapping_pairs() {
+    let session = alike(2);
+    let (mut pictures, effects) = shown(&session);
+    assert_eq!(pictures.rows(), 6);
+    // Row 0: side B has two outputs before the first pair.
+    let first = asked(&effects);
+    assert_eq!((first.a, first.b), (None, Some(0)));
+    assert_eq!(first.content, PairContent::Sides);
+    assert_eq!(first.view, PictureView::Fit);
+    assert_eq!((first.size.width, first.size.height), (716, 403));
+    assert_eq!(view(&pictures).stage, Stage::Loading);
+    assert_eq!(show(&mut pictures, &effects), []);
+    let shown = view(&pictures);
+    assert_eq!(shown.stage, Stage::Picture);
+    assert!(shown.row_unmatched);
+    assert_eq!(shown.row_text, "Row 1 of 6");
+    assert_eq!(shown.panes[0].label, "Side B · output 0");
+
+    // The shared position names the outputs, not the row number.
+    let pair = Position {
+        a: Some(1),
+        b: Some(3),
+    };
+    let (found, effects) = pictures.seek(pair);
+    assert!(found);
+    assert_eq!(pictures.position(), Some(pair));
+    let request = asked(&effects);
+    assert_eq!((request.a, request.b), (Some(1), Some(3)));
+    // A position that the alignment does not hold changes nothing.
+    let wrong = Position {
+        a: Some(1),
+        b: Some(1),
+    };
+    assert_eq!(pictures.seek(wrong), (false, Vec::new()));
+    assert_eq!(pictures.position(), Some(pair));
+    // The last row: only side A.
+    let effects = pictures.input(Input::Step(99));
+    let last = asked(&effects);
+    assert_eq!((last.a, last.b), (Some(3), None));
+    assert_eq!(pictures.input(Input::Step(1)), []);
+}
+
+#[test]
+fn delayed_and_reordered_answers_never_show_another_row() {
+    let session = alike(0);
+    let (mut pictures, first) = shown(&session);
+    // Three moves before any answer: rows 1, 2 and 3.
+    let second = pictures.input(Input::Step(1));
+    let third = pictures.input(Input::Step(1));
+    let fourth = pictures.input(Input::Seek(3));
+    let requests = [&first, &second, &third, &fourth].map(|effects| asked(effects));
+    assert!(
+        requests
+            .windows(2)
+            .all(|w| w[0].generation < w[1].generation)
+    );
+    assert_eq!(requests.map(|r| r.b), [Some(0), Some(1), Some(2), Some(3)]);
+
+    // The answers of the replaced requests arrive late and out of order.
+    for stale in [2, 0, 1] {
+        assert_eq!(pictures.pictures(answer(&requests[stale], FRAME)), []);
+        assert_eq!(view(&pictures).stage, Stage::Loading);
+        assert_eq!(pictures.picture_bytes(), 0);
+    }
+    // An answer with the newest generation and the outputs of another row.
+    let wrong = Asked {
+        a: Some(2),
+        b: Some(2),
+        ..requests[3]
+    };
+    assert_eq!(pictures.pictures(answer(&wrong, FRAME)), []);
+    let refused = view(&pictures);
+    assert_eq!(refused.stage, Stage::Unavailable);
+    assert!(
+        refused.message.contains("did not name"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(pictures.picture_bytes(), 0);
+
+    // The row is asked for again after a step away and back.
+    pictures.input(Input::Step(-1));
+    let again = pictures.input(Input::Step(1));
+    assert_eq!(show(&mut pictures, &again), []);
+    let shown = view(&pictures);
+    assert_eq!((shown.stage, shown.message.as_str()), (Stage::Picture, ""));
+    // In the single view the first pane is the shown side: side B.
+    assert_eq!(shown.panes[0].label, "Side B · output 3");
+    // A late copy of an old answer changes nothing.
+    assert_eq!(pictures.pictures(answer(&requests[1], FRAME)), []);
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 3");
+}
+
+#[test]
+fn the_row_before_stays_labelled_as_itself_while_the_next_row_is_decoded() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let next = pictures.input(Input::Step(1));
+    let waiting = view(&pictures);
+    // No flicker: the pictures of row 1 stay, with their own outputs.
+    assert_eq!(waiting.stage, Stage::Picture);
+    assert_eq!(waiting.row_text, "Row 2 of 5");
+    assert_eq!(waiting.panes[0].label, "Side B · output 0");
+    assert!(waiting.message.contains("decodes"), "{}", waiting.message);
+    assert!(waiting.spoken.contains("output 0") && waiting.spoken.contains("decodes"));
+    pictures.progress(asked(&next).generation, PictureStage::Replay, 1, Some(2));
+    assert!(view(&pictures).message.contains("1 of 2"));
+    // Progress of a replaced request is not shown.
+    pictures.progress(asked(&effects).generation, PictureStage::Replay, 7, Some(9));
+    assert!(!view(&pictures).message.contains("7 of 9"));
+    show(&mut pictures, &next);
+    let arrived = view(&pictures);
+    assert_eq!((arrived.message.as_str(), arrived.row), ("", 1));
+    assert_eq!(arrived.panes[0].label, "Side B · output 1");
+}
+
+#[test]
+fn toggle_hold_and_wipe_use_the_one_answer_on_screen() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let bytes = pictures.picture_bytes();
+    assert_eq!(bytes, 2 * 64 * 48 * 3);
+
+    // The single view switches between the two pictures of one answer.
+    assert!(view(&pictures).showing_b);
+    assert_eq!(pictures.input(Input::Show(Side::A)), []);
+    assert_eq!(view(&pictures).panes[0].label, "Side A · output 0");
+    assert_eq!(pictures.input(Input::Hold(true)), []);
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 0");
+    assert_eq!(pictures.input(Input::Hold(false)), []);
+    assert!(!view(&pictures).showing_b);
+    assert_eq!(pictures.picture_bytes(), bytes);
+
+    // The wipe has the same box as the single view: no new request.
+    assert_eq!(pictures.input(mode(Mode::Wipe, &pictures)), []);
+    let wipe = view(&pictures);
+    assert_eq!(wipe.arrangement, Arrangement::Wipe);
+    assert_eq!(wipe.panes[0].label, "Side A · output 0");
+    assert_eq!(wipe.panes[1].label, "Side B · output 0");
+    assert_eq!(pictures.input(Input::Wipe(250)), []);
+    assert!((view(&pictures).wipe - 0.25).abs() < f32::EPSILON);
+    assert_eq!(pictures.input(Input::Wipe(9_999)), []);
+    assert!((view(&pictures).wipe - 1.0).abs() < f32::EPSILON);
+    // Holding applies to the single view only.
+    assert_eq!(pictures.input(Input::Hold(true)), []);
+    assert_eq!(view(&pictures).panes[0].label, "Side A · output 0");
+
+    // Side by side: each picture gets half of the area, in one request.
+    let effects = pictures.input(mode(Mode::SideBySide, &pictures));
+    let request = asked(&effects);
+    assert_eq!((request.size.width, request.size.height), (356, 403));
+    assert_eq!((request.a, request.b), (Some(0), Some(0)));
+    show(&mut pictures, &effects);
+    assert_eq!(view(&pictures).arrangement, Arrangement::Two);
+}
+
+#[test]
+fn zoom_and_pan_move_both_sides_in_one_request() {
+    let big = domain(1920, 1080, 10);
+    let session = session(0, big, big);
+    let (mut pictures, effects) = shown(&session);
+    let frame = (1920, 1080);
+    pictures.pictures(answer(&asked(&effects), frame));
+    let zoom = ZOOMS.iter().position(|zoom| *zoom == 2);
+    let effects = pictures.input(Input::Zoom(zoom.unwrap_or(0)));
+    let request = asked(&effects);
+    // 716 x 403 pixels show 358 x 201 samples, from the centre.
+    assert_eq!(
+        request.view,
+        PictureView::Zoom {
+            x: (1920 - 358) / 2,
+            y: (1080 - 201) / 2,
+            factor: 2
+        }
+    );
+    pictures.pictures(answer(&request, frame));
+    assert_eq!(view(&pictures).magnification, 2);
+
+    // 33 pixels at 2:1 are 16 samples. The spare pixel waits for the next move.
+    let effects = pictures.input(Input::Pan(33, -4));
+    let moved = asked(&effects);
+    assert_eq!(
+        moved.view,
+        PictureView::Zoom {
+            x: 781 + 16,
+            y: 439 - 2,
+            factor: 2
+        }
+    );
+    let effects = pictures.input(Input::Pan(1, 0));
+    let request = asked(&effects);
+    assert!(matches!(request.view, PictureView::Zoom { x: 798, .. }));
+    // The answer of the replaced pan is not shown.
+    assert_eq!(pictures.pictures(answer(&moved, frame)), []);
+    assert_ne!(view(&pictures).message, "");
+    // An answer whose sides have two origins is refused.
+    let mut split = PairHeader {
+        generation: request.generation,
+        a: Some(side(&request, 0, frame)),
+        b: Some(side(&request, 0, frame)),
+        difference: None,
+    };
+    if let Some(b) = &mut split.b {
+        b.view = PictureView::Zoom {
+            x: 0,
+            y: 0,
+            factor: 2,
+        };
+    }
+    pictures.pictures(built(split));
+    let refused = view(&pictures);
+    assert_eq!(refused.stage, Stage::Unavailable);
+    assert!(
+        refused.message.contains("one geometry"),
+        "{}",
+        refused.message
+    );
+    // The pan stops at the edge of the picture.
+    let effects = pictures.input(Input::Pan(-1_000_000, -1_000_000));
+    assert!(matches!(
+        asked(&effects).view,
+        PictureView::Zoom { x: 0, y: 0, .. }
+    ));
+}
+
+#[test]
+fn unmatched_rows_have_one_side_and_no_difference() {
+    let session = alike(2);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    // Row 0 has side B only. The wipe shows that one picture.
+    assert_eq!(pictures.input(mode(Mode::Wipe, &pictures)), []);
+    let one = view(&pictures);
+    assert_eq!(one.arrangement, Arrangement::One);
+    assert_eq!(one.panes[0].label, "Side B · output 0");
+    // Side by side says which side is missing.
+    let effects = pictures.input(mode(Mode::SideBySide, &pictures));
+    show(&mut pictures, &effects);
+    let two = view(&pictures);
+    assert!(two.panes[0].pixels.is_none() && two.panes[1].pixels.is_some());
+    assert_eq!(two.panes[0].label, "Side A has no picture in this row");
+
+    // No difference is asked for a row with one side.
+    let effects = pictures.input(mode(Mode::Difference, &pictures));
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let gap = view(&pictures);
+    assert_eq!(gap.stage, Stage::Unavailable);
+    assert!(gap.message.contains("no difference"), "{}", gap.message);
+    assert_eq!(gap.surfaces, ["Y plane", "U plane", "V plane"]);
+    // A matched row has one.
+    let effects = pictures.input(Input::Seek(2));
+    let request = asked(&effects);
+    assert_eq!((request.a, request.b), (Some(0), Some(2)));
+    assert_eq!(request.surface, PictureSurface::Y);
+    let display = DifferenceDisplay {
+        signed: true,
+        gain: 1,
+    };
+    assert_eq!(request.content, PairContent::Difference { display });
+    show(&mut pictures, &effects);
+    let difference = view(&pictures);
+    assert_eq!(difference.panes[0].label, "A − B · Y luma · signed · ×1");
+    assert!(
+        difference
+            .notes
+            .iter()
+            .any(|note| note.contains("not multiplied"))
+    );
+    // The amplification, the sign and the plane are part of the request.
+    pictures.input(Input::Gain(3));
+    pictures.input(Input::Signed(false));
+    let request = asked(&pictures.input(Input::Surface(1)));
+    let display = DifferenceDisplay {
+        signed: false,
+        gain: 8,
+    };
+    assert_eq!(request.content, PairContent::Difference { display });
+    assert_eq!(request.surface, PictureSurface::U);
+}
+
+#[test]
+fn incompatible_sides_get_pictures_and_never_a_difference() {
+    // Two depths at one size: sample values cannot be compared.
+    let depths = session(0, domain(64, 48, 8), domain(64, 48, 10));
+    let (mut pictures, effects) = shown(&depths);
+    assert_eq!(
+        pictures.modes(),
+        [Mode::Single, Mode::SideBySide, Mode::Wipe]
+    );
+    show(&mut pictures, &effects);
+    assert!(view(&pictures).notes[0].contains("cannot be compared"));
+    // Each side shows its own value. No difference is asked for.
+    let (generation, _, point, difference) =
+        sample_asked(&pictures.input(Input::Sample(Some(3), Some(4))));
+    assert!(!difference);
+    // A difference that nobody asked for is not shown.
+    pictures.sample_answer(generation, point, Some(255), Some(1023), Some(-768));
+    let refused = view(&pictures);
+    assert!(refused.sample_problem && refused.sample_copy.is_empty());
+    let (generation, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(4))));
+    pictures.sample_answer(generation, point, Some(255), Some(1023), None);
+    assert_eq!(
+        view(&pictures).sample_lines,
+        [
+            "Y luma (3, 4)",
+            "A = 255 (8 bits), output 0",
+            "B = 1023 (10 bits), output 0",
+            "No difference: the sample values cannot be compared.",
+        ]
+    );
+    // A value above the depth of its side is refused.
+    let (generation, _, moved, _) = sample_asked(&pictures.input(Input::MoveSample(2, 0)));
+    assert_eq!(moved.x, 5);
+    pictures.sample_answer(generation, moved, Some(256), Some(0), None);
+    assert!(view(&pictures).sample_problem);
+
+    // Two sizes: each picture is fitted, and nothing claims one position.
+    let sizes = session(0, domain(64, 48, 10), domain(128, 96, 10));
+    let (mut pictures, effects) = shown(&sizes);
+    assert_eq!(pictures.modes(), [Mode::Single, Mode::SideBySide]);
+    let request = asked(&effects);
+    assert_eq!(request.view, PictureView::Fit);
+    for input in [
+        Input::Zoom(3),
+        Input::Sample(Some(1), Some(1)),
+        Input::MoveSample(1, 0),
+        Input::Mode(3),
+    ] {
+        assert_eq!(pictures.input(input), [], "{input:?}");
+    }
+    let fitted = view(&pictures);
+    assert!(!fitted.shared && fitted.sample_lines.is_empty());
+    assert!(fitted.notes[0].contains("scales each picture to fit"));
+    // The two pictures of an answer may then have two sizes.
+    let header = PairHeader {
+        generation: request.generation,
+        a: Some(side(&request, 0, (64, 48))),
+        b: Some(side(&request, 0, (128, 96))),
+        difference: None,
+    };
+    pictures.pictures(built(header));
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+    assert_eq!(
+        pictures.input(Input::Pick {
+            x: 1,
+            y: 1,
+            width: 64,
+            height: 48
+        }),
+        []
+    );
+}
+
+#[test]
+fn sample_values_are_exact_checked_and_follow_the_row() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    // A click in the middle of a 64 x 48 picture painted at 640 x 480.
+    let (generation, ordinals, point, difference) = sample_asked(&pictures.input(Input::Pick {
+        x: 325,
+        y: 245,
+        width: 640,
+        height: 480,
+    }));
+    assert_eq!((point.plane, point.x, point.y), (SamplePlane::Y, 32, 24));
+    assert_eq!((ordinals, difference), ([Some(0), Some(0)], true));
+    let waiting = view(&pictures);
+    assert_eq!(waiting.sample_lines[1], "Studio reads the values.");
+    let marker = waiting.marker.unwrap_or_default();
+    assert!((marker.0 - 32.5 / 64.0).abs() < 1e-6 && (marker.1 - 24.5 / 48.0).abs() < 1e-6);
+
+    // An answer for another coordinate, and one whose difference is not A − B.
+    let other = SamplePoint { x: 31, ..point };
+    pictures.sample_answer(generation, other, Some(1), Some(2), Some(-1));
+    assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
+    pictures.sample_answer(generation, point, Some(512), Some(520), Some(8));
+    assert!(view(&pictures).sample_problem);
+
+    // The keyboard moves the sample by one. The values are read again.
+    let (generation, _, point, _) = sample_asked(&pictures.input(Input::MoveSample(1, -1)));
+    assert_eq!((point.x, point.y), (33, 23));
+    pictures.sample_answer(generation, point, Some(512), Some(520), Some(-8));
+    let read = view(&pictures);
+    assert_eq!(
+        read.sample_lines,
+        [
+            "Y luma (33, 23)",
+            "A = 512 (10 bits), output 0",
+            "B = 520 (10 bits), output 0",
+            "A − B = -8",
+        ]
+    );
+    assert_eq!(read.sample_copy, read.sample_lines.join("\n"));
+    assert_eq!(
+        (read.sample_x.as_str(), read.sample_y.as_str()),
+        ("33", "23")
+    );
+    // The same answer again changes nothing.
+    pictures.sample_answer(generation, point, Some(1), Some(1), Some(0));
+    assert_eq!(view(&pictures).sample_lines[3], "A − B = -8");
+
+    // A step keeps the coordinate. The pictures come first, then the values.
+    let effects = pictures.input(Input::Step(1));
+    assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
+    let (_, ordinals, point, _) = sample_asked(&show(&mut pictures, &effects));
+    assert_eq!(ordinals, [Some(1), Some(1)]);
+    assert_eq!((point.x, point.y), (33, 23));
+    // A coordinate outside the plane is not sent.
+    let effects = pictures.input(Input::Sample(Some(64), Some(0)));
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let refused = view(&pictures);
+    assert!(refused.sample_problem);
+    assert_eq!(
+        refused.sample_lines,
+        ["Enter X from 0 to 63 and Y from 0 to 47."]
+    );
+    // Another plane has other coordinates: the sample goes.
+    let effects = pictures.input(Input::Surface(2));
+    assert_eq!(view(&pictures).sample_lines, [""; 0]);
+    // The U plane of a 64 x 48 picture in 4:2:0 has 32 x 24 samples.
+    pictures.pictures(answer(&asked(&effects), (32, 24)));
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+    let (_, _, point, _) = sample_asked(&pictures.input(Input::Sample(Some(31), Some(23))));
+    assert_eq!(point.plane, SamplePlane::U);
+    assert!(sends_nothing(
+        &pictures.input(Input::Sample(Some(32), Some(23)))
+    ));
+    assert!(view(&pictures).sample_problem);
+    pictures.input(Input::ClearSample);
+    assert_eq!(view(&pictures).sample_lines, [""; 0]);
+}
+
+#[test]
+fn a_row_without_pictures_reads_no_sample() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    let generation = asked(&pictures.input(Input::Step(1))).generation;
+    assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
+    // The pictures of the row fail: the values are never asked for.
+    let effects = pictures.unavailable(generation, PictureFailure::Unreadable, "Bad frame.");
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let lines = view(&pictures).sample_lines;
+    assert_eq!(lines[1], "No values: the row has no picture in this view.");
+}
+
+#[test]
+fn a_changed_file_removes_every_picture() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let effects = pictures.input(Input::Step(1));
+    let generation = asked(&effects).generation;
+    // The failure of a replaced request changes nothing.
+    assert_eq!(
+        pictures.unavailable(generation - 1, PictureFailure::SourceChanged, "old"),
+        []
+    );
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+    let effects = pictures.unavailable(
+        generation,
+        PictureFailure::SourceChanged,
+        "Side B: The document changed.",
+    );
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let changed = view(&pictures);
+    assert_eq!(changed.stage, Stage::Unavailable);
+    assert!(
+        changed.message.starts_with("A file changed"),
+        "{}",
+        changed.message
+    );
+    assert_eq!(pictures.picture_bytes(), 0);
+    assert!(changed.panes.iter().all(|pane| pane.pixels.is_none()));
+    // No row of this session is asked for again.
+    for input in [Input::Step(-1), Input::Seek(3), Input::Zoom(1)] {
+        assert!(sends_nothing(&pictures.input(input)), "{input:?}");
+    }
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+
+    // Another failure belongs to its row only.
+    let (mut pictures, effects) = shown(&session);
+    let generation = asked(&effects).generation;
+    pictures.unavailable(
+        generation,
+        PictureFailure::OutOfRange,
+        "Side B: there is no frame 0",
+    );
+    let failed = view(&pictures);
+    assert_eq!(failed.stage, Stage::Unavailable);
+    assert!(failed.message.contains("there is no frame 0"));
+    let effects = pictures.input(Input::Step(1));
+    assert_eq!(asked(&effects).b, Some(1));
+}
+
+#[test]
+fn no_alignment_means_no_picture() {
+    // Timestamps without a clock on either side map nothing.
+    let mut refused = alike(0);
+    refused.setup.basis = AlignmentBasis::Timestamps;
+    let (mut pictures, effects) = shown(&refused);
+    assert_eq!(effects, []);
+    assert_eq!((pictures.rows(), pictures.position()), (0, None));
+    let none = view(&pictures);
+    assert!(none.available);
+    assert_eq!(none.stage, Stage::Unavailable);
+    assert!(
+        none.message.contains("no picture without an alignment"),
+        "{}",
+        none.message
+    );
+    assert_eq!(pictures.input(Input::Step(1)), []);
+    assert_eq!(pictures.input(Input::Seek(0)), []);
+}
+
+#[test]
+fn a_policy_change_starts_a_new_epoch_and_keeps_the_outputs() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let effects = pictures.input(Input::Seek(3));
+    let old = asked(&effects);
+    assert_eq!((old.a, old.b), (Some(3), Some(3)));
+    // The same pair again changes nothing.
+    assert_eq!(pictures.sync(Some(&session), true), []);
+
+    // A new offset: output 3 of side B is now matched with output 1 of side A.
+    let moved = alike(2);
+    let effects = pictures.sync(Some(&moved), true);
+    let new = asked(&effects);
+    assert_eq!((new.a, new.b), (Some(1), Some(3)));
+    let pair = Position {
+        a: Some(1),
+        b: Some(3),
+    };
+    assert_eq!(pictures.position(), Some(pair));
+    // The pictures of the old policy are gone, and its answer is not used.
+    assert_eq!(view(&pictures).stage, Stage::Loading);
+    assert_eq!(pictures.pictures(answer(&old, FRAME)), []);
+    assert_eq!(view(&pictures).stage, Stage::Loading);
+    show(&mut pictures, &effects);
+    assert_eq!(view(&pictures).panes[0].label, "Side B · output 3");
+
+    // The film grain policy is part of each request.
+    let mut grainless = alike(2);
+    grainless.setup.grain = GrainPolicy::Skip;
+    let effects = pictures.sync(Some(&grainless), true);
+    assert_eq!(asked(&effects).grain, GrainPolicy::Skip);
+    assert_eq!(view(&pictures).stage, Stage::Loading);
+}
+
+#[test]
+fn a_saved_position_is_selected_again_only_for_the_same_facts() {
+    // Offset 2: rows 0 and 1 have side B only, row 6 does not exist.
+    let session = alike(2);
+    let unmatched = Position {
+        a: None,
+        b: Some(1),
+    };
+    let saved = |position, identity| SavedComparison {
+        setup: session.setup.clone(),
+        identity,
+        position: Some(position),
+    };
+    let mut pictures = Pictures::default();
+    pictures.restore(Some(&saved(unmatched, session.identity())));
+    // Before the read the restored position is what a save keeps.
+    assert_eq!(pictures.saved_position(), Some(unmatched));
+    assert_eq!(pictures.input(AREA), []);
+    assert_eq!(pictures.sync(None, true), []);
+    let effects = pictures.sync(Some(&session), true);
+    let request = asked(&effects);
+    assert_eq!((request.a, request.b), (None, Some(1)));
+    assert_eq!(pictures.position(), Some(unmatched));
+    assert_eq!(pictures.saved_position(), Some(unmatched));
+
+    // Other facts: the saved row is not used.
+    let mut other = Pictures::default();
+    let mut changed = session.identity();
+    if let Some(identity) = &mut changed {
+        identity.codec_revision = "other".into();
+    }
+    other.restore(Some(&saved(unmatched, changed)));
+    assert_eq!(other.input(AREA), []);
+    let request = asked(&other.sync(Some(&session), true));
+    assert_eq!((request.a, request.b), (None, Some(0)));
+    // A position without an identity is never used.
+    let mut unread = Pictures::default();
+    unread.restore(Some(&saved(unmatched, None)));
+    assert_eq!(unread.saved_position(), None);
+}
+
+#[test]
+fn the_area_keeps_no_picture_and_no_process_when_hidden_or_closed() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    let first = asked(&effects);
+    show(&mut pictures, &effects);
+    assert!(pictures.picture_bytes() > 0);
+    pictures.input(Input::Step(1));
+
+    // Another workspace is shown.
+    assert_eq!(pictures.sync(Some(&session), false), [Effect::Release]);
+    assert_eq!(pictures.picture_bytes(), 0);
+    assert_eq!(pictures.sync(Some(&session), false), []);
+    assert_eq!(pictures.input(Input::Step(1)), []);
+    // The end of the process that was let go is not a failure.
+    assert_eq!(pictures.process_ended("exit 0", false), []);
+    // Compare is shown again: the selected row is asked for again.
+    let effects = pictures.sync(Some(&session), true);
+    let again = asked(&effects);
+    assert!(again.generation > first.generation);
+    assert_eq!((again.a, again.b), (Some(2), Some(2)));
+    show(&mut pictures, &effects);
+
+    // The comparison closes.
+    assert_eq!(pictures.sync(None, true), [Effect::Release]);
+    assert_eq!(pictures.picture_bytes(), 0);
+    assert!(!view(&pictures).available);
+    assert_eq!(pictures.position(), None);
+    assert_eq!(pictures.pictures(answer(&again, FRAME)), []);
+    assert_eq!(pictures.picture_bytes(), 0);
+}
+
+#[test]
+fn a_process_that_dies_is_started_again_a_few_times_only() {
+    let session = alike(0);
+    let (mut pictures, mut effects) = shown(&session);
+    for _ in 0..MAX_DEATHS {
+        let before = asked(&effects).generation;
+        effects = pictures.process_ended("signal 9", false);
+        assert!(asked(&effects).generation > before);
+        assert_eq!(view(&pictures).stage, Stage::Loading);
+    }
+    assert_eq!(pictures.process_ended("signal 9", false), []);
+    let broken = view(&pictures);
+    assert_eq!(broken.stage, Stage::Unavailable);
+    assert!(broken.message.contains("The engine stopped. signal 9"));
+    assert_eq!(pictures.input(Input::Step(1)), []);
+
+    // An answer resets the count. An incompatible engine stops at once.
+    let (mut pictures, _) = shown(&session);
+    let effects = pictures.process_ended("signal 9", false);
+    assert_eq!(pictures.deaths, 1);
+    show(&mut pictures, &effects);
+    assert_eq!(pictures.deaths, 0);
+    pictures.input(Input::Step(1));
+    assert_eq!(pictures.process_ended("version 28", true), []);
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    // A start failure lets no process run.
+    let (mut pictures, _) = shown(&session);
+    assert_eq!(pictures.spawn_failed("no engine"), []);
+    assert!(view(&pictures).message.contains("cannot start the engine"));
+    assert_eq!(pictures.input(Input::Step(1)), []);
+}
