@@ -21,19 +21,21 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
+use splot_encode::trace::DecisionTrace;
 use splot_encode::{CancelToken, Config, ContentDescription, Encoder, PixelFormat, SourceFrame};
 use studio_domain::job::{
     Check, CheckOutcome, Failure, FailureCode, JobPurpose, JobReport, JobSpec, Progress,
     SourceReader, Stage, WirePath,
 };
-use studio_domain::options::{FieldError, OPTIONS_SCHEMA_VERSION};
+use studio_domain::options::{EffectiveOption, FieldError, OPTIONS_SCHEMA_VERSION};
 use studio_domain::protocol::{Event, OptionsIdentity};
 use studio_domain::settings::{EncoderSettings, OutputKind};
+use studio_domain::trace::{TraceIdentity, TraceRequest};
 use thiserror::Error;
 
 use crate::output::{self, PacketSink};
 use crate::source::{self, Selection, Source};
-use crate::{live, options, picture, verify};
+use crate::{live, options, picture, trace, verify};
 use splot_encode::y4m::Y4mHeader;
 
 mod pass;
@@ -91,13 +93,14 @@ pub trait Control: Sync {
         true
     }
 
-    /// Runs `create`, which makes the job's temporary file and returns its
-    /// path, so the file can be removed if the job is abandoned.
+    /// Runs `create`, which makes a temporary file of the job and returns
+    /// its path, so the file can be removed if the job is abandoned. A job
+    /// with a decision trace holds a second file.
     fn hold_temp(&self, create: &mut dyn FnMut() -> Option<PathBuf>) {
         create();
     }
 
-    /// The temporary file is gone: removed, or published.
+    /// The temporary files are gone: removed, or published.
     fn release_temp(&self) {}
 
     /// Claims publication. `false` means a cancel was accepted first.
@@ -230,6 +233,7 @@ fn execute_encode(
         error => encoder_error(error),
     })?;
     control.hold_encoder(encoder.cancel_token());
+    let capture = start_trace(job, &mut encoder, &policy)?;
     report_policy(policy, control, report)?;
     control.stream_started(live::Stream {
         basis: picture::basis(
@@ -275,6 +279,19 @@ fn execute_encode(
     } else {
         None
     };
+    let pending = capture
+        .map(|capture| {
+            let taken = encoder.take_decision_trace();
+            write_trace(
+                job,
+                capture,
+                taken,
+                (temp.as_file(), frames),
+                destination,
+                control,
+            )
+        })
+        .transpose()?;
     if !control.claim_publish() {
         return Err(Stop::Cancelled);
     }
@@ -289,7 +306,57 @@ fn execute_encode(
         checks,
         disclosures: source.facts.disclosures,
         pass_digest,
+        trace: pending.map(|pending| trace::publish(pending, destination)),
     })
+}
+
+/// The capture request of a job and its effective options.
+type TraceCapture = (TraceRequest, Vec<EffectiveOption>);
+
+/// Starts the decision trace that `job` asks for. The encoder has no frame
+/// yet: a capture that starts later can miss selected frames.
+fn start_trace(
+    job: &JobSpec,
+    encoder: &mut Encoder,
+    policy: &[Event],
+) -> Result<Option<TraceCapture>, Stop> {
+    let Some(request) = job.trace.as_deref() else {
+        return Ok(None);
+    };
+    trace::start(encoder, request)
+        .map_err(|message| Stop::failed(FailureCode::InvalidSettings, message))?;
+    Ok(Some((*request, trace::effective(policy))))
+}
+
+/// Writes the trace file of the verified `output` of `frames` frames to a
+/// temporary file. The inner error says why the job has no trace file. It
+/// does not stop the job.
+fn write_trace(
+    job: &JobSpec,
+    (request, effective): TraceCapture,
+    taken: Option<DecisionTrace>,
+    (output, frames): (&File, u64),
+    destination: &Path,
+    control: &dyn Control,
+) -> Result<Result<trace::Pending, String>, Stop> {
+    let cancel = control.cancel_flag();
+    let digest = trace::digest(output, &|| cancel.load(Ordering::Relaxed));
+    stop_if(cancel)?;
+    let capture = digest
+        .map(|output| trace::Capture {
+            request,
+            identity: TraceIdentity {
+                output,
+                output_frames: frames,
+                source: job.fingerprint,
+                video_stream: job.video_stream,
+                settings: job.settings.clone(),
+                options: options_identity(),
+            },
+            effective,
+        })
+        .map_err(|error| format!("cannot read the output for the trace: {error}"));
+    Ok(capture.and_then(|capture| trace::prepare(taken, capture, destination, control)))
 }
 
 fn open_output(
@@ -363,6 +430,12 @@ fn validate_policy_request(job: &JobSpec) -> Result<(), Stop> {
                 "Use the option schema and codec revision reported by this engine.",
             )));
         }
+    }
+    if job.purpose == JobPurpose::FirstPass && job.trace.is_some() {
+        return Err(invalid_policy(FieldError::new(
+            "trace",
+            "A first-pass job writes no stream and captures no decision trace.",
+        )));
     }
     if job.purpose == JobPurpose::FirstPass
         && (job.pass_artifact.is_some() || job.pass_digest.is_some())
@@ -656,6 +729,7 @@ mod tests {
         fs::write(&source, bytes)?;
         let facts = source::probe(&source, None)?;
         let spec = JobSpec {
+            trace: None,
             source: WirePath::from_path(&source),
             fingerprint: facts.fingerprint,
             video_stream: facts.video_stream,

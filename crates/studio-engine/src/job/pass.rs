@@ -72,6 +72,7 @@ pub(super) fn generate(
     });
     let bytes = output::publish(temp, destination)?;
     Ok(JobReport {
+        trace: None,
         destination: job.destination.clone(),
         frames,
         bytes,

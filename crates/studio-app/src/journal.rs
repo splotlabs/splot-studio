@@ -14,7 +14,8 @@
 //! settings, frozen submissions and effective attempt policies. Version 4 adds
 //! the job purpose and verified pass digest. Version 5 adds export jobs and
 //! their publication receipts. Version 6 adds the Compare workspace and its
-//! saved comparison. Older journals keep their items and reports. Legacy settings become Simple
+//! saved comparison. Version 7 adds the decision trace request of a job and the
+//! trace outcome of its report. Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
 //!
@@ -53,7 +54,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 6;
+pub const VERSION: u32 = 7;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -958,6 +959,7 @@ mod tests {
 
     fn job() -> JobSpec {
         JobSpec {
+            trace: None,
             source: WirePath::from_path(&abs("/m/a.mp4")),
             fingerprint: SourceFingerprint {
                 len: 10,
@@ -986,6 +988,7 @@ mod tests {
         };
         let job = job();
         let report = JobReport {
+            trace: None,
             destination: job.destination.clone(),
             pass_digest: None,
             frames: 5,
@@ -1264,7 +1267,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {
@@ -1361,10 +1364,10 @@ mod tests {
     fn a_newer_version_is_left_untouched_and_not_saved_over() {
         let dir = Scratch::new("too-new");
         let path = dir.path(FILE_NAME);
-        let future = br#"{"version": 7, "items": "renamed", "view": {"tabs": []}}"#;
+        let future = br#"{"version": 8, "items": "renamed", "view": {"tabs": []}}"#;
         assert!(fs::write(&path, future).is_ok());
         let loaded = load(&path);
-        assert_eq!(loaded, Loaded::TooNew { version: 7 });
+        assert_eq!(loaded, Loaded::TooNew { version: 8 });
         assert!(!loaded.may_save());
         assert_eq!(fs::read(&path).ok().as_deref(), Some(&future[..]));
     }

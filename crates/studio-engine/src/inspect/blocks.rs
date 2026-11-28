@@ -338,7 +338,9 @@ fn wire_rect(rect: PlaneRect) -> Result<BlockRect, Refusal> {
     })
 }
 
-fn block_id(id: BlockEvidenceId) -> Result<BlockId, Refusal> {
+/// The protocol identity of a native node. The decision trace names its
+/// blocks with the same mapping.
+pub(crate) fn block_id(id: BlockEvidenceId) -> Result<BlockId, Refusal> {
     let tree = match id.tree {
         BlockEvidenceTree::Shared => BlockTree::Shared,
         BlockEvidenceTree::Luma => BlockTree::Luma,

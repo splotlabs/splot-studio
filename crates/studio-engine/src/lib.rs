@@ -36,6 +36,7 @@ pub mod picture;
 pub mod preview;
 pub mod source;
 pub mod stream;
+pub mod trace;
 pub mod verify;
 pub mod worker;
 

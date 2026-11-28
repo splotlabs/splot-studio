@@ -41,6 +41,9 @@ export { Analysis, AnalysisState, ByteCell, ByteLine, ByteRegion, EvidenceRow, L
 
 // Which workspace the shell shows.
 export { CompareSetting, CompareSide, CompareState, Comparison } from "compare.slint";
+import { DecisionTraces, TraceResult, TraceSetup } from "trace.slint";
+
+export { DecisionTraces, TraceFact, TraceField } from "trace.slint";
 
 export enum WorkspaceView { encode, analyze, compare }
 
@@ -1106,7 +1109,7 @@ export component AppWindow inherits Window {
     in property <bool> advanced-custom;
     property <string> advanced-query;
     property <bool> advanced-modified-only;
-    property <bool> advanced-expert-enabled;
+    in-out property <bool> advanced-expert-enabled;
     property <int> advanced-focus-request;
     out property <string> advanced-focus-field;
     property <string> advanced-draft-option;
@@ -2013,6 +2016,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
+                                    if DecisionTraces.shown: TraceResult { }
+
                                     HorizontalLayout {
                                         spacing: Tokens.space-3;
 
@@ -2232,6 +2237,8 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
+                                    if root.advanced-expert-enabled: TraceSetup { }
+
                                     VerticalLayout {
                                         spacing: Tokens.space-1;
 
@@ -2327,6 +2334,8 @@ export component AppWindow inherits Window {
                                                 accessible-role: none;
                                             }
                                         }
+
+                                        if DecisionTraces.shown && root.view-mode == ViewMode.list: TraceResult { }
 
                                         // The list's converted row; one file has a button.
                                         if root.can-analyze-result && root.view-mode == ViewMode.list: HorizontalLayout {

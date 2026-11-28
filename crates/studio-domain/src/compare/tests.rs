@@ -749,6 +749,7 @@ fn a_session_compares_settings_only_when_both_jobs_are_known() {
 #[test]
 fn a_first_pass_job_publishes_no_stream() {
     let report = JobReport {
+        trace: None,
         destination: WirePath::Utf8("/media/clip.ivf".into()),
         pass_digest: None,
         frames: 10,
@@ -757,6 +758,7 @@ fn a_first_pass_job_publishes_no_stream() {
         disclosures: Vec::new(),
     };
     let mut spec = JobSpec {
+        trace: None,
         purpose: JobPurpose::Encode,
         source: source().path,
         fingerprint: source().fingerprint,

@@ -13,6 +13,7 @@ use thiserror::Error;
 
 use crate::options::OptionRequest;
 use crate::protocol::OptionsIdentity;
+use crate::trace::{TraceOutcome, TraceRequest};
 
 /// A native filesystem path in a form that survives JSON.
 ///
@@ -333,6 +334,10 @@ pub struct JobSpec {
     /// Expected SHA-256 digest from the completed first pass.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pass_digest: Option<String>,
+    /// The encoder decision trace to capture. It is not an encoder setting:
+    /// the output has the same bytes with and without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<Box<TraceRequest>>,
 }
 
 /// Where a running job is.
@@ -429,6 +434,9 @@ pub struct JobReport {
     pub checks: Vec<Check>,
     /// Disclosures that applied to this job.
     pub disclosures: Vec<Disclosure>,
+    /// The decision trace of a job that asked for one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trace: Option<TraceOutcome>,
 }
 
 /// Why a probe or job did not succeed.

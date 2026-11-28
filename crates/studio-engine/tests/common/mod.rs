@@ -279,6 +279,7 @@ pub fn settings(output: OutputKind) -> EncoderSettings {
 /// A job on stream 0 of the file as it is now, acknowledging nothing.
 pub fn spec(source: &Path, destination: &Path, output: OutputKind) -> JobSpec {
     JobSpec {
+        trace: None,
         source: WirePath::from_path(source),
         fingerprint: fingerprint(source),
         video_stream: 0,
