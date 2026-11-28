@@ -43,6 +43,13 @@ fn encode_ok(
     };
     assert_eq!(report.frames, clip.frames as u64);
     assert_eq!(report.bytes, fs::metadata(&dst)?.len());
+    // The engine measures the parts of the encode. Without a trace, no trace time.
+    let timing = report.timing.ok_or("no timing")?;
+    assert!(
+        timing.encoder_us > 0 && timing.verifying_us > 0,
+        "{timing:?}"
+    );
+    assert_eq!(timing.trace_us, 0);
     let outcomes: Vec<_> = report.checks.iter().map(|c| (c.kind, &c.outcome)).collect();
     assert!(
         matches!(

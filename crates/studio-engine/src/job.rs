@@ -19,12 +19,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use splot_encode::trace::DecisionTrace;
 use splot_encode::{CancelToken, Config, ContentDescription, Encoder, PixelFormat, SourceFrame};
 use studio_domain::job::{
-    Check, CheckOutcome, Failure, FailureCode, JobPurpose, JobReport, JobSpec, Progress,
+    Check, CheckOutcome, Failure, FailureCode, JobPurpose, JobReport, JobSpec, JobTiming, Progress,
     SourceReader, Stage, WirePath,
 };
 use studio_domain::options::{EffectiveOption, FieldError, OPTIONS_SCHEMA_VERSION};
@@ -253,14 +253,15 @@ fn execute_encode(
         .as_ref()
         .map(|_| open_trace(destination, control, report));
     stop_if(cancel)?;
+    let mut timing = JobTiming::default();
     let frames = encode(
         &mut source,
-        &config,
-        &mut encoder,
+        (&config, &mut encoder),
         output_kind,
         temp.as_file(),
         control,
         report,
+        &mut timing,
     )?;
     report(Event::Stage {
         stage: Stage::Verifying,
@@ -270,30 +271,26 @@ fn execute_encode(
         kind: output_kind,
         frames,
     };
-    let mut checks = checked(temp.as_file(), expected, cancel)?;
-    let pass_digest = if let Some((digest, identity)) = verified_identity {
-        if source.pass_identity(cancel)? != identity {
-            return Err(Stop::failed(
-                FailureCode::SourceChanged,
-                "The source changed during the final pass.",
-            ));
-        }
-        checks.push(pass::check());
-        Some(digest)
-    } else {
-        None
-    };
+    let mut checks = timed(&mut timing.verifying_us, || {
+        checked(temp.as_file(), expected, cancel)
+    })?;
+    let pass_digest = verified_identity
+        .map(|verified| final_pass(&source, verified, &mut checks, cancel))
+        .transpose()?;
     let pending = capture
         .zip(trace_temp)
         .map(|(capture, trace_temp)| {
-            let taken = encoder.take_decision_trace();
-            write_trace(
-                job,
-                (capture, taken, trace_temp),
-                (temp.as_file(), frames),
-                destination,
-                control,
-            )
+            timed(&mut timing.trace_us, || {
+                let taken = encoder.take_decision_trace();
+                let output = (temp.as_file(), frames);
+                write_trace(
+                    job,
+                    (capture, taken, trace_temp),
+                    output,
+                    destination,
+                    control,
+                )
+            })
         })
         .transpose()?;
     if !control.claim_publish() {
@@ -311,7 +308,39 @@ fn execute_encode(
         disclosures: source.facts.disclosures,
         pass_digest,
         trace: pending.map(|pending| trace::publish(pending, destination)),
+        timing: Some(timing),
     })
+}
+
+/// Checks that the source of a final pass is the source of its first pass,
+/// and adds that check. Returns the digest of the first-pass artifact.
+fn final_pass(
+    source: &Source,
+    (digest, identity): (String, crate::artifact::SourceIdentity),
+    checks: &mut Vec<Check>,
+    cancel: &AtomicBool,
+) -> Result<String, Stop> {
+    if source.pass_identity(cancel)? != identity {
+        return Err(Stop::failed(
+            FailureCode::SourceChanged,
+            "The source changed during the final pass.",
+        ));
+    }
+    checks.push(pass::check());
+    Ok(digest)
+}
+
+/// The microseconds since `start`.
+fn micros(start: Instant) -> u64 {
+    u64::try_from(start.elapsed().as_micros()).unwrap_or(u64::MAX)
+}
+
+/// Adds the time that `work` takes to `total`.
+fn timed<T>(total: &mut u64, work: impl FnOnce() -> T) -> T {
+    let start = Instant::now();
+    let result = work();
+    *total = total.saturating_add(micros(start));
+    result
 }
 
 /// The capture request of a job and its effective options.
@@ -589,12 +618,12 @@ fn tick(reporter: &Mutex<Reporter<'_>>, stopped: &mpsc::Receiver<()>) {
 /// frame rate's time base.
 fn encode(
     source: &mut Source,
-    config: &Config,
-    encoder: &mut Encoder,
+    (config, encoder): (&Config, &mut Encoder),
     kind: OutputKind,
     file: &File,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
+    timing: &mut JobTiming,
 ) -> Result<u64, Stop> {
     let output_error = |e: io::Error| output::output(format!("cannot write the output: {e}"));
     let mut sink = PacketSink::new(kind, BufWriter::new(file), config).map_err(output_error)?;
@@ -610,14 +639,23 @@ fn encode(
         let _ = thread::Builder::new()
             .name("studio-progress".to_owned())
             .spawn_scoped(scope, move || tick(reporter, &stopped));
-        let frames = encode_frames(source, config, encoder, &mut sink, control, reporter);
+        let frames = encode_frames(
+            source,
+            (config, encoder),
+            &mut sink,
+            control,
+            reporter,
+            timing,
+        );
         drop(stop);
         frames
     })?;
-    sink.finish()
-        .and_then(|writer| writer.into_inner().map_err(io::IntoInnerError::into_error))
-        .and_then(File::sync_all)
-        .map_err(output_error)?;
+    timed(&mut timing.encoder_us, || {
+        sink.finish()
+            .and_then(|writer| writer.into_inner().map_err(io::IntoInnerError::into_error))
+            .and_then(File::sync_all)
+    })
+    .map_err(output_error)?;
     Ok(frames)
 }
 
@@ -625,17 +663,17 @@ fn encode(
 /// frame count once the encoder has returned a packet for each.
 fn encode_frames(
     source: &mut Source,
-    config: &Config,
-    encoder: &mut Encoder,
+    (config, encoder): (&Config, &mut Encoder),
     sink: &mut PacketSink<BufWriter<&File>>,
     control: &dyn Control,
     reporter: &Mutex<Reporter<'_>>,
+    timing: &mut JobTiming,
 ) -> Result<u64, Stop> {
     let cancel = control.cancel_flag();
     let mut frames_read = 0;
     loop {
         stop_if(cancel)?;
-        let Some(planes) = source.read_frame()? else {
+        let Some(planes) = timed(&mut timing.source_us, || source.read_frame())? else {
             break;
         };
         if !config.first_pass.is_empty() && frames_read >= config.first_pass.len() as u64 {
@@ -643,20 +681,25 @@ fn encode_frames(
                 "The source has more frames than the first-pass artifact.",
             ));
         }
-        let frame = SourceFrame::new(config, frames_read, planes).map_err(|e| {
+        let frame = timed(&mut timing.source_us, || {
+            SourceFrame::new(config, frames_read, planes)
+        })
+        .map_err(|e| {
             Stop::failed(
                 FailureCode::InvalidSource,
                 format!("frame {frames_read}: {e}"),
             )
         })?;
-        encoder.send_frame(frame).map_err(encoder_error)?;
+        timed(&mut timing.encoder_us, || encoder.send_frame(frame)).map_err(encoder_error)?;
         frames_read += 1;
         {
             let mut reporter = lock(reporter);
             reporter.progress.frames_read = frames_read;
             reporter.emit();
         }
-        drain(encoder, sink, control, reporter)?;
+        timed(&mut timing.encoder_us, || {
+            drain(encoder, sink, control, reporter)
+        })?;
     }
     if frames_read == 0 {
         return Err(Stop::failed(
@@ -672,8 +715,10 @@ fn encode_frames(
     (lock(reporter).report)(Event::Stage {
         stage: Stage::Finalizing,
     });
-    encoder.flush().map_err(encoder_error)?;
-    drain(encoder, sink, control, reporter)?;
+    timed(&mut timing.encoder_us, || {
+        encoder.flush().map_err(encoder_error)?;
+        drain(encoder, sink, control, reporter)
+    })?;
     let frames_encoded = lock(reporter).progress.frames_encoded;
     if frames_encoded != frames_read {
         return Err(Stop::failed(

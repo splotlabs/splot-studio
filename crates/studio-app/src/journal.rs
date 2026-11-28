@@ -28,6 +28,7 @@
 //! view, so an investigation file does not hold them. Version 15 adds the
 //! surface and the zoom of a document view, and the picture view of the
 //! comparison.
+//! Version 16 adds the experiment and the engine timing of a job report.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -76,7 +77,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 15;
+pub const VERSION: u32 = 16;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -133,6 +134,9 @@ pub struct JournalView {
     /// The panels of Analyze that were shown, absent before version 13.
     #[serde(default)]
     pub layout: Layout,
+    /// The experiment and its results, absent before version 16.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<crate::experiment::Experiment>,
 }
 
 /// A [`Workspace`] that has a flow.
@@ -415,6 +419,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         investigation: Record::default(),
         metrics: None,
         layout: Layout::default(),
+        experiment: None,
         shown_document: shown,
         documents: saved
             .iter()
@@ -1102,6 +1107,7 @@ mod tests {
         };
         let job = job();
         let report = JobReport {
+            timing: None,
             trace: None,
             destination: job.destination.clone(),
             pass_digest: None,
@@ -1164,6 +1170,7 @@ mod tests {
             )],
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
+                experiment: None,
                 workspace: JournalWorkspace::Analyze,
                 shown_document: 1,
                 documents: vec![
@@ -1432,7 +1439,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {

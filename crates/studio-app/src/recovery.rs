@@ -235,6 +235,8 @@ pub struct RestoredView {
     pub earlier_metrics: Vec<crate::metrics::SavedMetrics>,
     /// The panels of Analyze that were shown.
     pub layout: crate::analysis::Layout,
+    /// The experiment. One with a value that is not valid is dropped.
+    pub experiment: Option<crate::experiment::Experiment>,
 }
 
 /// The model's values of a journalled view.
@@ -262,6 +264,10 @@ pub fn view(dto: &JournalView) -> RestoredView {
         metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
         earlier_metrics: Vec::new(),
         layout: dto.layout,
+        experiment: dto
+            .experiment
+            .clone()
+            .filter(|experiment| experiment.validate().is_ok()),
     }
 }
 
@@ -681,6 +687,7 @@ mod tests {
             JournalState::Completed {
                 job: job(),
                 report: JobReport {
+                    timing: None,
                     trace: None,
                     pass_digest: None,
                     destination: WirePath::from_path(&destination_path()),
@@ -1009,6 +1016,7 @@ mod tests {
             read: None,
         };
         j.view = JournalView {
+            experiment: None,
             workspace: JournalWorkspace::Analyze,
             // The last one, the second kept.
             shown_document: 3,

@@ -154,8 +154,8 @@ codec is young.
   the block and says why. **Save…** writes a new investigation file with the open
   documents and their selection, details tab, operating point, film grain policy,
   surface and zoom, the timeline panel and its table, the comparison with its policy,
-  selected row and picture view, the notes, the bookmarks and the last quality
-  measurement. The file names your media
+  selected row and picture view, the notes, the bookmarks, the last quality
+  measurement and the experiment. The file names your media
   files. It does not contain them. **Open…** reads
   an investigation file. It replaces the documents, the comparison, the notes and the
   bookmarks. The queue and its jobs do not change. Studio reads each media file again
@@ -168,6 +168,24 @@ codec is young.
   files are missing or changed, and which analysis was not computed. For the quality
   measurement it gives the range, the coverage, the scope and the aggregate, and says if
   the measurement is complete, partial, in progress or no longer applies.
+- **Experiment** in the toolbar (or File > Experiment…, `Ctrl+E`) encodes the selected
+  checked source with a small matrix: up to 4 rate factors and up to 3 speed presets,
+  so at most 12 trials. Before you queue it, the panel shows the number of trials, the
+  output names and an upper storage estimate with its basis. Each trial is an ordinary
+  job in the list: it has the preflight, the verification and the safe publication of
+  every encode, and its output gets a name that no file uses. Studio runs one trial at
+  a time. When no encode runs, Studio measures each completed output against the
+  source, as Compare does. The table shows the status, size, PSNR, coverage and timing
+  of each trial. Failed, cancelled, lost and interrupted trials stay with their status.
+  Studio ranks a trial only when its measurement is complete and comparable with the
+  other ranked trials, and says why for the others. You can order the ranked trials by
+  size or PSNR. The plot shows only the ranked trials. Times are one run on your
+  computer. Studio does not rank trials by time. **Stop Experiment** stops the running
+  trial and removes the trials that wait. The completed trials stay. **Open in
+  Compare** pairs the selected output with its source at its pair with the largest
+  error, **Open in Analyze** shows that output, and **Clone Settings** copies the
+  settings of the trial into Encode. The experiment does not change. The journal and
+  an investigation file keep the experiment with its results.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.

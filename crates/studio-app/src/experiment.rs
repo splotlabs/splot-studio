@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Bounded encoding experiments: a small explicit matrix of rate factors
+//! and speed presets on one checked source.
+//!
+//! An [`Experiment`] does not change once it is queued: the source and its
+//! identity, the shared requested settings, the codec identity and the
+//! frozen job of each trial stay as they were. Studio only adds what
+//! happened: the outcome of each trial job and its quality measurement.
+//!
+//! Each trial is an ordinary job of the queue. It has the preflight, the
+//! verification, the safe publication, Cancel, worker loss and the restart
+//! recovery of every encode. Studio runs one job at a time. It starts the
+//! measurement of a trial only while no encode runs, and it stops a
+//! measurement when an encode starts. So trials do not run at the same time
+//! and an experiment does not measure during an encode, except for the
+//! moment of that stop. Other work on the computer can still change a time.
+//!
+//! Comparability: the table ranks a trial only when its job completed, its
+//! measurement is complete and covers every picture, and its source, metric
+//! version, picture format, alignment and film grain policy, measuring codec
+//! and encoder equal those of the first ranked trial. Other trials stay in
+//! the table with the reason. Timings are shown and are never ranked.
+
+use std::cmp::Ordering;
+use std::ops::RangeInclusive;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use studio_domain::compare::metrics::{
+    MAX_PICTURE_SIDE, METRICS_SCHEMA, MetricEnd, MetricRow, PictureFormat, Psnr,
+};
+use studio_domain::compare::{
+    AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, StreamInput,
+};
+use studio_domain::job::{JobPurpose, JobSpec, JobTiming};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{GrainPolicy, SourceRef};
+use studio_domain::protocol::OptionsIdentity;
+
+use crate::compare::Compare;
+use crate::metrics::{Metrics, SavedMetrics};
+use crate::queue::{Ending, Item, ItemId};
+
+/// The most rate factors of one experiment.
+pub const MAX_CRF_VALUES: usize = 4;
+
+/// The most speed presets of one experiment.
+pub const MAX_PRESET_VALUES: usize = 3;
+
+/// The most trials of one experiment.
+pub const MAX_TRIALS: usize = MAX_CRF_VALUES * MAX_PRESET_VALUES;
+
+/// What happened to the job of a trial.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum TrialOutcome {
+    /// The verified output is at its destination.
+    Completed {
+        /// The output with the job that published it.
+        result: StreamInput,
+        /// From Start to the end of the job, as the app saw it: the
+        /// preflight, the journal save and the process start included.
+        /// `None` when the app did not see the job end.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        wall_us: Option<u64>,
+        /// The parts that the engine measured.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timing: Option<JobTiming>,
+    },
+    /// The engine reported a failure. Nothing was published.
+    Failed {
+        /// Why, for the user.
+        message: String,
+    },
+    /// The job stopped on request. Nothing was published.
+    Cancelled,
+    /// The engine process ended without an answer.
+    Lost {
+        /// What happened, for the user.
+        message: String,
+    },
+    /// The app closed or stopped while the job ran.
+    Interrupted,
+    /// The job never started.
+    NotRun {
+        /// Why, for the user.
+        message: String,
+    },
+}
+
+/// One configuration of the matrix and what became of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trial {
+    /// The rate factor of the trial.
+    pub crf: u8,
+    /// The speed preset of the trial.
+    pub preset: u8,
+    /// The queue item of the job in this data folder. An experiment from a
+    /// file has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
+    /// The frozen job: source, destination and requested settings.
+    pub job: JobSpec,
+    /// `None` while the job waits or runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<TrialOutcome>,
+    /// The measurement of the output against the source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<SavedMetrics>,
+    /// The measured pair with the largest error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowest: Option<Position>,
+    /// Why the output has no measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unmeasured: Option<String>,
+}
+
+impl Trial {
+    /// The output with the job that published it, when the job completed.
+    #[must_use]
+    pub const fn result(&self) -> Option<&StreamInput> {
+        match &self.outcome {
+            Some(TrialOutcome::Completed { result, .. }) => Some(result),
+            _ => None,
+        }
+    }
+
+    /// The size of the published output.
+    #[must_use]
+    pub fn bytes(&self) -> Option<u64> {
+        Some(self.result()?.encode.as_ref()?.bytes)
+    }
+}
+
+/// A matrix of configurations on one source, and its trials.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Experiment {
+    /// The source, as its check identified it.
+    pub source: SourceRef,
+    /// The visible picture format of the source.
+    pub format: PictureFormat,
+    /// The option schema and codec revision that checked the source.
+    pub codec: OptionsIdentity,
+    /// The upper storage estimate of all outputs, in bytes. See [`estimate`].
+    pub estimate: Option<u64>,
+    /// The trials: each speed preset from the fastest, with each rate factor.
+    pub trials: Vec<Trial>,
+}
+
+/// The unit of an estimate: the uncompressed pictures of the source.
+const fn sample_bytes(format: &PictureFormat) -> u64 {
+    if format.bit_depth > 8 { 2 } else { 1 }
+}
+
+/// The upper storage estimate of `trials` outputs: each output at most the
+/// size of the uncompressed source pictures. `None` when the frame count is
+/// not known.
+#[must_use]
+pub fn estimate(format: &PictureFormat, frames: Option<u64>, trials: usize) -> Option<u64> {
+    let picture: u64 = format.plane_samples().iter().sum::<u64>() * sample_bytes(format);
+    picture
+        .checked_mul(frames?)?
+        .checked_mul(u64::try_from(trials).ok()?)
+}
+
+/// The values of one axis as the user typed them: whole numbers in
+/// `range`, separated by commas or spaces. They are sorted and each value
+/// counts once.
+///
+/// # Errors
+/// What to type instead.
+pub fn parse_values(
+    text: &str,
+    name: &str,
+    range: RangeInclusive<u8>,
+    most: usize,
+) -> Result<Vec<u8>, String> {
+    let mut values = Vec::new();
+    for word in text
+        .split(|c: char| c == ',' || c.is_whitespace())
+        .filter(|word| !word.is_empty())
+    {
+        let Some(value) = word.parse().ok().filter(|value| range.contains(value)) else {
+            let shown: String = word.chars().filter(|c| !c.is_control()).take(12).collect();
+            return Err(format!(
+                "Type {name} values from {} to {}. \"{shown}\" is not one.",
+                range.start(),
+                range.end()
+            ));
+        };
+        if !values.contains(&value) {
+            values.push(value);
+        }
+    }
+    if values.is_empty() {
+        return Err(format!("Type at least one {name} value."));
+    }
+    if values.len() > most {
+        return Err(format!("Type at most {most} {name} values."));
+    }
+    values.sort_unstable();
+    Ok(values)
+}
+
+fn micros(duration: Duration) -> u64 {
+    u64::try_from(duration.as_micros()).unwrap_or(u64::MAX)
+}
+
+/// The outcome of item `item`, which ended as `ending`.
+fn outcome_of(item: &Item, ending: &Ending, now: Instant) -> TrialOutcome {
+    match ending {
+        Ending::Completed(report) => {
+            let encode = item
+                .attempt()
+                .and_then(|attempt| EncodeProvenance::of(&attempt.job, report, &attempt.policy));
+            let Some(encode) = encode else {
+                return TrialOutcome::Failed {
+                    message: "The job completed, but Studio has no record of the stream it \
+                              published."
+                        .into(),
+                };
+            };
+            TrialOutcome::Completed {
+                result: StreamInput {
+                    path: report.destination.clone(),
+                    selection: LayerDecodeSelection::Default,
+                    encode: Some(Box::new(encode)),
+                },
+                wall_us: item
+                    .activity()
+                    .map(|activity| micros(activity.elapsed(now))),
+                timing: report.timing,
+            }
+        }
+        Ending::Cancelled => TrialOutcome::Cancelled,
+        Ending::Failed(failure) => TrialOutcome::Failed {
+            message: crate::present::failure_text(failure),
+        },
+        Ending::Lost { why, .. } => TrialOutcome::Lost {
+            message: why.clone(),
+        },
+        Ending::Interrupted(_) => TrialOutcome::Interrupted,
+    }
+}
+
+/// The measured pair with the largest summed error of all planes.
+#[must_use]
+pub fn lowest(rows: &[MetricRow]) -> Option<Position> {
+    rows.iter()
+        .max_by_key(|row| row.sse.iter().map(|&sse| u128::from(sse)).sum::<u128>())
+        .map(|row| Position {
+            a: Some(row.a),
+            b: Some(row.b),
+        })
+}
+
+/// The most characters of a message that an experiment keeps.
+pub const MAX_MESSAGE: usize = 1024;
+
+/// The most options that the job of one trial can record.
+const MAX_OPTIONS: usize = 4096;
+
+impl Experiment {
+    /// Checks an experiment that came from a file or the journal.
+    ///
+    /// # Errors
+    /// The reason, when a value is outside what Studio makes.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        let format = &self.format;
+        if !matches!(format.bit_depth, 8 | 10)
+            || format.width == 0
+            || format.height == 0
+            || format.width > MAX_PICTURE_SIDE
+            || format.height > MAX_PICTURE_SIDE
+        {
+            return Err("an experiment with a picture format that Studio does not encode");
+        }
+        if self.trials.is_empty() || self.trials.len() > MAX_TRIALS {
+            return Err("an experiment with too many or no trials");
+        }
+        let long = |text: &str| text.chars().nth(MAX_MESSAGE).is_some();
+        for trial in &self.trials {
+            let base = trial.job.settings.base;
+            if !is_trial_job(&trial.job, &self.source)
+                || base.crf.get() != trial.crf
+                || base.preset.get() != trial.preset
+                || trial.job.settings.values.len() > MAX_OPTIONS
+            {
+                return Err("a trial whose job is not a trial of its experiment");
+            }
+            let message = match &trial.outcome {
+                Some(
+                    TrialOutcome::Failed { message }
+                    | TrialOutcome::Lost { message }
+                    | TrialOutcome::NotRun { message },
+                ) => Some(message.as_str()),
+                _ => None,
+            };
+            if message
+                .into_iter()
+                .chain(trial.unmeasured.as_deref())
+                .any(long)
+            {
+                return Err("a trial message that is too long");
+            }
+            if let Some(result) = trial.result() {
+                let encode = result
+                    .encode
+                    .as_deref()
+                    .ok_or("a trial result without its job")?;
+                if result.path != trial.job.destination
+                    || encode.source != self.source
+                    || encode.effective.len() > MAX_OPTIONS
+                {
+                    return Err("a trial result that its job did not publish");
+                }
+            }
+            if let Some(metrics) = &trial.metrics {
+                let identity = &metrics.request.identity;
+                let output = matches!(&identity.b.input,
+                    DescribeInput::Stream { path, .. } if Some(path) == trial.result().map(|r| &r.path));
+                let source = matches!(&identity.a.input,
+                    DescribeInput::Source { source } if source.path == self.source.path);
+                if !output || !source {
+                    return Err("a measurement that is not of its trial and source");
+                }
+                metrics.validate()?;
+            }
+            if trial
+                .lowest
+                .is_some_and(|p| trial.metrics.is_none() || p.a.is_none() || p.b.is_none())
+            {
+                return Err("a trial pair that names no measured picture");
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether every trial has an outcome.
+    #[must_use]
+    pub fn ended(&self) -> bool {
+        self.trials.iter().all(|trial| trial.outcome.is_some())
+    }
+
+    /// The items of the trials that have no outcome.
+    #[must_use]
+    pub fn pending(&self) -> Vec<ItemId> {
+        self.trials
+            .iter()
+            .filter(|trial| trial.outcome.is_none())
+            .filter_map(|trial| trial.item)
+            .collect()
+    }
+
+    /// Records the outcome of each trial whose item ended. Returns whether
+    /// anything changed. An outcome is recorded once: a later retry of the
+    /// item is not part of the experiment.
+    pub fn follow(&mut self, items: &[Item], now: Instant) -> bool {
+        let mut changed = false;
+        for trial in self.trials.iter_mut().filter(|t| t.outcome.is_none()) {
+            let outcome = match trial
+                .item
+                .map(|id| items.iter().find(|item| item.id() == id))
+            {
+                None => Some(TrialOutcome::NotRun {
+                    message: "This trial did not run in this Studio.".into(),
+                }),
+                Some(None) => Some(TrialOutcome::NotRun {
+                    message: "The job left the list before it ran.".into(),
+                }),
+                Some(Some(item)) => item.ending().map(|ending| outcome_of(item, ending, now)),
+            };
+            if outcome.is_some() {
+                trial.outcome = outcome;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Marks the trials that have not started as not run, for a stop by the
+    /// user. Returns their items, which must leave the queue.
+    pub fn stop(&mut self, waiting: &[ItemId]) -> Vec<ItemId> {
+        let mut stopped = Vec::new();
+        for trial in &mut self.trials {
+            if trial.outcome.is_none()
+                && let Some(id) = trial.item.filter(|id| waiting.contains(id))
+            {
+                trial.outcome = Some(TrialOutcome::NotRun {
+                    message: "You stopped the experiment before this trial ran.".into(),
+                });
+                stopped.push(id);
+            }
+            if trial.result().is_some() && trial.metrics.is_none() && trial.unmeasured.is_none() {
+                trial.unmeasured =
+                    Some("You stopped the experiment before Studio measured it.".into());
+            }
+        }
+        stopped
+    }
+
+    /// The first completed trial of this data folder that has no
+    /// measurement and no reason for none. A trial from a file is never
+    /// measured by itself: its paths are untrusted data, so only an action
+    /// of the user on that trial reads its files.
+    #[must_use]
+    pub fn next_to_measure(&self) -> Option<usize> {
+        self.trials.iter().position(|trial| {
+            trial.item.is_some()
+                && trial.result().is_some()
+                && trial.metrics.is_none()
+                && trial.unmeasured.is_none()
+        })
+    }
+
+    /// Why trial `trial` cannot be ranked by itself, or its measurement.
+    fn measured<'a>(&self, trial: &'a Trial) -> Result<&'a SavedMetrics, String> {
+        match &trial.outcome {
+            None => return Err("The trial has not ended.".into()),
+            Some(TrialOutcome::Completed { .. }) => {}
+            Some(_) => return Err("The trial did not complete.".into()),
+        }
+        let Some(metrics) = &trial.metrics else {
+            return Err(trial.unmeasured.clone().unwrap_or_else(|| {
+                if trial.item.is_some() {
+                    "Studio has not measured it yet.".into()
+                } else {
+                    "Not measured. This trial came from a file. Open it in Compare to measure it."
+                        .into()
+                }
+            }));
+        };
+        let coverage = &metrics.request.coverage;
+        if metrics.request.schema != METRICS_SCHEMA {
+            Err("Another metric version measured it.".into())
+        } else if trial.job.identity.as_ref() != Some(&self.codec) {
+            Err("Another encoder revision encoded it.".into())
+        } else if trial.job.fingerprint != self.source.fingerprint
+            || trial.job.video_stream != self.source.video_stream
+        {
+            Err("It encoded another source.".into())
+        } else if let MetricEnd::Failed { message, .. } = &metrics.end {
+            Err(format!("The measurement failed. {message}"))
+        } else if metrics.end != MetricEnd::Complete || metrics.measured != coverage.pairs {
+            Err(format!(
+                "The measurement covers {} of {} pairs.",
+                metrics.measured, coverage.pairs
+            ))
+        } else if coverage.pairs == 0
+            || coverage.only_a > 0
+            || coverage.only_b > 0
+            || coverage.outside > 0
+        {
+            Err("The measurement does not cover every picture.".into())
+        } else {
+            Ok(metrics)
+        }
+    }
+
+    /// The trials in table order: the ranked trials sorted by `sort`, then
+    /// the other trials in their order, each with why it is not ranked.
+    #[must_use]
+    pub fn rows(&self, sort: Sort) -> Vec<Row> {
+        let mut reference: Option<&SavedMetrics> = None;
+        let mut rows: Vec<Row> = self
+            .trials
+            .iter()
+            .enumerate()
+            .map(|(index, trial)| {
+                let rank = self.measured(trial).and_then(|metrics| {
+                    let key = comparable(metrics);
+                    match reference {
+                        None => reference = Some(metrics),
+                        Some(first) if comparable(first) != key => {
+                            return Err("Its measurement is not comparable with the first \
+                                        ranked trial: another source, picture format, \
+                                        policy or codec."
+                                .into());
+                        }
+                        Some(_) => {}
+                    }
+                    let scores = metrics.scores();
+                    Ok(Ranked {
+                        bytes: trial.bytes().unwrap_or_default(),
+                        psnr: scores.all.psnr(metrics.request.format.peak()),
+                    })
+                });
+                Row { index, rank }
+            })
+            .collect();
+        rows.sort_by(|x, y| match (&x.rank, &y.rank) {
+            (Ok(a), Ok(b)) => sort.order(a, b).then(x.index.cmp(&y.index)),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => x.index.cmp(&y.index),
+        });
+        rows
+    }
+}
+
+/// What two measurements must share to be ranked together.
+fn comparable(metrics: &SavedMetrics) -> Comparable<'_> {
+    let identity = &metrics.request.identity;
+    (
+        metrics.request.schema,
+        &identity.a,
+        &metrics.request.format,
+        (identity.grain, identity.basis),
+        identity.codec_revision.as_str(),
+    )
+}
+
+/// The metric version, the source side, the picture format, the policy and
+/// the measuring codec.
+type Comparable<'a> = (
+    u32,
+    &'a InputIdentity,
+    &'a PictureFormat,
+    (GrainPolicy, AlignmentBasis),
+    &'a str,
+);
+
+/// The order of the ranked trials.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Sort {
+    /// The trial order: each speed preset from the fastest, with each rate factor.
+    #[default]
+    Trial,
+    /// The smallest output first.
+    Size,
+    /// The highest PSNR of all planes first.
+    Psnr,
+}
+
+impl Sort {
+    fn order(self, a: &Ranked, b: &Ranked) -> Ordering {
+        let db = |psnr: Psnr| match psnr {
+            Psnr::Infinite => f64::INFINITY,
+            Psnr::Decibels(value) => value,
+            Psnr::Unavailable => f64::NEG_INFINITY,
+        };
+        match self {
+            Self::Trial => Ordering::Equal,
+            Self::Size => a.bytes.cmp(&b.bytes),
+            Self::Psnr => db(b.psnr).total_cmp(&db(a.psnr)),
+        }
+    }
+}
+
+/// The values a ranked trial is sorted by.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Ranked {
+    /// The size of the output.
+    pub bytes: u64,
+    /// The PSNR of all planes.
+    pub psnr: Psnr,
+}
+
+/// One row of the results table.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    /// The index of the trial.
+    pub index: usize,
+    /// Its sort values, or why it is not ranked.
+    pub rank: Result<Ranked, String>,
+}
+
+/// The measurement of one trial: the read of the pair, then the
+/// measurement of its pictures. Each has its own engine process.
+#[derive(Debug, Default)]
+pub(crate) struct Measuring {
+    /// The index of the trial.
+    pub(crate) trial: usize,
+    pub(crate) compare: Compare,
+    pub(crate) metrics: Metrics,
+}
+
+/// The experiment of the window and what the panel shows.
+#[derive(Debug, Default)]
+pub struct Lab {
+    pub(crate) experiment: Option<Experiment>,
+    pub(crate) measuring: Option<Measuring>,
+    /// The matrix as typed: rate factors, then speed presets.
+    pub(crate) typed: (String, String),
+    pub(crate) shown: bool,
+    pub(crate) sort: Sort,
+    /// The index of the selected trial.
+    pub(crate) selected: Option<usize>,
+    pub(crate) notice: Option<(String, bool)>,
+    pub(crate) dirty: bool,
+}
+
+impl Lab {
+    /// The panel of an experiment that the journal kept.
+    #[must_use]
+    pub fn restored(experiment: Option<Experiment>) -> Self {
+        Self {
+            experiment,
+            typed: ("24, 32, 40".into(), "10".into()),
+            ..Self::default()
+        }
+    }
+
+    /// The experiment, when there is one.
+    #[must_use]
+    pub const fn experiment(&self) -> Option<&Experiment> {
+        self.experiment.as_ref()
+    }
+
+    /// Whether the panel is shown.
+    #[must_use]
+    pub const fn shown(&self) -> bool {
+        self.shown
+    }
+
+    /// The order of the table.
+    #[must_use]
+    pub const fn sort(&self) -> Sort {
+        self.sort
+    }
+
+    /// The index of the selected trial.
+    #[must_use]
+    pub const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// The trial that Studio measures now.
+    #[must_use]
+    pub fn measuring(&self) -> Option<usize> {
+        self.measuring.as_ref().map(|m| m.trial)
+    }
+
+    /// The matrix as typed.
+    #[must_use]
+    pub fn typed(&self) -> (&str, &str) {
+        (&self.typed.0, &self.typed.1)
+    }
+
+    /// What the last action said, and whether it is a problem.
+    #[must_use]
+    pub fn notice(&self) -> Option<(&str, bool)> {
+        self.notice
+            .as_ref()
+            .map(|(text, problem)| (text.as_str(), *problem))
+    }
+
+    pub(crate) fn say(&mut self, text: impl Into<String>, problem: bool) {
+        self.notice = Some((text.into(), problem));
+        self.dirty = true;
+    }
+
+    /// Whether the panel changed since the last call.
+    pub const fn take_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.dirty, false)
+    }
+}
+
+/// Whether `job` can be the job of a trial of an experiment on `source`.
+#[must_use]
+pub fn is_trial_job(job: &JobSpec, source: &SourceRef) -> bool {
+    job.purpose == JobPurpose::Encode
+        && job.source == source.path
+        && job.fingerprint == source.fingerprint
+        && job.video_stream == source.video_stream
+        && job.pass_artifact.is_none()
+        && job.pass_digest.is_none()
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
