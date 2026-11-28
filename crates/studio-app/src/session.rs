@@ -49,6 +49,7 @@ mod investigation;
 mod metrics;
 mod preflight;
 mod related;
+mod trace;
 
 /// The request id of the startup `Hello`; probes and jobs count from 1.
 const HELLO_ID: u64 = 0;
@@ -78,6 +79,8 @@ pub enum Route {
     Compare(u64),
     /// The process that measures a comparison, by spawn number.
     Metrics(u64),
+    /// The process that checks a decision trace, by spawn number.
+    Trace(u64),
     /// The export worker for this job ID.
     Export(u64),
     /// The confirmed journal write for this export job.
@@ -205,6 +208,10 @@ pub struct Session {
     /// The inspect process that reads a comparison, with its spawn number.
     compare_worker: Option<(u64, Worker)>,
     compare_workers_started: u64,
+    trace: crate::trace::Trace,
+    /// The inspect process that checks a decision trace, with its spawn number.
+    trace_worker: Option<(u64, Worker)>,
+    trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
     metrics: crate::metrics::Metrics,
@@ -281,6 +288,9 @@ impl Session {
             compare: crate::compare::Compare::restored(comparison),
             compare_worker: None,
             compare_workers_started: 0,
+            trace: crate::trace::Trace::default(),
+            trace_worker: None,
+            trace_workers_started: 0,
             compare_dialog: None,
             metrics: crate::metrics::Metrics::restored(metrics),
             metrics_worker: None,
@@ -919,6 +929,7 @@ impl Session {
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
+            Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
         }
@@ -1292,6 +1303,7 @@ impl Session {
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
             self.metrics_worker.take().map(|(_, w)| w),
+            self.trace_worker.take().map(|(_, w)| w),
             self.take_export_worker(),
         ];
         for worker in workers.into_iter().flatten() {

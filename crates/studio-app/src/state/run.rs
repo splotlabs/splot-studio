@@ -78,6 +78,7 @@ impl AppState {
     pub(super) fn begin_run(&mut self) {
         self.run = Some(Run {
             settings: self.settings.clone(),
+            trace: self.trace,
             attempted: Vec::new(),
             stop_after_current: false,
         });
@@ -207,6 +208,7 @@ impl AppState {
             return;
         };
         let settings = self.draft_settings().clone();
+        let trace = run.trace;
         let identity = self
             .capabilities()
             .and_then(|capabilities| capabilities.options.clone());
@@ -224,6 +226,7 @@ impl AppState {
             {
                 item.submitted = Some(Submission {
                     job: JobSpec {
+                        trace: trace.map(Box::new),
                         source: WirePath::from_path(&item.source),
                         fingerprint: facts.fingerprint,
                         video_stream: facts.video_stream,

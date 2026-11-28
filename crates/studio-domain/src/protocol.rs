@@ -41,12 +41,13 @@ use crate::references::{ReferenceEvidence, ReferenceQuery};
 use crate::settings::OutputKind;
 use crate::syntax::{SyntaxEvent, SyntaxSummary};
 use crate::timeline::{TimelinePage, TimelineSelection, TimelineTarget, TimelineView};
+use crate::trace::{TraceAssociation, TraceRefusal, TraceSummary};
 use crate::validation::{
     BatchOutcome, Finding, ReportFormat, ValidationSettings, ValidationSummary,
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 29;
+pub const PROTOCOL_VERSION: u32 = 30;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -601,6 +602,14 @@ pub enum Command {
         /// The file format.
         format: MetricReportFormat,
     },
+    /// Inspect process only. Checks that the decision trace of an encode job
+    /// names exactly its output, source, settings and codec, as the files
+    /// are now. Answered by [`Event::TraceAssociated`] or
+    /// [`Event::TraceRefused`]. Closing the input stops the read.
+    TraceAssociate {
+        /// The job and its files.
+        job: Box<TraceAssociation>,
+    },
     /// Inspect process only. Closes a document. Answered by
     /// [`Event::AnalysisClosed`] or [`Event::AnalysisFailed`].
     AnalysisClose {
@@ -1046,6 +1055,16 @@ pub enum Event {
         measurement: u64,
         /// The report size.
         bytes: u64,
+    },
+    /// Answers [`Command::TraceAssociate`]: the sidecar is evidence for the job.
+    TraceAssociated {
+        /// What the sidecar holds.
+        summary: Box<TraceSummary>,
+    },
+    /// A [`Command::TraceAssociate`] found no evidence for the job.
+    TraceRefused {
+        /// Why the sidecar does not attach.
+        refusal: TraceRefusal,
     },
     /// Answers [`Command::AnalysisClose`].
     AnalysisClosed {

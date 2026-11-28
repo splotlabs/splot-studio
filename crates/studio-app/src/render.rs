@@ -19,6 +19,7 @@ mod metrics;
 mod references;
 pub(crate) mod stages;
 pub(crate) mod timeline;
+mod trace;
 
 use std::time::Instant;
 
@@ -45,6 +46,7 @@ pub use analysis::render_analysis;
 pub use compare::render_compare;
 pub use investigation::render_investigation;
 pub use metrics::render_metrics;
+pub use trace::render_trace;
 
 /// How many files the confirmation names before "and N more files".
 const SHEET_FILES: usize = 5;

@@ -251,6 +251,7 @@ fn serve<'scope>(
             | Command::CompareMeasure { .. }
             | Command::CompareMeasureCancel { .. }
             | Command::CompareMetricsExport { .. }
+            | Command::TraceAssociate { .. }
             | Command::AnalysisClose { .. } => {
                 reject_mode(outbox, id, "Use the inspect process for analysis.");
             }
@@ -562,8 +563,9 @@ struct State {
     policy: PolicyCheck,
     /// The `request_id` of the job's `Start`.
     job_id: u64,
-    /// The job's temporary file, while it exists.
-    temp: Option<PathBuf>,
+    /// The job's temporary files, while they exist: the output, and the
+    /// decision trace of a job that asked for one.
+    temps: Vec<PathBuf>,
     export: Option<ExportRun>,
     /// Stops the job's encoder, once it exists.
     encoder: Option<CancelToken>,
@@ -738,7 +740,7 @@ impl Outbox {
                 .unwrap_or_else(PoisonError::into_inner)
                 .0;
         }
-        if let Some(temp) = state.temp.take() {
+        for temp in state.temps.drain(..) {
             // Already gone is fine; anything else cannot be helped here.
             let _ = fs::remove_file(temp);
         }
@@ -885,12 +887,12 @@ impl Control for Outbox {
     fn hold_temp(&self, create: &mut dyn FnMut() -> Option<PathBuf>) {
         let mut state = self.lock();
         if state.job == JobState::Running && !self.cancel.load(Ordering::Relaxed) {
-            state.temp = create();
+            state.temps.extend(create());
         }
     }
 
     fn release_temp(&self) {
-        self.lock().temp = None;
+        self.lock().temps.clear();
     }
 
     fn hold_encoder(&self, token: CancelToken) {

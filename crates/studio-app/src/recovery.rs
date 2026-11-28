@@ -466,6 +466,7 @@ mod tests {
 
     fn job() -> JobSpec {
         JobSpec {
+            trace: None,
             source: WirePath::from_path(&abs("/in/clip.y4m")),
             fingerprint: SourceFingerprint {
                 len: 1,
@@ -614,6 +615,7 @@ mod tests {
             JournalState::Completed {
                 job: job(),
                 report: JobReport {
+                    trace: None,
                     pass_digest: None,
                     destination: WirePath::from_path(&destination_path()),
                     frames: 3,

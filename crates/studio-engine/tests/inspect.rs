@@ -17,6 +17,8 @@ mod layers;
 mod metrics;
 #[path = "inspect/stages.rs"]
 mod stages;
+#[path = "inspect/trace.rs"]
+mod trace;
 
 use std::error::Error;
 use std::fs;

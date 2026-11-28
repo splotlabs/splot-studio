@@ -8,6 +8,7 @@ use std::mem;
 
 use studio_domain::options::OptionRequest;
 use studio_domain::settings::{Crf, OutputKind, SpeedPreset};
+use studio_domain::trace::TraceRequest;
 
 use crate::queue::{Attempt, ItemState};
 use crate::recovery::Disk;
@@ -100,6 +101,20 @@ impl AppState {
             Mode::Empty => None,
         };
         item.and_then(|item| item.attempt.as_ref())
+    }
+
+    /// The capture request that the window shows: the draft, or the request
+    /// of the selected job.
+    #[must_use]
+    pub fn visible_trace(&self) -> Option<TraceRequest> {
+        self.settings_attempt()
+            .map_or(self.trace, |attempt| attempt.job.trace.as_deref().copied())
+    }
+
+    pub(super) fn edit_trace(&mut self, request: Option<TraceRequest>) {
+        if self.options_editable() && request.is_none_or(|request| request.is_valid()) {
+            self.trace = request;
+        }
     }
 
     fn options_editable(&self) -> bool {

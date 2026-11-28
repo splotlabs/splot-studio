@@ -14,6 +14,7 @@ mod investigation;
 mod metrics;
 mod presets;
 mod timeline;
+mod trace;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -31,7 +32,7 @@ use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
     render, render_analysis, render_compare, render_counters, render_jobs, render_metrics,
-    render_preview,
+    render_preview, render_trace,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -241,6 +242,7 @@ impl Controller {
         ctl.wire_compare(window);
         ctl.wire_metrics(window);
         ctl.wire_investigation(window);
+        ctl.wire_trace(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -262,6 +264,7 @@ impl Controller {
         render_compare(window, session.compare());
         render_metrics(window, session.compare(), session.metrics());
         crate::render_investigation(window, &session);
+        render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
         let all = Dirty {
             picture: true,
@@ -596,7 +599,7 @@ impl Controller {
         match outcome.changed {
             Changed::Nothing => {}
             Changed::Counters => render_counters(&window, state, now),
-            Changed::Phase => render(&window, state, now),
+            Changed::Phase => trace::render_phase(&window, &session, now),
         }
         if outcome.advanced || outcome.changed == Changed::Phase {
             self.render_advanced(&window, &session);

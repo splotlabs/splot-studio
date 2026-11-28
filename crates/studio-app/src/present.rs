@@ -635,6 +635,7 @@ mod tests {
         pass.apply(
             Input::Event(Event::Completed {
                 report: JobReport {
+                    trace: None,
                     destination: WirePath::Utf8("sample.splot-pass.json".into()),
                     frames: 8,
                     bytes: 32,

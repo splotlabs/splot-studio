@@ -227,6 +227,7 @@ impl Activity {
         step
     }
 
+    #[allow(clippy::too_many_lines)] // Most lines name each ignored event: the match stays exhaustive.
     fn event(&mut self, event: Event) -> Step {
         match event {
             Event::Stage { stage } => {
@@ -330,6 +331,8 @@ impl Activity {
             | Event::CompareMeasured { .. }
             | Event::CompareMetricsExportPrepared { .. }
             | Event::CompareMetricsExported { .. }
+            | Event::TraceAssociated { .. }
+            | Event::TraceRefused { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }
     }
@@ -448,6 +451,7 @@ mod tests {
 
     fn report() -> JobReport {
         JobReport {
+            trace: None,
             pass_digest: None,
             destination: WirePath::Utf8("/out/clip.ivf".into()),
             frames: 90,
