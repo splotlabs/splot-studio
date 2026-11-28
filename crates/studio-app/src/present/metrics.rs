@@ -11,11 +11,11 @@ use studio_domain::compare::metrics::{
     MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope,
     Scores, policy, scope,
 };
-use studio_domain::compare::{DescribeInput, InputIdentity};
+use studio_domain::compare::{ComparisonSession, DescribeInput, InputIdentity};
 
 use super::file_name;
 use crate::compare::{Compare, Status};
-use crate::metrics::{Measurement, Metrics, Phase, TABLE_ROWS};
+use crate::metrics::{Measurement, Metrics, Phase, SavedMetrics, TABLE_ROWS};
 
 /// The width of the graph in logical pixels. The path uses this scale.
 pub const GRAPH_WIDTH: f32 = 692.0;
@@ -146,8 +146,7 @@ fn mse_text(error: &SampleError) -> String {
 
 const PLANES: [&str; 3] = ["Y", "U", "V"];
 
-fn aggregate(rows: &[MetricRow], format: &PictureFormat) -> Vec<ValueText> {
-    let scores = Scores::of(rows, format);
+fn aggregate(scores: &Scores, format: &PictureFormat) -> Vec<ValueText> {
     let line = |plane, error: &SampleError| {
         let psnr = error.psnr(format.peak());
         ValueText {
@@ -352,18 +351,59 @@ fn status(measurement: &Measurement) -> (String, bool) {
             false,
         ),
         Phase::Stopping => ("Stopping.".to_owned(), false),
-        Phase::Ended(MetricEnd::Complete) => (format!("Measured {total}."), false),
-        Phase::Ended(MetricEnd::Cancelled) => {
-            (format!("Stopped after {measured} of {total}."), false)
-        }
-        Phase::Ended(MetricEnd::Failed { message, .. }) => (
-            format!("The measurement failed after {measured} of {total}. {message}"),
-            true,
-        ),
+        Phase::Ended(end) => end_text(end, measured, &total),
         Phase::Interrupted(message) => {
             (format!("{message} Measure again to export a report."), true)
         }
     }
+}
+
+fn end_text(end: &MetricEnd, measured: u64, total: &str) -> (String, bool) {
+    match end {
+        MetricEnd::Complete => (format!("Measured {total}."), false),
+        MetricEnd::Cancelled => (format!("Stopped after {measured} of {total}."), false),
+        MetricEnd::Failed { message, .. } => (
+            format!("The measurement failed after {measured} of {total}. {message}"),
+            true,
+        ),
+    }
+}
+
+fn policy_lines(format: &PictureFormat) -> Vec<String> {
+    let policy = policy(format);
+    vec![
+        format!(
+            "{}-bit samples: the peak is {}. {}",
+            format.bit_depth, policy.peak, policy.sample_range
+        ),
+        policy.plane_weighting.to_owned(),
+        policy.aggregation.to_owned(),
+        policy.area.to_owned(),
+    ]
+}
+
+/// A measurement that the journal or an investigation file kept. It has no
+/// rows: the section shows its aggregate only, and only while it applies.
+fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession) -> View {
+    if !saved.applies_to(session.identity().as_ref()) {
+        view.status = "The saved measurement does not apply. The files, the codec, the film \
+                       grain policy or the alignment changed after it was measured. Measure again."
+            .to_owned();
+        view.problem = true;
+        return view;
+    }
+    let (request, format) = (&saved.request, &saved.request.format);
+    let (status, problem) = end_text(&saved.end, saved.measured, &pairs(request.coverage.pairs));
+    view.status = format!(
+        "Saved measurement. {status} Measure again to see each pair or to export a report."
+    );
+    view.problem = problem;
+    view.policy = policy_lines(format);
+    if saved.measured > 0 {
+        (view.scope, view.partial) = scope_text(request, saved.measured, Some(&saved.end));
+        view.aggregate = aggregate(&saved.scores(), format);
+    }
+    view
 }
 
 fn input_name(identity: &InputIdentity) -> String {
@@ -410,6 +450,9 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
                     "Not measured. A measurement decodes both sides and compares {}.",
                     pairs(request.coverage.pairs)
                 );
+                if let Some(saved) = metrics.saved() {
+                    return saved_view(view, saved, session);
+                }
             }
             Err(refusal) => {
                 view.status = format!("Quality metrics are not available. {refusal}");
@@ -433,21 +476,12 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
         view.progress = rows.len() as f32 / request.coverage.pairs.max(1) as f32;
     }
     view.can_export = metrics.can_export();
-    let policy = policy(format);
-    view.policy = vec![
-        format!(
-            "{}-bit samples: the peak is {}. {}",
-            format.bit_depth, policy.peak, policy.sample_range
-        ),
-        policy.plane_weighting.to_owned(),
-        policy.aggregation.to_owned(),
-        policy.area.to_owned(),
-    ];
+    view.policy = policy_lines(format);
     if rows.is_empty() {
         return view;
     }
     (view.scope, view.partial) = scope_text(request, rows.len() as u64, measurement.end());
-    view.aggregate = aggregate(rows, format);
+    view.aggregate = aggregate(&Scores::of(rows, format), format);
     let selected = metrics.selected().filter(|at| *at < rows.len());
     view.graph = graph(rows, format, selected);
     let first = selected.unwrap_or(0) / TABLE_ROWS * TABLE_ROWS;

@@ -205,6 +205,8 @@ pub struct RestoredView {
     pub comparison: Option<SavedComparison>,
     /// The notes and bookmarks of the investigation.
     pub investigation: crate::investigation::Record,
+    /// The last quality measurement. A value that is not valid is dropped.
+    pub metrics: Option<crate::metrics::SavedMetrics>,
 }
 
 /// The model's values of a journalled view.
@@ -229,6 +231,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         unreadable: None,
         comparison: dto.comparison.clone().filter(SavedComparison::is_native),
         investigation: dto.investigation.clone(),
+        metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
     }
 }
 
@@ -887,6 +890,7 @@ mod tests {
             ],
             comparison: None,
             investigation: crate::investigation::Record::default(),
+            metrics: None,
         };
         let comparison = |a: WirePath| SavedComparison {
             setup: ComparisonSetup::new(

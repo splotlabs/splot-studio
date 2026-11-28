@@ -16,6 +16,8 @@
 //! their publication receipts. Version 6 adds the Compare workspace and its
 //! saved comparison. Version 7 adds the notes and bookmarks of the
 //! investigation, and the digest of the file a document view was made on.
+//! Version 8 adds the last quality measurement of the comparison, without
+//! its rows.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -52,13 +54,14 @@ use studio_domain::settings::EncoderSettings;
 use crate::analysis::{Origin, Restore, ResultOf, Saved};
 use crate::compare::SavedComparison;
 use crate::investigation::Record;
+use crate::metrics::SavedMetrics;
 use crate::queue::{
     Acknowledgement, Cause, Ending, Interruption, Item, ItemId, ItemState, PartialFate, Submission,
 };
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 7;
+pub const VERSION: u32 = 8;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -104,6 +107,9 @@ pub struct JournalView {
     /// The notes and bookmarks of the investigation, absent before version 7.
     #[serde(default, skip_serializing_if = "Record::is_empty")]
     pub investigation: Record,
+    /// The last quality measurement of the comparison, absent before version 8.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metrics: Option<SavedMetrics>,
 }
 
 /// A [`Workspace`] that has a flow.
@@ -349,6 +355,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         },
         comparison: None,
         investigation: Record::default(),
+        metrics: None,
         shown_document: shown,
         documents: saved
             .iter()
@@ -1095,6 +1102,10 @@ mod tests {
                         },
                     }],
                 },
+                metrics: Some(crate::metrics::tests::saved(
+                    &abs("/m/a.ivf"),
+                    &abs("/m/1.ivf"),
+                )),
             },
             items: vec![
                 item(1, JournalState::Waiting),

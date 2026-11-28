@@ -33,9 +33,10 @@ use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, CompareState, Comparison, Opening, QualityMetrics};
-use studio_app::{journal, present};
+use studio_app::{investigation, journal, present};
 use studio_domain::compare::Side;
 use studio_domain::compare::metrics::{MetricEnd, MetricReportFormat};
+use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::BuildIdentity;
 
 /// Long enough for a debug-build encode of a tiny clip.
@@ -662,6 +663,60 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         serde_json::from_str(&text).unwrap_or_else(|e| unreachable!("{e}"));
     assert_eq!(data["metadata"]["coverage"]["scope"], "matched_pairs");
     assert_eq!(data["metadata"]["coverage"]["only_b"], 2);
+
+    // An investigation file keeps the measurement without its rows. It
+    // applies again only to a comparison of the same identity.
+    let aggregate: Vec<_> = rig.metrics().get_aggregate().iter().collect();
+    let saved = rig
+        .session
+        .metrics()
+        .saved()
+        .cloned()
+        .unwrap_or_else(|| unreachable!("an ended measurement is saved"));
+    let file = scratch.report("work.splot-investigation.json");
+    investigation::save(&file, rig.session.investigation_snapshot())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let text = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    let kept: serde_json::Value =
+        serde_json::from_str(&text).unwrap_or_else(|e| unreachable!("{e}"));
+    let fields: Vec<&String> = kept["view"]["metrics"]
+        .as_object()
+        .map(|fields| fields.keys().collect())
+        .unwrap_or_default();
+    // No row: the summed error of each plane only.
+    assert_eq!(fields, ["end", "measured", "request", "sse"]);
+    let loaded = investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(loaded.view.metrics.as_ref(), Some(&saved));
+    rig.session.investigation_opened(loaded, Instant::now());
+    assert!(rig.session.metrics().measurement().is_none() && !rig.session.measuring());
+    rig.compared("the reopened pair");
+    assert_eq!(
+        rig.metrics().get_status(),
+        "Saved measurement. Measured 5 pairs. Measure again to see each pair or to export a \
+         report."
+    );
+    assert!(!rig.metrics().get_problem() && !rig.metrics().get_can_export());
+    assert_eq!(
+        rig.metrics().get_aggregate().iter().collect::<Vec<_>>(),
+        aggregate
+    );
+    assert_eq!(rig.metrics().get_frames().row_count(), 0);
+    // Another film grain policy is another identity: the saved values do not apply.
+    let applied = saved.request.identity.grain == GrainPolicy::Apply;
+    rig.inputs
+        .borrow_mut()
+        .push(Sent::Compare(CompareInput::Grain(!applied)));
+    rig.compared("the changed policy of the reopened pair");
+    assert!(
+        rig.metrics()
+            .get_status()
+            .starts_with("The saved measurement does not apply."),
+        "{}",
+        rig.metrics().get_status()
+    );
+    assert!(rig.metrics().get_problem() && rig.metrics().get_can_measure());
+    assert_eq!(rig.metrics().get_aggregate().row_count(), 0);
+    assert_eq!(rig.session.metrics().saved(), Some(&saved));
 
     // A stream of another picture size: nothing is measured.
     rig.picks.push_back(foreign);

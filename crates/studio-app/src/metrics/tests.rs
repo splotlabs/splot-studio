@@ -417,3 +417,60 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
         [Effect::Start(..)]
     ));
 }
+
+/// A complete measurement of four pairs of 10-bit 64 x 64 pictures of
+/// streams `a` and `b`, with side A two pictures ahead, as a file keeps it.
+pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
+    use studio_domain::compare::metrics::{Coverage, METRICS_SCHEMA, PairRun, PictureFormat};
+    use studio_domain::compare::{AlignmentBasis, COMPARE_SCHEMA, DescribeInput, InputIdentity};
+    use studio_domain::preview::GrainPolicy;
+    let input = |path: &std::path::Path, len: u64| InputIdentity {
+        input: DescribeInput::Stream {
+            path: WirePath::from_path(path),
+            selection: LayerDecodeSelection::Default,
+        },
+        fingerprint: SourceFingerprint {
+            len,
+            modified: Some((1_795_000_000, 0)),
+        },
+        digest: Some(SourceDigest {
+            sha256: "cd".repeat(32),
+            bytes: len,
+        }),
+    };
+    SavedMetrics {
+        request: MetricRequest {
+            schema: METRICS_SCHEMA,
+            identity: EvidenceIdentity {
+                schema: COMPARE_SCHEMA,
+                codec_revision: "658ace72".into(),
+                a: input(a, 900),
+                b: input(b, 700),
+                grain: GrainPolicy::Skip,
+                basis: AlignmentBasis::AssumedOffset { offset: 2 },
+            },
+            format: PictureFormat {
+                width: 64,
+                height: 64,
+                bit_depth: 10,
+                chroma: ChromaLayout::Yuv420,
+            },
+            range: MetricRange::All,
+            runs: vec![PairRun {
+                a: 2,
+                b: 0,
+                count: 4,
+            }],
+            coverage: Coverage {
+                rows: 6,
+                pairs: 4,
+                only_a: 2,
+                only_b: 0,
+                outside: 0,
+            },
+        },
+        measured: 4,
+        end: MetricEnd::Complete,
+        sse: [1_685_920, 40_010, 24_422],
+    }
+}

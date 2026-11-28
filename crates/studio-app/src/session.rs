@@ -251,6 +251,7 @@ impl Session {
     ) -> Self {
         let mut view = state.take_restored_view();
         let comparison = view.comparison.take();
+        let metrics = view.metrics.take();
         let record = std::mem::take(&mut view.investigation);
         let exports = state.take_restored_exports();
         let mut session = Self {
@@ -281,7 +282,7 @@ impl Session {
             compare_worker: None,
             compare_workers_started: 0,
             compare_dialog: None,
-            metrics: crate::metrics::Metrics::default(),
+            metrics: crate::metrics::Metrics::restored(metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
@@ -1208,6 +1209,7 @@ impl Session {
         JournalView {
             comparison: self.compare.saved(),
             investigation: self.investigation.record().clone(),
+            metrics: self.metrics.saved().cloned(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }

@@ -11,12 +11,17 @@
 //! A measurement belongs to the [`EvidenceIdentity`] of its request.
 //! [`Metrics::sync`] drops it when the session has another identity: the
 //! files, the codec, the film grain policy or the alignment changed.
-//! Nothing is journalled: after a restart the pair is measured again.
+//!
+//! The journal and an investigation file keep an ended measurement as a
+//! [`SavedMetrics`]: its request, its coverage and the summed error of each
+//! plane. No row and no sample is kept. A saved measurement applies only
+//! while the identity of the session equals the identity of its request.
 
 use std::path::{Path, PathBuf};
 
+use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
-    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow,
+    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow, SampleError, Scores,
 };
 use studio_domain::compare::{ComparisonSession, EvidenceIdentity};
 use studio_domain::job::WirePath;
@@ -135,6 +140,86 @@ impl Measurement {
     }
 }
 
+/// An ended measurement without its rows, as the journal and an
+/// investigation file keep it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedMetrics {
+    /// What was measured, with the identity of its comparison.
+    pub request: MetricRequest,
+    /// The pairs measured, from the first pair of the request.
+    pub measured: u64,
+    /// How the measurement ended.
+    pub end: MetricEnd,
+    /// The sum of squared differences of Y, U and V over the measured pairs.
+    pub sse: [u128; 3],
+}
+
+impl SavedMetrics {
+    fn of(measurement: &Measurement) -> Option<Self> {
+        let scores = Scores::of(&measurement.rows, &measurement.request.format);
+        Some(Self {
+            request: measurement.request.clone(),
+            measured: scores.pairs,
+            end: measurement.end()?.clone(),
+            sse: scores.planes.map(|plane| plane.sse),
+        })
+    }
+
+    /// The summed error of each plane and of all planes.
+    #[must_use]
+    pub fn scores(&self) -> Scores {
+        let format = &self.request.format;
+        let mut scores = Scores {
+            pairs: self.measured,
+            ..Scores::default()
+        };
+        for plane in 0..format.planes() {
+            let error = SampleError {
+                sse: self.sse[plane],
+                samples: u128::from(self.measured) * u128::from(format.plane_samples()[plane]),
+            };
+            scores.planes[plane] = error;
+            scores.all.sse += error.sse;
+            scores.all.samples += error.samples;
+        }
+        scores
+    }
+
+    /// Checks a saved measurement that came from a file.
+    ///
+    /// # Errors
+    /// The reason, when a value is outside what a measurement can make.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.request.validate()?;
+        let (format, pairs) = (&self.request.format, self.request.coverage.pairs);
+        if self.measured > pairs || (self.end == MetricEnd::Complete && self.measured != pairs) {
+            return Err("The measured pair count does not fit the request.");
+        }
+        // 2^20 pairs of 2^32 samples of at most 2^20 each fit 128 bits.
+        let peak = u128::from(format.peak());
+        let fits = (0..3).all(|plane| {
+            let samples = format.plane_samples()[plane];
+            let most = if plane < format.planes() {
+                u128::from(self.measured) * u128::from(samples) * peak * peak
+            } else {
+                0
+            };
+            self.sse[plane] <= most
+        });
+        if !fits {
+            return Err("A sum of squared differences is larger than the samples allow.");
+        }
+        Ok(())
+    }
+
+    /// Whether the measurement is a result of the comparison of `identity`.
+    #[must_use]
+    pub fn applies_to(&self, identity: Option<&EvidenceIdentity>) -> bool {
+        identity == Some(&self.request.identity)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Export {
     request: u64,
@@ -146,6 +231,9 @@ struct Export {
 #[derive(Debug, Default)]
 pub struct Metrics {
     measurement: Option<Measurement>,
+    /// The last ended measurement, or the one the journal or an
+    /// investigation file kept.
+    saved: Option<SavedMetrics>,
     selected: Option<usize>,
     export: Option<Export>,
     /// The format of the report whose Save dialog is open.
@@ -160,6 +248,37 @@ impl Metrics {
     #[must_use]
     pub const fn measurement(&self) -> Option<&Measurement> {
         self.measurement.as_ref()
+    }
+
+    /// The last ended measurement without its rows, or the one that was
+    /// restored. It is kept until a new measurement starts.
+    #[must_use]
+    pub const fn saved(&self) -> Option<&SavedMetrics> {
+        self.saved.as_ref()
+    }
+
+    /// The model with a measurement that the journal kept.
+    #[must_use]
+    pub fn restored(saved: Option<SavedMetrics>) -> Self {
+        Self {
+            saved,
+            ..Self::default()
+        }
+    }
+
+    /// An investigation file replaces the measurement with the one it kept.
+    pub(crate) fn replace(&mut self, saved: Option<SavedMetrics>) -> Vec<Effect> {
+        let effects = if self.measurement.take().is_some() {
+            vec![Effect::Stop]
+        } else {
+            Vec::new()
+        };
+        self.saved = saved;
+        self.selected = None;
+        self.asking = None;
+        self.notice = None;
+        self.dirty = true;
+        effects
     }
 
     /// The index of the selected row.
@@ -215,6 +334,7 @@ impl Metrics {
         let id = self.next();
         self.notice = None;
         self.selected = None;
+        self.saved = None;
         self.measurement = Some(Measurement {
             id,
             request: request.clone(),
@@ -254,6 +374,7 @@ impl Metrics {
             return Vec::new();
         }
         self.measurement = None;
+        self.saved = None;
         self.selected = None;
         // The session ends the export when it lets the process go.
         self.asking = None;
@@ -399,6 +520,7 @@ impl Metrics {
                 }
                 measurement.rows.truncate(kept);
                 measurement.phase = Phase::Ended(end);
+                self.saved = SavedMetrics::of(measurement);
                 if self.selected.is_some_and(|at| at >= kept) {
                     self.selected = None;
                 }

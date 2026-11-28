@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use studio_domain::protocol::Command;
+use studio_domain::protocol::{Command, Event};
 
 use super::{Delivery, Outcome, Role, Route, Session, UiEffect, ending_text};
 use crate::compare::Status;
@@ -104,8 +104,13 @@ impl Session {
         }
         match delivery {
             Delivery::Event(envelope) => {
+                let ended = matches!(envelope.body, Event::CompareMeasured { .. });
                 let effects = self.metrics.event(envelope.request_id, envelope.body);
                 self.run_metrics(effects);
+                if ended {
+                    // The journal keeps the last ended measurement.
+                    self.persist();
+                }
             }
             Delivery::Ended(ending) => {
                 self.metrics_worker = None;
@@ -121,7 +126,7 @@ impl Session {
         }
     }
 
-    fn run_metrics(&mut self, effects: Vec<Effect>) {
+    pub(super) fn run_metrics(&mut self, effects: Vec<Effect>) {
         for effect in effects {
             match effect {
                 Effect::Stop => {

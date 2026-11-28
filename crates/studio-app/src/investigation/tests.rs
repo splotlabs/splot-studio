@@ -89,7 +89,12 @@ fn record() -> Record {
     }
 }
 
-/// Two documents and a comparison under `media`, with notes and a bookmark.
+fn saved_metrics(media: &Path) -> crate::metrics::SavedMetrics {
+    crate::metrics::tests::saved(&media.join("a.ivf"), &media.join("b.ivf"))
+}
+
+/// Two documents and a comparison under `media`, with notes, a bookmark
+/// and a measurement.
 fn snapshot(media: &Path) -> Snapshot {
     Snapshot {
         view: JournalView {
@@ -108,6 +113,7 @@ fn snapshot(media: &Path) -> Snapshot {
             ],
             comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
             investigation: record(),
+            metrics: Some(saved_metrics(&media)),
         },
         codec_revision: Some(CODEC.into()),
     }
@@ -163,6 +169,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
                 unreadable: None,
                 comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
                 investigation: record(),
+                metrics: Some(saved_metrics(&media)),
             },
             codec_revision: Some(CODEC.into()),
             refused: 0,
@@ -171,6 +178,21 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
     );
     // The open wrote nothing.
     assert_eq!(dir.entries(), ["work.json"]);
+    Ok(())
+}
+
+#[test]
+fn a_format_1_file_opens_without_a_measurement() -> TestResult {
+    let dir = Scratch::new("investigation-format-1");
+    let mut value = saved_json(&dir)?;
+    assert_eq!(value["version"], json!(VERSION));
+    value["version"] = json!(1);
+    if let Some(view) = value["view"].as_object_mut() {
+        view.remove("metrics");
+    }
+    let loaded = parse_value(&value, &dir.0)?;
+    assert_eq!(loaded.view.metrics, None);
+    assert_eq!(loaded.view.investigation, record());
     Ok(())
 }
 
@@ -254,16 +276,17 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         parse_value(&value, &dir.0)
     };
 
-    for version in [0, 2, 7, u32::MAX] {
+    for version in [0, VERSION + 1, 7, u32::MAX] {
         let result = edit(&|v| v["version"] = json!(version));
         assert!(
             matches!(result, Err(FileError::Version(found)) if found == version),
             "{version}: {result:?}"
         );
     }
-    let message = FileError::Version(2).to_string();
+    let message = FileError::Version(VERSION + 1).to_string();
     assert!(
-        message.contains("format 2") && message.contains("format 1"),
+        message.contains(&format!("format {}", VERSION + 1))
+            && message.contains(&format!("formats {OLDEST_VERSION} to {VERSION}")),
         "{message}"
     );
 
@@ -298,7 +321,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
     let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 10] = [
+    let limit: [&dyn Fn(&mut Value); 16] = [
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["note"] = long(MAX_BOOKMARK_NOTE + 1),
@@ -312,6 +335,13 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         &|v| v["view"]["documents"][0]["read"]["digest"]["sha256"] = json!("../".repeat(21) + "x"),
         &|v| v["view"]["documents"] = docs(17),
         &|v| v["codec_revision"] = long(65),
+        // A measurement must be one that a request of its comparison can give.
+        &|v| v["view"]["metrics"]["measured"] = json!(5),
+        &|v| v["view"]["metrics"]["measured"] = json!(3),
+        &|v| v["view"]["metrics"]["sse"][2] = json!(4_u64 * 32 * 32 * 1023 * 1023 + 1),
+        &|v| v["view"]["metrics"]["request"]["format"]["bit_depth"] = json!(12),
+        &|v| v["view"]["metrics"]["request"]["identity"]["codec_revision"] = long(65),
+        &|v| v["view"]["metrics"]["request"]["identity"]["a"]["digest"]["sha256"] = long(64),
     ];
     for (at, change) in limit.into_iter().enumerate() {
         let result = edit(change);
@@ -321,6 +351,9 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         );
     }
     // The limits are inclusive.
+    assert!(
+        edit(&|v| v["view"]["metrics"]["sse"][2] = json!(4_u64 * 32 * 32 * 1023 * 1023)).is_ok()
+    );
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
     assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
 
@@ -675,8 +708,11 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
     let text = report(&record(), &analysis, &compare, &provenance());
 
     let hash = "ab".repeat(32);
+    let heading = format!(
+        "Investigation format {VERSION}. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567."
+    );
     for expected in [
-        "Investigation format 1. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+        heading.as_str(),
         "It includes no media.",
         "    The second frame has a seam.\n    Check the tile edge.\n",
         &format!(
@@ -750,7 +786,10 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         headings(&text),
         [
             "Splot Studio investigation report",
-            "Investigation format 1. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+            &format!(
+                "Investigation format {VERSION}. Studio 0.1.0. Codec \
+                 0123456789abcdef0123456789abcdef01234567."
+            ),
             "This report names each file by its file name only. It includes no media.",
             "A value is verified only where the report says so.",
             "Notes",

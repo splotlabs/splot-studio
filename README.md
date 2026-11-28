@@ -70,13 +70,16 @@ codec is young.
   pictures without a match are not measured, and a stopped measurement is a partial
   result. **Export JSON** and **Export CSV** save the policy, the coverage and all values.
   A report names files, not folders. A changed file, film grain policy or alignment
-  drops the measurement. Studio does not measure SSIM or VMAF.
+  drops the measurement. Studio does not measure SSIM or VMAF. Studio keeps the identity,
+  the coverage and the summed error of the last ended measurement, not its rows. After a
+  restart or an open of an investigation, Compare shows the saved values only while the
+  files, the codec, the film grain policy and the alignment are the same.
 - **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
   new investigation file with the open documents and their selection, the comparison
-  and its policy, the notes and the bookmarks. The file names your media files. It does
-  not contain them. **Open…** reads an investigation file. It replaces the documents,
+  and its policy, the notes, the bookmarks and the last quality measurement. The file
+  names your media files. It does not contain them. **Open…** reads an investigation file. It replaces the documents,
   the comparison, the notes and the bookmarks. The queue and its jobs do not change.
   Studio reads each media file again before it shows the file. A saved selection and a
   bookmark apply only to a file with the same content. A file name is not proof. Studio
