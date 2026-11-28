@@ -301,6 +301,7 @@ fn restored(path: PathBuf) -> AppState {
                 unreadable: None,
                 comparison: None,
                 investigation: studio_app::investigation::Record::default(),
+                metrics: None,
             },
         }),
         problem: None,

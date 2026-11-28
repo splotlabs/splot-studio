@@ -251,6 +251,9 @@ fn serve<'scope>(
             | Command::BatchExport { .. }
             | Command::BatchForget { .. }
             | Command::CompareDescribe { .. }
+            | Command::CompareMeasure { .. }
+            | Command::CompareMeasureCancel { .. }
+            | Command::CompareMetricsExport { .. }
             | Command::TraceAssociate { .. }
             | Command::AnalysisClose { .. } => {
                 reject_mode(outbox, id, "Use the inspect process for analysis.");

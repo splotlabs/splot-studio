@@ -1,0 +1,537 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Quality measurements of the matched pictures of a comparison.
+//!
+//! The measures are the sum of squared differences of code values (SSE),
+//! the mean squared error (MSE) and PSNR. The engine sends integers only: one
+//! SSE for each plane of each measured pair. Every other number is a pure
+//! function of those integers, the [`PictureFormat`] and the policy below.
+//!
+//! - The peak is `2^bit_depth - 1`. Full range and limited range use the
+//!   same peak: code values are compared as they are.
+//! - Each plane has its own values. The value for all planes gives each
+//!   sample of each plane the same weight.
+//! - An aggregate is the SSE of all measured pairs divided by their sample
+//!   count, then converted to PSNR. It is not a mean of per-picture PSNR
+//!   values.
+//! - The area is the visible picture. No crop, scale, depth change or
+//!   colour conversion is applied.
+//!
+//! A [`MetricRequest`] is immutable. It holds the [`EvidenceIdentity`] of the
+//! session that made it. A result is valid only while that identity equals
+//! the identity of the session.
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use super::{
+    AlignmentRefusal, COMPARE_SCHEMA, ComparisonSession, Compatibility, DescribeInput,
+    EvidenceIdentity, MAX_ALIGNMENT_SEGMENTS, SampleDomain, Segment,
+};
+use crate::analysis::AnalysisFailure;
+use crate::job::ChromaLayout;
+
+/// The version of the metric implementation and of its request and result
+/// values. A change of a measure, of the policy or of the arithmetic
+/// increases it.
+pub const METRICS_SCHEMA: u32 = 1;
+
+/// The name of the metric implementation, for reports.
+pub const METRICS_IMPLEMENTATION: &str = "splot-studio integer sample error";
+
+/// The most pairs one measurement covers. A stream that Studio decodes has
+/// at most this number of outputs.
+pub const MAX_METRIC_PAIRS: u64 = 1 << 20;
+
+/// The largest width and height of a measured picture, the limit of AV2.
+pub const MAX_PICTURE_SIDE: u32 = 65_536;
+
+/// The most rows one protocol message carries.
+pub const MAX_METRIC_ROWS_PER_MESSAGE: usize = 256;
+
+/// The file format of a metric report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetricReportFormat {
+    /// Versioned JSON.
+    Json,
+    /// Comma-separated values for a spreadsheet.
+    Csv,
+}
+
+/// The rows of the alignment mapping that a measurement covers. A row is
+/// one matched pair or one output without a match, in presentation order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MetricRange {
+    /// Every row.
+    All,
+    /// The rows from `first` to `last`. Both are included.
+    Rows {
+        /// The first row.
+        first: u64,
+        /// The last row.
+        last: u64,
+    },
+}
+
+/// Outputs `a + n` and `b + n` are one pair for each `n` below `count`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairRun {
+    /// The first output ordinal of side A.
+    pub a: u64,
+    /// The first output ordinal of side B.
+    pub b: u64,
+    /// The number of pairs.
+    pub count: u64,
+}
+
+/// The sample format that each measured picture of both sides must have.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PictureFormat {
+    /// Visible luma width.
+    pub width: u32,
+    /// Visible luma height.
+    pub height: u32,
+    /// Bits per sample: 8 or 10.
+    pub bit_depth: u8,
+    /// The chroma layout.
+    pub chroma: ChromaLayout,
+}
+
+impl PictureFormat {
+    /// The format of a sample domain.
+    #[must_use]
+    pub const fn of(domain: &SampleDomain) -> Self {
+        Self {
+            width: domain.width,
+            height: domain.height,
+            bit_depth: domain.bit_depth,
+            chroma: domain.chroma,
+        }
+    }
+
+    /// The largest code value: `2^bit_depth - 1`.
+    #[must_use]
+    pub const fn peak(&self) -> u32 {
+        (1 << self.bit_depth) - 1
+    }
+
+    /// The number of planes: one for monochrome, otherwise three.
+    #[must_use]
+    pub const fn planes(&self) -> usize {
+        match self.chroma {
+            ChromaLayout::Monochrome => 1,
+            _ => 3,
+        }
+    }
+
+    /// The visible size of each plane in samples: Y, U and V. A plane that
+    /// the layout does not have is `(0, 0)`.
+    #[must_use]
+    pub const fn plane_sizes(&self) -> [(u32, u32); 3] {
+        let (w, h) = (self.width, self.height);
+        let chroma = match self.chroma {
+            ChromaLayout::Monochrome => (0, 0),
+            ChromaLayout::Yuv420 => (w.div_ceil(2), h.div_ceil(2)),
+            ChromaLayout::Yuv422 => (w.div_ceil(2), h),
+            ChromaLayout::Yuv444 => (w, h),
+        };
+        [(w, h), chroma, chroma]
+    }
+
+    /// The number of samples of each plane of one picture.
+    #[must_use]
+    pub fn plane_samples(&self) -> [u64; 3] {
+        self.plane_sizes().map(|(w, h)| u64::from(w) * u64::from(h))
+    }
+}
+
+/// What a measurement covers, in rows of the alignment mapping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    /// The rows in the range.
+    pub rows: u64,
+    /// The matched pairs in the range. A complete measurement has this
+    /// number of results.
+    pub pairs: u64,
+    /// The outputs of side A in the range that have no match. They are not measured.
+    pub only_a: u64,
+    /// The outputs of side B in the range that have no match. They are not measured.
+    pub only_b: u64,
+    /// The rows of the mapping that are not in the range.
+    pub outside: u64,
+}
+
+/// Why a session has no measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum MetricRefusal {
+    /// The session has no identity.
+    #[error("The comparison is not complete.")]
+    Unresolved,
+    /// The sample domains of the two sides are not compatible.
+    #[error("The sample values of the two sides cannot be compared. Studio applies no conversion.")]
+    Incompatible,
+    /// The basis gives no mapping.
+    #[error("The pictures are not aligned. {0}")]
+    Unaligned(AlignmentRefusal),
+    /// The pictures are not 8-bit or 10-bit, or their size is not valid.
+    #[error("Studio measures 8-bit and 10-bit pictures only.")]
+    Unsupported,
+    /// The first row is after the last row.
+    #[error("The first row is after the last row.")]
+    InvalidRange,
+    /// The range holds no matched pair.
+    #[error("The range holds no matched pair of pictures.")]
+    NoPairs,
+    /// The range holds more pairs than one measurement covers.
+    #[error("One measurement covers at most {MAX_METRIC_PAIRS} pairs. Use a smaller range.")]
+    TooManyPairs,
+}
+
+/// One immutable measurement request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricRequest {
+    /// [`METRICS_SCHEMA`].
+    pub schema: u32,
+    /// The inputs, the codec revision, the film grain policy and the
+    /// alignment policy of the session.
+    pub identity: EvidenceIdentity,
+    /// The format of each measured picture.
+    pub format: PictureFormat,
+    /// The rows of the mapping to measure.
+    pub range: MetricRange,
+    /// The matched pairs in the range. The ordinals of each side increase.
+    pub runs: Vec<PairRun>,
+    /// What the range holds.
+    pub coverage: Coverage,
+}
+
+impl MetricRequest {
+    /// The request for `range` of the mapping of `session`.
+    ///
+    /// # Errors
+    /// When the sample domains are not compatible, the pictures are not
+    /// aligned, or the range holds no pair.
+    pub fn of(session: &ComparisonSession, range: MetricRange) -> Result<Self, MetricRefusal> {
+        let identity = session.identity().ok_or(MetricRefusal::Unresolved)?;
+        let (Compatibility::Exact { .. }, Some(domain)) =
+            (session.compatibility(), session.a.domain)
+        else {
+            return Err(MetricRefusal::Incompatible);
+        };
+        let mapping = session.alignment().map_err(MetricRefusal::Unaligned)?;
+        let (first, last) = match range {
+            MetricRange::All => (0, u64::MAX),
+            MetricRange::Rows { first, last } if first <= last => (first, last),
+            MetricRange::Rows { .. } => return Err(MetricRefusal::InvalidRange),
+        };
+        let mut coverage = Coverage {
+            rows: 0,
+            pairs: 0,
+            only_a: 0,
+            only_b: 0,
+            outside: 0,
+        };
+        let mut runs = Vec::new();
+        // The row of the first output of the segment.
+        let mut row = 0_u64;
+        for segment in &mapping.segments {
+            let (Segment::Matched { count, .. }
+            | Segment::OnlyA { count, .. }
+            | Segment::OnlyB { count, .. }) = *segment;
+            // The part of the segment in the range: `skip` rows in, `taken` rows long.
+            let start = row.max(first);
+            let stop = (row + count).min(last.saturating_add(1));
+            let taken = stop.saturating_sub(start);
+            let skip = start - row;
+            row += count;
+            coverage.rows += taken;
+            coverage.outside += count - taken;
+            if taken == 0 {
+                continue;
+            }
+            match *segment {
+                Segment::Matched { a, b, .. } => {
+                    coverage.pairs += taken;
+                    runs.push(PairRun {
+                        a: a + skip,
+                        b: b + skip,
+                        count: taken,
+                    });
+                }
+                Segment::OnlyA { .. } => coverage.only_a += taken,
+                Segment::OnlyB { .. } => coverage.only_b += taken,
+            }
+        }
+        if coverage.pairs == 0 {
+            return Err(MetricRefusal::NoPairs);
+        }
+        if coverage.pairs > MAX_METRIC_PAIRS {
+            return Err(MetricRefusal::TooManyPairs);
+        }
+        let request = Self {
+            schema: METRICS_SCHEMA,
+            identity,
+            format: PictureFormat::of(&domain),
+            range,
+            runs,
+            coverage,
+        };
+        // The facts came from the engine: the format is checked like a request.
+        request.validate().map_err(|_| MetricRefusal::Unsupported)?;
+        Ok(request)
+    }
+
+    /// Checks a request that came from another process.
+    ///
+    /// # Errors
+    /// The reason, when a value is outside what a session can make.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.schema != METRICS_SCHEMA || self.identity.schema != COMPARE_SCHEMA {
+            return Err("The request has another metric or comparison schema.");
+        }
+        if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
+            return Err("Side B must be an AV2 stream.");
+        }
+        let format = self.format;
+        let side = 1..=MAX_PICTURE_SIDE;
+        if !matches!(format.bit_depth, 8 | 10)
+            || !side.contains(&format.width)
+            || !side.contains(&format.height)
+        {
+            return Err("The picture format is not valid.");
+        }
+        if self.runs.is_empty() || self.runs.len() > MAX_ALIGNMENT_SEGMENTS {
+            return Err("The number of pair runs is not valid.");
+        }
+        let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);
+        for run in &self.runs {
+            let ends = (run.a.checked_add(run.count), run.b.checked_add(run.count));
+            let (Some(end_a), Some(end_b)) = ends else {
+                return Err("A pair run is too long.");
+            };
+            if run.count == 0 || run.a < next_a || run.b < next_b {
+                return Err("The pair runs are empty or do not increase.");
+            }
+            (next_a, next_b) = (end_a, end_b);
+            pairs = pairs.saturating_add(run.count);
+        }
+        if pairs != self.coverage.pairs || pairs > MAX_METRIC_PAIRS {
+            return Err("The number of pairs is not valid.");
+        }
+        Ok(())
+    }
+
+    /// The pairs of the request in order: the output ordinals of side A and
+    /// of side B.
+    pub fn pairs(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
+        self.pairs_from(0)
+    }
+
+    /// The pairs of the request from the pair at index `first`.
+    pub fn pairs_from(&self, first: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let mut skip = first;
+        self.runs.iter().flat_map(move |run| {
+            let start = skip.min(run.count);
+            skip -= start;
+            (start..run.count).map(move |n| (run.a + n, run.b + n))
+        })
+    }
+}
+
+/// The sample error of one matched pair.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MetricRow {
+    /// The output ordinal of side A.
+    pub a: u64,
+    /// The output ordinal of side B.
+    pub b: u64,
+    /// The sum of squared differences of each plane: Y, U and V. Zero for a
+    /// plane that the format does not have.
+    pub sse: [u64; 3],
+}
+
+/// How a measurement ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MetricEnd {
+    /// Every pair of the request was measured and both inputs were verified.
+    Complete,
+    /// The user stopped the measurement. The rows before the stop are kept.
+    Cancelled,
+    /// The measurement stopped at a failure. The rows before it are kept,
+    /// unless an input changed.
+    Failed {
+        /// The machine-readable reason.
+        code: AnalysisFailure,
+        /// A human-readable explanation.
+        message: String,
+    },
+}
+
+/// What the scores of a result describe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Scope {
+    /// Every output of both sides.
+    WholeStreams,
+    /// Every matched pair of the range. Some outputs have no match or are
+    /// outside the range.
+    MatchedPairs,
+    /// Only the pairs before a stop or a failure. Not a score of the streams.
+    Partial,
+}
+
+/// The scope of `measured` rows of `request` after `end`. `None` for `end`
+/// means that the measurement is not complete.
+#[must_use]
+pub fn scope(request: &MetricRequest, measured: u64, end: Option<&MetricEnd>) -> Scope {
+    let coverage = request.coverage;
+    if end != Some(&MetricEnd::Complete) || measured != coverage.pairs {
+        Scope::Partial
+    } else if coverage.only_a == 0 && coverage.only_b == 0 && coverage.outside == 0 {
+        Scope::WholeStreams
+    } else {
+        Scope::MatchedPairs
+    }
+}
+
+/// A PSNR value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Psnr {
+    /// No sample was measured.
+    Unavailable,
+    /// The error is zero: the samples are identical.
+    Infinite,
+    /// A finite value in decibels.
+    Decibels(f64),
+}
+
+impl Psnr {
+    /// The finite value in decibels.
+    #[must_use]
+    pub const fn decibels(self) -> Option<f64> {
+        match self {
+            Self::Decibels(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// A sum of squared differences and the number of samples it covers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SampleError {
+    /// The sum of squared differences of code values.
+    pub sse: u128,
+    /// The number of samples.
+    pub samples: u128,
+}
+
+impl SampleError {
+    /// The mean squared error. `None` when no sample was measured.
+    #[must_use]
+    #[allow(clippy::cast_precision_loss)] // A ratio of sums: 53 bits are sufficient.
+    pub fn mse(&self) -> Option<f64> {
+        (self.samples > 0).then(|| self.sse as f64 / self.samples as f64)
+    }
+
+    /// `10 log10(peak^2 / MSE)`.
+    #[must_use]
+    pub fn psnr(&self, peak: u32) -> Psnr {
+        match self.mse() {
+            None => Psnr::Unavailable,
+            Some(0.0) => Psnr::Infinite,
+            Some(mse) => {
+                let peak = f64::from(peak);
+                let value = 10.0 * (peak * peak / mse).log10();
+                if value.is_finite() {
+                    Psnr::Decibels(value)
+                } else {
+                    Psnr::Unavailable
+                }
+            }
+        }
+    }
+
+    const fn add(&mut self, sse: u64, samples: u64) {
+        // 2^20 pairs of 64-bit values cannot fill 128 bits.
+        self.sse += sse as u128;
+        self.samples += samples as u128;
+    }
+}
+
+/// The sample error of each plane and of all planes together.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Scores {
+    /// The number of pairs.
+    pub pairs: u64,
+    /// Y, U and V. A plane that the format does not have has no samples.
+    pub planes: [SampleError; 3],
+    /// All samples of all planes, each with the same weight.
+    pub all: SampleError,
+}
+
+impl Scores {
+    /// The sample error of `rows`: the sums of all rows. One row gives the
+    /// scores of one pair.
+    #[must_use]
+    pub fn of(rows: &[MetricRow], format: &PictureFormat) -> Self {
+        let samples = format.plane_samples();
+        let mut scores = Self {
+            pairs: rows.len() as u64,
+            ..Self::default()
+        };
+        for row in rows {
+            for plane in 0..format.planes() {
+                scores.planes[plane].add(row.sse[plane], samples[plane]);
+                scores.all.add(row.sse[plane], samples[plane]);
+            }
+        }
+        scores
+    }
+}
+
+/// The names of the planes of `format`, then `all`, in the order reports use.
+#[must_use]
+pub fn plane_names(format: &PictureFormat) -> &'static [&'static str] {
+    if format.planes() == 1 {
+        &["y", "all"]
+    } else {
+        &["y", "u", "v", "all"]
+    }
+}
+
+/// The policy of the measures, as reports and the workspace state it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct MetricPolicy {
+    /// The measures.
+    pub measures: &'static str,
+    /// The peak value of PSNR.
+    pub peak: u32,
+    /// How code values are read.
+    pub sample_range: &'static str,
+    /// How planes are weighted.
+    pub plane_weighting: &'static str,
+    /// The measured area and the transformations.
+    pub area: &'static str,
+    /// How values of more than one picture are combined.
+    pub aggregation: &'static str,
+    /// The units.
+    pub units: &'static str,
+}
+
+/// The policy for pictures of `format`.
+#[must_use]
+pub const fn policy(format: &PictureFormat) -> MetricPolicy {
+    MetricPolicy {
+        measures: "SSE is the sum of squared differences of code values. MSE is SSE divided by the sample count. PSNR is 10 log10(peak^2 / MSE).",
+        peak: format.peak(),
+        sample_range: "Code values are compared as decoded. Full range and limited range use the same peak, 2^bit_depth - 1.",
+        plane_weighting: "Each plane has its own values. The value for all planes gives each sample of each plane the same weight.",
+        area: "The visible picture area. No crop, scale, depth change, colour conversion or tone mapping is applied.",
+        aggregation: "An aggregate divides the SSE of all measured pairs by their sample count and then converts to PSNR. It is not a mean of per-picture PSNR values.",
+        units: "SSE and MSE are in squared code values. PSNR is in dB. PSNR is infinite when the samples are identical.",
+    }
+}

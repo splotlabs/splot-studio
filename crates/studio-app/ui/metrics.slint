@@ -1,0 +1,417 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The quality metrics of the comparison: the state of the measurement, what
+// the values cover, the aggregate, a graph of the measured pairs and one
+// page of the table. Rust owns every value, every string and the path of
+// the graph. This view computes no number.
+
+import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+// One line of the aggregate.
+export struct MetricValue {
+    plane: string,
+    mse: string,
+    psnr: string,
+    label: string,
+}
+
+// One measured pair. `index` is its place in the measurement.
+export struct MetricFrame {
+    index: int,
+    a: string,
+    b: string,
+    y: string,
+    u: string,
+    v: string,
+    all: string,
+    mse: string,
+    label: string,
+}
+
+export global QualityMetrics {
+    in property <string> status;
+    in property <bool> problem;
+    in property <bool> can-measure;
+    in property <bool> measured;
+    in property <bool> running;
+    in property <bool> can-stop;
+    in property <float> progress;
+    in property <string> scope;
+    in property <bool> partial;
+    in property <[MetricValue]> aggregate;
+    in property <[string]> policy;
+
+    // SVG path commands in a box of `graph-width` by `graph-height` pixels.
+    in property <string> graph-commands;
+    in property <string> graph-caption;
+    in property <float> graph-width;
+    in property <float> graph-height;
+    // The share of the width at the selected pair. Negative: no selection.
+    in property <float> graph-marker: -1;
+
+    in property <[MetricFrame]> frames;
+    // The number of measured pairs.
+    in property <int> total;
+    in property <bool> chroma;
+    in property <string> page;
+    in property <bool> earlier;
+    in property <bool> later;
+    // The index in `frames` of the selected pair. Negative: not on this page.
+    in property <int> selected: -1;
+    in property <string> selection;
+    in property <bool> can-export;
+    in property <string> notice;
+
+    callback measure();
+    callback stop();
+    // The index of a pair in the measurement.
+    callback select(int);
+    // A share of the width of the graph.
+    callback select-at(float);
+    // 0 up, 1 down, 2 page up, 3 page down, 4 first, 5 last.
+    callback step(int);
+    // 0 JSON, 1 CSV.
+    callback export(int);
+}
+
+component Cell inherits Caption {
+    in property <bool> strong;
+    color: root.strong ? Tokens.text : Tokens.text-secondary;
+    font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
+    horizontal-alignment: right;
+    wrap: no-wrap;
+    overflow: elide;
+    accessible-role: none;
+}
+
+// The cells of one pair. The header row uses them too.
+component FrameCells inherits HorizontalLayout {
+    in property <MetricFrame> frame;
+    in property <bool> header;
+
+    padding-left: Tokens.space-2;
+    padding-right: Tokens.space-2;
+    spacing: Tokens.space-2;
+
+    for cell[i] in [root.frame.a, root.frame.b, root.frame.y, root.frame.u, root.frame.v, root.frame.all, root.frame.mse]: Cell {
+        visible: QualityMetrics.chroma || (i != 3 && i != 4);
+        width: !self.visible ? 0px : root.width * (i == 6 ? 0.18 : 0.12);
+        text: cell;
+        strong: root.header || i == 5;
+    }
+}
+
+export component MetricsSection inherits VerticalLayout {
+    spacing: Tokens.space-2;
+
+    SectionTitle {
+        text: "Quality metrics";
+    }
+
+    Text {
+        text: QualityMetrics.status;
+        color: QualityMetrics.problem ? Tokens.error : Tokens.text;
+        font-size: Tokens.type-body * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-label: "Quality metrics: " + QualityMetrics.status;
+        accessible-live-region: polite;
+    }
+
+    if QualityMetrics.running: Rectangle {
+        height: 4px;
+        border-radius: 2px;
+        background: Tokens.track;
+        accessible-role: progress-indicator;
+        accessible-label: "Measurement progress";
+        accessible-value-minimum: 0;
+        accessible-value-maximum: 100;
+        accessible-value: round(QualityMetrics.progress * 100);
+
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(QualityMetrics.progress, 0, 1);
+            border-radius: 2px;
+            background: Tokens.accent;
+        }
+    }
+
+    if QualityMetrics.notice != "": Text {
+        text: QualityMetrics.notice;
+        color: Tokens.warning;
+        font-size: Tokens.type-caption * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-4;
+
+        // One control starts and stops: the keyboard focus stays on it.
+        LinkButton {
+            property <bool> stops: QualityMetrics.running;
+            text: self.stops ? "Stop Measurement" : QualityMetrics.measured ? "Measure Again" : "Measure";
+            description: self.stops
+                ? "Stop the measurement. The pairs measured before the stop stay as a partial result."
+                : "Decode both sides and measure the sample error and the PSNR of each matched pair of pictures";
+            enabled: QualityMetrics.can-measure || QualityMetrics.can-stop;
+            clicked => {
+                if QualityMetrics.can-stop {
+                    QualityMetrics.stop();
+                } else if QualityMetrics.can-measure {
+                    QualityMetrics.measure();
+                }
+            }
+        }
+
+        if QualityMetrics.can-export: LinkButton {
+            text: "Export JSON…";
+            description: "Save the policy, the coverage and the value of each measured pair as a JSON report. The report holds file names, not folders.";
+            clicked => {
+                QualityMetrics.export(0);
+            }
+        }
+
+        if QualityMetrics.can-export: LinkButton {
+            text: "Export CSV…";
+            description: "Save the policy, the coverage and the value of each measured pair as a CSV report. The report holds file names, not folders.";
+            clicked => {
+                QualityMetrics.export(1);
+            }
+        }
+    }
+
+    if QualityMetrics.scope != "": Text {
+        text: QualityMetrics.scope;
+        color: QualityMetrics.partial ? Tokens.warning : Tokens.text;
+        font-size: Tokens.type-body * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+
+    if QualityMetrics.aggregate.length > 0: VerticalLayout {
+        spacing: Tokens.space-1;
+        accessible-role: list;
+        accessible-label: QualityMetrics.partial ? "Values of the partial result" : "Values of all measured pairs";
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            for title[i] in ["Plane", "MSE", "PSNR (dB)"]: Cell {
+                width: i == 0 ? 18% : 20%;
+                horizontal-alignment: i == 0 ? left : right;
+                text: title;
+                strong: true;
+            }
+        }
+
+        for value[i] in QualityMetrics.aggregate: HorizontalLayout {
+            spacing: Tokens.space-2;
+            accessible-role: list-item;
+            accessible-label: value.label;
+            accessible-item-index: i;
+            accessible-item-count: QualityMetrics.aggregate.length;
+
+            Cell {
+                width: 18%;
+                horizontal-alignment: left;
+                text: value.plane;
+                strong: true;
+            }
+
+            Cell {
+                width: 20%;
+                text: value.mse;
+            }
+
+            Cell {
+                width: 20%;
+                text: value.psnr;
+                strong: true;
+            }
+        }
+    }
+
+    for line in QualityMetrics.policy: Caption {
+        text: line;
+    }
+
+    // The graph. A click selects the pair under the pointer. The table
+    // gives the same pairs to the keyboard and to a screen reader.
+    if QualityMetrics.graph-commands != "": Rectangle {
+        width: QualityMetrics.graph-width * 1px;
+        height: QualityMetrics.graph-height * 1px;
+        border-radius: Tokens.radius-small;
+        background: Tokens.track;
+        clip: true;
+        accessible-role: none;
+
+        Path {
+            width: parent.width;
+            height: parent.height;
+            viewbox-width: QualityMetrics.graph-width;
+            viewbox-height: QualityMetrics.graph-height;
+            commands: QualityMetrics.graph-commands;
+            stroke: Tokens.accent;
+            stroke-width: 1.5px;
+            accessible-role: none;
+        }
+
+        if QualityMetrics.graph-marker >= 0: Rectangle {
+            x: parent.width * QualityMetrics.graph-marker - 1px;
+            width: 2px;
+            background: Tokens.text;
+        }
+
+        TouchArea {
+            mouse-cursor: crosshair;
+            clicked => {
+                table.focus();
+                QualityMetrics.select-at(self.mouse-x / self.width);
+            }
+        }
+    }
+
+    if QualityMetrics.graph-caption != "": Caption {
+        text: QualityMetrics.graph-caption;
+    }
+
+    if QualityMetrics.frames.length > 0: FrameCells {
+        header: true;
+        frame: {
+            a: "Side A",
+            b: "Side B",
+            y: "Y (dB)",
+            u: "U (dB)",
+            v: "V (dB)",
+            all: "All (dB)",
+            mse: "MSE, all",
+        };
+    }
+
+    table := KeyboardFocus {
+        visible: QualityMetrics.frames.length > 0;
+        enabled: self.visible;
+        height: self.visible ? rows.preferred-height : 0px;
+        accessible-role: list;
+        accessible-label: "Measured pairs. " + QualityMetrics.page + ". The arrow keys, Page Up, Page Down, Home and End select a pair.";
+        key-pressed(event) => {
+            if event.text == Key.UpArrow {
+                self.keyboard-used();
+                QualityMetrics.step(0);
+                return accept;
+            }
+            if event.text == Key.DownArrow {
+                self.keyboard-used();
+                QualityMetrics.step(1);
+                return accept;
+            }
+            if event.text == Key.PageUp {
+                QualityMetrics.step(2);
+                return accept;
+            }
+            if event.text == Key.PageDown {
+                QualityMetrics.step(3);
+                return accept;
+            }
+            if event.text == Key.Home {
+                QualityMetrics.step(4);
+                return accept;
+            }
+            if event.text == Key.End {
+                QualityMetrics.step(5);
+                return accept;
+            }
+            reject
+        }
+
+        FocusRing {
+            shown: table.ring;
+            x: -3px;
+            y: -3px;
+            width: table.width + 6px;
+            height: table.height + 6px;
+            radius: Tokens.radius-small;
+        }
+
+        rows := VerticalLayout {
+            for frame[i] in QualityMetrics.frames: Rectangle {
+                property <bool> on: i == QualityMetrics.selected;
+                height: cells.preferred-height + Tokens.space-1;
+                border-radius: Tokens.radius-small;
+                background: self.on ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+                // The selection does not rest on colour: the row also has a bar.
+                accessible-role: list-item;
+                accessible-label: frame.label;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.on;
+                accessible-item-index: frame.index;
+                accessible-item-count: QualityMetrics.total;
+                accessible-action-default => {
+                    QualityMetrics.select(frame.index);
+                }
+
+                if self.on: Rectangle {
+                    x: 0;
+                    width: 3px;
+                    border-radius: 1px;
+                    background: Tokens.accent;
+                }
+
+                cells := FrameCells {
+                    frame: frame;
+                }
+
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        table.focus();
+                        QualityMetrics.select(frame.index);
+                    }
+                }
+            }
+        }
+    }
+
+    if QualityMetrics.frames.length > 0: HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-4;
+
+        Caption {
+            text: QualityMetrics.page;
+            vertical-alignment: center;
+        }
+
+        if QualityMetrics.earlier || QualityMetrics.later: LinkButton {
+            quiet: true;
+            text: "Earlier Rows";
+            description: "Show the pairs before this page";
+            enabled: QualityMetrics.earlier;
+            clicked => {
+                QualityMetrics.step(2);
+            }
+        }
+
+        if QualityMetrics.earlier || QualityMetrics.later: LinkButton {
+            quiet: true;
+            text: "Later Rows";
+            description: "Show the pairs after this page";
+            enabled: QualityMetrics.later;
+            clicked => {
+                QualityMetrics.step(3);
+            }
+        }
+    }
+
+    if QualityMetrics.selection != "": Caption {
+        text: QualityMetrics.selection;
+        color: Tokens.text;
+        accessible-live-region: polite;
+    }
+}

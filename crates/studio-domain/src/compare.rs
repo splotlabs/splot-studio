@@ -30,6 +30,7 @@ use std::fmt;
 
 mod align;
 mod config;
+pub mod metrics;
 mod pictures;
 mod position;
 

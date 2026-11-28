@@ -1,0 +1,729 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use std::cell::Cell;
+use std::error::Error;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::Value;
+use studio_domain::compare::metrics::{MetricRange, Psnr, Scope, Scores, scope};
+use studio_domain::compare::{
+    AlignmentBasis, ComparisonSession, ComparisonSetup, Reference, SideFacts, StreamInput,
+};
+
+use super::report::{REPORT_SCHEMA, Report, csv_text, export};
+use super::*;
+use crate::inspect::compare::describe;
+use crate::picture::{Plane, Samples};
+
+type TestResult = Result<(), Box<dyn Error>>;
+
+const FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/preview/fixtures");
+
+/// A copy of a fixture in its own directory.
+struct Copy {
+    _directory: tempfile::TempDir,
+    path: PathBuf,
+}
+
+fn copy(fixture: &str) -> Result<Copy, Box<dyn Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join(fixture);
+    fs::copy(Path::new(FIXTURES).join(fixture), &path)?;
+    Ok(Copy {
+        _directory: directory,
+        path,
+    })
+}
+
+fn facts(path: &Path) -> Result<(String, SideFacts), Box<dyn Error>> {
+    let input = DescribeInput::Stream {
+        path: WirePath::from_path(path),
+        selection: LayerDecodeSelection::Default,
+    };
+    match describe(&input, &|| false) {
+        Event::CompareDescribed {
+            codec_revision,
+            facts,
+        } => Ok((codec_revision, *facts)),
+        other => Err(format!("{other:?}").into()),
+    }
+}
+
+/// The session of two streams, picture `n` of side A with picture `n` of side B.
+fn session(a: &Path, b: &Path) -> Result<ComparisonSession, Box<dyn Error>> {
+    let stream = |path: &Path| StreamInput {
+        path: WirePath::from_path(path),
+        selection: LayerDecodeSelection::Default,
+        encode: None,
+    };
+    let mut setup = ComparisonSetup::new(Reference::Stream(stream(a)), stream(b));
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    // The fixtures show pictures before film grain.
+    setup.grain = GrainPolicy::Skip;
+    let (revision, facts_a) = facts(a)?;
+    let (_, facts_b) = facts(b)?;
+    Ok(ComparisonSession::resolve(
+        setup, revision, facts_a, facts_b,
+    )?)
+}
+
+fn request(a: &Path, b: &Path) -> Result<MetricRequest, Box<dyn Error>> {
+    Ok(MetricRequest::of(&session(a, b)?, MetricRange::All)?)
+}
+
+/// Runs a measurement to its end and checks that the pages hold exactly its rows.
+fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
+    let mut pages = Vec::new();
+    let (rows, end) = measure(
+        request,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |first, page| {
+            assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
+            assert!(page.len() <= MAX_METRIC_ROWS_PER_MESSAGE && !page.is_empty());
+            pages.extend_from_slice(page);
+        },
+    );
+    if !matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged) {
+        assert_eq!(pages, rows);
+    }
+    (rows, end)
+}
+
+fn decibels(error: &studio_domain::compare::metrics::SampleError, peak: u32) -> f64 {
+    error.psnr(peak).decibels().unwrap_or(f64::NAN)
+}
+
+/// Sums by hand: padding and other strides do not enter, and 8-bit bytes
+/// compare with 16-bit words.
+#[test]
+fn the_kernel_sums_exact_squared_differences() -> Result<(), &'static str> {
+    // 3 x 2 visible samples at offset 1 of rows of 5.
+    let wide = [9_u16, 10, 20, 30, 9, 9, 40, 50, 60, 9];
+    let a = Plane::new(Samples::Wide(&wide), 1, 5, 3, 2).ok_or("plane a")?;
+    let narrow = [11_u8, 18, 30, 40, 53, 56];
+    let b = Plane::new(Samples::Narrow(&narrow), 0, 3, 3, 2).ok_or("plane b")?;
+    // Differences 1, 2, 0, 0, 3, 4: 1 + 4 + 9 + 16.
+    assert_eq!(a.squared_error(&b), Some(30));
+    assert_eq!(b.squared_error(&a), Some(30));
+    assert_eq!(a.squared_error(&a), Some(0));
+    assert_eq!(b.squared_error(&b), Some(0));
+
+    // 10-bit extremes: two samples that differ by the peak.
+    let low = [0_u16, 1023];
+    let high = [1023_u16, 0];
+    let (low, high) = (
+        Plane::packed(&low, 2, 1).ok_or("low")?,
+        Plane::packed(&high, 2, 1).ok_or("high")?,
+    );
+    assert_eq!(low.squared_error(&high), Some(2 * 1023 * 1023));
+    // The largest difference of 16-bit storage does not overflow.
+    let (zero, full) = ([0_u16; 4], [u16::MAX; 4]);
+    let (zero, full) = (
+        Plane::packed(&zero, 2, 2).ok_or("zero")?,
+        Plane::packed(&full, 2, 2).ok_or("full")?,
+    );
+    assert_eq!(zero.squared_error(&full), Some(4 * 65_535 * 65_535));
+    // Planes of other sizes are not compared.
+    assert_eq!(low.squared_error(&zero), None);
+    Ok(())
+}
+
+/// What `FFmpeg` 9.1 reports for one pair of AVM outputs: the `psnr` filter
+/// with `shortest=1` on the `.yuv` files beside the fixtures, read as
+/// 64 x 64 `yuv420p` or `yuv420p10le`. The log has two decimals for each
+/// picture. The summary has six decimals for the whole run.
+struct Expected {
+    a: &'static str,
+    b: &'static str,
+    peak: u32,
+    /// For each picture: the MSE of all samples, of Y, of U and of V, then
+    /// the PSNR of all samples.
+    frames: [[f64; 5]; 4],
+    /// The PSNR of Y, of U, of V and of all samples.
+    summary: [f64; 4],
+}
+
+const REFERENCES: [Expected; 2] = [
+    Expected {
+        a: "syn-frame-sef-families-64x64.ivf",
+        b: "syn-mlayer2-derived-sef-8bit.obu",
+        peak: 255,
+        frames: [
+            [4253.92, 6224.42, 308.44, 317.39, 11.84],
+            [4033.99, 5898.85, 299.75, 308.82, 12.07],
+            [4096.67, 5988.54, 308.44, 317.39, 12.01],
+            [3839.91, 5598.15, 324.65, 322.24, 12.29],
+        ],
+        summary: [10.402_094, 23.212_705, 23.127_636, 12.049_691],
+    },
+    Expected {
+        // Six pictures. The other side has four, so two have no match.
+        a: "syn-mlayer2-crossref-10bit.obu",
+        b: "syn-tlayer2-dependent-10bit.ivf",
+        peak: 1023,
+        frames: [
+            [102_865.03, 138_189.22, 40_010.80, 24_422.46, 10.07],
+            [94_605.38, 126_991.04, 37_435.82, 22_232.27, 10.44],
+            [108_518.11, 147_538.85, 34_017.82, 26_935.44, 9.84],
+            [106_092.28, 144_847.63, 26_430.90, 30_732.25, 9.94],
+        ],
+        summary: [8.755_144, 14.822_617, 16.034_336, 10.068_289],
+    },
+];
+
+/// An independent decoder and an independent metric: AVM decoded the
+/// pictures and `FFmpeg` measured them. Studio decodes with Splot and
+/// measures with its own arithmetic.
+#[test]
+fn values_match_ffmpeg_on_avm_outputs_at_both_depths() -> TestResult {
+    for reference in &REFERENCES {
+        let (a, b) = (copy(reference.a)?, copy(reference.b)?);
+        let request = request(&a.path, &b.path)?;
+        assert_eq!(request.format.peak(), reference.peak, "{}", reference.a);
+        let (rows, end) = measured(&request);
+        assert_eq!(end, MetricEnd::Complete, "{}", reference.a);
+        assert_eq!(rows.len(), 4);
+        for (row, expected) in rows.iter().zip(&reference.frames) {
+            let scores = Scores::of(std::slice::from_ref(row), &request.format);
+            let mse = [
+                &scores.all,
+                &scores.planes[0],
+                &scores.planes[1],
+                &scores.planes[2],
+            ]
+            .map(|error| error.mse().unwrap_or(f64::NAN));
+            for (value, expected) in mse.iter().zip(expected) {
+                assert!(
+                    (value - expected).abs() <= 0.005,
+                    "{row:?} {value} {expected}"
+                );
+            }
+            let psnr = decibels(&scores.all, reference.peak);
+            assert!((psnr - expected[4]).abs() <= 0.005, "{row:?} {psnr}");
+        }
+        let total = Scores::of(&rows, &request.format);
+        let psnr = [
+            &total.planes[0],
+            &total.planes[1],
+            &total.planes[2],
+            &total.all,
+        ]
+        .map(|error| decibels(error, reference.peak));
+        for (value, expected) in psnr.iter().zip(&reference.summary) {
+            assert!(
+                (value - expected).abs() <= 5e-7,
+                "{} {value} {expected}",
+                reference.a
+            );
+        }
+        // The unmatched pictures of the longer side keep the result from
+        // being a score of the whole streams.
+        let expected = if request.coverage.only_a == 0 {
+            Scope::WholeStreams
+        } else {
+            assert_eq!(request.coverage.only_a, 2);
+            Scope::MatchedPairs
+        };
+        assert_eq!(scope(&request, 4, Some(&end)), expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stream_against_itself_has_no_error_at_both_depths() -> TestResult {
+    for fixture in [
+        "syn-frame-sef-families-64x64.ivf",
+        "syn-tlayer2-dependent-10bit.ivf",
+    ] {
+        let (a, b) = (copy(fixture)?, copy(fixture)?);
+        let request = request(&a.path, &b.path)?;
+        let (rows, end) = measured(&request);
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.sse == [0; 3] && row.a == row.b));
+        let scores = Scores::of(&rows, &request.format);
+        assert_eq!(scores.all.psnr(request.format.peak()), Psnr::Infinite);
+        assert_eq!(scope(&request, 4, Some(&end)), Scope::WholeStreams);
+
+        // An offset pairs other pictures: the error is then not zero.
+        let mut shifted = session(&a.path, &b.path)?;
+        shifted.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+        let request = MetricRequest::of(&shifted, MetricRange::All)?;
+        assert_eq!((request.coverage.pairs, request.coverage.only_a), (3, 1));
+        let (rows, _) = measured(&request);
+        assert_eq!(
+            rows.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+            [(0, 1), (1, 2), (2, 3)]
+        );
+        assert!(rows.iter().any(|row| row.sse != [0; 3]));
+    }
+    Ok(())
+}
+
+/// A stop keeps the rows before it. They are a part, not a score.
+#[test]
+fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let stop = AtomicBool::new(false);
+
+    // A stop after the second row: the third pair is not measured.
+    let rows = Cell::new(0);
+    let outcome = run(&request, &|| rows.get() >= 2, &stop, &mut |_| {
+        rows.set(rows.get() + 1);
+    });
+    assert_eq!(
+        outcome.err().map(|refusal| refusal.code),
+        Some(AnalysisFailure::Cancelled)
+    );
+    assert_eq!(rows.get(), 2);
+
+    // A stop at any poll ends as cancelled, and the pages hold the kept rows.
+    let polls = Cell::new(0_u32);
+    let full = measure(
+        &request,
+        &|| {
+            polls.set(polls.get() + 1);
+            false
+        },
+        &stop,
+        &mut |_, _| {},
+    );
+    assert_eq!((full.0.len(), full.1), (4, MetricEnd::Complete));
+    for limit in [0, polls.get() / 2] {
+        let polls = Cell::new(0_u32);
+        let mut pages = Vec::new();
+        let (rows, end) = measure(
+            &request,
+            &|| {
+                polls.set(polls.get() + 1);
+                polls.get() > limit
+            },
+            &stop,
+            &mut |first, page| {
+                assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
+                pages.extend_from_slice(page);
+            },
+        );
+        assert_eq!(end, MetricEnd::Cancelled, "{limit}");
+        assert_eq!(pages, rows);
+        if limit == 0 {
+            assert_eq!(rows, []);
+        }
+        assert_eq!(
+            scope(&request, rows.len() as u64, Some(&end)),
+            Scope::Partial
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn changed_inputs_and_other_formats_are_refused() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let failure = |request: &MetricRequest| match measured(request) {
+        (rows, MetricEnd::Failed { code, .. }) => Some((rows.len(), code)),
+        _ => None,
+    };
+
+    // Another picture size than the pictures have: nothing is measured.
+    let mut wide = request.clone();
+    wide.format.width = 80;
+    assert_eq!(failure(&wide), Some((0, AnalysisFailure::Unsupported)));
+    let mut deep = request.clone();
+    deep.format.bit_depth = 10;
+    assert_eq!(failure(&deep), Some((0, AnalysisFailure::Unsupported)));
+    // A request that another codec revision made, and a malformed one.
+    let mut other = request.clone();
+    other.identity.codec_revision.push('0');
+    assert_eq!(failure(&other), Some((0, AnalysisFailure::InvalidRequest)));
+    let mut empty = request.clone();
+    empty.runs.clear();
+    assert_eq!(failure(&empty), Some((0, AnalysisFailure::InvalidRequest)));
+    // A pair after the last picture of the stream.
+    let mut long = request.clone();
+    long.runs[0].count = 5;
+    long.coverage.pairs = 5;
+    assert_eq!(failure(&long), Some((0, AnalysisFailure::SourceChanged)));
+
+    // Other content with the size and the modification time of the comparison:
+    // only the digest finds it. All rows are dropped.
+    let modified = fs::metadata(&b.path)?.modified()?;
+    let mut bytes = fs::read(&b.path)?;
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(&b.path, &bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&b.path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&b.path)?),
+        request.identity.b.fingerprint
+    );
+    assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+
+    // Another size is refused before a picture is decoded.
+    fs::write(&a.path, b"replaced")?;
+    assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+    // A stop does not hide a changed input.
+    let (rows, end) = measure(&request, &|| true, &AtomicBool::new(true), &mut |_, _| {});
+    assert_eq!(rows, []);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
+    );
+    fs::remove_file(&a.path)?;
+    assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+    Ok(())
+}
+
+/// A file that changes while the measurement runs, then a stop: the rows
+/// before the stop come from a file that is not the file of the comparison.
+/// Windows does not let another handle write while the engine reads.
+#[cfg(unix)]
+#[test]
+fn a_stop_after_an_input_changed_keeps_no_row() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let rows = Cell::new(0);
+    let later = fs::metadata(&b.path)?.modified()? + std::time::Duration::from_secs(5);
+    let outcome = run(
+        &request,
+        &|| {
+            if rows.get() < 2 {
+                return false;
+            }
+            let touched = fs::File::options()
+                .write(true)
+                .open(&b.path)
+                .and_then(|file| file.set_modified(later));
+            assert!(touched.is_ok());
+            true
+        },
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert_eq!(rows.get(), 2);
+    assert_eq!(
+        outcome.err().map(|refusal| refusal.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
+/// A stream whose picture size changes has no single format. The session
+/// refuses the request, so no picture reaches the measurement.
+#[test]
+fn nonuniform_picture_sizes_are_not_measured() -> TestResult {
+    let (a, b) = (
+        copy("syn-2seq-crop-intra-64x64.obu")?,
+        copy("syn-2seq-crop-intra-64x64.obu")?,
+    );
+    let session = session(&a.path, &b.path)?;
+    assert_eq!((session.a.domain, session.b.domain), (None, None));
+    assert_eq!(
+        MetricRequest::of(&session, MetricRange::All).err(),
+        Some(studio_domain::compare::metrics::MetricRefusal::Incompatible)
+    );
+    Ok(())
+}
+
+/// A request and rows that no file backs: the report reads nothing.
+fn reported(name_a: &str, name_b: &str) -> Result<(MetricRequest, Vec<MetricRow>), Box<dyn Error>> {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let mut request = request(&a.path, &b.path)?;
+    let private = Path::new("/private/owner/secret project");
+    for (identity, name) in [
+        (&mut request.identity.a, name_a),
+        (&mut request.identity.b, name_b),
+    ] {
+        if let DescribeInput::Stream { path, .. } = &mut identity.input {
+            *path = WirePath::from_path(&private.join(name));
+        }
+    }
+    let rows = vec![
+        MetricRow {
+            a: 0,
+            b: 0,
+            sse: [4096, 2048, 0],
+        },
+        MetricRow {
+            a: 1,
+            b: 1,
+            sse: [0, 0, 0],
+        },
+    ];
+    Ok((request, rows))
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn json_and_csv_reports_agree_and_state_policy_and_coverage() -> TestResult {
+    let (request, rows) = reported("a.ivf", "b.obu")?;
+    let end = MetricEnd::Cancelled;
+    let report = Report {
+        request: &request,
+        rows: &rows,
+        end: &end,
+    };
+    let directory = tempfile::tempdir()?;
+    let (json_file, csv_file) = (
+        directory.path().join("metrics.json"),
+        directory.path().join("metrics.csv"),
+    );
+    let prepared = Cell::new(0);
+    for (path, format) in [
+        (&json_file, MetricReportFormat::Json),
+        (&csv_file, MetricReportFormat::Csv),
+    ] {
+        let bytes = export(
+            path,
+            &report,
+            format,
+            &|partial| {
+                // The temporary file is beside the destination.
+                assert_eq!(partial.parent(), path.parent());
+                prepared.set(prepared.get() + 1);
+                Ok(())
+            },
+            &|| false,
+        )?;
+        assert_eq!(fs::metadata(path)?.len(), bytes);
+    }
+    assert_eq!(prepared.get(), 2);
+    // Only the two reports are in the directory.
+    assert_eq!(fs::read_dir(directory.path())?.count(), 2);
+
+    let json_text = fs::read_to_string(&json_file)?;
+    let data: Value = serde_json::from_str(&json_text)?;
+    let metadata = &data["metadata"];
+    assert_eq!(metadata["report"], "splot-studio-quality-metrics");
+    assert_eq!(metadata["schema"], REPORT_SCHEMA);
+    assert_eq!(metadata["metric"]["schema"], 1);
+    assert_eq!(metadata["metric"]["policy"]["peak"], 255);
+    assert_eq!(
+        metadata["comparison"]["codec_revision"],
+        env!("SPLOT_CODEC_REVISION")
+    );
+    assert_eq!(metadata["comparison"]["film_grain"], "skip");
+    assert_eq!(
+        metadata["comparison"]["alignment"]["kind"],
+        "assumed_offset"
+    );
+    assert_eq!(metadata["comparison"]["side_a"]["name"], "a.ivf");
+    assert_eq!(
+        metadata["comparison"]["side_b"]["sha256"],
+        request.identity.b.digest.as_ref().map_or("", |d| &d.sha256)
+    );
+    assert_eq!(metadata["format"]["samples_per_picture"]["all"], 6144);
+    // Two of four pairs after a stop: not a score of the streams.
+    let coverage = &metadata["coverage"];
+    assert_eq!(
+        (&coverage["pairs"], &coverage["measured"]),
+        (&4.into(), &2.into())
+    );
+    assert_eq!(coverage["completion"], "cancelled");
+    assert_eq!(coverage["scope"], "partial");
+    assert_eq!(coverage["inputs_verified"], false);
+    // SSE 4096 over two pictures of 4096 luma samples.
+    let aggregate = &metadata["aggregate"];
+    assert_eq!(aggregate["pairs"], 2);
+    assert_eq!(aggregate["y"]["sse"], 4096);
+    assert_eq!(aggregate["y"]["mse"], 0.5);
+    assert_eq!(aggregate["v"]["identical"], true);
+    assert!(aggregate["v"]["psnr_db"].is_null());
+    let frames = data["frames"].as_array().ok_or("frames")?;
+    assert_eq!(frames.len(), 2);
+    assert_eq!(frames[0]["y"]["mse"], 1.0);
+    assert_eq!(frames[0]["u"]["mse"], 2.0);
+    let psnr = frames[0]["y"]["psnr_db"].as_f64().ok_or("psnr")?;
+    assert!((psnr - 48.130_803_608_679_1).abs() < 1e-9);
+    // The identical picture: no finite PSNR, and it says why.
+    assert!(frames[1]["all"]["psnr_db"].is_null());
+    assert_eq!(frames[1]["all"]["identical"], true);
+    assert_eq!(frames[1]["all"]["mse"], 0.0);
+
+    let csv_text = fs::read_to_string(&csv_file)?;
+    let (meta, table) = csv_text.split_once("\n\n").ok_or("two parts")?;
+    assert!(meta.starts_with("key,value\n"));
+    for line in [
+        "coverage.completion,cancelled",
+        "coverage.scope,partial",
+        "coverage.measured,2",
+        "metric.policy.peak,255",
+        "comparison.alignment.offset,0",
+        "comparison.side_a.name,a.ivf",
+        "aggregate.y.mse,0.5",
+        "aggregate.v.identical,true",
+        "aggregate.v.psnr_db,",
+    ] {
+        assert!(meta.lines().any(|found| found == line), "{line}\n{meta}");
+    }
+    let mut lines = table.lines();
+    assert_eq!(
+        lines.next(),
+        Some(
+            "a_output,b_output,sse_y,sse_u,sse_v,sse_all,mse_y,mse_u,mse_v,mse_all,\
+             psnr_db_y,psnr_db_u,psnr_db_v,psnr_db_all"
+        )
+    );
+    let first: Vec<&str> = lines.next().ok_or("row")?.split(',').collect();
+    assert_eq!(
+        first[..10],
+        ["0", "0", "4096", "2048", "0", "6144", "1", "2", "0", "1"]
+    );
+    // The same numbers as the JSON report.
+    assert_eq!(first[10].parse::<f64>()?, psnr);
+    assert_eq!(first[12], "inf");
+    assert_eq!(lines.next(), Some("1,1,0,0,0,0,0,0,0,0,inf,inf,inf,inf"));
+    assert_eq!(lines.next(), None);
+
+    // No directory of an input is in a report.
+    for text in [&json_text, &csv_text] {
+        assert!(!text.contains("private") && !text.contains("secret project"));
+        assert!(!text.contains("NaN") && !text.contains("Infinity"));
+    }
+    Ok(())
+}
+
+#[test]
+fn hostile_names_cannot_become_formulas_or_break_records() -> TestResult {
+    assert_eq!(csv_text("plain.ivf"), "plain.ivf");
+    assert_eq!(csv_text("=1+1"), "'=1+1");
+    assert_eq!(csv_text("+1"), "'+1");
+    assert_eq!(csv_text("-1"), "'-1");
+    assert_eq!(csv_text("@SUM(A1)"), "'@SUM(A1)");
+    assert_eq!(csv_text("\tx"), "'\tx");
+    assert_eq!(csv_text("a,b"), "\"a,b\"");
+    assert_eq!(csv_text("say \"hi\""), "\"say \"\"hi\"\"\"");
+    assert_eq!(csv_text("=a\nb"), "\"'=a\nb\"");
+
+    let hostile = "=HYPERLINK(\"x\",\"y\"),z\n.ivf";
+    let (request, rows) = reported(hostile, "@b.obu")?;
+    let end = MetricEnd::Failed {
+        code: AnalysisFailure::Io,
+        message: "Cannot read /private/owner/secret project/a.ivf".into(),
+    };
+    let report = Report {
+        request: &request,
+        rows: &rows,
+        end: &end,
+    };
+    let directory = tempfile::tempdir()?;
+    let (json_file, csv_file) = (
+        directory.path().join("metrics.json"),
+        directory.path().join("metrics.csv"),
+    );
+    export(
+        &json_file,
+        &report,
+        MetricReportFormat::Json,
+        &|_| Ok(()),
+        &|| false,
+    )?;
+    export(
+        &csv_file,
+        &report,
+        MetricReportFormat::Csv,
+        &|_| Ok(()),
+        &|| false,
+    )?;
+
+    let json_text = fs::read_to_string(&json_file)?;
+    let data: Value = serde_json::from_str(&json_text)?;
+    assert_eq!(data["metadata"]["comparison"]["side_a"]["name"], hostile);
+    assert_eq!(data["metadata"]["coverage"]["failure"]["code"], "io");
+    let csv = fs::read_to_string(&csv_file)?;
+    assert!(csv.contains("comparison.side_a.name,\"'=HYPERLINK(\"\"x\"\",\"\"y\"\"),z\n.ivf\"\n"));
+    assert!(csv.contains("comparison.side_b.name,'@b.obu\n"));
+    // The message of the failure can hold a path. The reports hold the code only.
+    for text in [&json_text, &csv] {
+        assert!(!text.contains("secret project"), "{text}");
+    }
+    Ok(())
+}
+
+#[test]
+fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let report = Report {
+        request: &request,
+        rows: &[],
+        end: &MetricEnd::Cancelled,
+    };
+    let directory = tempfile::tempdir()?;
+    let entries = |directory: &Path| fs::read_dir(directory).map(Iterator::count);
+    let write = |path: &Path, cancelled: &dyn Fn() -> bool| {
+        export(
+            path,
+            &report,
+            MetricReportFormat::Json,
+            &|_| Ok(()),
+            cancelled,
+        )
+        .map_err(|stop| stop.to_string())
+    };
+
+    // A measurement with no row still reports its coverage.
+    let empty = directory.path().join("empty.json");
+    write(&empty, &|| false)?;
+    let data: Value = serde_json::from_str(&fs::read_to_string(&empty)?)?;
+    assert_eq!(data["metadata"]["coverage"]["measured"], 0);
+    assert!(data["metadata"]["aggregate"]["all"]["mse"].is_null());
+    assert!(data["metadata"]["aggregate"]["all"]["psnr_db"].is_null());
+    assert_eq!(data["metadata"]["aggregate"]["all"]["identical"], false);
+
+    // An existing file stays as it is, and no temporary file stays.
+    let before = fs::read(&empty)?;
+    assert!(write(&empty, &|| false).is_err());
+    assert_eq!(fs::read(&empty)?, before);
+    assert_eq!(entries(directory.path())?, 1);
+    // An input is never the destination.
+    assert!(write(&a.path, &|| false).is_err());
+    assert!(write(&b.path, &|| false).is_err());
+    // A directory that does not exist, and a stop before publication.
+    assert!(write(&directory.path().join("missing/report.json"), &|| false).is_err());
+    let calls = Cell::new(0);
+    let late = directory.path().join("late.json");
+    let stopped = write(&late, &|| {
+        calls.set(calls.get() + 1);
+        calls.get() > 1
+    });
+    assert!(stopped.is_err() && !late.exists());
+    assert_eq!(entries(directory.path())?, 1);
+
+    // The destination appears while the report is written.
+    let raced = directory.path().join("raced.json");
+    let result = export(
+        &raced,
+        &report,
+        MetricReportFormat::Json,
+        &|_| fs::write(&raced, b"mine").map_err(|e| crate::output::output(e.to_string())),
+        &|| false,
+    );
+    assert!(result.is_err());
+    assert_eq!(fs::read(&raced)?, b"mine");
+    assert_eq!(entries(directory.path())?, 2);
+    Ok(())
+}

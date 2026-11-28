@@ -73,6 +73,8 @@ pub enum Work<'a> {
     Export(&'a ExportJob),
     /// The read of the two sides of the comparison.
     Compare(crate::compare::Status<'a>),
+    /// The quality measurement of the comparison.
+    Measure(&'a crate::metrics::Measurement),
 }
 
 /// One job.
@@ -124,7 +126,7 @@ impl Job<'_> {
         match self.work {
             Work::Validate(file) => file.can_open_report(),
             Work::Export(file) => file.reveal_path().is_some(),
-            Work::Convert(_) | Work::Inspect(..) | Work::Compare(_) => true,
+            Work::Convert(_) | Work::Inspect(..) | Work::Compare(_) | Work::Measure(_) => true,
         }
     }
 
@@ -146,7 +148,9 @@ impl Job<'_> {
         match self.work {
             // Cancel stops the converting file; a queued one is removed in
             // Encode instead.
-            Work::Convert(_) | Work::Compare(_) => matches!(self.state, State::Running),
+            Work::Convert(_) | Work::Compare(_) | Work::Measure(_) => {
+                matches!(self.state, State::Running)
+            }
             Work::Export(file) => matches!(
                 file.phase,
                 ExportPhase::Queued
@@ -205,6 +209,26 @@ pub(crate) fn comparison(compare: &crate::compare::Compare) -> Option<Job<'_>> {
     Some(Job {
         state,
         work: Work::Compare(status),
+    })
+}
+
+/// The quality measurement of the comparison.
+pub(crate) fn measurement(metrics: &crate::metrics::Metrics) -> Option<Job<'_>> {
+    use studio_domain::compare::metrics::MetricEnd;
+
+    use crate::metrics::Phase;
+    let measurement = metrics.measurement()?;
+    let state = match measurement.phase() {
+        Phase::Running => State::Running,
+        Phase::Stopping => State::Cancelling,
+        Phase::Ended(MetricEnd::Complete) => State::Completed,
+        Phase::Ended(MetricEnd::Cancelled) => State::Cancelled,
+        Phase::Ended(MetricEnd::Failed { .. }) => State::Failed,
+        Phase::Interrupted(_) => State::Interrupted,
+    };
+    Some(Job {
+        state,
+        work: Work::Measure(measurement),
     })
 }
 

@@ -24,6 +24,7 @@ use thiserror::Error;
 
 use crate::analysis::{AnalysisFailure, DocumentSummary, Framing, LocateTarget, Row, RowFilter};
 use crate::blocks::{BlockEvidence, BlockQuery};
+use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
 use crate::compare::{DescribeInput, PairContent, PairHeader, PairedOutput, SideFacts};
 use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
@@ -46,7 +47,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 30;
+pub const PROTOCOL_VERSION: u32 = 31;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -618,6 +619,30 @@ pub enum Command {
         /// The file and the selected track or layers.
         input: DescribeInput,
     },
+    /// Inspect process only. Measures the sample error of the matched
+    /// pictures of a comparison. The request ID identifies the measurement.
+    /// [`Event::CompareMetricRows`] carries the rows as they are measured.
+    /// [`Event::CompareMeasured`] ends the measurement. The process keeps the
+    /// rows of its newest measurement for [`Command::CompareMetricsExport`].
+    CompareMeasure {
+        /// What to measure.
+        request: Box<MetricRequest>,
+    },
+    /// Inspect process only. Stops a measurement. The rows before the stop are kept.
+    CompareMeasureCancel {
+        /// The request ID of the measurement.
+        measurement: u64,
+    },
+    /// Inspect process only. Publishes the report of the retained
+    /// measurement without overwriting a file.
+    CompareMetricsExport {
+        /// The request ID of the measurement.
+        measurement: u64,
+        /// The new local report file.
+        destination: WirePath,
+        /// The file format.
+        format: MetricReportFormat,
+    },
     /// Inspect process only. Checks that the decision trace of an encode job
     /// names exactly its output, source, settings and codec, as the files
     /// are now. Answered by [`Event::TraceAssociated`] or
@@ -1062,6 +1087,34 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
+    },
+    /// Rows of a running [`Command::CompareMeasure`], in request order.
+    CompareMetricRows {
+        /// The index of the first row in the measurement.
+        first: u64,
+        /// At most [`MAX_METRIC_ROWS_PER_MESSAGE`](crate::compare::metrics::MAX_METRIC_ROWS_PER_MESSAGE) rows.
+        rows: Vec<MetricRow>,
+    },
+    /// Terminal answer to [`Command::CompareMeasure`].
+    CompareMeasured {
+        /// The number of rows that stay valid. Rows after it must be dropped.
+        measured: u64,
+        /// How the measurement ended.
+        end: MetricEnd,
+    },
+    /// A metric report has a temporary file in the destination directory.
+    CompareMetricsExportPrepared {
+        /// The request ID of the measurement.
+        measurement: u64,
+        /// The temporary file.
+        partial: WirePath,
+    },
+    /// Answers [`Command::CompareMetricsExport`] after publication.
+    CompareMetricsExported {
+        /// The request ID of the measurement.
+        measurement: u64,
+        /// The report size.
+        bytes: u64,
     },
     /// Answers [`Command::TraceAssociate`]: the sidecar is evidence for the job.
     TraceAssociated {

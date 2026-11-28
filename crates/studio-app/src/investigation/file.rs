@@ -3,7 +3,9 @@
 
 //! The investigation file: one versioned JSON document with the journal's
 //! view record ([`JournalView`]: the documents and their views, the
-//! comparison, the notes and the bookmarks) and where it was saved.
+//! comparison, the notes, the bookmarks and the last quality measurement)
+//! and where it was saved. Format 3 adds the measurement. A file of an
+//! older format opens without one.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -29,18 +31,24 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::{DescribeInput, Reference, StreamInput};
 use studio_domain::job::WirePath;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
 use crate::journal::{JournalOrigin, JournalView};
+use crate::metrics::SavedMetrics;
 use crate::portable_preset::publish;
 use crate::recovery::{self, RestoredView};
 
-/// The investigation file format this build writes and reads. Version 2
-/// adds the selected position of the comparison.
-pub const VERSION: u32 = 2;
+/// The investigation file format this build writes. Format 2 adds the
+/// selected position of the comparison. Format 3 adds the last quality
+/// measurement.
+pub const VERSION: u32 = 3;
+
+/// The oldest investigation file format this build reads.
+pub const OLDEST_VERSION: u32 = 1;
 
 /// The file name the Save dialog suggests.
 pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
@@ -56,6 +64,9 @@ const MAX_OPTIONS: usize = 4096;
 
 /// The most characters of a version or revision text.
 const MAX_REVISION: usize = 64;
+
+/// The most characters of the failure message of a saved measurement.
+const MAX_MESSAGE: usize = 1024;
 
 /// Why an investigation file was not written or not opened.
 #[derive(Debug)]
@@ -93,7 +104,7 @@ impl fmt::Display for FileError {
             Self::Version(version) => write!(
                 f,
                 "This file uses investigation format {version}. This version of Studio reads \
-                 format {VERSION}."
+                 formats {OLDEST_VERSION} to {VERSION}."
             ),
             Self::Limit(what) => write!(
                 f,
@@ -242,7 +253,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         return Err(FileError::Size);
     }
     let Header { version } = serde_json::from_slice(bytes)?;
-    if version != VERSION {
+    if !(OLDEST_VERSION..=VERSION).contains(&version) {
         return Err(FileError::Version(version));
     }
     let mut file: InvestigationFile = serde_json::from_slice(bytes)?;
@@ -293,6 +304,23 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         places.relocated = found;
         if !(read && named) {
             view.comparison = None;
+            refused += 1;
+        }
+    }
+    if let Some(saved) = &mut view.metrics {
+        if let MetricEnd::Failed { message, .. } = &mut saved.end {
+            *message = clean(message, MAX_MESSAGE, false);
+        }
+        // The identity names the same files as the comparison. They are
+        // not counted again.
+        let found = places.relocated;
+        let identity = &mut saved.request.identity;
+        let named = [&mut identity.a.input, &mut identity.b.input]
+            .into_iter()
+            .all(|input| places.settle(input_path(input)));
+        places.relocated = found;
+        if !named {
+            view.metrics = None;
             refused += 1;
         }
     }
@@ -388,7 +416,40 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
             return Err(FileError::Limit("a version text that is too long"));
         }
     }
+    if let Some(saved) = &view.metrics {
+        check_metrics(saved, &long, &digest, &malformed)?;
+    }
     Ok(())
+}
+
+/// The limits of a saved measurement, with the text and digest rules of [`check`].
+fn check_metrics(
+    saved: &SavedMetrics,
+    long: &dyn Fn(&str, usize) -> bool,
+    digest: &dyn Fn(&SourceDigest) -> bool,
+    malformed: &dyn Fn() -> FileError,
+) -> Result<(), FileError> {
+    let identity = &saved.request.identity;
+    if !identity
+        .a
+        .digest
+        .iter()
+        .chain(&identity.b.digest)
+        .all(digest)
+    {
+        return Err(malformed());
+    }
+    if long(&identity.codec_revision, MAX_REVISION) {
+        return Err(FileError::Limit("a version text that is too long"));
+    }
+    if let MetricEnd::Failed { message, .. } = &saved.end
+        && long(message, MAX_MESSAGE)
+    {
+        return Err(FileError::Limit("a measurement message that is too long"));
+    }
+    saved
+        .validate()
+        .map_err(|_| FileError::Limit("a quality measurement that is not valid"))
 }
 
 /// Whether each name and text in `value` is short and has nothing that
@@ -429,11 +490,15 @@ fn identity_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
     };
     [&mut identity.a.input, &mut identity.b.input]
         .into_iter()
-        .map(|input| match input {
-            DescribeInput::Source { source } => &mut source.path,
-            DescribeInput::Stream { path, .. } => path,
-        })
+        .map(input_path)
         .collect()
+}
+
+const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
+    match input {
+        DescribeInput::Source { source } => &mut source.path,
+        DescribeInput::Stream { path, .. } => path,
+    }
 }
 
 /// Whether `path` is an absolute path on a local disk with no `..` part.

@@ -33,7 +33,9 @@ mod report;
 #[cfg(test)]
 mod tests;
 
-pub use file::{FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, Snapshot, VERSION, load, save};
+pub use file::{
+    FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, OLDEST_VERSION, Snapshot, VERSION, load, save,
+};
 pub use report::{Provenance, report};
 
 /// The most characters the notes keep.

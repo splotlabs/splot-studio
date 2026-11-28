@@ -13,6 +13,8 @@ mod common;
 mod compare;
 #[path = "inspect/layers.rs"]
 mod layers;
+#[path = "inspect/metrics.rs"]
+mod metrics;
 #[path = "inspect/stages.rs"]
 mod stages;
 #[path = "inspect/trace.rs"]
