@@ -1710,6 +1710,7 @@ fn jobs_list_each_conversion_with_its_own_state() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn related_replay_checks_the_current_engine_and_keeps_the_original_record() {
     use studio_domain::protocol::OptionsIdentity;
 
@@ -1794,7 +1795,24 @@ fn related_replay_checks_the_current_engine_and_keeps_the_original_record() {
     );
     app.apply(Intent::RelatedApproved);
     assert_eq!(app.state.option_request(), &original.settings);
-    assert_eq!(app.state.items(), std::slice::from_ref(&original_item));
+    // The job stays. Its source waits for Convert as a new, selected file.
+    assert_eq!(app.state.items()[0], original_item);
+    let cloned = &app.state.items()[1];
+    assert_eq!(app.state.items().len(), 2);
+    assert_eq!(cloned.state(), ItemState::Waiting);
+    assert_eq!(cloned.source(), original_item.source());
+    assert_ne!(cloned.destination().path, original_item.destination().path);
+    assert!(cloned.attempt().is_none());
+    assert_eq!(app.state.selected().map(Item::id), Some(cloned.id()));
+    // A second clone uses the file that waits.
+    let (request, _) = prepare(&mut app, RelatedAction::CloneSettings);
+    app.apply(Intent::RelatedPrepared {
+        request,
+        result: Ok((Box::new(facts(None)), vec![policy(4)])),
+    });
+    app.apply(Intent::RelatedApproved);
+    assert_eq!(app.state.items().len(), 2);
+    app.apply(Intent::RemoveRequested(1));
 
     let (request, _) = prepare(&mut app, RelatedAction::Reencode);
     app.apply(Intent::RelatedPrepared {

@@ -38,6 +38,14 @@ impl Session {
         )
     }
 
+    /// Clone Settings or Re-encode for the converted file that Encode shows.
+    pub fn prepare_result_action(&mut self, action: RelatedAction, now: Instant) -> Outcome {
+        let Some(item) = self.state.analyzable().map(|result| result.item) else {
+            return Outcome::nothing();
+        };
+        self.dispatch(Intent::PrepareRelated { item, action }, now)
+    }
+
     /// Check the selected source and VBR draft before generating a first pass.
     pub fn generate_pass(&mut self, now: Instant) -> Outcome {
         let Some(item) = self.state.selected().map(Item::id) else {

@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
     MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow, SampleError, Scores,
 };
-use studio_domain::compare::{ComparisonSession, EvidenceIdentity};
+use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position};
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 
@@ -396,6 +396,22 @@ impl Metrics {
         let rows = self.measurement.as_ref().map_or(0, |m| m.rows.len());
         if index < rows && self.selected != Some(index) {
             self.selected = Some(index);
+            self.dirty = true;
+        }
+    }
+
+    /// Selects the measured row of `position`, the row that the picture
+    /// views show. A position that no measured row holds clears the selection.
+    pub(crate) fn follow(&mut self, position: Option<Position>) {
+        let at = position.and_then(|position| {
+            self.measurement
+                .as_ref()?
+                .rows
+                .iter()
+                .position(|row| position.a == Some(row.a) && position.b == Some(row.b))
+        });
+        if self.selected != at {
+            self.selected = at;
             self.dirty = true;
         }
     }

@@ -13,7 +13,8 @@ use crate::workspace::Workspace;
 /// An operation based on an existing source or job.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelatedAction {
-    /// Copy a job's requested options into the editable draft.
+    /// Copy a job's requested options into the editable draft, and queue
+    /// its source as a new file that waits for Convert.
     CloneSettings,
     /// Encode with the captured requested settings in a new job.
     Reencode,
@@ -83,14 +84,27 @@ impl AppState {
     }
 
     fn related_idle(&self) -> bool {
-        self.run.is_none()
-            && self.active().is_none()
-            && self.dialog.is_none()
-            && self.confirmation.is_none()
-            && self.related.is_none()
-            && self
-                .capabilities()
-                .is_some_and(|capabilities| capabilities.options.is_some())
+        self.related_refusal().is_none()
+    }
+
+    /// Why Clone Settings and Re-encode cannot start now, or `None` when
+    /// they can.
+    #[must_use]
+    pub fn related_refusal(&self) -> Option<&'static str> {
+        if self
+            .capabilities()
+            .is_none_or(|capabilities| capabilities.options.is_none())
+        {
+            Some("The engine does not describe its encoder options.")
+        } else if self.run.is_some() || self.active().is_some() {
+            Some("Wait for the current encode to end.")
+        } else if self.related.is_some() {
+            Some("Finish or cancel the review in Encode first.")
+        } else if self.dialog.is_some() || self.confirmation.is_some() {
+            Some("Answer the open question in Encode first.")
+        } else {
+            None
+        }
     }
 
     pub(super) fn prepare_related(
@@ -251,8 +265,10 @@ impl AppState {
             return;
         }
         if related.action == RelatedAction::CloneSettings {
+            // The draft is not editable while a finished file is selected.
             self.selected = None;
-            self.edit_options(Intent::ReplaceOptions(related.job.settings), disk);
+            self.edit_options(Intent::ReplaceOptions(related.job.settings.clone()), disk);
+            self.selected = self.queue_source(&related.job, *facts, disk);
             return;
         }
         let mut job = related.job;
@@ -272,6 +288,38 @@ impl AppState {
         item.submitted = Some(Submission { job, policy });
         let _ = item.transition(Transition::Probed);
         self.run_related(item);
+    }
+
+    /// Clone Settings makes a new request for the source of the job: the
+    /// source waits for Convert with the facts that the check read. A file
+    /// of that source and track that already waits is used. The settings
+    /// are checked again for the source when Convert starts.
+    fn queue_source(
+        &mut self,
+        job: &JobSpec,
+        facts: SourceFacts,
+        disk: &dyn Disk,
+    ) -> Option<ItemId> {
+        let source = job.source.to_path_buf().ok()?;
+        let waiting = self.items.iter().find(|item| {
+            item.source == source
+                && item.stream == Some(job.video_stream)
+                && matches!(item.state, ItemState::Probing | ItemState::Waiting)
+        });
+        if let Some(item) = waiting {
+            return Some(item.id);
+        }
+        let id = self.next_id;
+        self.next_id += 1;
+        let wanted = default_destination(&source, self.draft_settings().base.output);
+        let destination = self.unique(wanted, id, Some(disk));
+        let mut item = Item::new(id, source, destination);
+        item.stream = Some(job.video_stream);
+        item.size = Some(facts.fingerprint.len);
+        item.facts = Some(facts);
+        let _ = item.transition(Transition::Probed);
+        self.items.push(item);
+        Some(id)
     }
 
     fn run_related(&mut self, item: Item) {
