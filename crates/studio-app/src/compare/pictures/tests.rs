@@ -737,6 +737,17 @@ fn a_changed_file_removes_every_picture() {
         assert!(sends_nothing(&pictures.input(input)), "{input:?}");
     }
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    // A check that finds the files as they were read makes the pictures
+    // valid again. A check of another identity does not.
+    let identity = session.identity().unwrap_or_else(|| unreachable!());
+    let mut other = identity.clone();
+    other.codec_revision.push('0');
+    pictures.confirm(&other);
+    assert!(pictures.changed());
+    pictures.confirm(&identity);
+    assert!(!pictures.changed());
+    let effects = pictures.sync(Some(&session), true);
+    assert!(asked(&effects).generation > generation);
 
     // Another failure belongs to its row only.
     let (mut pictures, effects) = shown(&session);

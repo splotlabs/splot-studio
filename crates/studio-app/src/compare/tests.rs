@@ -163,7 +163,10 @@ fn compare_with_source_again_checks_both_files() {
         []
     );
     assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
-    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert_eq!(
+        compare.event(b, facts(700, 5, "bb")),
+        [Effect::Stop, Effect::Checked]
+    );
     assert!(!compare.reading());
     assert_eq!(ready(&compare), &session);
     assert_eq!(compare.saved(), saved);
@@ -212,6 +215,80 @@ fn compare_with_source_again_checks_both_files() {
             .is_some_and(|n| n.starts_with("Studio did not check"))
     );
     assert!(compare.notice_is_problem());
+}
+
+/// Cancel of a check in Jobs stops the check only. The session stays as it
+/// was read and says that Studio did not check the files. Cancel of a first
+/// read closes the pair, as before.
+#[test]
+fn a_stopped_check_keeps_the_session() {
+    let mut compare = Compare::default();
+    let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    // No check runs during a first read.
+    assert_eq!(compare.stop_check(), []);
+    assert!(compare.reading() && !compare.checking());
+    compare.event(ra, facts(9_000, 5, "aa"));
+    compare.event(rb, facts(700, 5, "bb"));
+    let session = ready(&compare).clone();
+    let saved = compare.saved();
+
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    assert!(compare.checking());
+    assert_eq!(compare.stop_check(), [Effect::Stop]);
+    assert!(!compare.reading() && !compare.checking());
+    assert_eq!(ready(&compare), &session);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(
+        compare.notice(),
+        Some("Studio did not check the files again. You stopped the check.")
+    );
+    assert!(compare.notice_is_problem());
+    // A late answer of the stopped check changes nothing.
+    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.event(b, facts(700, 5, "cc")), []);
+    assert_eq!(ready(&compare), &session);
+    assert_eq!(compare.stop_check(), []);
+}
+
+/// A check that fails keeps no notice of its progress next to the failure.
+#[test]
+fn a_failed_check_clears_its_notice() {
+    let refusals = [
+        (
+            Event::CompareFailed {
+                code: AnalysisFailure::Io,
+                message: "Cannot open the file.".into(),
+            },
+            "Studio cannot read side B.",
+        ),
+        (
+            Event::Error {
+                code: ErrorCode::Busy,
+                message: "The inspection queue is full.".into(),
+            },
+            "The engine refused the request.",
+        ),
+    ];
+    for (refusal, message) in refusals {
+        let mut compare = Compare::default();
+        let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+        compare.event(ra, facts(9_000, 5, "aa"));
+        compare.event(rb, facts(700, 5, "bb"));
+        let [_, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+        assert!(
+            compare
+                .notice()
+                .is_some_and(|n| n.starts_with("Studio reads both files"))
+        );
+        assert_eq!(compare.event(b, refusal), [Effect::Stop]);
+        assert!(
+            failure(&compare).starts_with(message),
+            "{}",
+            failure(&compare)
+        );
+        assert_eq!(compare.notice(), None);
+        assert!(!compare.notice_is_problem());
+    }
 }
 
 #[test]

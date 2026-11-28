@@ -76,14 +76,16 @@ codec is young.
   **Export JSON** and **Export CSV** save the policy, the coverage and all values.
   A report names files, not folders. A changed file, film grain policy or alignment
   drops the measurement. A stop also checks the digest of each stream, so the values
-  before the stop are values of the compared files. Studio does not measure SSIM or
-  VMAF. Studio keeps the identity, the coverage and the summed error of the last ended
+  before the stop are values of the compared files. Studio reads the rest of each file
+  for this check, and the metrics section and Jobs say so while it reads. Studio does
+  not measure SSIM or VMAF. Studio keeps the identity, the coverage and the summed error of the last ended
   measurement, not its rows. When you pair another result, Studio keeps the ended
   measurement of the pair before, at most 8 pairs, and shows it again when you return
   to that pair. After a restart or an open of an investigation, Compare shows saved
   values only while the files, the codec, the film grain policy and the alignment are
-  the same. When the picture views find that a file changed, the measurement does not
-  apply from then on.
+  the same. When the picture views find that a file changed, the measurement and the
+  pictures do not apply until Studio reads the files again: a new pair, or a check with
+  **Compare with Source** that finds the files as Studio read them.
 - Compare shows the pictures of the pair. One selected row of the alignment gives the
   picture of each side: side A or side B, both side by side, a wipe, or the exact sample
   differences of one plane. All views share the row, the zoom and the position. A row
@@ -109,7 +111,8 @@ codec is young.
   is not in the list. **Compare with Source** on a result that Compare already shows
   reads both files again to check them. When they did not change, the pair keeps its
   policy, row and measurement. When a file changed, the comparison fails and says which
-  side changed.
+  side changed. Cancel of the check in Jobs stops only the check. The pair keeps its row
+  and measurement, and Compare says that Studio did not check the files again.
 - **Open in Analyze** in Jobs uses the open document of the file, also a document that
   you opened as a file.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
