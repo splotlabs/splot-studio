@@ -594,6 +594,20 @@ fn a_changed_file_invalidates_the_measurement_at_once() {
     assert_eq!(metrics.sync(None), []);
     assert_eq!(metrics.sync(identity.as_ref()), []);
     assert_eq!(metrics.saved(), kept.as_ref());
+    // A check that finds the files as they were read: the values come back
+    // with the same identity. A check of another identity changes nothing.
+    assert_eq!(metrics.invalidate(identity.as_ref()), [Effect::Stop]);
+    let identity = identity.unwrap_or_else(|| unreachable!());
+    let mut other = identity.clone();
+    other.codec_revision.push('0');
+    metrics.confirm(&other);
+    assert_eq!(metrics.sync(Some(&identity)), []);
+    assert!(metrics.saved().is_none());
+    metrics.confirm(&identity);
+    assert_eq!(metrics.notice(), None);
+    assert_eq!(metrics.sync(Some(&identity)), []);
+    assert_eq!(metrics.saved(), kept.as_ref());
+    let identity = Some(identity);
     // A running measurement stops.
     let mut running = measured(&compare, &rows[..1], None);
     assert_eq!(running.invalidate(identity.as_ref()), [Effect::Stop]);

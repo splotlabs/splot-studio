@@ -414,6 +414,20 @@ impl Pictures {
         self.plan.as_ref().is_some_and(|plan| plan.changed)
     }
 
+    /// A check read the files of `identity` again and found them as they
+    /// were read. Pictures of the pair are valid again.
+    pub(crate) fn confirm(&mut self, identity: &EvidenceIdentity) {
+        if let Some(plan) = self
+            .plan
+            .as_mut()
+            .filter(|plan| plan.changed && plan.identity == *identity)
+        {
+            plan.changed = false;
+            self.failed = None;
+            self.dirty = true;
+        }
+    }
+
     /// Whether the window reported the size of the area.
     #[must_use]
     pub const fn sized(&self) -> bool {

@@ -86,7 +86,8 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
             assert!(page.len() <= MAX_METRIC_ROWS_PER_MESSAGE && !page.is_empty());
             pages.extend_from_slice(page);
         },
-    );
+    )
+    .unwrap_or_else(|| unreachable!("the process does not end"));
     if !matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged) {
         assert_eq!(pages, rows);
     }
@@ -264,6 +265,42 @@ fn a_stream_against_itself_has_no_error_at_both_depths() -> TestResult {
     Ok(())
 }
 
+/// The end of the process skips the check of the inputs. Then no end is
+/// sent, so rows that were not checked never end as a stopped measurement.
+#[test]
+fn the_end_of_the_process_sends_no_end() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let stop = AtomicBool::new(false);
+    // The polls of a whole measurement: the decode, then the hash of the rest.
+    let polls = Cell::new(0_u32);
+    let poll = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    let full = measure(&request, &poll, &poll, &stop, &mut |_, _| {});
+    assert_eq!(
+        full.map(|(rows, end)| (rows.len(), end)),
+        Some((4, MetricEnd::Complete))
+    );
+    let total = polls.get();
+    // The process ends before the first picture, during the decode and
+    // during the hash of the rest.
+    for limit in [0, total / 2, total - 1] {
+        let polls = Cell::new(0_u32);
+        let ended = || {
+            polls.set(polls.get() + 1);
+            polls.get() > limit
+        };
+        let measured = measure(&request, &ended, &ended, &stop, &mut |_, _| {});
+        assert_eq!(measured, None, "{limit} of {total}");
+    }
+    Ok(())
+}
+
 /// A stop keeps the rows before it. They are a part, not a score.
 #[test]
 fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
@@ -296,7 +333,8 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
         &|| false,
         &stop,
         &mut |_, _| {},
-    );
+    )
+    .ok_or("the process does not end")?;
     assert_eq!((full.0.len(), full.1), (4, MetricEnd::Complete));
     for limit in [0, polls.get() / 2] {
         let polls = Cell::new(0_u32);
@@ -313,7 +351,8 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
                 assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
                 pages.extend_from_slice(page);
             },
-        );
+        )
+        .ok_or("the process does not end")?;
         assert_eq!(end, MetricEnd::Cancelled, "{limit}");
         assert_eq!(pages, rows);
         if limit == 0 {
@@ -386,7 +425,8 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
         &|| false,
         &AtomicBool::new(true),
         &mut |_, _| {},
-    );
+    )
+    .ok_or("the process does not end")?;
     assert_eq!(rows, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
@@ -479,7 +519,8 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
         &|| false,
         &AtomicBool::new(false),
         &mut |_, _| {},
-    );
+    )
+    .ok_or("the process does not end")?;
     assert_eq!(kept, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),

@@ -246,7 +246,8 @@ pub struct Metrics {
     earlier: Vec<SavedMetrics>,
     /// The identity of a session whose files changed after they were read.
     /// Its kept measurement is not shown until the session has another
-    /// identity: a read of the files again, or another pair.
+    /// identity (a read of the files again, or another pair), or until a
+    /// check finds the files as they were read.
     changed: Option<EvidenceIdentity>,
     selected: Option<usize>,
     export: Option<Export>,
@@ -474,6 +475,21 @@ impl Metrics {
         );
         self.dirty = true;
         vec![Effect::Stop]
+    }
+
+    /// A check read the files of `identity` again and found them as they
+    /// were read. A change found before does not apply to them now, so the
+    /// kept measurement of `identity` can come back.
+    pub(crate) fn confirm(&mut self, identity: &EvidenceIdentity) {
+        if self
+            .changed
+            .take_if(|changed| changed == identity)
+            .is_some()
+        {
+            // The notice of the change asked for this check.
+            self.notice = None;
+            self.dirty = true;
+        }
     }
 
     /// Selects one measured row.

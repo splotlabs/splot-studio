@@ -317,6 +317,16 @@ fn jobs_names_the_inputs_and_the_progress_of_the_measurement() {
     assert_eq!(name, "a.ivf and b.ivf");
     assert_eq!(detail, "Measuring. 1 of 4 pairs are measured.");
     assert_eq!(share, Some(0.25));
+    // A stop says why it takes time: the rest of each file is read.
+    let mut stopping = measured(&compare, &[row(0, [1, 0, 0])], None);
+    let _ = stopping.stop();
+    let detail = job(stopping.measurement().unwrap_or_else(|| unreachable!())).1;
+    assert_eq!(
+        detail,
+        "Stopping. Studio reads the rest of each file to check that it did not change. \
+         Then it keeps the measured pairs."
+    );
+    assert_eq!(view(&compare, &stopping).status, detail);
     let job = crate::jobs::measurement(&metrics).unwrap_or_else(|| unreachable!());
     assert_eq!(job.state, crate::jobs::State::Running);
     assert!(job.can_cancel() && job.can_show() && !job.can_remove());

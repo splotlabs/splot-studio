@@ -18,7 +18,8 @@
 //! Compare with Source on the pair that Compare shows reads both files
 //! again ([`Compare::pair_encode`]). The pair stays shown while they are
 //! read. When the facts are equal, nothing of the pair changes. When a file
-//! changed, the pair fails and says which side changed.
+//! changed, the pair fails and says which side changed. A stop of the
+//! check keeps the pair as it was read and says that it was not checked.
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
@@ -107,6 +108,9 @@ pub(crate) enum Effect {
     Read(Vec<(u64, DescribeInput)>),
     /// Let the inspect process go.
     Stop,
+    /// A check read both files of the shown session again and found the
+    /// facts it was made from. Evidence of its identity applies again.
+    Checked,
 }
 
 /// The sides still being read.
@@ -203,6 +207,9 @@ pub struct Compare {
     notice: Option<String>,
     /// The notice reports a check of the files. It is not a problem.
     notice_is_check: bool,
+    /// The picture views found a changed file while the check ran. The
+    /// check may have read the files before the change.
+    changed_during_check: bool,
     next_request: u64,
     dirty: bool,
 }
@@ -328,6 +335,7 @@ impl Compare {
         self.notice =
             Some("Studio reads both files again to check that they did not change.".into());
         self.notice_is_check = true;
+        self.changed_during_check = false;
         self.pair = Some(Pair::Checking {
             reading: Box::new(Reading {
                 setup: session.setup.clone(),
@@ -440,6 +448,11 @@ impl Compare {
 
     fn fail(&mut self, message: String) -> Vec<Effect> {
         if let Some(pair) = self.pair.take() {
+            if matches!(pair, Pair::Checking { .. }) {
+                // The failure replaces the progress of the check.
+                self.notice = None;
+                self.notice_is_check = false;
+            }
             self.pair = Some(Pair::Failed {
                 setup: pair.setup().clone(),
                 message,
@@ -449,19 +462,39 @@ impl Compare {
         vec![Effect::Stop]
     }
 
-    /// The inspect process could not start or ended while it read.
-    pub(crate) fn interrupted(&mut self, detail: &str) -> Vec<Effect> {
-        if let Some(Pair::Checking { session, .. }) = self
+    /// The picture views found that a file changed after Studio read it.
+    pub(crate) fn change_found(&mut self) {
+        self.changed_during_check |= self.checking();
+    }
+
+    /// Stops the check of the shown session. The session, its position and
+    /// its measurement stay as they were read.
+    pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
+        if self.unchecked("You stopped the check.") {
+            vec![Effect::Stop]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// Ends a check without its result. Returns whether a check ran.
+    fn unchecked(&mut self, why: &str) -> bool {
+        let Some(Pair::Checking { session, .. }) = self
             .pair
             .take_if(|pair| matches!(pair, Pair::Checking { .. }))
-        {
-            // The files were not checked. The session stays as it was read.
-            self.pair = Some(Pair::Ready(session));
-            self.notice = Some(format!(
-                "Studio did not check the files again. The engine stopped. {detail}"
-            ));
-            self.notice_is_check = false;
-            self.dirty = true;
+        else {
+            return false;
+        };
+        self.pair = Some(Pair::Ready(session));
+        self.notice = Some(format!("Studio did not check the files again. {why}"));
+        self.notice_is_check = false;
+        self.dirty = true;
+        true
+    }
+
+    /// The inspect process could not start or ended while it read.
+    pub(crate) fn interrupted(&mut self, detail: &str) -> Vec<Effect> {
+        if self.unchecked(&format!("The engine stopped. {detail}")) {
             Vec::new()
         } else if self.reading() {
             self.fail(format!(
@@ -592,9 +625,18 @@ impl Compare {
             .collect();
         self.dirty = true;
         if changed.is_empty() && codec_revision == session.codec_revision {
-            self.notice = Some("Studio read both files again. They did not change.".into());
             self.pair = Some(Pair::Ready(session));
-            return vec![Effect::Stop];
+            if std::mem::take(&mut self.changed_during_check) {
+                self.notice = Some(
+                    "A file changed while Studio checked the files. \
+                     Compare with Source again to check them."
+                        .into(),
+                );
+                self.notice_is_check = false;
+                return vec![Effect::Stop];
+            }
+            self.notice = Some("Studio read both files again. They did not change.".into());
+            return vec![Effect::Stop, Effect::Checked];
         }
         let what = if changed.is_empty() {
             "The engine has another codec revision than the read of this comparison.".to_owned()
