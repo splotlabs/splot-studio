@@ -354,13 +354,18 @@ component PictureArea inherits KeyboardFocus {
             text: ComparePictures.second-label;
         }
 
+        // The line: white between two dark edges, so every picture shows it.
         if root.shown && root.wiping: Rectangle {
-            x: root.split - 1px;
-            width: 2px;
+            x: root.split - 2px;
+            width: 4px;
             height: parent.height;
-            background: white;
-            border-width: 1px;
-            border-color: black;
+            background: black;
+
+            Rectangle {
+                x: 1px;
+                width: 2px;
+                background: white;
+            }
         }
 
         if !root.shown: Text {
@@ -439,6 +444,18 @@ component PictureArea inherits KeyboardFocus {
                 ComparePictures.set-wipe(round(1000 * (self.x + self.mouse-x - left.paint-x) / max(1px, left.paint-width)));
             }
         }
+    }
+}
+
+// A coordinate field. Typing replaces its text. A coordinate from Rust (a
+// click or a key on the picture) replaces what was typed.
+component Coordinate inherits LineEdit {
+    in property <string> coordinate;
+    width: 84px;
+    input-type: number;
+    text: root.coordinate;
+    changed coordinate => {
+        root.text = root.coordinate;
     }
 }
 
@@ -667,22 +684,18 @@ export component ComparePicturesPanel inherits VerticalLayout {
             alignment: start;
             spacing: Tokens.space-2;
 
-            x-field := LineEdit {
-                width: 84px;
+            x-field := Coordinate {
                 placeholder-text: "X";
-                text: ComparePictures.sample-x;
-                input-type: number;
+                coordinate: ComparePictures.sample-x;
                 accessible-label: "Sample X in the selected plane";
                 accepted => {
                     ComparePictures.read-sample(x-field.text, y-field.text);
                 }
             }
 
-            y-field := LineEdit {
-                width: 84px;
+            y-field := Coordinate {
                 placeholder-text: "Y";
-                text: ComparePictures.sample-y;
-                input-type: number;
+                coordinate: ComparePictures.sample-y;
                 accessible-label: "Sample Y in the selected plane";
                 accepted => {
                     ComparePictures.read-sample(x-field.text, y-field.text);

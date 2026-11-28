@@ -5,7 +5,11 @@
 //! and real files: two encodes run through the session, a converted file
 //! pairs with the source its job read, two results pair explicitly, a
 //! stream of another size is refused for numerical comparison, the policy
-//! comes back from the journal, and a replaced source is refused.
+//! comes back from the journal, and a replaced source is refused. The
+//! picture area shows each pair: the sample values of the source are the
+//! values this test wrote, the views share one row, a row without a match
+//! shows one side, and a file that changes after the read removes every
+//! picture.
 //!
 //! Runs headless on Slint's software renderer: one test function, because a
 //! process has one Slint platform. The engine is looked up next to the app
@@ -22,8 +26,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Clipboard, Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+};
+use studio_app::compare::pictures::{self, Input as PictureInput};
 use studio_app::compare::{Input, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
@@ -31,7 +38,10 @@ use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
-use studio_app::{AppWindow, CompareState, Comparison, Opening, WorkspaceView};
+use studio_app::{
+    AppWindow, CompareArrangement, ComparePictures, CompareState, Comparison, Opening, StageState,
+    WorkspaceView,
+};
 use studio_app::{journal, present};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
@@ -138,11 +148,24 @@ struct Rig {
     session: Session,
     rx: Receiver<(Route, Delivery)>,
     inputs: Rc<RefCell<Vec<Input>>>,
+    /// What the picture area sent.
+    picture_inputs: Rc<RefCell<Vec<PictureInput>>>,
     picks: VecDeque<PathBuf>,
 }
 
 impl Rig {
     fn open(platform: &Rc<MinimalSoftwareWindow>, window: &AppWindow, scratch: &Scratch) -> Self {
+        // An app that starts has a new window. This window is used again:
+        // it forgets the comparison of the session before, so the picture
+        // area is laid out again and reports its size to the new session.
+        studio_app::render_compare(window, &studio_app::compare::Compare::default());
+        studio_app::render_compare_pictures(window, &pictures::Pictures::default());
+        window.window().request_redraw();
+        platform.draw_if_needed(|renderer| {
+            let size = window.window().size();
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            renderer.render(&mut pixels, size.width as usize);
+        });
         let (tx, rx) = mpsc::channel();
         let post = Arc::new(move |route, delivery| {
             let _ = tx.send((route, delivery));
@@ -156,12 +179,18 @@ impl Rig {
             let inputs = inputs.clone();
             move |input| inputs.borrow_mut().push(input)
         });
+        let picture_inputs: Rc<RefCell<Vec<PictureInput>>> = Rc::default();
+        studio_app::bind_compare_pictures(window, {
+            let inputs = picture_inputs.clone();
+            move |input| inputs.borrow_mut().push(input)
+        });
         let mut rig = Self {
             platform: platform.clone(),
             window: window.clone_strong(),
             session,
             rx,
             inputs,
+            picture_inputs,
             picks: VecDeque::new(),
         };
         let client = BuildIdentity {
@@ -188,20 +217,112 @@ impl Rig {
                     self.session.compare_picked(picked);
                 }
             }
+            let inputs: Vec<PictureInput> = self.picture_inputs.borrow_mut().drain(..).collect();
+            for input in inputs {
+                self.session.compare_pictures_input(input);
+            }
             while let Ok((route, delivery)) = self.rx.try_recv() {
                 self.session.deliver(route, delivery, Instant::now());
             }
-            if done(&self.session) && self.inputs.borrow().is_empty() {
+            // The picture area reports its size when the window first lays it out.
+            studio_app::render_compare(&self.window, self.session.compare());
+            studio_app::render_compare_pictures(&self.window, self.session.compare_pictures());
+            self.frame();
+            if done(&self.session)
+                && self.inputs.borrow().is_empty()
+                && self.picture_inputs.borrow().is_empty()
+            {
                 break;
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            assert!(!left.is_zero(), "waiting for {what}");
+            assert!(
+                !left.is_zero(),
+                "waiting for {what}: {:?}",
+                pictures::view(self.session.compare_pictures()).message
+            );
             if let Ok((route, delivery)) = self.rx.recv_timeout(Duration::from_millis(20)) {
                 self.session.deliver(route, delivery, Instant::now());
             }
         }
         studio_app::render(&self.window, self.session.state(), Instant::now());
         studio_app::render_compare(&self.window, self.session.compare());
+        studio_app::render_compare_pictures(&self.window, self.session.compare_pictures());
+    }
+
+    /// Sends `inputs` of the picture area and waits until the pictures of
+    /// the selected row are on screen.
+    fn pictured(&mut self, what: &str, inputs: &[PictureInput]) -> pictures::PicturesView {
+        self.picture_inputs.borrow_mut().extend_from_slice(inputs);
+        self.settle(what, ANSWER_TIMEOUT, |s| {
+            let view = pictures::view(s.compare_pictures());
+            view.stage == pictures::Stage::Picture && view.message.is_empty()
+        });
+        pictures::view(self.session.compare_pictures())
+    }
+
+    /// Sends `inputs` of the picture area and waits until the area says
+    /// that it has no picture.
+    fn unpictured(&mut self, what: &str, inputs: &[PictureInput]) -> pictures::PicturesView {
+        self.picture_inputs.borrow_mut().extend_from_slice(inputs);
+        self.settle(what, ANSWER_TIMEOUT, |s| {
+            pictures::view(s.compare_pictures()).stage == pictures::Stage::Unavailable
+        });
+        pictures::view(self.session.compare_pictures())
+    }
+
+    /// Reads the sample at (`x`, `y`) of the selected plane.
+    fn sample(&mut self, x: u32, y: u32) -> Vec<String> {
+        self.picture_inputs
+            .borrow_mut()
+            .push(PictureInput::Sample(Some(x), Some(y)));
+        self.settle("the sample", ANSWER_TIMEOUT, |s| {
+            !pictures::view(s.compare_pictures()).sample_copy.is_empty()
+        });
+        pictures::view(self.session.compare_pictures()).sample_lines
+    }
+
+    /// Draws the window and returns its pixels with their row length.
+    fn frame(&self) -> (Vec<Rgb8Pixel>, usize) {
+        let native = self.window.window();
+        native.request_redraw();
+        let (width, height) = (native.size().width as usize, native.size().height as usize);
+        let mut pixels = vec![Rgb8Pixel::default(); width * height];
+        self.platform.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width);
+        });
+        (pixels, width)
+    }
+
+    fn area(&self) -> ComparePictures<'_> {
+        self.window.global::<ComparePictures>()
+    }
+
+    /// What the picture area sent since the last call. Nothing of it goes
+    /// to the session.
+    fn sent(&self) -> Vec<PictureInput> {
+        self.picture_inputs.borrow_mut().drain(..).collect()
+    }
+
+    /// Moves the keyboard focus one stop back, presses `probe` there and
+    /// returns what the picture area sent.
+    fn back_to_pictures(&self, probe: impl Into<SharedString>) -> Vec<PictureInput> {
+        self.press(Key::Backtab);
+        self.press(probe);
+        self.sent()
+    }
+
+    fn pointer(&self, x: f32, y: f32, down: Option<bool>) {
+        let position = LogicalPosition::new(x, y);
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        let button = PointerEventButton::Left;
+        match down {
+            Some(true) => window.dispatch_event(WindowEvent::PointerPressed { position, button }),
+            Some(false) => {
+                window.dispatch_event(WindowEvent::PointerReleased { position, button });
+            }
+            None => {}
+        }
     }
 
     fn dispatch(&mut self, intent: Intent) {
@@ -435,6 +556,163 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         "compare-encode-dark-2x.ppm",
     );
 
+    // The pictures of the pair: the source and its result, row by row.
+    let shown = rig.pictured("the first row", &[]);
+    assert!(rig.session.comparing_pictures());
+    assert_eq!((shown.rows, shown.row_text.as_str()), (5, "Row 1 of 5"));
+    assert_eq!(
+        shown.row_status,
+        "Output 0 of side A matches output 0 of side B."
+    );
+    assert_eq!(
+        shown.modes,
+        ["A or B", "Side by Side", "Wipe", "Difference"]
+    );
+    assert_eq!(shown.panes[0].label, "Side B · output 0");
+    let area = rig.area();
+    assert!(area.get_available() && area.get_shared() && area.get_single());
+    assert_eq!(area.get_state(), StageState::Picture);
+    assert_eq!(area.get_arrangement(), CompareArrangement::One);
+    assert_eq!(
+        (
+            area.get_first().size().width,
+            area.get_first().size().height
+        ),
+        (64, 36)
+    );
+    assert_eq!(area.get_row_text(), "Row 1 of 5");
+    assert!(
+        area.get_spoken().contains("Side B · output 0"),
+        "{}",
+        area.get_spoken()
+    );
+    // The source values are the values this test wrote into the Y4M file.
+    // The difference is theirs, at both ends of the plane and in chroma.
+    let luma = |x: u32, y: u32, frame: u32| (x * 7 + y * 3 + frame * 5) % 256;
+    let values = |lines: &[String]| {
+        let number = |line: &str, after: &str| {
+            line.split_once(after)
+                .and_then(|(_, rest)| rest.split([' ', ',']).next()?.parse::<i32>().ok())
+        };
+        (
+            number(&lines[1], "A = "),
+            number(&lines[2], "B = "),
+            number(&lines[3], "A − B = "),
+        )
+    };
+    for (x, y) in [(0, 0), (63, 35), (3, 2)] {
+        let lines = rig.sample(x, y);
+        assert_eq!(lines[0], format!("Y luma ({x}, {y})"));
+        let (a, b, difference) = values(&lines);
+        assert_eq!(a, i32::try_from(luma(x, y, 0)).ok(), "{lines:?}");
+        assert!(lines[1].ends_with("(8 bits), output 0"), "{lines:?}");
+        assert_eq!(difference, a.zip(b).map(|(a, b)| a - b), "{lines:?}");
+    }
+    // One past the last column is refused before anything is sent.
+    rig.pictured(
+        "a coordinate outside",
+        &[PictureInput::Sample(Some(64), Some(0))],
+    );
+    assert!(rig.area().get_sample_problem());
+    // The U plane of the 64 x 36 picture has 32 x 18 samples.
+    let chroma = rig.pictured("the U plane", &[PictureInput::Surface(2)]);
+    assert_eq!(chroma.surfaces[chroma.surface], "U plane");
+    assert_eq!(rig.area().get_first().size().width, 32);
+    let lines = rig.sample(31, 17);
+    assert_eq!(lines[0], "U chroma (31, 17)");
+    assert_eq!(
+        values(&lines).0,
+        i32::try_from((31 * 7 + 17 * 3 + 60) % 256).ok(),
+        "{lines:?}"
+    );
+    rig.pictured(
+        "a chroma coordinate outside",
+        &[PictureInput::Sample(Some(32), Some(0))],
+    );
+    assert!(rig.area().get_sample_problem());
+
+    // The next row: the same coordinate, the values of the next pictures.
+    let stepped = rig.pictured(
+        "the second row",
+        &[PictureInput::Surface(1), PictureInput::Step(1)],
+    );
+    assert_eq!(stepped.panes[0].label, "Side B · output 1");
+    let lines = rig.sample(3, 2);
+    let (a, b, exact) = values(&lines);
+    assert_eq!(a, i32::try_from(luma(3, 2, 1)).ok(), "{lines:?}");
+    assert!(lines[1].ends_with("output 1") && lines[2].ends_with("output 1"));
+    // The shared position is the row of both outputs.
+    let second = studio_domain::compare::Position {
+        a: Some(1),
+        b: Some(1),
+    };
+    assert_eq!(rig.session.compare_position(), Some(second));
+
+    // The difference picture shows the same exact value at that sample.
+    let modes = &stepped.modes;
+    let mode = |name: &str| PictureInput::Mode(modes.iter().position(|m| *m == name).unwrap_or(9));
+    let difference = rig.pictured(
+        "the absolute difference",
+        &[mode("Difference"), PictureInput::Signed(false)],
+    );
+    assert_eq!(difference.panes[0].label, "A − B · Y luma · absolute · ×1");
+    let pixels = difference.panes[0]
+        .pixels
+        .clone()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!((pixels.width(), pixels.height()), (64, 36));
+    let shown = pixels.as_slice()[2 * 64 + 3];
+    assert_eq!(Some(i32::from(shown.r)), exact.map(i32::abs), "{lines:?}");
+    // The amplification changes the picture. The values stay.
+    let amplified = rig.pictured("the amplified difference", &[PictureInput::Gain(3)]);
+    let pixels = amplified.panes[0]
+        .pixels
+        .clone()
+        .unwrap_or_else(|| unreachable!());
+    let expected = exact.map(|d| (d.abs() * 8).min(255));
+    assert_eq!(Some(i32::from(pixels.as_slice()[2 * 64 + 3].r)), expected);
+    assert_eq!(values(&rig.sample(3, 2)), (a, b, exact));
+    assert!(
+        amplified
+            .notes
+            .iter()
+            .any(|note| note.contains("multiplies the differences by 8")),
+        "{:?}",
+        amplified.notes
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-difference-light.ppm",
+    );
+
+    // Side by side and wipe show both sides of the one row.
+    let two = rig.pictured(
+        "side by side",
+        &[mode("Side by Side"), PictureInput::Surface(0)],
+    );
+    assert_eq!(
+        [two.panes[0].label.as_str(), two.panes[1].label.as_str()],
+        ["Side A · output 1", "Side B · output 1"]
+    );
+    assert_eq!(rig.area().get_arrangement(), CompareArrangement::Two);
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-side-by-side-dark-2x.ppm",
+    );
+    rig.pictured("the wipe", &[mode("Wipe"), PictureInput::Wipe(250)]);
+    assert_eq!(rig.area().get_arrangement(), CompareArrangement::Wipe);
+    assert!(rig.area().get_has_first() && rig.area().get_has_second());
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        2.0,
+        "compare-wipe-light-2x.ppm",
+    );
+
+    let single = rig.pictured("the single view", &[mode("A or B")]);
+    assert!(single.single && single.showing_b && !single.sample_copy.is_empty());
+
     // Keyboard only, from the last control back: Close Comparison, Copy
     // Summary, the alignment basis and the film grain policy.
     assert_eq!(rig.back(Key::Return), [Input::Close]);
@@ -449,6 +727,80 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
+    // Further back: the sample inspector, the row slider, the picture and
+    // the toolbar. Each control answers its keys.
+    rig.sent();
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::ClearSample],
+        "Clear"
+    );
+    assert_eq!(rig.back_to_pictures(Key::Return), [], "Copy Values");
+    assert!(
+        clipboard.borrow().starts_with("Y luma ("),
+        "{}",
+        clipboard.borrow()
+    );
+    assert!(matches!(
+        rig.back_to_pictures(Key::Return).as_slice(),
+        [PictureInput::Sample(Some(_), Some(_))]
+    ));
+    // The Y field and the X field take digits before the value they hold
+    // (2 and 3). Return reads the sample.
+    assert_eq!(rig.back_to_pictures("7"), []);
+    assert_eq!(rig.back_to_pictures("9"), []);
+    rig.press(Key::Return);
+    assert_eq!(rig.sent(), [PictureInput::Sample(Some(93), Some(72))]);
+    assert_eq!(
+        rig.back_to_pictures(Key::RightArrow),
+        [PictureInput::Seek(2)]
+    );
+    assert_eq!(rig.area().get_row(), 1);
+    // The picture: rows, the side, the momentary other side and the sample.
+    assert_eq!(
+        rig.back_to_pictures(Key::RightArrow),
+        [PictureInput::Step(1)]
+    );
+    for (key, expected) in [
+        (
+            SharedString::from(Key::LeftArrow),
+            vec![PictureInput::Step(-1)],
+        ),
+        (Key::PageDown.into(), vec![PictureInput::Step(10)]),
+        (Key::Home.into(), vec![PictureInput::Seek(0)]),
+        (Key::End.into(), vec![PictureInput::Seek(4)]),
+        (" ".into(), vec![PictureInput::Show(Side::A)]),
+        (
+            "o".into(),
+            vec![PictureInput::Hold(true), PictureInput::Hold(false)],
+        ),
+        ("l".into(), vec![PictureInput::MoveSample(1, 0)]),
+        ("i".into(), vec![PictureInput::MoveSample(0, -1)]),
+    ] {
+        rig.press(key.clone());
+        assert_eq!(rig.sent(), expected, "{key:?}");
+    }
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::Show(Side::B)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::Show(Side::A)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::DownArrow),
+        [PictureInput::Zoom(1)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::DownArrow),
+        [PictureInput::Surface(1)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::DownArrow),
+        [PictureInput::Mode(1)]
+    );
+    rig.inputs.borrow_mut().clear();
     rig.inputs
         .borrow_mut()
         .extend([Input::Basis(1), Input::Grain(false)]);
@@ -473,6 +825,71 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         read,
         Some((jobs::State::Completed, "first.y4m and first.ivf".to_owned()))
     );
+
+    // The pointer in the real window. The picture area is found by a click
+    // that it answers: the cards above it have no fixed height. The click
+    // says where it is in the picture, so it also gives the left edge.
+    rig.pictured("the wipe", &[mode("Wipe"), PictureInput::Wipe(250)]);
+    let right = 700.0_f32;
+    rig.sent();
+    let (inside, left, span) = (15_u16..60)
+        .map(|step| f32::from(step) * 10.0)
+        .find_map(|y| {
+            rig.pointer(right, y, Some(true));
+            rig.pointer(right, y, Some(false));
+            rig.sent().iter().find_map(|input| match input {
+                PictureInput::Pick { x, width, .. } => {
+                    let x = f32::from(u16::try_from(*x).ok()?);
+                    Some((y + 20.0, right - x, f32::from(u16::try_from(*width).ok()?)))
+                }
+                _ => None,
+            })
+        })
+        .unwrap_or_else(|| unreachable!("no click reached the picture area"));
+    rig.inputs.borrow_mut().clear();
+    // Fit paints the 64 x 36 picture at a whole number of pixels per sample.
+    assert!(span >= 640.0 && span % 64.0 == 0.0, "{span}");
+    // The wipe line is at a quarter of the width. A drag moves it.
+    let line = left + span * 0.25;
+    rig.pointer(line, inside, Some(true));
+    rig.pointer(line + span * 0.25, inside, None);
+    rig.pointer(line + span * 0.25, inside, Some(false));
+    let dragged = rig.sent();
+    assert!(
+        dragged
+            .iter()
+            .any(|input| matches!(input, PictureInput::Wipe(at) if (495..=505).contains(at))),
+        "{dragged:?}"
+    );
+    // At 16:1 the picture is larger than its area: drag and scroll pan it.
+    let zoomed = rig.pictured("the zoomed wipe", &[PictureInput::Zoom(5)]);
+    assert_eq!(zoomed.magnification, 16);
+    rig.pointer(right, inside, Some(true));
+    rig.pointer(right - 40.0, inside + 20.0, None);
+    rig.pointer(right - 40.0, inside + 20.0, Some(false));
+    assert_eq!(rig.sent(), [PictureInput::Pan(40, -20)]);
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(right, inside),
+            delta_x: 0.0,
+            delta_y: -30.0,
+        });
+    assert_eq!(rig.sent(), [PictureInput::Pan(0, 30)]);
+    // A click reads the sample under the pointer: 16 pixels are one sample.
+    rig.pointer(right, inside, Some(true));
+    rig.pointer(right, inside, Some(false));
+    let click = rig.sent();
+    assert!(
+        matches!(click.as_slice(), [PictureInput::Pick { width, .. }] if width % 16 == 0),
+        "{click:?}"
+    );
+    rig.picture_inputs.borrow_mut().extend(click);
+    rig.pictured("the clicked sample", &[]);
+    assert!(rig.area().get_marker());
+    let back = rig.pictured("fit again", &[PictureInput::Zoom(0), mode("A or B")]);
+    assert_eq!(back.magnification, 0);
+    rig.sent();
 
     // Two results, chosen one by one. Both keep the settings of their jobs.
     rig.picks.extend([first_ivf.clone(), second_ivf.clone()]);
@@ -508,6 +925,48 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         1.0,
         "compare-results-light.ppm",
     );
+    // Seven rows: the last two pictures of side B have no match. They are
+    // shown alone and nothing is subtracted for them.
+    assert!(matches!(
+        session.compatibility(),
+        Compatibility::Exact { .. }
+    ));
+    let tail = rig.pictured(
+        "the missing tail",
+        &[PictureInput::Seek(6), mode("Side by Side")],
+    );
+    assert_eq!(tail.rows, 7);
+    assert!(tail.row_unmatched);
+    assert_eq!(
+        tail.row_status,
+        "Only side B has a picture in this row: output 6. Side A has no match."
+    );
+    assert!(tail.panes[0].pixels.is_none() && tail.panes[1].pixels.is_some());
+    assert_eq!(tail.panes[0].label, "Side A has no picture in this row");
+    assert!(rig.area().get_row_unmatched() && !rig.area().get_has_first());
+    let lines = rig.sample(3, 2);
+    assert_eq!(lines[1], "A: no picture in this row");
+    assert!(lines[2].ends_with("(8 bits), output 6"), "{lines:?}");
+    assert_eq!(lines[3], "No difference: the row has one side.");
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-unmatched-light.ppm",
+    );
+    let gap = rig.unpictured("no difference for one side", &[mode("Difference")]);
+    assert!(
+        gap.message.contains("computes no difference"),
+        "{}",
+        gap.message
+    );
+    assert_eq!(rig.area().get_state(), StageState::Unavailable);
+    // A matched row of the two results has a difference.
+    let matched = rig.pictured("a matched row", &[PictureInput::Seek(4)]);
+    assert_eq!(matched.panes[0].label, "A − B · Y luma · absolute · ×8");
+    let lines = rig.sample(3, 2);
+    let (a, b, exact) = values(&lines);
+    assert_eq!(exact, a.zip(b).map(|(a, b)| a - b), "{lines:?}");
+    rig.pictured("the single view again", &[mode("A or B")]);
 
     // A stream that no job of the list published, with another picture size.
     rig.picks.push_back(foreign.clone());
@@ -561,6 +1020,45 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         1.0,
         "compare-refused-light.ppm",
     );
+    // The pictures have two sizes. Each one is fitted. Wipe, difference,
+    // zoom and sample values are not offered.
+    let fitted = rig.pictured(
+        "the fitted pair",
+        &[
+            PictureInput::Seek(1),
+            mode("Side by Side"),
+            PictureInput::Zoom(3),
+            PictureInput::Sample(Some(1), Some(1)),
+        ],
+    );
+    assert_eq!(fitted.modes, ["A or B", "Side by Side"]);
+    assert!(!fitted.shared && fitted.magnification == 0 && fitted.sample_lines.is_empty());
+    assert!(
+        fitted.notes[0].contains("scales each picture to fit"),
+        "{:?}",
+        fitted.notes
+    );
+    assert_eq!(
+        [
+            fitted.panes[0].label.as_str(),
+            fitted.panes[1].label.as_str()
+        ],
+        ["Side A · output 1", "Side B · output 0"]
+    );
+    let area = rig.area();
+    assert!(!area.get_shared());
+    assert_eq!(
+        (
+            area.get_first().size().height,
+            area.get_second().size().height
+        ),
+        (36, 64)
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-fitted-light.ppm",
+    );
     let saved = rig.session.compare().saved();
     assert!(saved.as_ref().is_some_and(|s| s.identity.is_some()));
 
@@ -578,10 +1076,36 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(rig.session.compare().saved(), saved);
     assert_eq!(rig.global().get_offset(), -1);
+    // The pictures come back from a new process.
+    let restored = rig.pictured("the restored pictures", &[]);
+    assert!(rig.session.comparing_pictures());
+    // The first row has output 0 of side A only. The single view shows side B.
+    assert!(restored.row_unmatched);
+    assert_eq!(restored.panes[0].label, "Side B has no picture in this row");
+    assert!(restored.panes[0].pixels.is_none());
+    // A file changes after the read: no picture of the pair stays.
+    let mut changed = FOREIGN.to_vec();
+    if let Some(byte) = changed.last_mut() {
+        *byte ^= 0xff;
+    }
+    fs::write(&foreign, changed).unwrap_or_else(|e| unreachable!("{e}"));
+    let gone = rig.unpictured("the changed file", &[PictureInput::Step(1)]);
+    assert!(
+        gone.message
+            .starts_with("A file changed after Studio read it."),
+        "{}",
+        gone.message
+    );
+    assert!(gone.panes.iter().all(|pane| pane.pixels.is_none()));
+    assert_eq!(rig.session.compare_pictures().picture_bytes(), 0);
+    assert!(!rig.area().get_has_first() && !rig.area().get_has_second());
+    rig.unpictured("the changed file again", &[PictureInput::Step(-1)]);
 
     // The source is replaced after its encode: the pair is refused.
     write_y4m(&first, 6);
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
+    // Another workspace: the preview process of the comparison is let go.
+    assert!(!rig.session.comparing_pictures());
     rig.dispatch(Intent::RowSelected(i32::try_from(first_row).unwrap_or(0)));
     rig.inputs.borrow_mut().push(Input::PairResult);
     rig.compared("the replaced source");
@@ -600,4 +1124,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     rig.settle("the closed comparison", ANSWER_TIMEOUT, |_| true);
     assert_eq!(rig.global().get_state(), CompareState::Empty);
     assert_eq!(rig.session.compare().saved(), None);
+    assert!(!rig.area().get_available());
+    assert!(!rig.session.comparing_pictures());
+    assert_eq!(rig.session.compare_position(), None);
 }
