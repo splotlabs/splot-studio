@@ -312,6 +312,7 @@ pub fn detail(item: &Item, verb: &str) -> String {
             why,
             publishing,
             partial,
+            trace_partial,
         }) => {
             let mut text = format!("{}. ", why.trim_end_matches('.'));
             if *publishing && item.destination().exists {
@@ -325,6 +326,7 @@ pub fn detail(item: &Item, verb: &str) -> String {
                 text.push_str("No file was published.");
             }
             push(&mut text, &partial_note(partial, &name));
+            push(&mut text, &trace_partial_note(trace_partial, &name));
             push(&mut text, &format!("Press {verb} to try again."));
             text
         }
@@ -361,10 +363,9 @@ pub fn interrupted(i: &Interruption, destination: &Path, verb: &str) -> String {
     } else {
         format!("{who} while this file was converting. Nothing was published.")
     };
-    push(
-        &mut text,
-        &partial_note(&i.partial, &file_name(destination)),
-    );
+    let name = file_name(destination);
+    push(&mut text, &partial_note(&i.partial, &name));
+    push(&mut text, &trace_partial_note(&i.trace_partial, &name));
     let again = if i.destination_present {
         format!("Press {verb} to convert it again to a new name.")
     } else {
@@ -389,6 +390,17 @@ pub fn partial_note(partial: &PartialFate, destination_name: &str) -> String {
         PartialFate::Kept { path, reason } => {
             format!("{} was left alone because {reason}.", path.display())
         }
+    }
+}
+
+/// [`partial_note`] for the temporary file of a decision trace.
+fn trace_partial_note(partial: &PartialFate, destination_name: &str) -> String {
+    match partial {
+        PartialFate::Pending(_) => {
+            format!("An unfinished temporary trace file may remain next to {destination_name}.")
+        }
+        PartialFate::Removed(_) => "Its unfinished temporary trace file was removed.".to_owned(),
+        other => partial_note(other, destination_name),
     }
 }
 
@@ -512,6 +524,7 @@ mod tests {
             cause: Cause::AppStopped,
             destination_present: true,
             partial: PartialFate::Gone,
+            trace_partial: PartialFate::None,
         };
         let destination = abs("/out/clip.ivf");
         let text = interrupted(&i, &destination, "Retry");
@@ -529,6 +542,7 @@ mod tests {
             destination_present: false,
             cause: Cause::AppClosed,
             partial: PartialFate::Removed(abs("/out/.clip.ivf.a.partial")),
+            trace_partial: PartialFate::None,
         };
         assert_eq!(
             interrupted(&plain, &destination, "Retry"),
