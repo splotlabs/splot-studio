@@ -570,37 +570,6 @@ fn a_sidecar_attaches_only_to_its_own_encode() -> TestResult {
     huge[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
     assert!(is_corrupt(corrupt(&huge)?));
     assert!(SidecarHeader::decode(huge[..40].try_into()?).is_err());
-    // The header limits alone accept as many frames as events, beside the
-    // superblocks. The full reader refuses it: each frame and each
-    // superblock is one of the events.
-    fs::write(&path, &good)?;
-    let mut crowded_manifest = encode.sidecar()?.manifest().clone();
-    crowded_manifest.counts.frames = header.events;
-    let json = serde_json::to_vec(&crowded_manifest)?;
-    let crowded = SidecarHeader {
-        manifest_bytes: u32::try_from(json.len())?,
-        frames: header.events,
-        ..header
-    };
-    assert!(crowded.frames + crowded.superblocks > crowded.events);
-    assert!(SidecarHeader::decode(&crowded.encode()).is_ok());
-    let at = |offset: u64| usize::try_from(offset);
-    let frames = at(header.frames_offset())?;
-    let superblocks = at(header.superblocks_offset())?;
-    let mut bytes = crowded.encode().to_vec();
-    bytes.extend_from_slice(&json);
-    bytes.extend_from_slice(&good[frames..superblocks]);
-    for _ in header.frames..crowded.frames {
-        bytes.extend_from_slice(&good[frames..frames + FRAME_ENTRY_BYTES]);
-    }
-    bytes.extend_from_slice(&good[superblocks..at(header.digest_offset())?]);
-    bytes.extend_from_slice(&[0; DIGEST_BYTES]);
-    assert_eq!(bytes.len() as u64, crowded.file_bytes());
-    redigest(&mut bytes);
-    assert_eq!(
-        corrupt(&bytes)?,
-        TraceRefusal::corrupt("The manifest of the trace does not agree with its header.")
-    );
 
     let mut version = good.clone();
     version[8] = 2;
@@ -626,6 +595,49 @@ fn a_sidecar_attaches_only_to_its_own_encode() -> TestResult {
     assert!(matches!(check(&job), Err(TraceRefusal::Unreadable { .. })));
     fs::remove_file(&path)?;
     assert!(matches!(check(&job), Err(TraceRefusal::Unreadable { .. })));
+    Ok(())
+}
+
+/// The header limits alone accept as many frames as events, beside the
+/// superblocks. The full reader refuses such a file: each frame and each
+/// superblock is one of the events.
+#[test]
+fn the_reader_refuses_more_frames_and_superblocks_than_events() -> TestResult {
+    let encode = Encode::new(8, OutputKind::Ivf, 2, Some(all_frames()), None)?;
+    let path = sidecar_path(&encode.output()?);
+    let good = fs::read(&path)?;
+    let sidecar = encode.sidecar()?;
+    let header = sidecar.header();
+    let mut crowded_manifest = sidecar.manifest().clone();
+    crowded_manifest.counts.frames = header.events;
+    let json = serde_json::to_vec(&crowded_manifest)?;
+    let crowded = SidecarHeader {
+        manifest_bytes: u32::try_from(json.len())?,
+        frames: header.events,
+        ..header
+    };
+    assert!(crowded.frames + crowded.superblocks > crowded.events);
+    assert!(SidecarHeader::decode(&crowded.encode()).is_ok());
+    let at = |offset: u64| usize::try_from(offset);
+    let frames = at(header.frames_offset())?;
+    let superblocks = at(header.superblocks_offset())?;
+    let mut bytes = crowded.encode().to_vec();
+    bytes.extend_from_slice(&json);
+    bytes.extend_from_slice(&good[frames..superblocks]);
+    for _ in header.frames..crowded.frames {
+        bytes.extend_from_slice(&good[frames..frames + FRAME_ENTRY_BYTES]);
+    }
+    bytes.extend_from_slice(&good[superblocks..at(header.digest_offset())?]);
+    bytes.extend_from_slice(&[0; DIGEST_BYTES]);
+    assert_eq!(bytes.len() as u64, crowded.file_bytes());
+    redigest(&mut bytes);
+    fs::write(&path, &bytes)?;
+    assert_eq!(
+        check(&association(&encode.job)?),
+        Err(TraceRefusal::corrupt(
+            "The manifest of the trace does not agree with its header."
+        ))
+    );
     Ok(())
 }
 
