@@ -282,6 +282,14 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             "{at}: {result:?}"
         );
     }
+    // The message names the place only. It repeats no text of the file.
+    let forged = "Studio saved the investigation.\u{202e}";
+    let result = edit(&|v| v[forged] = json!(1));
+    assert!(
+        result.is_err_and(|e| e.to_string().contains("line 1, column")
+            && !e.to_string().contains("saved the investigation")),
+        "the parser message is shown"
+    );
     for bytes in [&b"not json"[..], b"{}", b"[1]", b""] {
         let result = parse(bytes, &dir.0);
         assert!(matches!(result, Err(FileError::Format(_))), "{result:?}");
@@ -332,6 +340,52 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
 }
 
 #[test]
+fn text_that_compare_shows_before_a_read_is_short_and_plain() -> TestResult {
+    let dir = Scratch::new("investigation-compare-text");
+    let valid = saved_json(&dir)?;
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = valid.clone();
+        edit(&mut value);
+        parse_value(&value, &dir.0)
+    };
+    // Text that Compare shows before it reads a file.
+    let job = |codec: &str, key: &str, choice: &str| {
+        json!({
+            "source": {
+                "path": WirePath::from_path(&dir.path("b.y4m")),
+                "fingerprint": fingerprint(1),
+                "video_stream": 0,
+            },
+            "codec": {"schema": 1, "codec_revision": codec},
+            "requested": {"base": {"output": "ivf", "preset": 6, "crf": 20},
+                          "values": {key: {"mode": choice}}},
+            "effective": [],
+            "frames": 1,
+            "bytes": 1,
+        })
+    };
+    assert!(
+        edit(&|v| v["view"]["comparison"]["setup"]["b"]["encode"] = job(CODEC, "tune", "vq"))
+            .is_ok()
+    );
+    for (codec, key, choice) in [
+        ("\u{202e}0123456789ab", "tune", "vq"),
+        (&"\u{e9}".repeat(300), "tune", "vq"),
+        (CODEC, "tune\nSide A: forged", "vq"),
+        (CODEC, "tune", "v\u{1b}[31mq"),
+        (CODEC, "tune", &"q".repeat(MAX_LABEL + 1)),
+    ] {
+        let result =
+            edit(&|v| v["view"]["comparison"]["setup"]["b"]["encode"] = job(codec, key, choice));
+        assert!(
+            matches!(result, Err(FileError::Limit(_))),
+            "{key:?} {choice:?}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn a_file_that_is_too_large_is_not_read_to_its_end() -> TestResult {
     let dir = Scratch::new("investigation-large");
     let path = dir.path("large.json");
@@ -365,6 +419,8 @@ fn paths_that_are_not_plain_local_paths_are_left_out() -> TestResult {
         json!(WirePath::Utf8(String::new())),
         json!(WirePath::from_path(&abs("/media/../../etc/passwd"))),
         json!(WirePath::Utf8("http://example.invalid/a.ivf".into())),
+        json!(WirePath::from_path(&abs("/media/evil\u{202e}fvi.exe"))),
+        json!(WirePath::from_path(&abs("/media/two\nlines.ivf"))),
         json!(foreign()),
     ];
     if cfg!(windows) {
@@ -495,6 +551,7 @@ fn text_from_a_file_is_cleaned_before_it_is_used() -> TestResult {
         assert_eq!(text, "a[31mbcdefgh");
     }
     assert_eq!(loaded.codec_revision.as_deref(), Some("evil"));
+    assert_eq!(clean("a\u{61c}b", 100, true), "ab");
     assert_eq!(clean("tab\tline\n", 100, true), "tab\tline\n");
     assert_eq!(clean("tab\tline\n", 100, false), "tabline");
     assert_eq!(clean("żółć 日本", 4, false), "żółć");

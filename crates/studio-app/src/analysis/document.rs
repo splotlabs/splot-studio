@@ -129,12 +129,15 @@ pub fn whole_digest(summary: &DocumentSummary) -> Option<&SourceDigest> {
 }
 
 impl Restore {
-    /// Whether `summary` is a read of the file this view was made on: the
-    /// same size and modification time, or the same content.
+    /// Whether `summary` is a read of the file this view was made on. When
+    /// the view and the read both have a digest of the whole file, the
+    /// content decides. Otherwise the size and modification time decide.
     #[must_use]
     pub fn applies_to(&self, summary: &DocumentSummary) -> bool {
-        same_file(self.fingerprint, summary.fingerprint)
-            || (self.digest.is_some() && self.digest.as_ref() == whole_digest(summary))
+        match (&self.digest, whole_digest(summary)) {
+            (Some(then), Some(now)) => then == now,
+            _ => same_file(self.fingerprint, summary.fingerprint),
+        }
     }
 
     /// Whether only a read can tell if the file that is `now` at the path

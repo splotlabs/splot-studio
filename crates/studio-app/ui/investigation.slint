@@ -23,6 +23,8 @@ export global Investigation {
     in property <string> label: "Investigation";
     in-out property <string> notes;
     in property <[BookmarkRow]> bookmarks;
+    // The record that the rows were made for. Rust owns it.
+    in-out property <int> generation;
     in property <bool> can-bookmark;
     // Why the selection cannot be bookmarked now.
     in property <string> bookmark-hint;

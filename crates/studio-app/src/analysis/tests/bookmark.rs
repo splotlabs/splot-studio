@@ -105,6 +105,15 @@ fn a_file_at_another_time_or_place_is_the_same_file_only_by_its_digest() {
         assert_eq!(analysis.saved().0, [moved()]);
     }
 
+    // The same size and time with another content: the digest decides.
+    let mut same_time = moved();
+    if let Some(restore) = &mut same_time.restore {
+        restore.fingerprint = summary(200).fingerprint;
+    }
+    let mut analysis = restored(same_time);
+    open_with(&mut analysis, read(200, digest("cd", 1800)));
+    assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
+
     // Another size cannot be the same content: no read is needed to know.
     let mut analysis = restored(moved());
     assert_eq!(analysis.read_shown(&Stat(summary(120).fingerprint)), []);

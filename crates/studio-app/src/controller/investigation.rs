@@ -99,8 +99,12 @@ impl Controller {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        if self.investigation_busy.replace(true) {
-            return;
+        {
+            let mut running = self.investigation_task.borrow_mut();
+            if running.is_some() {
+                return;
+            }
+            *running = Some(self.session.borrow().investigation().record().clone());
         }
         window.global::<Investigation>().set_busy(true);
         let dialog = rfd::AsyncFileDialog::new().set_parent(&window.window().window_handle());
@@ -177,7 +181,7 @@ impl Controller {
     }
 
     fn finish_investigation_file(self: &Rc<Self>, done: Done) {
-        self.investigation_busy.set(false);
+        let started = self.investigation_task.borrow_mut().take();
         if let Some(window) = self.window.upgrade() {
             window.global::<Investigation>().set_busy(false);
         }
@@ -188,6 +192,17 @@ impl Controller {
                     session.investigation_said(error, true);
                 }
                 Done::Saved(saved) => session.investigation_saved(saved),
+                // The user agreed to replace the record as it was then.
+                Done::Opened(Ok(_))
+                    if started.as_ref() != Some(session.investigation().record()) =>
+                {
+                    session.investigation_said(
+                        "The notes or bookmarks changed while Studio read the file. Studio did \
+                         not open the file. Open it again."
+                            .into(),
+                        true,
+                    );
+                }
                 Done::Opened(Ok(loaded)) => {
                     return session.investigation_opened(*loaded, Instant::now());
                 }

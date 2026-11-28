@@ -12,7 +12,8 @@
 //!
 //! Path policy. The file names media by absolute path. A path is used only
 //! when it is a plain local path of this system: absolute, on a disk, with
-//! no `..` part. Other references are left out and counted. One relocation
+//! no `..` part and no character that [`clean`] removes. Other references
+//! are left out and counted. One relocation
 //! is automatic: a file that was under the folder of the investigation file
 //! when it was saved is looked for at the same relative place under the
 //! folder that holds the investigation file now, and only when that place
@@ -27,7 +28,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
-use studio_domain::compare::{Reference, StreamInput};
+use studio_domain::compare::{DescribeInput, Reference, StreamInput};
 use studio_domain::job::WirePath;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
@@ -80,7 +81,13 @@ impl fmt::Display for FileError {
                 f,
                 "Use an investigation file of at most {MAX_FILE_BYTES} bytes."
             ),
-            Self::Format(error) => write!(f, "Use a valid investigation file. {error}"),
+            // The parser message can repeat text of the file. Only the place is shown.
+            Self::Format(error) => write!(
+                f,
+                "Use a valid investigation file. The problem is at line {}, column {}.",
+                error.line(),
+                error.column()
+            ),
             Self::Version(version) => write!(
                 f,
                 "This file uses investigation format {version}. This version of Studio reads \
@@ -272,13 +279,20 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     }
     view.documents = kept;
     view.shown_document = shown;
-    if let Some(saved) = &mut view.comparison
-        && !comparison_paths(saved)
+    if let Some(saved) = &mut view.comparison {
+        let read = comparison_paths(saved)
             .into_iter()
-            .all(|path| places.settle(path))
-    {
-        view.comparison = None;
-        refused += 1;
+            .all(|path| places.settle(path));
+        // The identity names the files that were counted just now.
+        let found = places.relocated;
+        let named = identity_paths(saved)
+            .into_iter()
+            .all(|path| places.settle(path));
+        places.relocated = found;
+        if !(read && named) {
+            view.comparison = None;
+            refused += 1;
+        }
     }
     Ok(Loaded {
         relocated: places.relocated,
@@ -347,17 +361,38 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
             Reference::Stream(a) => vec![a, &saved.setup.b],
             Reference::EncodeSource => vec![&saved.setup.b],
         };
-        if streams
-            .iter()
-            .filter_map(|stream| stream.encode.as_deref())
-            .any(|job| {
-                job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS
-            })
-        {
-            return Err(FileError::Limit("too many encoder options"));
+        for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
+            if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
+                return Err(FileError::Limit("too many encoder options"));
+            }
+            // The Compare workspace shows these texts before it reads a file.
+            let shown = (&job.codec, &job.requested.values, &job.effective);
+            if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
+                return Err(FileError::Limit(
+                    "an encoder setting text that Studio cannot show",
+                ));
+            }
+        }
+        let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
+        if revision.is_some_and(|text| long(text, MAX_REVISION)) {
+            return Err(FileError::Limit("a version text that is too long"));
         }
     }
     Ok(())
+}
+
+/// Whether each name and text in `value` is short and has nothing that
+/// [`clean`] removes.
+fn plain_text(value: &serde_json::Value) -> bool {
+    let plain = |text: &str| clean(text, MAX_LABEL, false) == text;
+    match value {
+        serde_json::Value::String(text) => plain(text),
+        serde_json::Value::Array(values) => values.iter().all(plain_text),
+        serde_json::Value::Object(fields) => fields
+            .iter()
+            .all(|(name, value)| plain(name) && plain_text(value)),
+        _ => true,
+    }
 }
 
 /// Every path a saved comparison can make the engine read.
@@ -374,6 +409,21 @@ fn comparison_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
         stream(a, &mut paths);
     }
     paths
+}
+
+/// The same files as the saved identity names them. They follow the same
+/// policy, so a relocated pair is not reported as changed for its path alone.
+fn identity_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
+    let Some(identity) = &mut saved.identity else {
+        return Vec::new();
+    };
+    [&mut identity.a.input, &mut identity.b.input]
+        .into_iter()
+        .map(|input| match input {
+            DescribeInput::Source { source } => &mut source.path,
+            DescribeInput::Stream { path, .. } => path,
+        })
+        .collect()
 }
 
 /// Whether `path` is an absolute path on a local disk with no `..` part.
@@ -402,6 +452,11 @@ impl Places<'_> {
         let Some(path) = wire.to_path_buf().ok().filter(|p| plain_local(p)) else {
             return false;
         };
+        // The workspaces show the path. It must have nothing that `clean` removes.
+        let shown = path.to_string_lossy();
+        if clean(&shown, usize::MAX, false) != shown {
+            return false;
+        }
         if let Some(found) = self.relocate(&path) {
             *wire = WirePath::from_path(&found);
             self.relocated += 1;

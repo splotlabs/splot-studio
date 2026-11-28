@@ -6,7 +6,7 @@
 
 use slint::ComponentHandle;
 
-use super::refill;
+use super::{model, refill};
 use crate::investigation::{Target, document_of};
 use crate::present::analysis::offset;
 use crate::session::Session;
@@ -63,7 +63,10 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
             }
         })
         .collect();
-    if let Some(model) = refill(&global.get_bookmarks(), rows) {
+    if global.get_generation() != investigation.generation() {
+        global.set_generation(investigation.generation());
+        global.set_bookmarks(model(rows));
+    } else if let Some(model) = refill(&global.get_bookmarks(), rows) {
         global.set_bookmarks(model);
     }
     let refusal = session.bookmark_refusal();

@@ -107,7 +107,11 @@ pub fn clean(text: &str, max: usize, lines: bool) -> String {
                 || !(c.is_control()
                     || matches!(
                         c,
-                        '\u{200E}' | '\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}'
+                        '\u{61C}'
+                            | '\u{200E}'
+                            | '\u{200F}'
+                            | '\u{2028}'..='\u{202E}'
+                            | '\u{2066}'..='\u{2069}'
                     ))
         })
         .take(max)
@@ -147,6 +151,8 @@ pub struct Investigation {
     /// The record has content that no investigation file holds for certain.
     unsaved: bool,
     status: Option<(String, bool)>,
+    /// Counts the records that replaced this one.
+    generation: i32,
 }
 
 impl Investigation {
@@ -164,6 +170,14 @@ impl Investigation {
     #[must_use]
     pub const fn record(&self) -> &Record {
         &self.record
+    }
+
+    /// A number that changes when another record replaces this one. The
+    /// window then makes its bookmark rows again: a row that the user typed
+    /// in does not take a new note from its model.
+    #[must_use]
+    pub const fn generation(&self) -> i32 {
+        self.generation
     }
 
     /// Whether opening another investigation would lose notes or bookmarks.
@@ -235,6 +249,7 @@ impl Investigation {
     /// An investigation file was opened: its record replaces this one.
     pub(crate) fn opened(&mut self, record: Record, status: String) {
         self.record = record;
+        self.generation = self.generation.wrapping_add(1);
         self.unsaved = false;
         self.say(status, false);
     }
