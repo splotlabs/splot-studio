@@ -274,10 +274,13 @@ impl Rig {
     /// Saves as the Save action does, without its dialog and thread.
     fn save(&mut self, path: &Path) -> Result<(), String> {
         let snapshot = self.session.investigation_snapshot();
-        let record = snapshot.view.investigation.clone();
+        let held = (
+            snapshot.view.investigation.clone(),
+            snapshot.view.experiment.clone(),
+        );
         let saved = investigation::save(path, snapshot).map_err(|e| e.to_string());
         self.session
-            .investigation_saved(saved.clone().map(|()| record));
+            .investigation_saved(saved.clone().map(|()| held));
         self.render();
         saved
     }

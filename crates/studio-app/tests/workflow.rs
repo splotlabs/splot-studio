@@ -20,7 +20,9 @@
 //! keyboard, its trials through preflight, encode, verification, safe
 //! naming and measurement, the ranked table and plot, each link to Compare,
 //! Analyze and Encode, and the stop, the killed worker and the output
-//! failure of a trial. A restart keeps the completed results.
+//! failure of a trial. A restart keeps the completed results, Continue runs
+//! the trials that wait after a restart, and a replaced source is marked.
+//! The experiment panel is driven with the keyboard.
 //!
 //! Runs headless on Slint's software renderer: one test function, because a
 //! process has one Slint platform. Build the engine first (`cargo build -p
@@ -1063,6 +1065,18 @@ fn source_replacement(rig: &Rig, source: &Path, depth: u8) {
         !window.global::<Analysis>().get_selected_line().is_empty()
     });
     assert_eq!(rig.journal().map_or(0, |j| j.items.len()), items);
+    // The experiment on the old source keeps its results and says that
+    // they are about the old source.
+    let kept = rig.experiment();
+    window.invoke_experiment_requested();
+    rig.until(
+        "the changed source in the experiment",
+        ANSWER_TIMEOUT,
+        |rig| rig.panel().get_summary().contains("source file changed"),
+    );
+    assert!(rig.panel().get_rows().iter().all(|row| row.ranked));
+    assert_eq!(rig.experiment(), kept);
+    rig.press(Key::Escape);
 }
 
 /// The journal state of item `id`.
@@ -1143,6 +1157,25 @@ fn trial_running(rig: &Rig, trial: usize) -> Option<u64> {
     id
 }
 
+/// Moves the focus with Tab to the table of trials, which must have at
+/// least two rows. The table is the control where End selects the last row
+/// and Home the first. The first row stays selected.
+fn focus_table(rig: &Rig) {
+    let panel = rig.panel();
+    let last = i32::try_from(panel.get_rows().row_count()).unwrap_or(0) - 1;
+    assert!(last > 0, "The table has fewer than two rows.");
+    for _ in 0..40 {
+        rig.press(Key::Tab);
+        rig.press(Key::End);
+        let end = panel.get_selected();
+        rig.press(Key::Home);
+        if end == last && panel.get_selected() == 0 {
+            return;
+        }
+    }
+    unreachable!("Tab does not reach the table of trials.");
+}
+
 /// The failures of an experiment: a stop of a running trial with one more
 /// waiting, a killed encoder and an output folder that refuses writes. The
 /// source, the earlier jobs and the completed trials stay.
@@ -1161,7 +1194,10 @@ fn experiment_failures(rig: &Rig, source: &Path) {
     // Stop: two fast trials complete, the slow third one runs, the fourth waits.
     queue_matrix(rig, "40 50", "0, 10", 4);
     trial_running(rig, 2);
-    rig.panel().invoke_stop();
+    // From the speed presets, Tab passes Queue, which waits, and reaches Stop.
+    assert!(!rig.panel().get_can_queue() && rig.panel().get_can_stop());
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
     let stopped = settled(rig, "the stopped experiment");
     let outcomes: Vec<_> = stopped.trials.iter().map(|t| t.outcome.clone()).collect();
     assert!(
@@ -1326,10 +1362,6 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
             .collect()
     };
     assert_eq!(column(|r| r.rank.clone()), ["", ""]);
-    panel.invoke_sort_by(1);
-    assert_eq!(column(|r| r.crf.clone()), ["45", "35"]);
-    panel.invoke_sort_by(2);
-    assert_eq!(column(|r| r.crf.clone()), ["35", "45"]);
     assert!(!panel.get_plot_commands().is_empty());
     assert!(panel.get_plot_caption().contains("2 ranked trials"));
     rig.snapshot(
@@ -1343,15 +1375,24 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
         &format!("experiment-{depth}-dark-2x.ppm"),
     );
 
-    // Keyboard only: Tab reaches the table, Down selects the first row,
+    // Keyboard only: Tab reaches the table. Before it are the orders Trial,
+    // Size and PSNR: Space orders by size, Return by PSNR.
+    focus_table(rig);
+    rig.press(Key::Backtab);
+    rig.press(Key::Backtab);
+    rig.press(" ");
+    assert_eq!(panel.get_sort(), 1);
+    assert_eq!(column(|r| r.crf.clone()), ["45", "35"]);
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
+    assert_eq!(panel.get_sort(), 2);
+    assert_eq!(column(|r| r.crf.clone()), ["35", "45"]);
+    // Tab goes back to the table. Down and Up select its first row, then
     // Tab and Return open it in Compare.
-    let mut stops = 0;
-    while panel.get_selected() < 0 {
-        stops += 1;
-        assert!(stops < 40, "Tab does not reach the table of trials.");
-        rig.press(Key::Tab);
-        rig.press(Key::DownArrow);
-    }
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    rig.press(Key::UpArrow);
+    assert_eq!(panel.get_selected(), 0);
     let shown = panel
         .get_rows()
         .row_data(0)
@@ -1378,11 +1419,20 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
     // The measurement of the experiment applies to the pair that was read.
     assert!(rig.metrics().get_aggregate().row_count() > 0);
 
-    // Analyze: the output of the trial at its picture with the largest error.
+    // Analyze: the output of the trial at its picture with the largest
+    // error. After the table come Open in Compare and Open in Analyze.
     window.invoke_experiment_requested();
-    panel.invoke_select(shown.index);
-    panel.invoke_open_analyze();
+    rig.until("the panel", ANSWER_TIMEOUT, |rig| rig.panel().get_shown());
+    focus_table(rig);
+    assert_eq!(
+        panel.get_rows().row_data(0).map(|r| r.index),
+        Some(shown.index)
+    );
+    rig.press(Key::Tab);
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
     assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
+    assert!(!panel.get_shown());
     let timeline = window.global::<TimelineUi>();
     rig.until("the picture of the trial in Analyze", JOB_TIMEOUT, |_| {
         timeline
@@ -1394,9 +1444,13 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
     // experiment does not change.
     let kept = rig.experiment();
     window.invoke_experiment_requested();
-    panel.invoke_select(shown.index);
+    rig.until("the panel", ANSWER_TIMEOUT, |rig| rig.panel().get_shown());
+    focus_table(rig);
     assert!(panel.get_can_clone(), "{}", panel.get_clone_reason());
-    panel.invoke_clone_settings();
+    for _ in 0..3 {
+        rig.press(Key::Tab);
+    }
+    rig.press(" ");
     rig.approve("Clone settings");
     rig.until("the cloned settings", ANSWER_TIMEOUT, |_| {
         window.get_crf() == i32::from(trial.crf)
@@ -1412,6 +1466,51 @@ fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
         window.global::<DecisionTraces>().invoke_toggle(false);
     }
     done
+}
+
+/// A restart while the trials of an experiment wait: Continue runs them
+/// after the restart. Three trials are queued, and Studio quits before the
+/// first one can complete, so at least two wait.
+fn experiment_continued(rig: Rig) -> Rig {
+    queue_matrix(&rig, "36 40 44", "10", 3);
+    let rig = rig.restart();
+    rig.until("the restored experiment", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_rows().row_count() == 3
+    });
+    let before = rig.experiment().unwrap_or_else(|| unreachable!());
+    let waiting: Vec<usize> = (0..3)
+        .filter(|&at| {
+            matches!(
+                item_state(&rig, before.trials[at].item),
+                Some(JournalState::Waiting)
+            )
+        })
+        .collect();
+    assert!(waiting.len() >= 2, "{:?}", before.trials);
+    // The panel opens in the rate factors. Tab passes the speed presets,
+    // Queue, which waits, and Stop. Return on Continue runs the waiting trials.
+    rig.window().invoke_experiment_requested();
+    rig.until("Continue", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_shown() && rig.panel().get_can_continue()
+    });
+    assert!(!rig.panel().get_can_queue() && rig.panel().get_can_stop());
+    for _ in 0..3 {
+        rig.press(Key::Tab);
+    }
+    rig.press(Key::Return);
+    let done = settled(&rig, "the continued trials");
+    for &at in &waiting {
+        let trial = &done.trials[at];
+        assert!(
+            matches!(trial.outcome, Some(TrialOutcome::Completed { .. })),
+            "{:?}",
+            trial.outcome
+        );
+        assert!(trial.metrics.is_some(), "{:?}", trial.unmeasured);
+    }
+    rig.press(Key::Escape);
+    assert!(!rig.panel().get_shown());
+    rig
 }
 
 /// After a restart the completed results of the experiment are there, as
@@ -1445,6 +1544,7 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
         #[cfg(unix)]
         worker_loss(&rig);
         experiment_failures(&rig, &source);
+        let rig = experiment_continued(rig);
         let done = experiment_results(&rig, &source, depth);
         let rig = restart(rig);
         experiment_restored(&rig, &done);

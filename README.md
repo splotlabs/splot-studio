@@ -186,7 +186,9 @@ codec is young.
   Compare** pairs the selected output with its source at its pair with the largest
   error, **Open in Analyze** shows that output, and **Clone Settings** copies the
   settings of the trial into Encode. The experiment does not change. The journal and
-  an investigation file keep the experiment with its results.
+  an investigation file keep the experiment with its results. Open asks first when no
+  file holds an ended experiment. When the source file changes, the panel says that the
+  results and the ranking are about the old source.
 - You can inspect indexed rows, syntax, and bytes while Studio reads the rest of the
   file. Jobs shows the scan and lets you cancel it. If a seek reaches the end of
   the verified prefix, wait for more data and repeat the seek.

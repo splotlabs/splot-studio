@@ -452,7 +452,8 @@ pub struct JobReport {
 pub struct JobTiming {
     /// Reading and converting source frames while the job encodes.
     pub source_us: u64,
-    /// Encoder calls and packet writes, the flush included.
+    /// Encoder calls, packet writes and progress reports. It includes the
+    /// flush of the encoder and the flush of the output file to disk.
     pub encoder_us: u64,
     /// The verification checks of the finished temporary file.
     pub verifying_us: u64,

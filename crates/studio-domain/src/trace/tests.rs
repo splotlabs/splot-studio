@@ -534,3 +534,28 @@ fn the_sidecar_path_appends_to_the_whole_output_name() {
         Path::new("/media/clip.final.ivf.splot-trace")
     );
 }
+
+#[test]
+fn the_sidecar_bound_holds_for_every_file_that_a_reader_accepts() {
+    let request = TraceRequest {
+        max_events: 1000,
+        ..TraceRequest::default()
+    };
+    let largest = |frames: u64, superblocks: u64| SidecarHeader {
+        manifest_bytes: MAX_MANIFEST_BYTES,
+        frames,
+        superblocks,
+        events: 1000,
+    };
+    // Each frame or superblock is one of the events.
+    assert_eq!(largest(1000, 0).file_bytes(), request.max_sidecar_bytes());
+    for (frames, superblocks) in [(0, 1000), (1, 999), (500, 500)] {
+        assert!(largest(frames, superblocks).file_bytes() < request.max_sidecar_bytes());
+    }
+    // One more frame event is over the bound.
+    let over = SidecarHeader {
+        events: 1001,
+        ..largest(1001, 0)
+    };
+    assert!(over.file_bytes() > request.max_sidecar_bytes());
+}

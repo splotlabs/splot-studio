@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use studio_domain::analysis::RowFilter;
-use studio_domain::job::{JobSpec, WirePath};
+use studio_domain::job::{FailureCode, JobSpec, WirePath};
 use studio_domain::protocol::{BuildIdentity, Command, Envelope, Event, ProtocolError};
 use studio_domain::settings::OutputKind;
 
@@ -95,6 +95,8 @@ pub enum Route {
     ExportSaved(u64),
     /// The process that measures a trial of the experiment, by spawn number.
     Experiment(u64),
+    /// The check of the source identity of the experiment, by check number.
+    ExperimentSource(u64),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -929,6 +931,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
+            | Delivery::Fingerprint(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -979,6 +982,7 @@ impl Session {
                     Delivery::Advanced(_)
                     | Delivery::JournalSaved(_)
                     | Delivery::Related(_)
+                    | Delivery::Fingerprint(_)
                     | Delivery::Pairs(_) => {
                         return nothing;
                     }
@@ -1050,11 +1054,19 @@ impl Session {
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
+            Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
         }
     }
 
     fn deliver_job(&mut self, id: u64, delivery: Delivery, now: Instant) -> Outcome {
         let nothing = Outcome::nothing();
+        // A job that found its source changed may be about the experiment source.
+        if matches!(&delivery, Delivery::Event(Envelope {
+            body: Event::Failed { failure }, ..
+        }) if failure.code == FailureCode::SourceChanged)
+        {
+            self.check_experiment_source();
+        }
         let reaped = matches!(delivery, Delivery::Ended(_))
             && self.job.as_ref().is_some_and(|(current, _)| *current == id);
         if reaped {
@@ -1071,6 +1083,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
+            | Delivery::Fingerprint(_)
             | Delivery::Pairs(_) => {
                 return nothing;
             }
@@ -1138,6 +1151,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
+            | Delivery::Fingerprint(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }

@@ -156,15 +156,20 @@ const fn sample_bytes(format: &PictureFormat) -> u64 {
     if format.bit_depth > 8 { 2 } else { 1 }
 }
 
-/// The upper storage estimate of `trials` outputs: each output at most the
-/// size of the uncompressed source pictures. `None` when the frame count is
-/// not known.
+/// The upper storage estimate of the outputs of `jobs`: each output at most
+/// the size of the uncompressed source pictures, and each decision trace
+/// file at most [`max_sidecar_bytes`] of its request. `None`
+/// when the frame count is not known.
+///
+/// [`max_sidecar_bytes`]: studio_domain::trace::TraceRequest::max_sidecar_bytes
 #[must_use]
-pub fn estimate(format: &PictureFormat, frames: Option<u64>, trials: usize) -> Option<u64> {
+pub fn estimate(format: &PictureFormat, frames: Option<u64>, jobs: &[JobSpec]) -> Option<u64> {
     let picture: u64 = format.plane_samples().iter().sum::<u64>() * sample_bytes(format);
-    picture
-        .checked_mul(frames?)?
-        .checked_mul(u64::try_from(trials).ok()?)
+    let output = picture.checked_mul(frames?)?;
+    jobs.iter().try_fold(0_u64, |total, job| {
+        let trace = job.trace.as_ref().map_or(0, |t| t.max_sidecar_bytes());
+        total.checked_add(output)?.checked_add(trace)
+    })
 }
 
 /// The values of one axis as the user typed them: whole numbers in
@@ -283,7 +288,15 @@ impl Experiment {
             return Err("an experiment with too many or no trials");
         }
         let long = |text: &str| text.chars().nth(MAX_MESSAGE).is_some();
-        for trial in &self.trials {
+        // The settings of a trial without its axes: the same for every trial.
+        let shared = |trial: &Trial| {
+            let mut settings = trial.job.settings.clone();
+            settings.base.crf = self.trials[0].job.settings.base.crf;
+            settings.base.preset = self.trials[0].job.settings.base.preset;
+            settings
+        };
+        let first = shared(&self.trials[0]);
+        for (at, trial) in self.trials.iter().enumerate() {
             let base = trial.job.settings.base;
             if !is_trial_job(&trial.job, &self.source)
                 || base.crf.get() != trial.crf
@@ -291,6 +304,17 @@ impl Experiment {
                 || trial.job.settings.values.len() > MAX_OPTIONS
             {
                 return Err("a trial whose job is not a trial of its experiment");
+            }
+            if shared(trial) != first {
+                return Err(
+                    "trials that differ in a setting other than the rate factor and the speed preset",
+                );
+            }
+            if self.trials[..at]
+                .iter()
+                .any(|t| (t.crf, t.preset) == (trial.crf, trial.preset))
+            {
+                return Err("two trials with the same rate factor and speed preset");
             }
             let message = match &trial.outcome {
                 Some(
@@ -315,8 +339,13 @@ impl Experiment {
                 if result.path != trial.job.destination
                     || encode.source != self.source
                     || encode.effective.len() > MAX_OPTIONS
+                    || encode.requested.values.len() > MAX_OPTIONS
                 {
                     return Err("a trial result that its job did not publish");
+                }
+                // A result names the settings and the codec of its own job.
+                if encode.requested != trial.job.settings || encode.codec != trial.job.identity {
+                    return Err("a trial result with other settings than its trial");
                 }
             }
             if let Some(metrics) = &trial.metrics {
@@ -592,6 +621,13 @@ pub struct Lab {
     pub(crate) selected: Option<usize>,
     pub(crate) notice: Option<(String, bool)>,
     pub(crate) dirty: bool,
+    /// The experiment that an investigation file holds: the last one that
+    /// Studio opened from a file or saved to one.
+    pub(crate) filed: Option<Experiment>,
+    /// The file of the source no longer has the identity of the experiment.
+    pub(crate) source_changed: bool,
+    /// The number of the last check of the source identity.
+    pub(crate) source_check: u64,
 }
 
 impl Lab {
@@ -652,6 +688,22 @@ impl Lab {
     pub(crate) fn say(&mut self, text: impl Into<String>, problem: bool) {
         self.notice = Some((text.into(), problem));
         self.dirty = true;
+    }
+
+    /// Whether an Open of an investigation file can replace an experiment
+    /// that no file holds. Open keeps an experiment that has not ended.
+    #[must_use]
+    pub fn unsaved(&self) -> bool {
+        self.experiment
+            .as_ref()
+            .is_some_and(|e| e.ended() && self.filed.as_ref() != Some(e))
+    }
+
+    /// Whether the source file changed after the experiment, as the last
+    /// check found.
+    #[must_use]
+    pub const fn source_changed(&self) -> bool {
+        self.source_changed
     }
 
     /// Whether the panel changed since the last call.

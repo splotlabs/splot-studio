@@ -700,6 +700,8 @@ fn a_budget_stops_the_capture_and_keeps_the_encode() -> TestResult {
     // The capture stops at the first event that does not fit. The second
     // frame is not traced.
     assert_eq!(summary.counts.frames, 1);
+    // A full event budget stays inside the bound of the storage estimate.
+    assert!(summary.bytes <= request.max_sidecar_bytes());
     assert!(check(&association(&traced.job)?).is_ok());
 
     // A region and one kind limit the events of a complete trace.

@@ -9,6 +9,7 @@
 use std::time::Instant;
 
 use super::{Intent, Outcome, Session, analysis, int};
+use crate::experiment::Experiment;
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, Provenance, Record, Snapshot, Target, clean,
     document_of, report, trace_of,
@@ -219,12 +220,23 @@ impl Session {
         }
     }
 
-    /// A save ended. `saved` is the record that the file holds.
-    pub fn investigation_saved(&mut self, saved: Result<Record, String>) {
+    /// A save ended. `saved` is the record and the experiment that the file
+    /// holds.
+    pub fn investigation_saved(&mut self, saved: Result<(Record, Option<Experiment>), String>) {
         match saved {
-            Ok(record) => self.investigation.saved(&record),
+            Ok((record, experiment)) => {
+                self.investigation.saved(&record);
+                self.lab.filed = experiment;
+            }
             Err(error) => self.investigation.say(error, true),
         }
+    }
+
+    /// Whether an Open of an investigation file can replace notes,
+    /// bookmarks or an ended experiment that no file holds. Open asks first.
+    #[must_use]
+    pub fn open_replaces_unsaved(&self) -> bool {
+        self.investigation.unsaved() || self.lab.unsaved()
     }
 
     /// Something about a file task to say in the panel.

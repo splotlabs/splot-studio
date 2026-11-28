@@ -1105,6 +1105,28 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
         parse_value(&other, &dir.0),
         Err(FileError::Limit(_))
     ));
+    // So does a result with other settings than its trial, with text that
+    // Studio cannot show, or with too many options.
+    let many: serde_json::Map<String, Value> =
+        (0..=4096).map(|n| (format!("k{n}"), json!(true))).collect();
+    for (part, change) in [
+        ("base", json!({"crf": 50})),
+        ("values", json!({"a\u{202E}b": true})),
+        ("values", Value::Object(many)),
+    ] {
+        let mut other = value.clone();
+        let requested = &mut other["view"]["experiment"]["trials"][0]["outcome"]["result"]["encode"]
+            ["requested"][part];
+        match (requested.as_object_mut(), change.as_object()) {
+            (Some(requested), Some(change)) => requested.extend(change.clone()),
+            _ => unreachable!("{part}"),
+        }
+        assert!(
+            matches!(parse_value(&other, &dir.0), Err(FileError::Limit(_))),
+            "{part} {}",
+            change.as_object().map_or(0, serde_json::Map::len)
+        );
+    }
     // A path that is not a plain local path leaves the experiment out.
     let wire = serde_json::to_value(foreign())?;
     let mut foreign = value.clone();

@@ -114,7 +114,7 @@ export component InvestigationPanel inherits Rectangle {
                         spacing: Tokens.space-1;
 
                         Label {
-                            text: "No file holds the current notes or bookmarks. Open replaces them.";
+                            text: "No file holds all of the current notes, bookmarks and experiment results. Open can replace them.";
                             wrap: word-wrap;
                         }
 
@@ -124,7 +124,7 @@ export component InvestigationPanel inherits Rectangle {
 
                             LinkButton {
                                 text: "Replace and Open…";
-                                description: "Discard the current notes and bookmarks and choose an investigation file";
+                                description: "Choose an investigation file. It can replace the current notes, bookmarks and experiment results.";
                                 clicked => {
                                     Investigation.confirm-open-answer(true);
                                 }
@@ -132,7 +132,7 @@ export component InvestigationPanel inherits Rectangle {
 
                             LinkButton {
                                 text: "Keep";
-                                description: "Keep the current notes and bookmarks";
+                                description: "Keep the current notes, bookmarks and experiment results";
                                 init => {
                                     self.focus();
                                 }
