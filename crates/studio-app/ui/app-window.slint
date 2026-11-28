@@ -18,11 +18,13 @@ import { IconButton, Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AnalyzeView } from "analyze.slint";
 import { CompareView } from "compare.slint";
 import { Investigation, InvestigationPanel } from "investigation.slint";
+import { Experiment, ExperimentPanel } from "experiment.slint";
 import { ValidationSetup } from "validation-setup.slint";
 import { DecodeExport, ExportForm, ExportPurpose, ExportSetup, ExportSourceRow } from "export-setup.slint";
 
 export { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow }
 export { BookmarkRow, Investigation } from "investigation.slint";
+export { Experiment, TrialRow } from "experiment.slint";
 export { DecisionRow, EncoderDecisions } from "decisions.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
 
@@ -1303,6 +1305,18 @@ export component AppWindow inherits Window {
         investigation-popup.show();
     }
 
+    // Rust opens and closes the experiment panel.
+    property <bool> experiment-open: Experiment.shown;
+    changed experiment-open => {
+        if root.experiment-open {
+            experiment-popup.show();
+        } else {
+            experiment-popup.close();
+        }
+    }
+    callback experiment-requested();
+    property <keys> experiment-keys: @keys(Control + E);
+
     // Rust opens and closes the Encoder Decisions inspector.
     property <bool> decisions-open: EncoderDecisions.shown;
     changed decisions-open => {
@@ -1442,6 +1456,14 @@ export component AppWindow inherits Window {
                 }
             }
             MenuItem {
+                title: "Experiment…";
+                shortcut: root.experiment-keys;
+                enabled: !root.sheet-open && !root.validation-open && !root.export-open;
+                activated => {
+                    root.experiment-requested();
+                }
+            }
+            MenuItem {
                 title: "Add Bookmark";
                 shortcut: root.bookmark-keys;
                 enabled: Investigation.can-bookmark && !root.sheet-open && !root.validation-open && !root.export-open;
@@ -1524,6 +1546,17 @@ export component AppWindow inherits Window {
 
                         Rectangle {
                             horizontal-stretch: 1;
+                        }
+
+                        LinkButton {
+                            min-height: 0;
+                            text: "Experiment";
+                            quiet: true;
+                            description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                            enabled: !root.sheet-open;
+                            clicked => {
+                                root.experiment-requested();
+                            }
                         }
 
                         LinkButton {
@@ -2744,6 +2777,23 @@ export component AppWindow inherits Window {
             }
             close => {
                 investigation-popup.close();
+            }
+        }
+    }
+
+    experiment-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: Tokens.space-3;
+        y: Tokens.space-6;
+        width: root.width - 2 * Tokens.space-3;
+        height: root.height - 2 * Tokens.space-6;
+
+        ExperimentPanel {
+            init => {
+                self.focus-start();
+            }
+            close => {
+                Experiment.close();
             }
         }
     }

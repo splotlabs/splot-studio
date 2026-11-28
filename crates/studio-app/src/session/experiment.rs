@@ -1,0 +1,823 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The experiment of the session: its preview, its trial jobs in the queue,
+//! the measurement of each completed trial, and the links from a trial to
+//! Compare, Analyze and Encode.
+//!
+//! A trial is measured by one inspect process at a time: one reads the
+//! pair, then one measures it. Studio measures only while no encode runs,
+//! and an encode that starts stops the measurement. The measurement starts
+//! again from the beginning later.
+
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use studio_domain::compare::metrics::PictureFormat;
+use studio_domain::compare::{ComparisonSetup, Reference, StreamInput};
+use studio_domain::job::{JobPurpose, JobSpec, SourceFacts, WirePath};
+use studio_domain::preview::SourceRef;
+use studio_domain::protocol::{Command, OptionsIdentity};
+use studio_domain::settings::{Crf, SpeedPreset};
+
+use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
+use crate::analysis::{self, Origin, OutputTarget};
+use crate::compare::{self, SavedComparison, Status};
+use crate::experiment::{
+    Experiment, Lab, MAX_CRF_VALUES, MAX_PRESET_VALUES, Measuring, Sort, Trial, estimate, lowest,
+    parse_values,
+};
+use crate::metrics::{self, Phase};
+use crate::queue::{ItemId, ItemState};
+use crate::recovery::RealDisk;
+use crate::state::RelatedAction;
+
+/// Something the user did in the experiment panel.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    /// Show the panel.
+    Show,
+    /// Close the panel. The experiment goes on.
+    Close,
+    /// The matrix as typed: the rate factors, then the speed presets.
+    Typed(String, String),
+    /// Queue the previewed trials and run them.
+    Queue,
+    /// Stop the running trial and the trials that wait.
+    Stop,
+    /// Run the trials that still wait.
+    Continue,
+    /// Order the ranked trials.
+    Sort(Sort),
+    /// Select the trial at this index of the table.
+    Select(usize),
+    /// Move the selection by this number of rows.
+    Step(i32),
+    /// Open the selected trial in Compare.
+    Compare,
+    /// Open the selected trial in Analyze.
+    Analyze,
+    /// Clone the settings of the selected trial.
+    CloneSettings,
+}
+
+/// The trials an experiment would queue, before it is queued.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The source and its identity.
+    pub source: SourceRef,
+    /// Its picture format.
+    pub format: PictureFormat,
+    /// Its frame count, when its check knew it.
+    pub frames: Option<u64>,
+    /// The codec that checks and encodes the trials.
+    pub codec: OptionsIdentity,
+    /// The jobs: each speed preset from the fastest, with each rate factor.
+    pub jobs: Vec<JobSpec>,
+    /// The upper storage estimate of all outputs.
+    pub estimate: Option<u64>,
+    /// A video-only output leaves other tracks out.
+    pub omits: bool,
+}
+
+/// The output name of a trial: the source name with its rate factor and
+/// speed preset.
+fn trial_name(source: &Path, crf: u8, preset: u8, extension: &str) -> PathBuf {
+    let mut name = source.file_stem().unwrap_or_default().to_owned();
+    name.push(format!("-crf{crf}-p{preset}.{extension}"));
+    source.with_file_name(name)
+}
+
+impl Session {
+    /// The experiment panel.
+    #[must_use]
+    pub const fn experiment(&self) -> &Lab {
+        &self.lab
+    }
+
+    /// Whether an inspect process measures a trial, for tests of its lifecycle.
+    #[must_use]
+    pub const fn experimenting(&self) -> bool {
+        self.lab_worker.is_some()
+    }
+
+    /// The trials that the typed matrix makes for the selected source.
+    ///
+    /// # Errors
+    /// Why no experiment can be queued now.
+    pub fn experiment_plan(&self) -> Result<Plan, String> {
+        if self.lab.experiment.as_ref().is_some_and(|e| !e.ended()) {
+            return Err(
+                "The current experiment has trials that wait or run. Stop it or let it end first."
+                    .into(),
+            );
+        }
+        if self.lab.measuring.is_some() {
+            return Err(
+                "Studio measures a trial of the current experiment. Wait, or stop the experiment."
+                    .into(),
+            );
+        }
+        let (item, facts) = self.state.experiment_source()?;
+        let codec = self
+            .state
+            .capabilities()
+            .and_then(|c| c.options.clone())
+            .ok_or("The engine does not describe its encoder options.")?;
+        let (crfs, presets) = self.lab.typed();
+        let crfs = parse_values(crfs, "rate factor", Crf::MIN..=Crf::MAX, MAX_CRF_VALUES)?;
+        let presets = parse_values(
+            presets,
+            "speed preset",
+            0..=SpeedPreset::MAX,
+            MAX_PRESET_VALUES,
+        )?;
+        let base = self.state.option_request();
+        let extension = base.base.output.extension();
+        let source = SourceRef {
+            path: WirePath::from_path(item.source()),
+            fingerprint: facts.fingerprint,
+            video_stream: facts.video_stream,
+        };
+        let mut jobs = Vec::with_capacity(crfs.len() * presets.len());
+        // The fastest preset first, so the first results come soon.
+        for &preset in presets.iter().rev() {
+            for &crf in &crfs {
+                let mut settings = base.clone();
+                settings.base.crf = Crf::new(crf).map_err(|e| e.to_string())?;
+                settings.base.preset = SpeedPreset::new(preset).map_err(|e| e.to_string())?;
+                let wanted = trial_name(item.source(), crf, preset, extension);
+                jobs.push(JobSpec {
+                    purpose: JobPurpose::Encode,
+                    source: source.path.clone(),
+                    fingerprint: facts.fingerprint,
+                    video_stream: facts.video_stream,
+                    omissions_acknowledged: facts.omissions.any(),
+                    destination: WirePath::from_path(
+                        &self.state.trial_destination(&wanted, &RealDisk),
+                    ),
+                    settings,
+                    identity: Some(codec.clone()),
+                    pass_artifact: None,
+                    pass_digest: None,
+                    trace: self.state.trace_request().map(Box::new),
+                });
+            }
+        }
+        let format = format_of(facts);
+        Ok(Plan {
+            estimate: estimate(&format, facts.frame_count, jobs.len()),
+            source,
+            format,
+            frames: facts.frame_count,
+            codec,
+            jobs,
+            omits: facts.omissions.any(),
+        })
+    }
+
+    /// The user did something in the experiment panel.
+    pub fn experiment_input(&mut self, input: Input, now: Instant) -> Outcome {
+        let mut outcome = Outcome::nothing();
+        if self.shut_down {
+            return outcome;
+        }
+        self.lab.dirty = true;
+        match input {
+            Input::Show => self.lab.shown = true,
+            Input::Close => self.lab.shown = false,
+            Input::Typed(crfs, presets) => {
+                self.lab.typed = (crfs, presets);
+                self.lab.notice = None;
+            }
+            Input::Queue => outcome = self.queue_experiment(now),
+            Input::Stop => outcome = self.stop_experiment(now),
+            Input::Continue => {
+                if let Some(experiment) = &self.lab.experiment {
+                    let ids = experiment.pending();
+                    outcome = self.dispatch(Intent::RunTrials(ids), now);
+                }
+            }
+            Input::Sort(sort) => self.lab.sort = sort,
+            Input::Select(index) => {
+                let count = self.lab.experiment.as_ref().map_or(0, |e| e.trials.len());
+                if index < count {
+                    self.lab.selected = Some(index);
+                }
+            }
+            Input::Step(step) => self.step_trial(step),
+            Input::Compare => outcome = self.compare_trial(now),
+            Input::Analyze => outcome = self.analyze_trial(now),
+            Input::CloneSettings => {
+                if let Ok(item) = self.trial_job() {
+                    self.lab.shown = false;
+                    outcome = self.dispatch(
+                        Intent::PrepareRelated {
+                            item,
+                            action: RelatedAction::CloneSettings,
+                        },
+                        now,
+                    );
+                }
+            }
+        }
+        outcome.experiment = true;
+        outcome
+    }
+
+    fn queue_experiment(&mut self, now: Instant) -> Outcome {
+        let plan = match self.experiment_plan() {
+            Ok(plan) => plan,
+            Err(error) => {
+                self.lab.say(error, true);
+                return Outcome::nothing();
+            }
+        };
+        let first = self.state.next_id();
+        let mut outcome = self.dispatch(Intent::QueueTrials(plan.jobs.clone()), now);
+        let trials: Vec<Trial> = self
+            .state
+            .items()
+            .iter()
+            .filter(|item| item.id() >= first)
+            .filter_map(|item| {
+                let job = item
+                    .submission()
+                    .map(|s| &s.job)
+                    .or_else(|| item.attempt().map(|a| &a.job))?;
+                Some(Trial {
+                    crf: job.settings.base.crf.get(),
+                    preset: job.settings.base.preset.get(),
+                    item: Some(item.id()),
+                    job: job.clone(),
+                    outcome: None,
+                    metrics: None,
+                    lowest: None,
+                    unmeasured: None,
+                })
+            })
+            .collect();
+        if trials.is_empty() {
+            self.lab
+                .say("Studio could not queue the trials. Encode says why.", true);
+            return outcome;
+        }
+        let count = trials.len();
+        self.lab.experiment = Some(Experiment {
+            source: plan.source,
+            format: plan.format,
+            frames: plan.frames,
+            codec: plan.codec,
+            estimate: plan.estimate,
+            trials,
+        });
+        self.lab.selected = None;
+        self.lab.sort = Sort::Trial;
+        self.lab.say(
+            format!("Studio queued {count} trials. They run one at a time."),
+            false,
+        );
+        outcome.merge(self.settle_experiment(now));
+        self.persist();
+        outcome
+    }
+
+    fn stop_experiment(&mut self, now: Instant) -> Outcome {
+        let Some(experiment) = &mut self.lab.experiment else {
+            return Outcome::nothing();
+        };
+        let pending = experiment.pending();
+        let items = self.state.items();
+        let waiting: Vec<ItemId> = pending
+            .iter()
+            .copied()
+            .filter(|id| {
+                items
+                    .iter()
+                    .any(|i| i.id() == *id && !i.state().is_active())
+            })
+            .collect();
+        let running = pending
+            .iter()
+            .any(|id| items.iter().any(|i| i.id() == *id && i.state().is_active()));
+        let dropped = experiment.stop(&waiting);
+        self.stop_measuring();
+        let mut outcome = Outcome::nothing();
+        if running {
+            outcome.merge(self.dispatch(Intent::CancelRequested, now));
+        }
+        outcome.merge(self.dispatch(Intent::DropTrials(dropped), now));
+        self.lab.say(
+            "You stopped the experiment. The completed trials stay.",
+            false,
+        );
+        self.persist();
+        outcome
+    }
+
+    fn step_trial(&mut self, step: i32) {
+        let Some(experiment) = &self.lab.experiment else {
+            return;
+        };
+        let rows = experiment.rows(self.lab.sort);
+        let Some(last) = rows.len().checked_sub(1) else {
+            return;
+        };
+        let at = self
+            .lab
+            .selected
+            .and_then(|selected| rows.iter().position(|row| row.index == selected));
+        let target = match (at, step) {
+            (_, i32::MIN) => 0,
+            (_, i32::MAX) => last,
+            (None, _) => 0,
+            (Some(at), step) => at
+                .saturating_add_signed(isize::try_from(step).unwrap_or(0))
+                .min(last),
+        };
+        self.lab.selected = Some(rows[target].index);
+    }
+
+    fn selected_trial(&self) -> Option<&Trial> {
+        self.lab.experiment.as_ref()?.trials.get(self.lab.selected?)
+    }
+
+    /// The list item of the encode job of the selected trial, for Clone
+    /// Settings, or why there is none.
+    ///
+    /// # Errors
+    /// The reason, for the user.
+    pub fn trial_job(&self) -> Result<ItemId, String> {
+        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        let result = trial
+            .result()
+            .ok_or("The trial did not complete. It has no output.")?;
+        let item = self
+            .state
+            .publisher(result)
+            .ok_or("The encode job of this trial is not in the Jobs list.")?;
+        match self.state.related_refusal() {
+            Some(refusal) => Err(refusal.into()),
+            None => Ok(item),
+        }
+    }
+
+    /// The output of the selected trial for Compare and Analyze, or why
+    /// there is none.
+    ///
+    /// # Errors
+    /// The reason, for the user.
+    pub fn trial_output(&self) -> Result<&StreamInput, String> {
+        let trial = self.selected_trial().ok_or("Select a trial first.")?;
+        trial
+            .result()
+            .ok_or_else(|| "The trial did not complete. It has no output.".into())
+    }
+
+    /// Compare: the pair of the trial with its source. A measured trial
+    /// opens with its measurement and at its pair with the largest error,
+    /// once a new read shows the same files.
+    fn compare_trial(&mut self, now: Instant) -> Outcome {
+        let Some((result, saved, position)) = self
+            .selected_trial()
+            .and_then(|trial| Some((trial.result()?.clone(), trial.metrics.clone(), trial.lowest)))
+        else {
+            return Outcome::nothing();
+        };
+        self.lab.shown = false;
+        let Some(saved) = saved else {
+            return self.pair_result(result, now);
+        };
+        let comparison = SavedComparison {
+            setup: ComparisonSetup::new(Reference::EncodeSource, result),
+            identity: Some(saved.request.identity.clone()),
+            position,
+        };
+        self.compare_dialog = None;
+        self.compare_pictures.restore(Some(&comparison));
+        let effects = self.compare.replace(Some(comparison));
+        self.run_compare(effects);
+        let effects = self.metrics.replace(Some(saved));
+        self.run_metrics(effects);
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
+        self.read_compare_if_shown();
+        self.sync_metrics();
+        self.persist_view();
+        outcome.compare |= self.compare.take_dirty() | self.metrics.take_dirty();
+        outcome.pictures |= self.sync_compare_pictures();
+        outcome
+    }
+
+    /// Analyze: the output of the trial. A measured trial selects its
+    /// output with the largest error, once a read shows the same file.
+    fn analyze_trial(&mut self, now: Instant) -> Outcome {
+        let Some((result, target)) = self.selected_trial().and_then(|trial| {
+            let result = trial.result()?.clone();
+            let target = trial
+                .metrics
+                .as_ref()
+                .zip(trial.lowest.and_then(|p| p.b))
+                .map(|(saved, output)| {
+                    let side = &saved.request.identity.b;
+                    OutputTarget::new(
+                        output,
+                        result.selection,
+                        side.fingerprint,
+                        side.digest.clone(),
+                    )
+                });
+            Some((result, target))
+        }) else {
+            return Outcome::nothing();
+        };
+        let Ok(path) = result.path.to_path_buf() else {
+            return Outcome::nothing();
+        };
+        let origin = self
+            .state
+            .publisher(&result)
+            .and_then(|item| self.state.analyzable_item(item))
+            .map_or(Origin::File, Origin::Result);
+        self.lab.shown = false;
+        let mut outcome = match (target, origin) {
+            (Some(target), origin) => {
+                let effects = self.analysis.open_output(&path, origin, target);
+                self.send_inspect(effects);
+                Outcome::nothing()
+            }
+            (None, Origin::Result(result)) => {
+                self.analysis_input(analysis::Input::OpenResult(result))
+            }
+            (None, Origin::File) => self.analysis_input(analysis::Input::Open(vec![path])),
+        };
+        outcome.merge(self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now));
+        self.persist_view();
+        self.sync_analysis_preview();
+        self.sync_block_overlay();
+        outcome.analysis |= self.analysis.take_dirty();
+        outcome.preview = self.preview.take_dirty();
+        outcome
+    }
+
+    /// Records the outcome of each trial that ended, and starts or stops a
+    /// measurement. Every dispatch calls this.
+    pub(super) fn settle_experiment(&mut self, now: Instant) -> Outcome {
+        let Some(experiment) = &mut self.lab.experiment else {
+            return Outcome::nothing();
+        };
+        let mut changed = experiment.follow(self.state.items(), now);
+        let idle = self.job.is_none()
+            && self.encode_save.is_none()
+            && !self.state.running()
+            && self.state.active().is_none();
+        if !idle && self.lab.measuring.is_some() {
+            self.stop_measuring();
+            changed = true;
+        }
+        if idle && self.lab.measuring.is_none() {
+            let next = self.lab.experiment.as_ref().and_then(|e| {
+                let trial = e.next_to_measure()?;
+                Some((trial, e.trials[trial].result()?.clone()))
+            });
+            if let Some((trial, result)) = next {
+                let mut measuring = Measuring {
+                    trial,
+                    ..Measuring::default()
+                };
+                let effects = measuring.compare.pair_encode(result);
+                self.lab.measuring = Some(measuring);
+                self.run_trial_read(effects, now);
+                changed = true;
+            }
+        }
+        if changed {
+            self.lab.dirty = true;
+            self.persist();
+        }
+        Outcome {
+            experiment: changed,
+            ..Outcome::nothing()
+        }
+    }
+
+    fn stop_measuring(&mut self) {
+        // Dropping the process ends its input. It stops and exits.
+        self.lab_worker = None;
+        self.lab.measuring = None;
+        self.lab.dirty = true;
+    }
+
+    fn spawn_lab(&mut self) -> Result<(), String> {
+        self.lab_worker = None;
+        let spawn = self.lab_workers_started;
+        self.lab_workers_started += 1;
+        let worker = self.spawn_as(Role::Inspect, Route::Experiment(spawn))?;
+        self.lab_worker = Some((spawn, worker));
+        Ok(())
+    }
+
+    fn send_lab(&mut self, id: u64, command: Command) -> Result<(), String> {
+        match &mut self.lab_worker {
+            Some((_, worker)) => worker
+                .send(id, command)
+                .map_err(|error| format!("Cannot send the request. {error}")),
+            None => Err("The engine process is not running.".into()),
+        }
+    }
+
+    /// Carries out what the read of the pair asked for, then measures the
+    /// pair once it is read.
+    fn run_trial_read(&mut self, effects: Vec<compare::Effect>, now: Instant) {
+        for effect in effects {
+            let sent = match effect {
+                compare::Effect::Read(requests) => self.spawn_lab().and_then(|()| {
+                    requests.into_iter().try_for_each(|(id, input)| {
+                        self.send_lab(id, Command::CompareDescribe { input })
+                    })
+                }),
+                compare::Effect::Stop => {
+                    self.lab_worker = None;
+                    Ok(())
+                }
+            };
+            if let Err(error) = sent {
+                self.end_measuring(Err(error), now);
+                return;
+            }
+        }
+        let Some(measuring) = &mut self.lab.measuring else {
+            return;
+        };
+        let effects = match measuring.compare.status() {
+            Status::Ready(session) => measuring.metrics.measure(Some(session)),
+            Status::Failed { message, .. } => {
+                let message = message.to_owned();
+                self.end_measuring(Err(message), now);
+                return;
+            }
+            Status::Empty(_) | Status::Reading(_) => return,
+        };
+        if effects.is_empty() {
+            self.end_measuring(
+                Err("Studio cannot measure this pair. Compare says why.".into()),
+                now,
+            );
+            return;
+        }
+        for effect in effects {
+            let sent = match effect {
+                metrics::Effect::Start(id, request) => self
+                    .spawn_lab()
+                    .and_then(|()| self.send_lab(id, Command::CompareMeasure { request })),
+                metrics::Effect::Send(id, command) => self.send_lab(id, *command),
+                metrics::Effect::Stop => Ok(()),
+            };
+            if let Err(error) = sent {
+                self.end_measuring(Err(error), now);
+                return;
+            }
+        }
+    }
+
+    /// Ends the measurement of a measured pair or of a pair that Studio
+    /// cannot measure, then starts the next one.
+    fn end_measuring(&mut self, result: Result<(), String>, now: Instant) {
+        let Some(measuring) = self.lab.measuring.take() else {
+            return;
+        };
+        self.lab_worker = None;
+        if let Some(trial) = self
+            .lab
+            .experiment
+            .as_mut()
+            .and_then(|e| e.trials.get_mut(measuring.trial))
+        {
+            match result {
+                Ok(()) => {
+                    trial.metrics = measuring.metrics.saved().cloned();
+                    trial.lowest = measuring
+                        .metrics
+                        .measurement()
+                        .and_then(|m| lowest(m.rows()));
+                    if trial.metrics.is_none() {
+                        trial.unmeasured = Some("The measurement did not end.".into());
+                    }
+                }
+                Err(message) => trial.unmeasured = Some(message),
+            }
+        }
+        self.lab.dirty = true;
+        self.persist();
+        let _ = self.settle_experiment(now);
+    }
+
+    /// One delivery from the process that measures a trial.
+    pub(super) fn deliver_experiment(
+        &mut self,
+        spawn: u64,
+        delivery: Delivery,
+        now: Instant,
+    ) -> Outcome {
+        if self
+            .lab_worker
+            .as_ref()
+            .is_none_or(|(current, _)| *current != spawn)
+        {
+            return Outcome::nothing();
+        }
+        let Some(measuring) = &mut self.lab.measuring else {
+            return Outcome::nothing();
+        };
+        let reading = measuring.compare.reading();
+        match delivery {
+            Delivery::Event(envelope) if reading => {
+                let effects = measuring.compare.event(envelope.request_id, envelope.body);
+                self.run_trial_read(effects, now);
+            }
+            Delivery::Event(envelope) => {
+                let _ = measuring.metrics.event(envelope.request_id, envelope.body);
+                self.measured(now);
+            }
+            Delivery::Ended(ending) if reading => {
+                self.lab_worker = None;
+                let effects = measuring.compare.interrupted(&ending_text(&ending));
+                self.run_trial_read(effects, now);
+            }
+            Delivery::Ended(ending) => {
+                self.lab_worker = None;
+                measuring.metrics.interrupted(&ending_text(&ending));
+                self.measured(now);
+            }
+            _ => return Outcome::nothing(),
+        }
+        Outcome {
+            experiment: self.lab.take_dirty(),
+            ..Outcome::nothing()
+        }
+    }
+
+    /// Ends the measurement once the engine ended it or stopped.
+    fn measured(&mut self, now: Instant) {
+        let phase = self
+            .lab
+            .measuring
+            .as_ref()
+            .and_then(|m| m.metrics.measurement())
+            .map(|m| m.phase().clone());
+        match phase {
+            Some(Phase::Ended(_)) => self.end_measuring(Ok(()), now),
+            Some(Phase::Interrupted(message)) => self.end_measuring(Err(message), now),
+            Some(Phase::Running | Phase::Stopping) => {}
+            None => self.end_measuring(Err("The measurement did not start.".into()), now),
+        }
+    }
+
+    /// An investigation file brought `experiment`. It replaces the current
+    /// one unless that one has trials that wait or run. Returns what to say.
+    pub(super) fn experiment_opened(&mut self, experiment: Option<Experiment>) -> Option<String> {
+        let experiment = experiment?;
+        if self.lab.experiment.as_ref().is_some_and(|e| !e.ended()) {
+            return Some(
+                "Studio kept the current experiment, because its trials wait or run. Stop it \
+                 and open the file again to see the experiment of the file."
+                    .into(),
+            );
+        }
+        self.stop_measuring();
+        self.lab.experiment = Some(experiment);
+        self.lab.selected = None;
+        self.lab.sort = Sort::Trial;
+        self.lab.notice = None;
+        Some("The experiment of the file shows its recorded results. Studio checks each file again before Compare or Analyze shows it.".into())
+    }
+
+    /// Whether the items of the experiment wait.
+    #[must_use]
+    pub fn experiment_waits(&self) -> bool {
+        self.lab.experiment.as_ref().is_some_and(|e| {
+            e.pending().iter().any(|id| {
+                self.state
+                    .items()
+                    .iter()
+                    .any(|i| i.id() == *id && i.state() == ItemState::Waiting)
+            })
+        })
+    }
+}
+
+fn format_of(facts: &SourceFacts) -> PictureFormat {
+    PictureFormat {
+        width: facts.width,
+        height: facts.height,
+        bit_depth: facts.bit_depth,
+        chroma: facts.chroma,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+    use std::time::Instant;
+
+    use super::{Input, Session};
+    use crate::compare::Status;
+    use crate::experiment::{Experiment, TrialOutcome};
+    use crate::state::AppState;
+    use crate::testing::Scratch;
+    use crate::workspace::Workspace;
+
+    fn session(experiment: Option<Experiment>) -> Session {
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.lab.experiment = experiment;
+        session
+    }
+
+    #[test]
+    fn a_trial_opens_its_exact_pair_and_measurement_in_compare() {
+        let scratch = Scratch::new("experiment-compare");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let trial = experiment.trials[1].clone();
+        let mut session = session(Some(experiment));
+        let _ = session.experiment_input(Input::Select(1), Instant::now());
+        let _ = session.experiment_input(Input::Show, Instant::now());
+        let _ = session.experiment_input(Input::Compare, Instant::now());
+        assert!(!session.experiment().shown());
+        assert_eq!(session.state().workspace(), Workspace::Compare);
+        let saved = session.compare().saved().unwrap_or_else(|| unreachable!());
+        assert_eq!(Some(&saved.setup.b), trial.result());
+        let metrics = trial.metrics.unwrap_or_else(|| unreachable!());
+        assert_eq!(saved.identity.as_ref(), Some(&metrics.request.identity));
+        assert_eq!(session.metrics().saved(), Some(&metrics));
+        // Without an engine the read fails and says so. The trial stays.
+        assert!(matches!(session.compare().status(), Status::Failed { .. }));
+        // Clone Settings needs the job of the trial in the list.
+        assert!(
+            session
+                .trial_job()
+                .is_err_and(|why| why.contains("Jobs list"))
+        );
+    }
+
+    #[test]
+    fn a_measurement_that_cannot_run_says_why_and_the_trial_is_not_ranked() {
+        let scratch = Scratch::new("experiment-unmeasured");
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        experiment.trials[0].metrics = None;
+        let mut session = session(Some(experiment));
+        let _ = session.settle_experiment(Instant::now());
+        let trial = &session
+            .experiment()
+            .experiment()
+            .unwrap_or_else(|| unreachable!())
+            .trials[0];
+        assert!(trial.metrics.is_none());
+        assert!(
+            trial
+                .unmeasured
+                .as_deref()
+                .is_some_and(|why| why.contains("engine")),
+            "{:?}",
+            trial.unmeasured
+        );
+        assert!(session.experiment().measuring().is_none());
+        let rows = session
+            .experiment()
+            .experiment()
+            .map(|e| e.rows(crate::experiment::Sort::Size))
+            .unwrap_or_default();
+        assert!(rows.iter().any(|row| row.index == 0 && row.rank.is_err()));
+    }
+
+    #[test]
+    fn a_file_replaces_an_ended_experiment_and_never_one_that_runs() {
+        let scratch = Scratch::new("experiment-opened");
+        let ended = crate::experiment::tests::sample(&scratch.0);
+        let mut running = ended.clone();
+        running.trials[1].outcome = None;
+        let mut from_file = ended.clone();
+        from_file.trials.truncate(1);
+
+        let mut session = session(Some(running.clone()));
+        let said = session.experiment_opened(Some(from_file.clone()));
+        assert!(said.is_some_and(|text| text.contains("kept the current experiment")));
+        assert_eq!(session.experiment().experiment(), Some(&running));
+
+        let mut session = self::session(Some(ended));
+        assert!(session.experiment_opened(Some(from_file.clone())).is_some());
+        assert_eq!(session.experiment().experiment(), Some(&from_file));
+        // A file without an experiment changes nothing.
+        assert!(session.experiment_opened(None).is_none());
+        assert!(matches!(
+            session
+                .experiment()
+                .experiment()
+                .map(|e| &e.trials[0].outcome),
+            Some(Some(TrialOutcome::Completed { .. }))
+        ));
+    }
+}

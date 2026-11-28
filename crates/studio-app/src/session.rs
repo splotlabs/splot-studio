@@ -47,12 +47,15 @@ mod batch;
 mod compare;
 mod compare_pictures;
 mod decisions;
+mod experiment;
 mod export;
 mod investigation;
 mod metrics;
 mod preflight;
 mod related;
 mod trace;
+
+pub use experiment::{Input as ExperimentInput, Plan as ExperimentPlan};
 
 /// The request id of the startup `Hello`; probes and jobs count from 1.
 const HELLO_ID: u64 = 0;
@@ -90,6 +93,8 @@ pub enum Route {
     Export(u64),
     /// The confirmed journal write for this export job.
     ExportSaved(u64),
+    /// The process that measures a trial of the experiment, by spawn number.
+    Experiment(u64),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -157,6 +162,8 @@ pub struct Outcome {
     pub decisions: bool,
     /// The picture area of the Compare workspace changed.
     pub pictures: bool,
+    /// The experiment panel changed.
+    pub experiment: bool,
 }
 
 impl Outcome {
@@ -174,6 +181,7 @@ impl Outcome {
             compare: false,
             decisions: false,
             pictures: false,
+            experiment: false,
         }
     }
 
@@ -189,6 +197,7 @@ impl Outcome {
         self.compare |= other.compare;
         self.decisions |= other.decisions;
         self.pictures |= other.pictures;
+        self.experiment |= other.experiment;
     }
 }
 
@@ -240,6 +249,10 @@ pub struct Session {
     compare_previewer: Option<(u64, Worker)>,
     compare_previewers_started: u64,
     investigation: crate::investigation::Investigation,
+    lab: crate::experiment::Lab,
+    /// The inspect process that measures a trial, with its spawn number.
+    lab_worker: Option<(u64, Worker)>,
+    lab_workers_started: u64,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
@@ -281,6 +294,7 @@ impl Session {
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
         let record = std::mem::take(&mut view.investigation);
+        let experiment = view.experiment.take();
         let exports = state.take_restored_exports();
         let mut session = Self {
             state,
@@ -321,6 +335,9 @@ impl Session {
             compare_previewer: None,
             compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
+            lab: crate::experiment::Lab::restored(experiment),
+            lab_worker: None,
+            lab_workers_started: 0,
             inspector: None,
             inspectors_started: 0,
             inspect_data_dir,
@@ -511,6 +528,7 @@ impl Session {
             outcome.analysis |= self.analysis.take_dirty();
         }
         self.advance_export(now);
+        outcome.merge(self.settle_experiment(now));
         outcome.preview = self.preview.take_dirty();
         outcome
     }
@@ -997,6 +1015,7 @@ impl Session {
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
+            Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
         }
     }
 
@@ -1295,6 +1314,7 @@ impl Session {
             }),
             investigation: self.investigation.record().clone(),
             metrics: self.metrics.saved().cloned(),
+            experiment: self.lab.experiment().cloned(),
             ..journal::view(self.state.workspace(), &saved, shown)
         }
     }
@@ -1382,6 +1402,7 @@ impl Session {
             self.metrics_worker.take().map(|(_, w)| w),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
+            self.lab_worker.take().map(|(_, w)| w),
             self.take_export_worker(),
         ];
         for worker in workers.into_iter().flatten() {

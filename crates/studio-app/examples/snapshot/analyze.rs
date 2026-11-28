@@ -294,6 +294,7 @@ fn restored(path: PathBuf) -> AppState {
             cleanups: Vec::new(),
             dropped: 0,
             view: RestoredView {
+                experiment: None,
                 workspace: Workspace::Analyze,
                 documents: vec![saved],
                 shown: 0,

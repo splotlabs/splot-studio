@@ -20,6 +20,7 @@
 //! of its report. Version 9 adds the selected position of the comparison.
 //! Version 10 adds the last quality measurement of the comparison, without
 //! its rows. Version 11 adds decision bookmarks to the investigation.
+//! Version 12 adds the experiment and the engine timing of a job report.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -63,7 +64,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 11;
+pub const VERSION: u32 = 12;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -112,6 +113,9 @@ pub struct JournalView {
     /// The last quality measurement of the comparison, absent before version 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<SavedMetrics>,
+    /// The experiment and its results, absent before version 12.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experiment: Option<crate::experiment::Experiment>,
 }
 
 /// A [`Workspace`] that has a flow.
@@ -358,6 +362,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
         comparison: None,
         investigation: Record::default(),
         metrics: None,
+        experiment: None,
         shown_document: shown,
         documents: saved
             .iter()
@@ -1018,6 +1023,7 @@ mod tests {
         };
         let job = job();
         let report = JobReport {
+            timing: None,
             trace: None,
             destination: job.destination.clone(),
             pass_digest: None,
@@ -1067,6 +1073,7 @@ mod tests {
             exports: crate::export_jobs::ExportJobs::default(),
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
+                experiment: None,
                 workspace: JournalWorkspace::Analyze,
                 shown_document: 1,
                 documents: vec![
@@ -1321,7 +1328,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {

@@ -454,6 +454,7 @@ mod tests {
 
     fn report() -> JobReport {
         JobReport {
+            timing: None,
             trace: None,
             pass_digest: None,
             destination: WirePath::Utf8("/out/clip.ivf".into()),

@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The experiment panel: the matrix of rate factors and speed presets, its
+// preview, the results table with its plot, and the links of the selected
+// trial. Rust owns every value, every string and the path of the plot.
+// This view computes no number.
+
+import { LineEdit, ScrollView } from "std-widgets.slint";
+import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+// One trial. `rank` says in words why it is not ranked, so the state does
+// not rest on colour. `index` is the index of the trial.
+export struct TrialRow {
+    index: int,
+    trial: string,
+    crf: string,
+    preset: string,
+    status: string,
+    size: string,
+    psnr: string,
+    coverage: string,
+    timing: string,
+    rank: string,
+    ranked: bool,
+    label: string,
+}
+
+export global Experiment {
+    // Rust opens and closes the panel.
+    in property <bool> shown;
+    in-out property <string> crfs;
+    in-out property <string> presets;
+    in property <string> source;
+    // The preview of the matrix, or why there is none.
+    in property <[string]> plan;
+    in property <bool> plan-problem;
+    in property <bool> can-queue;
+    in property <string> queue-text: "Queue Trials";
+    in property <string> notice;
+    in property <bool> notice-problem;
+    in property <string> summary;
+    in property <[string]> policy;
+    in property <[TrialRow]> rows;
+    // The index in `rows` of the selected trial. Negative: none.
+    in property <int> selected: -1;
+    // 0 trial order, 1 size, 2 PSNR.
+    in property <int> sort;
+    in property <bool> can-stop;
+    in property <bool> can-continue;
+    in property <bool> can-open;
+    in property <bool> can-clone;
+    in property <string> open-reason;
+    in property <string> clone-reason;
+    // The output name and the full timing of the selected trial.
+    in property <string> detail;
+    in property <string> plot-commands;
+    in property <string> plot-caption;
+    in property <float> plot-width: 360;
+    in property <float> plot-height: 160;
+    // The selected point in shares of the plot. Negative: none.
+    in property <float> plot-x: -1;
+    in property <float> plot-y: -1;
+
+    callback close();
+    callback edited(string, string);
+    callback queue();
+    callback stop();
+    callback continue-run();
+    callback sort-by(int);
+    // The index of a trial.
+    callback select(int);
+    // Rows to move: -1 up, 1 down, the smallest int first, the largest int last.
+    callback step(int);
+    callback open-compare();
+    callback open-analyze();
+    callback clone-settings();
+}
+
+component Cell inherits Caption {
+    in property <bool> strong;
+    color: root.strong ? Tokens.text : Tokens.text-secondary;
+    font-weight: root.strong ? Tokens.weight-semibold : Tokens.weight-regular;
+    wrap: no-wrap;
+    overflow: elide;
+    accessible-role: none;
+}
+
+// The cells of one trial. The header row uses them too.
+component TrialCells inherits HorizontalLayout {
+    in property <TrialRow> trial;
+    in property <bool> header;
+    padding-left: Tokens.space-2;
+    padding-right: Tokens.space-2;
+    spacing: Tokens.space-2;
+
+    for cell[i] in [root.trial.trial, root.trial.crf, root.trial.preset, root.trial.status, root.trial.size, root.trial.psnr, root.trial.coverage, root.trial.timing]: Cell {
+        width: root.width * [0.06, 0.06, 0.07, 0.2, 0.1, 0.1, 0.13, 0.22][i];
+        horizontal-alignment: i == 3 || i == 7 ? left : right;
+        text: cell;
+        strong: root.header || i == 5;
+    }
+}
+
+export component ExperimentPanel inherits Rectangle {
+    callback close();
+
+    public function focus-start() {
+        crf-edit.focus();
+    }
+
+    background: Tokens.raised;
+    border-color: Tokens.border;
+    border-width: 1px;
+    border-radius: Tokens.radius-large;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #0000004d;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: "Experiment";
+
+    // Escape from any control closes the panel. Never a Tab stop.
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-3;
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Experiment";
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                }
+
+                LinkButton {
+                    text: "Close";
+                    quiet: true;
+                    description: "Close the panel. The trials go on.";
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+
+            ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: body.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+
+                body := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: Tokens.space-2;
+                    padding-right: Tokens.space-4;
+
+                    Caption {
+                        text: "Encode one checked source with each speed preset and each rate factor. Each trial is a job in the list. Studio runs one job at a time, verifies each output, and then measures each output against the source.";
+                    }
+
+                    Label {
+                        text: Experiment.source;
+                        wrap: word-wrap;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-3;
+
+                        VerticalLayout {
+                            spacing: Tokens.space-1;
+                            Caption {
+                                text: "Rate factors (CRF), at most 4";
+                            }
+                            crf-edit := LineEdit {
+                                text <=> Experiment.crfs;
+                                accessible-label: "Rate factors of the trials, separated by commas";
+                                edited(text) => {
+                                    Experiment.edited(text, Experiment.presets);
+                                }
+                                accepted => {
+                                    if Experiment.can-queue {
+                                        Experiment.queue();
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Tokens.space-1;
+                            Caption {
+                                text: "Speed presets, at most 3";
+                            }
+                            LineEdit {
+                                text <=> Experiment.presets;
+                                accessible-label: "Speed presets of the trials, separated by commas";
+                                edited(text) => {
+                                    Experiment.edited(Experiment.crfs, text);
+                                }
+                                accepted => {
+                                    if Experiment.can-queue {
+                                        Experiment.queue();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    for line in Experiment.plan: Caption {
+                        text: line;
+                        color: Experiment.plan-problem ? Tokens.warning : Tokens.text;
+                        accessible-live-region: polite;
+                    }
+
+                    HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.space-4;
+
+                        LinkButton {
+                            text: Experiment.queue-text;
+                            description: "Add the previewed trials to the list and run them one at a time";
+                            enabled: Experiment.can-queue;
+                            clicked => {
+                                Experiment.queue();
+                            }
+                        }
+
+                        LinkButton {
+                            text: "Stop Experiment";
+                            description: "Stop the running trial and remove the trials that wait. The completed trials stay.";
+                            enabled: Experiment.can-stop;
+                            clicked => {
+                                Experiment.stop();
+                            }
+                        }
+
+                        LinkButton {
+                            text: "Continue";
+                            description: "Run the trials that wait";
+                            enabled: Experiment.can-continue;
+                            clicked => {
+                                Experiment.continue-run();
+                            }
+                        }
+                    }
+
+                    if Experiment.notice != "": Caption {
+                        text: Experiment.notice;
+                        color: Experiment.notice-problem ? Tokens.error : Tokens.text-secondary;
+                        accessible-live-region: polite;
+                    }
+
+                    if Experiment.summary != "": SectionTitle {
+                        text: "Results";
+                    }
+
+                    if Experiment.summary != "": Text {
+                        text: Experiment.summary;
+                        color: Tokens.text;
+                        font-size: Tokens.type-body * 1rem;
+                        wrap: word-wrap;
+                        accessible-role: text;
+                        accessible-live-region: polite;
+                    }
+
+                    for line in Experiment.policy: Caption {
+                        text: line;
+                    }
+
+                    if Experiment.rows.length > 0: HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.space-4;
+
+                        Caption {
+                            text: "Order the ranked trials by";
+                            vertical-alignment: center;
+                        }
+
+                        for title[i] in ["Trial", "Size", "PSNR"]: LinkButton {
+                            text: title;
+                            quiet: Experiment.sort != i;
+                            highlighted: Experiment.sort == i;
+                            description: Experiment.sort == i
+                                ? "The ranked trials are in this order"
+                                : ["Order the ranked trials as they were queued", "Order the ranked trials by output size, the smallest first", "Order the ranked trials by PSNR of all planes, the highest first"][i];
+                            clicked => {
+                                Experiment.sort-by(i);
+                            }
+                        }
+                    }
+
+                    // The plot shows ranked trials only. The table gives the
+                    // same values to the keyboard and to a screen reader.
+                    if Experiment.plot-commands != "": Rectangle {
+                        width: Experiment.plot-width * 1px;
+                        height: Experiment.plot-height * 1px;
+                        border-radius: Tokens.radius-small;
+                        background: Tokens.track;
+                        accessible-role: none;
+
+                        Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: Experiment.plot-width;
+                            viewbox-height: Experiment.plot-height;
+                            commands: Experiment.plot-commands;
+                            stroke: Tokens.accent;
+                            stroke-width: 1.5px;
+                            accessible-role: none;
+                        }
+
+                        if Experiment.plot-x >= 0: Rectangle {
+                            x: parent.width * Experiment.plot-x - 5px;
+                            y: parent.height * Experiment.plot-y - 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            border-width: 2px;
+                            border-color: Tokens.text;
+                        }
+                    }
+
+                    if Experiment.plot-caption != "": Caption {
+                        text: Experiment.plot-caption;
+                    }
+
+                    if Experiment.rows.length > 0: TrialCells {
+                        header: true;
+                        trial: {
+                            trial: "Trial",
+                            crf: "CRF",
+                            preset: "Preset",
+                            status: "Status",
+                            size: "Size",
+                            psnr: "PSNR (dB)",
+                            coverage: "Measured",
+                            timing: "Time",
+                        };
+                    }
+
+                    table := KeyboardFocus {
+                        visible: Experiment.rows.length > 0;
+                        enabled: self.visible;
+                        height: self.visible ? rows.preferred-height : 0px;
+                        accessible-role: list;
+                        accessible-label: "Trials. The arrow keys, Home and End select a trial.";
+                        key-pressed(event) => {
+                            if event.text == Key.UpArrow {
+                                self.keyboard-used();
+                                Experiment.step(-1);
+                                return accept;
+                            }
+                            if event.text == Key.DownArrow {
+                                self.keyboard-used();
+                                Experiment.step(1);
+                                return accept;
+                            }
+                            if event.text == Key.Home {
+                                Experiment.step(-2147483648);
+                                return accept;
+                            }
+                            if event.text == Key.End {
+                                Experiment.step(2147483647);
+                                return accept;
+                            }
+                            reject
+                        }
+
+                        FocusRing {
+                            shown: table.ring;
+                            x: -3px;
+                            y: -3px;
+                            width: table.width + 6px;
+                            height: table.height + 6px;
+                            radius: Tokens.radius-small;
+                        }
+
+                        rows := VerticalLayout {
+                            for row[i] in Experiment.rows: VerticalLayout {
+                                if !row.ranked && (i == 0 || Experiment.rows[i - 1].ranked): Caption {
+                                    text: "Not ranked";
+                                    font-weight: Tokens.weight-semibold;
+                                }
+
+                                Rectangle {
+                                    property <bool> on: i == Experiment.selected;
+                                    height: line.preferred-height + Tokens.space-1;
+                                    border-radius: Tokens.radius-small;
+                                    background: self.on ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+                                    // The selection does not rest on colour: the row also has a bar.
+                                    accessible-role: list-item;
+                                    accessible-label: row.label;
+                                    accessible-item-selectable: true;
+                                    accessible-item-selected: self.on;
+                                    accessible-item-index: i;
+                                    accessible-item-count: Experiment.rows.length;
+                                    accessible-action-default => {
+                                        Experiment.select(row.index);
+                                    }
+
+                                    if self.on: Rectangle {
+                                        x: 0;
+                                        width: 3px;
+                                        border-radius: 1px;
+                                        background: Tokens.accent;
+                                    }
+
+                                    line := VerticalLayout {
+                                        TrialCells {
+                                            trial: row;
+                                        }
+
+                                        if row.rank != "": HorizontalLayout {
+                                            padding-left: Tokens.space-2;
+                                            Caption {
+                                                text: row.rank;
+                                                color: Tokens.warning;
+                                            }
+                                        }
+                                    }
+
+                                    touch := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            table.focus();
+                                            Experiment.select(row.index);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if Experiment.rows.length > 0: HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.space-4;
+
+                        LinkButton {
+                            text: "Open in Compare";
+                            description: "Compare the output of the selected trial with its source, at its pair with the largest error";
+                            enabled: Experiment.can-open;
+                            clicked => {
+                                Experiment.open-compare();
+                            }
+                        }
+
+                        LinkButton {
+                            text: "Open in Analyze";
+                            description: "Inspect the output of the selected trial, at its picture with the largest error";
+                            enabled: Experiment.can-open;
+                            clicked => {
+                                Experiment.open-analyze();
+                            }
+                        }
+
+                        LinkButton {
+                            text: "Clone Settings";
+                            description: "Copy the settings of the selected trial into Encode. The experiment does not change.";
+                            enabled: Experiment.can-clone;
+                            clicked => {
+                                Experiment.clone-settings();
+                            }
+                        }
+                    }
+
+                    if Experiment.detail != "": Caption {
+                        text: Experiment.detail;
+                        color: Tokens.text;
+                        accessible-live-region: polite;
+                    }
+
+                    if Experiment.rows.length > 0 && Experiment.open-reason != "": Caption {
+                        text: Experiment.open-reason;
+                        accessible-live-region: polite;
+                    }
+
+                    if Experiment.rows.length > 0 && Experiment.can-open && Experiment.clone-reason != "": Caption {
+                        text: Experiment.clone-reason;
+                        accessible-live-region: polite;
+                    }
+                }
+            }
+        }
+    }
+}

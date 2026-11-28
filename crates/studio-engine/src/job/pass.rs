@@ -79,6 +79,7 @@ pub(super) fn generate(
         checks: vec![check()],
         disclosures: Vec::new(),
         pass_digest: Some(digest),
+        timing: None,
     })
 }
 

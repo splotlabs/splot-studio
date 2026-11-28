@@ -100,6 +100,7 @@ fn saved_metrics(media: &Path) -> crate::metrics::SavedMetrics {
 fn snapshot(media: &Path) -> Snapshot {
     Snapshot {
         view: JournalView {
+            experiment: None,
             workspace: JournalWorkspace::Analyze,
             shown_document: 1,
             documents: vec![
@@ -164,6 +165,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
         loaded,
         Loaded {
             view: RestoredView {
+                experiment: None,
                 workspace: Workspace::Analyze,
                 documents,
                 shown: 1,
@@ -971,4 +973,74 @@ fn decision_block() -> studio_domain::blocks::BlockId {
         unreachable!("the decision bookmark has a block");
     };
     block
+}
+
+#[test]
+fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult {
+    use crate::experiment::TrialOutcome;
+    let dir = Scratch::new("investigation-experiment");
+    let media = dir.path("media");
+    let experiment = crate::experiment::tests::sample(&media);
+    assert!(experiment.trials.iter().all(|t| t.item.is_some()));
+    let mut snapshot = snapshot(&media);
+    snapshot.view.experiment = Some(experiment.clone());
+    let path = dir.path("work.json");
+    save(&path, snapshot)?;
+
+    // The results come back. A queue item of the saving system does not.
+    let loaded = load(&path)?;
+    let opened = loaded.view.experiment.unwrap_or_else(|| unreachable!());
+    assert_eq!(loaded.refused, 0);
+    assert!(opened.trials.iter().all(|t| t.item.is_none()));
+    let mut expected = experiment;
+    for trial in &mut expected.trials {
+        trial.item = None;
+    }
+    assert_eq!(opened, expected);
+
+    let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    // A format without experiments cannot hold one.
+    let mut old = value.clone();
+    old["version"] = json!(4);
+    assert!(matches!(
+        parse_value(&old, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    // A trial that is not a trial of its source refuses the whole file.
+    let mut other = value.clone();
+    other["view"]["experiment"]["trials"][0]["crf"] = json!(63);
+    assert!(matches!(
+        parse_value(&other, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    // A path that is not a plain local path leaves the experiment out.
+    let wire = serde_json::to_value(foreign())?;
+    let mut foreign = value.clone();
+    foreign["view"]["experiment"]["source"]["path"] = wire.clone();
+    for trial in foreign["view"]["experiment"]["trials"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        trial["job"]["source"] = wire.clone();
+        trial["outcome"]["result"]["encode"]["source"]["path"] = wire.clone();
+    }
+    let loaded = parse_value(&foreign, &dir.0)?;
+    assert_eq!(loaded.view.experiment, None);
+    assert_eq!(loaded.refused, 1);
+    // Hostile text from the file is cleaned.
+    let mut hostile = value;
+    hostile["view"]["experiment"]["trials"][1]["unmeasured"] = json!("a\u{202E}b\nc");
+    let loaded = parse_value(&hostile, &dir.0)?;
+    let trial = &loaded
+        .view
+        .experiment
+        .unwrap_or_else(|| unreachable!())
+        .trials[1];
+    assert_eq!(trial.unmeasured.as_deref(), Some("abc"));
+    assert!(matches!(
+        trial.outcome,
+        Some(TrialOutcome::Completed { .. })
+    ));
+    Ok(())
 }

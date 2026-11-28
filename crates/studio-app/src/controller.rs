@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod decisions;
+mod experiment;
 mod export;
 mod investigation;
 mod metrics;
@@ -246,6 +247,7 @@ impl Controller {
         ctl.wire_export(window);
         ctl.wire_compare(window);
         ctl.wire_metrics(window);
+        ctl.wire_experiment(window);
         ctl.wire_investigation(window);
         ctl.wire_trace(window);
         ctl.wire_decisions(window);
@@ -272,6 +274,7 @@ impl Controller {
         render_compare_pictures(window, session.compare_pictures());
         crate::render_compare_actions(window, &session);
         crate::render_investigation(window, &session);
+        crate::render_experiment(window, &session);
         render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
         let all = Dirty {
@@ -669,6 +672,10 @@ impl Controller {
             investigation::render_documents(window, session);
         }
         Self::draw_compare(window, session, outcome.compare, outcome.pictures);
+        // Trial states follow their jobs.
+        if outcome.experiment || outcome.changed == Changed::Phase {
+            crate::render_experiment(window, session);
+        }
         // The inspector depends on the Analyze selection and the selected file.
         if outcome.decisions || outcome.analysis || outcome.changed == Changed::Phase {
             decisions::render(window, session);

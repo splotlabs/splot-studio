@@ -39,6 +39,8 @@ sample differences, with one shared position, zoom and sample readout.
 It measures the sample error and PSNR of matched pictures and exports reports.
 An investigation file saves notes, bookmarks and the view. It holds references
 to media and their identities, never media.
+An experiment encodes one source with a small matrix of settings as queue jobs.
+It ranks only complete, comparable measurements and never ranks timings.
 Show deeper Analyze features only when their
 workflows are available.
 Keep Analyze read-only. Preserve the source bitstream.

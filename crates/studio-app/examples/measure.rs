@@ -51,6 +51,17 @@
 //! the preview process of the comparison is sampled with `ps` every 100 ms,
 //! and once more after Compare is left, when that process must be gone.
 //!
+//! ```text
+//! cargo run --release -p studio-app --example measure -- experiment [WIDTHxHEIGHT FRAMES]
+//! ```
+//!
+//! An experiment (any desktop OS with `ps`): one clip, three rate factors
+//! with two speed presets. Queue is timed on the event loop. Closures are
+//! posted every 20 ms as above, apart for the time while a trial encodes and
+//! while Studio measures a trial. The resident memory of the app and of each
+//! engine process is sampled with `ps` every 100 ms. At the end, the table
+//! of the panel is printed as it shows the trials, with their timings.
+//!
 //! `--headless` before the mode runs the window on Slint's software renderer
 //! without a display (for example while the screen is locked): the same app,
 //! callbacks and engine processes, a 1280 x 900 window drawn into memory.
@@ -218,6 +229,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     if args.first().is_some_and(|a| a == "compare") {
         return compare(&args[1..]);
+    }
+    if args.first().is_some_and(|a| a == "experiment") {
+        return experiment(&args[1..]);
     }
     let (size, frames, passes) = match args.as_slice() {
         [size, frames] => (size.clone(), frames.parse::<usize>()?, PASSES),
@@ -387,6 +401,7 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         settings: studio_app::state::INITIAL_SETTINGS.into(),
         items: Vec::new(),
         view: JournalView {
+            experiment: None,
             workspace: JournalWorkspace::Encode,
             shown_document: 0,
             documents: vec![JournalDocument {
@@ -911,6 +926,175 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             "resident memory high-water while Compare was shown (sampled every 100 ms): app \
              {} KiB",
             peak.0
+        ));
+    }
+    for line in out.iter() {
+        println!("{line}");
+    }
+    let _ = fs::remove_dir_all(&scratch);
+    Ok(())
+}
+
+/// What the event loop did while the closures waited.
+#[derive(Default)]
+struct ExperimentWaits {
+    encoding: Vec<Duration>,
+    measuring: Vec<Duration>,
+}
+
+#[allow(clippy::too_many_lines)] // one script, read top to bottom
+fn experiment(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    use slint::Model as _;
+    use std::sync::atomic::AtomicU8;
+
+    let (size, frames) = match args {
+        [size, frames] => (size.clone(), frames.parse::<usize>()?),
+        _ => ("1280x720".to_owned(), 30),
+    };
+    let (w, h) = size.split_once('x').ok_or("size is WIDTHxHEIGHT")?;
+    let (w, h): (usize, usize) = (w.parse()?, h.parse()?);
+    let scratch: PathBuf =
+        std::env::temp_dir().join(format!("studio-measure-{}", std::process::id()));
+    fs::create_dir_all(scratch.join("data"))?;
+    let clip = scratch.join("clip.y4m");
+    write_y4m(&clip, w, h, frames)?;
+    let Opening::Owner(prepared) = studio_app::prepare(Ok(scratch.join("data"))) else {
+        return Err("the scratch data folder is taken".into());
+    };
+    let studio = studio_app::build(*prepared, vec![clip])?;
+    let out = Rc::new(RefCell::new(vec![format!(
+        "clip {w}x{h} 8-bit, {frames} frames; scale factor {}",
+        studio.window().window().scale_factor()
+    )]));
+    let waits = Arc::new(Mutex::new(ExperimentWaits::default()));
+    let peaks = Arc::new(Mutex::new((0_u64, Vec::<(String, u64)>::new())));
+    // 0 idle, 1 a trial encodes, 2 Studio measures a trial.
+    let phase = Arc::new(AtomicU8::new(0));
+    let started = Rc::new(RefCell::new(None::<Instant>));
+
+    let driver = Timer::default();
+    let window = studio.window().as_weak();
+    let (log, now_phase, began) = (out.clone(), phase.clone(), started.clone());
+    driver.start(TimerMode::Repeated, Duration::from_millis(5), move || {
+        let Some(win) = window.upgrade() else { return };
+        let panel = win.global::<studio_app::Experiment>();
+        let summary = panel.get_summary().to_string();
+        let encoding = matches!(win.get_job_view(), JobView::Running | JobView::Cancelling);
+        let measuring = summary.contains("measures");
+        now_phase.store(
+            if encoding {
+                1
+            } else if measuring {
+                2
+            } else {
+                0
+            },
+            Ordering::SeqCst,
+        );
+        let mut began = began.borrow_mut();
+        match *began {
+            None if win.get_can_encode() => {
+                win.invoke_experiment_requested();
+                panel.invoke_edited("24, 32, 40".into(), "8, 10".into());
+                let at = Instant::now();
+                panel.invoke_queue();
+                log.borrow_mut().push(format!(
+                    "Queue of 6 trials on the event loop: {:?}",
+                    at.elapsed()
+                ));
+                *began = Some(Instant::now());
+            }
+            Some(from)
+                if summary.contains("0 wait or run") && !measuring && {
+                    let rows: Vec<_> = panel.get_rows().iter().collect();
+                    rows.iter()
+                        .all(|row| row.psnr != "—" || !row.ranked && row.rank != "")
+                } =>
+            {
+                log.borrow_mut().push(format!(
+                    "all trials encoded and measured {:?} after Queue",
+                    from.elapsed()
+                ));
+                log.borrow_mut().push(summary);
+                for row in panel.get_rows().iter() {
+                    log.borrow_mut().push(format!(
+                        "trial {} crf {} preset {}: {}; {}; PSNR {} dB; {}; {} {}",
+                        row.trial,
+                        row.crf,
+                        row.preset,
+                        row.status,
+                        row.size,
+                        row.psnr,
+                        row.coverage,
+                        row.timing,
+                        row.rank
+                    ));
+                }
+                let _ = slint::quit_event_loop();
+            }
+            _ => {}
+        }
+    });
+
+    let (store, when, high) = (waits.clone(), phase.clone(), peaks.clone());
+    let done = Arc::new(AtomicBool::new(false));
+    let stop = done.clone();
+    let poster = std::thread::spawn(move || {
+        let mut tick = 0_u32;
+        while !stop.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(20));
+            tick += 1;
+            if tick.is_multiple_of(5) {
+                let (own, children) = resident(std::process::id());
+                if let Ok(mut peak) = high.lock() {
+                    peak.0 = peak.0.max(own);
+                    for (engine, rss) in children {
+                        match peak.1.iter_mut().find(|(e, _)| *e == engine) {
+                            Some(seen) => seen.1 = seen.1.max(rss),
+                            None => peak.1.push((engine, rss)),
+                        }
+                    }
+                }
+            }
+            let (sent, phase) = (Instant::now(), when.load(Ordering::SeqCst));
+            if phase == 0 {
+                continue;
+            }
+            let store = store.clone();
+            let posted = slint::invoke_from_event_loop(move || {
+                if let Ok(mut times) = store.lock() {
+                    if phase == 1 {
+                        times.encoding.push(sent.elapsed());
+                    } else {
+                        times.measuring.push(sent.elapsed());
+                    }
+                }
+            });
+            if posted.is_err() {
+                break;
+            }
+        }
+    });
+
+    studio.run()?;
+    done.store(true, Ordering::SeqCst);
+    let _ = poster.join();
+    let mut out = out.borrow_mut();
+    if let Ok(mut waits) = waits.lock() {
+        out.push(format!(
+            "closures posted every 20 ms: {} while a trial encoded waited {}; {} while Studio \
+             measured a trial waited {}",
+            waits.encoding.len(),
+            summary(&mut waits.encoding),
+            waits.measuring.len(),
+            summary(&mut waits.measuring)
+        ));
+    }
+    if let Ok(peak) = peaks.lock() {
+        out.push(format!(
+            "resident memory high-water (sampled every 100 ms): app {} KiB; engine processes \
+             {:?}",
+            peak.0, peak.1
         ));
     }
     for line in out.iter() {

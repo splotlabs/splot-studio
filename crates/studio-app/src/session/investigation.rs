@@ -238,6 +238,7 @@ impl Session {
         let record: Record = std::mem::take(&mut view.investigation);
         let comparison = view.comparison.take();
         let metrics = view.metrics.take();
+        status.extend(self.experiment_opened(view.experiment.take()));
 
         // Dialogs that were asked for the replaced documents have no target.
         self.locating = None;
@@ -259,6 +260,7 @@ impl Session {
         outcome.analysis |= self.analysis.take_dirty();
         outcome.compare |= self.compare.take_dirty();
         outcome.compare |= self.metrics.take_dirty();
+        outcome.experiment = true;
         outcome.preview = self.preview.take_dirty();
         outcome
     }

@@ -19,6 +19,7 @@
 //! [`Confirmation`], recorded per item as an [`Acknowledgement`] that holds
 //! only while the file, stream and settings it was given for are unchanged.
 
+mod experiment;
 mod files;
 mod options;
 mod related;
@@ -234,6 +235,13 @@ pub enum Intent {
     JournalSaved(Result<(), String>),
     /// The shared worker is available for a waiting job.
     WorkerIdle,
+    /// Queue the trial jobs of an experiment for the selected source and
+    /// run them. Each keeps its settings and gets a free destination.
+    QueueTrials(Vec<JobSpec>),
+    /// Run the trial items that still wait.
+    RunTrials(Vec<ItemId>),
+    /// Remove the trial items that have not started.
+    DropTrials(Vec<ItemId>),
 }
 
 /// What the caller must do for an [`AppState::apply`].
@@ -673,6 +681,9 @@ impl AppState {
             Intent::QueuedPolicy { item, result } => self.queued_policy(item, result),
             Intent::PartialCleaned { item, fate } => self.partial_cleaned(item, fate),
             Intent::JournalSaved(result) => self.save_error = result.err(),
+            Intent::QueueTrials(jobs) => self.queue_trials(jobs, disk),
+            Intent::RunTrials(ids) => self.run_trials(&ids),
+            Intent::DropTrials(ids) => self.drop_trials(&ids),
         }
     }
 

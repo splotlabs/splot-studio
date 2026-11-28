@@ -207,6 +207,8 @@ pub struct RestoredView {
     pub investigation: crate::investigation::Record,
     /// The last quality measurement. A value that is not valid is dropped.
     pub metrics: Option<crate::metrics::SavedMetrics>,
+    /// The experiment. One with a value that is not valid is dropped.
+    pub experiment: Option<crate::experiment::Experiment>,
 }
 
 /// The model's values of a journalled view.
@@ -232,6 +234,10 @@ pub fn view(dto: &JournalView) -> RestoredView {
         comparison: dto.comparison.clone().filter(SavedComparison::is_native),
         investigation: dto.investigation.clone(),
         metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
+        experiment: dto
+            .experiment
+            .clone()
+            .filter(|experiment| experiment.validate().is_ok()),
     }
 }
 
@@ -615,6 +621,7 @@ mod tests {
             JournalState::Completed {
                 job: job(),
                 report: JobReport {
+                    timing: None,
                     trace: None,
                     pass_digest: None,
                     destination: WirePath::from_path(&destination_path()),
@@ -867,6 +874,7 @@ mod tests {
             read: None,
         };
         j.view = JournalView {
+            experiment: None,
             workspace: JournalWorkspace::Analyze,
             // The last one, the second kept.
             shown_document: 3,
