@@ -37,6 +37,9 @@ export global Experiment {
     // The preview of the matrix, or why there is none.
     in property <[string]> plan;
     in property <bool> plan-problem;
+    // The free space of the output folder. A warning never blocks Queue.
+    in property <string> space;
+    in property <bool> space-problem;
     in property <bool> can-queue;
     in property <string> queue-text: "Queue Trials";
     in property <string> notice;
@@ -225,6 +228,12 @@ export component ExperimentPanel inherits Rectangle {
                     for line in Experiment.plan: Caption {
                         text: line;
                         color: Experiment.plan-problem ? Tokens.warning : Tokens.text;
+                        accessible-live-region: polite;
+                    }
+
+                    if Experiment.space != "": Caption {
+                        text: Experiment.space;
+                        color: Experiment.space-problem ? Tokens.warning : Tokens.text;
                         accessible-live-region: polite;
                     }
 

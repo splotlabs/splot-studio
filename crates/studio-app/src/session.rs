@@ -97,6 +97,9 @@ pub enum Route {
     Experiment(u64),
     /// The check of the source identity of the experiment, by check number.
     ExperimentSource(u64),
+    /// The check of the free space of the output folder of the experiment
+    /// preview, by check number.
+    ExperimentSpace(u64),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -534,6 +537,7 @@ impl Session {
             outcome.analysis |= self.analysis.take_dirty();
         }
         self.advance_export(now);
+        outcome.experiment |= self.check_output_space(false);
         outcome.merge(self.settle_experiment(now));
         outcome.preview = self.preview.take_dirty();
         outcome
@@ -932,6 +936,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FreeSpace(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -983,6 +988,7 @@ impl Session {
                     | Delivery::JournalSaved(_)
                     | Delivery::Related(_)
                     | Delivery::Fingerprint(_)
+                    | Delivery::FreeSpace(_)
                     | Delivery::Pairs(_) => {
                         return nothing;
                     }
@@ -1055,6 +1061,7 @@ impl Session {
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
+            Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
         }
     }
 
@@ -1084,6 +1091,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FreeSpace(_)
             | Delivery::Pairs(_) => {
                 return nothing;
             }
@@ -1152,6 +1160,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FreeSpace(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }

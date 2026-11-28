@@ -29,6 +29,7 @@ use crate::experiment::{
     Experiment, Lab, MAX_CRF_VALUES, MAX_PRESET_VALUES, Measuring, Sort, Trial, estimate, lowest,
     parse_values,
 };
+use crate::free_space;
 use crate::metrics::{self, Phase};
 use crate::queue::{ItemId, ItemState};
 use crate::recovery::{Disk, RealDisk};
@@ -186,6 +187,7 @@ impl Session {
             Input::Show => {
                 self.lab.shown = true;
                 self.check_experiment_source();
+                let _ = self.check_output_space(true);
             }
             Input::Close => self.lab.shown = false,
             Input::Typed(crfs, presets) => {
@@ -745,6 +747,71 @@ impl Session {
         }
     }
 
+    /// While the panel shows, checks on another thread the free space of
+    /// the folder that the trial outputs go to: on each show (`again`), and
+    /// when the selected source moves the outputs to another folder.
+    /// [`Self::output_space_checked`] takes the answer. Returns whether the
+    /// panel changed.
+    pub(super) fn check_output_space(&mut self, again: bool) -> bool {
+        if !self.lab.shown {
+            return false;
+        }
+        // The trial outputs go next to the source.
+        let folder = self.state.experiment_source().ok().and_then(|(item, _)| {
+            let parent = item.source().parent()?;
+            Some(if parent.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                parent.to_path_buf()
+            })
+        });
+        if !again && self.lab.space.as_ref().map(|(shown, _)| shown) == folder.as_ref() {
+            return false;
+        }
+        // An answer of an earlier check does not apply.
+        self.lab.space_check += 1;
+        self.lab.dirty = true;
+        let Some(folder) = folder else {
+            self.lab.space = None;
+            return true;
+        };
+        self.lab.space = Some((folder.clone(), None));
+        let check = self.lab.space_check;
+        let post = Arc::clone(&self.post);
+        let path = folder.clone();
+        // A slow or network disk must not stop the window.
+        let spawned = thread::Builder::new()
+            .name("experiment-space-check".into())
+            .spawn(move || {
+                let found = free_space::available_bytes(&path).map_err(|e| e.to_string());
+                post(Route::ExperimentSpace(check), Delivery::FreeSpace(found));
+            });
+        if let Err(error) = spawned {
+            self.lab.space = Some((
+                folder,
+                Some(Err(format!("Studio could not start the check. {error}"))),
+            ));
+        }
+        true
+    }
+
+    /// The answer of free-space check `check`.
+    pub(super) fn output_space_checked(&mut self, check: u64, delivery: Delivery) -> Outcome {
+        let (Delivery::FreeSpace(found), Some((_, answer))) = (delivery, &mut self.lab.space)
+        else {
+            return Outcome::nothing();
+        };
+        if check != self.lab.space_check {
+            return Outcome::nothing();
+        }
+        *answer = Some(found);
+        self.lab.dirty = true;
+        Outcome {
+            experiment: self.lab.take_dirty(),
+            ..Outcome::nothing()
+        }
+    }
+
     /// Whether the items of the experiment wait.
     #[must_use]
     pub fn experiment_waits(&self) -> bool {
@@ -1017,6 +1084,33 @@ mod tests {
         let _ = session.deliver(Route::Job(7), Delivery::Event(envelope), Instant::now());
         assert!(answer(&mut session).experiment);
         assert!(!session.experiment().source_changed());
+    }
+
+    #[test]
+    fn only_the_answer_of_the_last_free_space_check_applies() {
+        use crate::engine::Delivery;
+        use crate::session::Route;
+
+        let mut session = session(None);
+        // No checked source: no folder to check, and nothing runs.
+        let _ = session.experiment_input(Input::Show, Instant::now());
+        assert!(session.lab.space.is_none());
+        session.lab.space = Some((std::path::PathBuf::from("out"), None));
+        session.lab.space_check = 2;
+        let older = session.deliver(
+            Route::ExperimentSpace(1),
+            Delivery::FreeSpace(Ok(1)),
+            Instant::now(),
+        );
+        assert!(!older.experiment);
+        assert_eq!(session.experiment().space(), None);
+        let last = session.deliver(
+            Route::ExperimentSpace(2),
+            Delivery::FreeSpace(Err("No disk.".into())),
+            Instant::now(),
+        );
+        assert!(last.experiment);
+        assert_eq!(session.experiment().space(), Some(&Err("No disk.".into())));
     }
 
     #[test]
