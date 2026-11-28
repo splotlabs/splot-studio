@@ -11,6 +11,8 @@
 //! again from the beginning later.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::thread;
 use std::time::Instant;
 
 use studio_domain::compare::metrics::PictureFormat;
@@ -29,7 +31,7 @@ use crate::experiment::{
 };
 use crate::metrics::{self, Phase};
 use crate::queue::{ItemId, ItemState};
-use crate::recovery::RealDisk;
+use crate::recovery::{Disk, RealDisk};
 use crate::state::{RelatedAction, Trials};
 
 /// Something the user did in the experiment panel.
@@ -164,7 +166,7 @@ impl Session {
         }
         let format = format_of(facts);
         Ok(Plan {
-            estimate: estimate(&format, facts.frame_count, jobs.len()),
+            estimate: estimate(&format, facts.frame_count, &jobs),
             source,
             format,
             codec,
@@ -181,7 +183,10 @@ impl Session {
         }
         self.lab.dirty = true;
         match input {
-            Input::Show => self.lab.shown = true,
+            Input::Show => {
+                self.lab.shown = true;
+                self.check_experiment_source();
+            }
             Input::Close => self.lab.shown = false,
             Input::Typed(crfs, presets) => {
                 self.lab.typed = (crfs, presets);
@@ -269,6 +274,9 @@ impl Session {
         });
         self.lab.selected = None;
         self.lab.sort = Sort::Trial;
+        self.lab.source_changed = false;
+        // An answer about the replaced experiment does not apply.
+        self.lab.source_check += 1;
         self.lab.say(
             format!("Studio queued {count} trials. They run one at a time."),
             false,
@@ -682,11 +690,58 @@ impl Session {
             );
         }
         self.stop_measuring();
+        self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;
         self.lab.sort = Sort::Trial;
         self.lab.notice = None;
+        self.lab.source_changed = false;
+        self.check_experiment_source();
         Some("The experiment of the file shows its recorded results. Studio checks each file again before Compare or Analyze shows it.".into())
+    }
+
+    /// Checks on another thread that the source file still has the size
+    /// and the modification time of the experiment, as a job preflight
+    /// checks it. [`Self::experiment_source_checked`] takes the answer.
+    pub(super) fn check_experiment_source(&mut self) {
+        let Some(path) = self
+            .lab
+            .experiment
+            .as_ref()
+            .and_then(|e| e.source.path.to_path_buf().ok())
+        else {
+            return;
+        };
+        self.lab.source_check += 1;
+        let check = self.lab.source_check;
+        let post = Arc::clone(&self.post);
+        // A file on a slow or network disk must not stop the window. Without
+        // a thread the mark stays as it was, and the next show checks again.
+        let _ = thread::Builder::new()
+            .name("experiment-source-check".into())
+            .spawn(move || {
+                let found = RealDisk.fingerprint(&path);
+                post(Route::ExperimentSource(check), Delivery::Fingerprint(found));
+            });
+    }
+
+    /// The answer of check `check`: a missing file or another identity
+    /// marks the experiment. Its results stay.
+    pub(super) fn experiment_source_checked(&mut self, check: u64, delivery: Delivery) -> Outcome {
+        let (Delivery::Fingerprint(found), Some(experiment)) = (delivery, &self.lab.experiment)
+        else {
+            return Outcome::nothing();
+        };
+        let changed = found != Some(experiment.source.fingerprint);
+        if check != self.lab.source_check || changed == self.lab.source_changed {
+            return Outcome::nothing();
+        }
+        self.lab.source_changed = changed;
+        self.lab.dirty = true;
+        Outcome {
+            experiment: self.lab.take_dirty(),
+            ..Outcome::nothing()
+        }
     }
 
     /// Whether the items of the experiment wait.
@@ -835,6 +890,132 @@ mod tests {
         assert_eq!(Some(&saved.setup.b), opened.trials[0].result());
         assert!(matches!(session.compare().status(), Status::Failed { .. }));
         assert!(session.experiment().measuring().is_none());
+    }
+
+    #[test]
+    fn open_asks_first_for_an_ended_experiment_that_no_file_holds() {
+        let scratch = Scratch::new("experiment-unsaved");
+        let ended = crate::experiment::tests::sample(&scratch.0);
+        // After a restart Studio cannot tell whether a file holds it.
+        let mut session = session(Some(ended.clone()));
+        assert!(session.open_replaces_unsaved());
+        // A save holds it, until it changes.
+        let record = session.investigation().record().clone();
+        session.investigation_saved(Ok((record.clone(), Some(ended.clone()))));
+        assert!(!session.open_replaces_unsaved());
+        session
+            .lab
+            .experiment
+            .as_mut()
+            .unwrap_or_else(|| unreachable!())
+            .trials[0]
+            .unmeasured = Some("x".into());
+        assert!(session.open_replaces_unsaved());
+        // A save that failed holds nothing new.
+        session.investigation_saved(Err("No space.".into()));
+        assert!(session.open_replaces_unsaved());
+        // An experiment from a file is in that file.
+        let mut from_file = ended.clone();
+        from_file.trials.truncate(1);
+        assert!(session.experiment_opened(Some(from_file)).is_some());
+        assert!(!session.open_replaces_unsaved());
+        // Open keeps an experiment whose trials wait or run: nothing to ask.
+        let mut running = ended;
+        running.trials[1].outcome = None;
+        assert!(!self::session(Some(running)).open_replaces_unsaved());
+    }
+
+    #[test]
+    fn a_changed_source_marks_the_experiment_and_keeps_its_results() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        use studio_domain::job::{Failure, FailureCode};
+        use studio_domain::protocol::{Envelope, Event, PROTOCOL_VERSION};
+
+        use crate::engine::Delivery;
+        use crate::recovery::{Disk, RealDisk};
+        use crate::session::Route;
+
+        let scratch = Scratch::new("experiment-source");
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        let source = experiment.source.path.to_path_buf().unwrap_or_default();
+        std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
+        experiment.source.fingerprint = RealDisk
+            .fingerprint(&source)
+            .unwrap_or_else(|| unreachable!());
+        let (sent, checks) = mpsc::channel();
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(move |route, delivery| {
+                let _ = sent.send((route, delivery));
+            }),
+            None,
+        );
+        session.lab.experiment = Some(experiment.clone());
+        let answer = |session: &mut Session| {
+            let (route, delivery) = checks
+                .recv_timeout(Duration::from_secs(30))
+                .unwrap_or_else(|e| unreachable!("{e}"));
+            assert!(matches!(route, Route::ExperimentSource(_)), "{route:?}");
+            session.deliver(route, delivery, Instant::now())
+        };
+        let show = |session: &mut Session| {
+            let _ = session.experiment_input(Input::Close, Instant::now());
+            let _ = session.experiment_input(Input::Show, Instant::now());
+        };
+
+        // The same file: no mark.
+        show(&mut session);
+        assert!(!answer(&mut session).experiment);
+        assert!(!session.experiment().source_changed());
+
+        // Another file at the source path: the mark, and the results stay.
+        std::fs::write(&source, b"another source").unwrap_or_else(|e| unreachable!("{e}"));
+        show(&mut session);
+        assert!(answer(&mut session).experiment);
+        assert!(session.experiment().source_changed());
+        assert_eq!(session.experiment().experiment(), Some(&experiment));
+
+        // An older answer does not apply. The original file is back for
+        // check 1, then the file goes before check 2.
+        experiment.source.fingerprint = RealDisk
+            .fingerprint(&source)
+            .unwrap_or_else(|| unreachable!());
+        session.lab.experiment = Some(experiment.clone());
+        show(&mut session);
+        let older = checks
+            .recv_timeout(Duration::from_secs(30))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        std::fs::remove_file(&source).unwrap_or_else(|e| unreachable!("{e}"));
+        show(&mut session);
+        assert!(!session.deliver(older.0, older.1, Instant::now()).experiment);
+        assert!(session.experiment().source_changed());
+        let _ = answer(&mut session);
+        assert!(session.experiment().source_changed(), "a missing file");
+
+        // A job that found its source changed checks again. Here the file of
+        // the experiment is back, so the mark goes.
+        std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
+        experiment.source.fingerprint = RealDisk
+            .fingerprint(&source)
+            .unwrap_or_else(|| unreachable!());
+        session.lab.experiment = Some(experiment);
+        let failed = Event::Failed {
+            failure: Failure {
+                code: FailureCode::SourceChanged,
+                message: "The file changed.".into(),
+            },
+        };
+        let envelope = Envelope {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 7,
+            body: failed,
+        };
+        let _ = session.deliver(Route::Job(7), Delivery::Event(envelope), Instant::now());
+        assert!(answer(&mut session).experiment);
+        assert!(!session.experiment().source_changed());
     }
 
     #[test]

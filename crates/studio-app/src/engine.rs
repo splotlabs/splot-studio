@@ -258,6 +258,9 @@ pub enum Delivery {
     Advanced(AdvancedReply),
     /// A related job source and settings preflight finished.
     Related(crate::state::RelatedResolution),
+    /// The size and modification time of a file, or `None` when it is not a
+    /// readable regular file.
+    Fingerprint(Option<studio_domain::job::SourceFingerprint>),
 }
 
 /// The catalog and validation result for one Advanced generation.
@@ -587,9 +590,10 @@ impl EngineStatus {
                 Event::Error { message, .. } => Self::Failed(message),
                 other => Self::Failed(format!("answered Hello with {other:?}")),
             },
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
-                Self::Failed("The engine did not answer Hello.".into())
-            }
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Fingerprint(_) => Self::Failed("The engine did not answer Hello.".into()),
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }

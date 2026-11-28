@@ -17,6 +17,7 @@ use std::time::Instant;
 use slint::ComponentHandle;
 
 use super::{Controller, current, with};
+use crate::experiment::Experiment;
 use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record, Snapshot};
 use crate::portable_preset::publish;
 use crate::session::{Outcome, Session};
@@ -49,7 +50,7 @@ enum Job {
 #[derive(Debug)]
 enum Done {
     Failed(String),
-    Saved(Result<Record, String>),
+    Saved(Result<(Record, Option<Experiment>), String>),
     Opened(Result<Box<Loaded>, String>),
     Reported(Result<(), String>),
 }
@@ -59,9 +60,12 @@ fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
         Job::Save(path, snapshot) => {
-            let record = snapshot.view.investigation.clone();
+            let held = (
+                snapshot.view.investigation.clone(),
+                snapshot.view.experiment.clone(),
+            );
             let saved = investigation::save(&path, *snapshot);
-            Done::Saved(saved.map(|()| record).map_err(text))
+            Done::Saved(saved.map(|()| held).map_err(text))
         }
         Job::Open(path) => Done::Opened(investigation::load(&path).map(Box::new).map_err(text)),
         Job::Report(path, report) => {
@@ -206,8 +210,9 @@ impl Controller {
             let ctl = Rc::downgrade(self);
             move || {
                 with(&ctl, |ctl| {
-                    // Open replaces the notes and bookmarks: ask first when no file holds them.
-                    if ctl.session.borrow().investigation().unsaved() {
+                    // Open replaces the notes, the bookmarks and an ended
+                    // experiment: ask first when no file holds them.
+                    if ctl.session.borrow().open_replaces_unsaved() {
                         if let Some(window) = ctl.window.upgrade() {
                             window.global::<Investigation>().set_confirm_open(true);
                         }

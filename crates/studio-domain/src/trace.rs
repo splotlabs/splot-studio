@@ -147,6 +147,20 @@ impl TraceRequest {
             && (1..=MAX_TRACE_EVENTS).contains(&self.max_events)
             && (MIN_TRACE_BYTES..=MAX_TRACE_BYTES).contains(&self.max_bytes)
     }
+
+    /// The largest sidecar that this request can make, in bytes. The
+    /// capture records at most `max_events` events. Each event has one
+    /// record and at most one table entry, and a frame entry is the larger
+    /// entry. The header, the largest manifest and the digest are added.
+    /// `max_bytes` limits the memory of the encoder, not the file.
+    #[must_use]
+    pub const fn max_sidecar_bytes(&self) -> u64 {
+        let per_event = (record::EVENT_BYTES + record::FRAME_ENTRY_BYTES) as u64;
+        HEADER_BYTES as u64
+            + MAX_MANIFEST_BYTES as u64
+            + self.max_events as u64 * per_event
+            + DIGEST_BYTES as u64
+    }
 }
 
 /// Why a capture did not record every event of its request.

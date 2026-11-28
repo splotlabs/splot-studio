@@ -518,7 +518,7 @@ fn check_experiment(
         let job = trial.result().and_then(|result| result.encode.as_deref());
         let shown = (
             &trial.job.settings.values,
-            job.map(|job| (&job.codec, &job.effective)),
+            job.map(|job| (&job.codec, &job.requested.values, &job.effective)),
         );
         if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
             return Err(FileError::Limit(

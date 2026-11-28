@@ -35,7 +35,10 @@ fn seconds(us: u64) -> String {
 fn timing_text(wall: Option<u64>, timing: Option<&JobTiming>) -> String {
     let mut parts = Vec::new();
     if let Some(t) = timing {
-        parts.push(format!("encoder {}", seconds(t.encoder_us)));
+        parts.push(format!(
+            "encoder with packet writes and the flush to disk {}",
+            seconds(t.encoder_us)
+        ));
         parts.push(format!("source reading {}", seconds(t.source_us)));
         parts.push(format!("verification {}", seconds(t.verifying_us)));
         if t.trace_us > 0 {
@@ -55,7 +58,7 @@ fn timing_text(wall: Option<u64>, timing: Option<&JobTiming>) -> String {
 /// The timing of a trial in the table: the encoder and the wall time.
 fn timing_cell(wall: Option<u64>, timing: Option<&JobTiming>) -> String {
     let parts: Vec<String> = [
-        timing.map(|t| format!("encoder {}", seconds(t.encoder_us))),
+        timing.map(|t| format!("encoder and writes {}", seconds(t.encoder_us))),
         wall.map(|w| format!("wall {}", seconds(w))),
     ]
     .into_iter()
@@ -243,6 +246,18 @@ fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, 
     (commands.trim_end().to_owned(), caption, marker)
 }
 
+/// The part of the storage basis for `traced` trials with a decision trace.
+fn trace_basis(traced: usize) -> String {
+    match traced {
+        0 => String::new(),
+        1 => ", and the largest decision trace file that its request allows for the traced trial"
+            .into(),
+        n => format!(
+            ", and the largest decision trace file that its request allows for each of the {n} traced trials"
+        ),
+    }
+}
+
 fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
     match session.experiment_plan() {
         Err(why) => (vec![why], true, "Queue Trials".into()),
@@ -281,17 +296,19 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
                 "Outputs, next to the source: {}.",
                 names.join(", ")
             ));
+            let traced = plan.jobs.iter().filter(|job| job.trace.is_some()).count();
             lines.push(match plan.estimate {
                 Some(bytes) => format!(
-                    "Storage: at most about {} for all outputs. Basis: each output at most the size of the uncompressed source pictures. Real outputs are usually much smaller.",
-                    present::bytes(bytes)
+                    "Storage: at most about {} for all outputs. Basis: each output at most the size of the uncompressed source pictures{}. Real outputs are usually much smaller.",
+                    present::bytes(bytes),
+                    trace_basis(traced),
                 ),
                 None => "Storage: Studio cannot estimate it, because the check of the source did not count its frames.".into(),
             });
             if plan.omits {
                 lines.push("The outputs are video only. Queue to leave the other tracks and chapters of the source out.".into());
             }
-            if plan.jobs.iter().any(|job| job.trace.is_some()) {
+            if traced > 0 {
                 lines.push("Each trial also captures the decision trace that Encode asks for. Its time shows as trace time.".into());
             }
             if session.experiment().experiment().is_some() {
@@ -310,7 +327,12 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
     }
 }
 
-fn summary(experiment: &Experiment, rows: &[Row], measuring: Option<usize>) -> String {
+fn summary(
+    experiment: &Experiment,
+    rows: &[Row],
+    measuring: Option<usize>,
+    source_changed: bool,
+) -> String {
     let count = |f: fn(&TrialOutcome) -> bool| {
         experiment
             .trials
@@ -328,6 +350,12 @@ fn summary(experiment: &Experiment, rows: &[Row], measuring: Option<usize>) -> S
     );
     if let Some(trial) = measuring {
         let _ = write!(text, " Studio measures trial {}.", trial + 1);
+    }
+    if source_changed {
+        text.push_str(
+            " The source file changed after this experiment, or it is missing. The results \
+             and the ranking are about the old source.",
+        );
     }
     text
 }
@@ -424,15 +452,19 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     };
     let rows = experiment.rows(lab.sort());
     let measuring = lab.measuring();
-    global.set_summary(summary(experiment, &rows, measuring).into());
+    global.set_summary(summary(experiment, &rows, measuring, lab.source_changed()).into());
     let codec = &experiment.codec.codec_revision;
     global.set_policy(model(vec![
         "Ranked trials have a complete measurement of every picture against the same source, with the same metric version, picture format, alignment, film grain policy and codec. PSNR compares code values of all planes, as Compare measures them.".into(),
-        "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
+        "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder time includes the packet writes and the flush of the output file to disk. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
         format!("Codec {}. Engine option schema {}.", codec.get(..12).unwrap_or(codec), experiment.codec.schema).into(),
         experiment.estimate.map_or_else(
             || "Storage estimate when queued: not known.".to_owned(),
-            |bytes| format!("Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial.", present::bytes(bytes)),
+            |bytes| format!(
+                "Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial{}.",
+                present::bytes(bytes),
+                trace_basis(experiment.trials.iter().filter(|t| t.job.trace.is_some()).count()),
+            ),
         ).into(),
     ]));
     let selected = lab.selected();
@@ -526,11 +558,12 @@ mod tests {
         };
         assert_eq!(
             timing_text(Some(2_000_000), Some(&timing)),
-            "encoder 1.50 s, source reading 0.25 s, verification 0.12 s, wall 2.00 s"
+            "encoder with packet writes and the flush to disk 1.50 s, source reading 0.25 s, \
+             verification 0.12 s, wall 2.00 s"
         );
         assert_eq!(
             timing_cell(Some(2_000_000), Some(&timing)),
-            "encoder 1.50 s · wall 2.00 s"
+            "encoder and writes 1.50 s · wall 2.00 s"
         );
     }
 }

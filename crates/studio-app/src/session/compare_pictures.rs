@@ -129,7 +129,10 @@ impl Session {
                 self.compare_pictures
                     .process_ended(&ending_text(&ending), incompatible)
             }
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => Vec::new(),
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Fingerprint(_) => Vec::new(),
         };
         let mut outcome = self.run_compare_pictures(effects);
         if self.compare_pictures.changed() {

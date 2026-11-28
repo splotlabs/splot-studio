@@ -7,7 +7,7 @@ use std::time::Instant;
 use studio_domain::job::{
     ChromaLayout, Failure, FailureCode, JobReport, SourceFingerprint, WirePath,
 };
-use studio_domain::options::OptionRequest;
+use studio_domain::options::{OptionRequest, OptionValue};
 use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
 
 use super::*;
@@ -192,7 +192,7 @@ fn a_matrix_is_whole_numbers_in_range_sorted_once_each_and_bounded() {
 }
 
 #[test]
-fn the_estimate_is_the_uncompressed_pictures_of_each_trial() {
+fn the_estimate_is_the_uncompressed_pictures_and_the_trace_file_of_each_trial() {
     let format = |bit_depth| PictureFormat {
         width: 64,
         height: 36,
@@ -201,12 +201,26 @@ fn the_estimate_is_the_uncompressed_pictures_of_each_trial() {
     };
     // 64 x 36 luma and two 32 x 18 chroma planes.
     let picture = 64 * 36 + 2 * 32 * 18;
-    assert_eq!(estimate(&format(8), Some(24), 3), Some(picture * 24 * 3));
+    let mut jobs = vec![job(24, 10), job(32, 10), job(40, 10)];
     assert_eq!(
-        estimate(&format(10), Some(24), 3),
+        estimate(&format(8), Some(24), &jobs),
+        Some(picture * 24 * 3)
+    );
+    assert_eq!(
+        estimate(&format(10), Some(24), &jobs),
         Some(2 * picture * 24 * 3)
     );
-    assert_eq!(estimate(&format(8), None, 3), None);
+    assert_eq!(estimate(&format(8), None, &jobs), None);
+    // A traced trial also publishes its trace file, bounded by its request.
+    let request = studio_domain::trace::TraceRequest {
+        max_events: 2000,
+        ..studio_domain::trace::TraceRequest::default()
+    };
+    jobs[1].trace = Some(Box::new(request));
+    assert_eq!(
+        estimate(&format(8), Some(24), &jobs),
+        Some(picture * 24 * 3 + request.max_sidecar_bytes())
+    );
 }
 
 #[test]
@@ -398,6 +412,43 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     assert!(refused(&|e| {
         e.trials[0].lowest = Some(Position { a: None, b: None });
     }));
+    // A matrix: each trial once, and no other setting changes between trials.
+    let why = |edit: &dyn Fn(&mut Experiment)| {
+        let mut experiment = good.clone();
+        edit(&mut experiment);
+        experiment.validate().err().unwrap_or_default()
+    };
+    assert!(
+        why(&|e| e.trials[1] = e.trials[0].clone()).contains("same rate factor"),
+        "a trial twice"
+    );
+    assert!(
+        why(&|e| {
+            let job = &mut e.trials[1].job;
+            job.settings
+                .values
+                .insert("film_grain".into(), OptionValue::Integer(4));
+        })
+        .contains("differ in a setting")
+    );
+    assert!(
+        why(&|e| e.trials[1].job.settings.base.output = OutputKind::Av2AnnexB).contains("differ")
+    );
+    // A result names the settings and the codec of its own trial.
+    let result = |edit: fn(&mut EncodeProvenance)| {
+        why(&|e| {
+            if let Some(TrialOutcome::Completed { result, .. }) = &mut e.trials[0].outcome
+                && let Some(job) = result.encode.as_deref_mut()
+            {
+                edit(job);
+            }
+        })
+    };
+    assert!(
+        result(|job| job.requested.base.crf = Crf::new(50).unwrap_or_else(|e| unreachable!("{e}")))
+            .contains("other settings than its trial")
+    );
+    assert!(result(|job| job.codec = None).contains("other settings than its trial"));
     // The serde form round-trips.
     let text = serde_json::to_string(&good).unwrap_or_default();
     let back: Result<Experiment, _> = serde_json::from_str(&text);
