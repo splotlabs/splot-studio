@@ -46,8 +46,9 @@ pub struct SideText {
     pub lines: Vec<String>,
     /// Values that must stay exact: the digest and the path.
     pub exact: Vec<String>,
-    /// The decoder operating points that the read stream declares, after
-    /// the default. Empty when there is nothing to choose from.
+    /// The decoder selections that the side offers: the stream default,
+    /// then the operating points that the read stream declares. Empty when
+    /// the stream declares none.
     pub points: Vec<String>,
     /// The selected operating point, as an index into `points`.
     pub point: usize,
