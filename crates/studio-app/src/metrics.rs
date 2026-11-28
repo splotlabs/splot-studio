@@ -92,6 +92,7 @@ pub enum Phase {
     /// The engine ended the measurement and holds its rows.
     Ended(MetricEnd),
     /// The engine process ended or sent rows that the request does not hold.
+    /// The engine did not check the files at the end, so Studio keeps no row.
     Interrupted(String),
 }
 
@@ -587,21 +588,43 @@ impl Metrics {
     pub(crate) fn interrupted(&mut self, detail: &str) {
         self.export = None;
         self.asking = None;
-        if let Some(measurement) = &mut self.measurement {
-            // An ended measurement keeps its end: the values stay what they were.
-            if measurement.active() {
-                measurement.phase = Phase::Interrupted(format!("The engine stopped. {detail}"));
-            }
+        let Some(measurement) = &mut self.measurement else {
+            return;
+        };
+        self.dirty = true;
+        // An ended measurement keeps its end: the values stay what they were.
+        if !measurement.active() {
             measurement.held = false;
-            self.dirty = true;
+            return;
+        }
+        // An exit status has no full stop. The text that follows is a new sentence.
+        let stop = if detail.is_empty() || detail.ends_with('.') {
+            ""
+        } else {
+            "."
+        };
+        let message = format!(
+            "The engine stopped after {} of {}. {detail}{stop}",
+            measurement.rows.len(),
+            crate::present::metrics::pairs(measurement.request.coverage.pairs)
+        );
+        self.interrupt(message);
+    }
+
+    /// Ends the measurement without the end check of the engine. Studio did
+    /// not check the files after the rows, so they are not a result. The
+    /// rows go, and no view or report can show them.
+    fn interrupt(&mut self, message: String) {
+        if let Some(measurement) = &mut self.measurement {
+            measurement.phase = Phase::Interrupted(message);
+            measurement.held = false;
+            measurement.rows.clear();
+            self.selected = None;
         }
     }
 
     fn fail(&mut self, message: &str) -> Vec<Effect> {
-        if let Some(measurement) = &mut self.measurement {
-            measurement.phase = Phase::Interrupted(message.to_owned());
-            measurement.held = false;
-        }
+        self.interrupt(message.to_owned());
         self.dirty = true;
         vec![Effect::Stop]
     }

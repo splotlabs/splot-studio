@@ -281,11 +281,15 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
         polls.set(polls.get() + 1);
         false
     };
-    let full = measure(&request, &poll, &poll, &stop, &mut |_, _| {});
+    let mut sent = 0;
+    let full = measure(&request, &poll, &poll, &stop, &mut |_, rows| {
+        sent += rows.len();
+    });
     assert_eq!(
         full.map(|(rows, end)| (rows.len(), end)),
         Some((4, MetricEnd::Complete))
     );
+    assert_eq!(sent, 4);
     let total = polls.get();
     // The process ends before the first picture, during the decode and
     // during the hash of the rest.
@@ -295,8 +299,16 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
             polls.set(polls.get() + 1);
             polls.get() > limit
         };
-        let measured = measure(&request, &ended, &ended, &stop, &mut |_, _| {});
+        // The rows of each page, and whether a poll had reported the end before the page.
+        let mut pages = Vec::new();
+        let measured = measure(&request, &ended, &ended, &stop, &mut |_, rows| {
+            pages.push((rows.len(), polls.get() > limit));
+        });
         assert_eq!(measured, None, "{limit} of {total}");
+        assert!(
+            pages.iter().all(|(_, after_end)| !after_end),
+            "{limit} of {total}: {pages:?}"
+        );
     }
     Ok(())
 }

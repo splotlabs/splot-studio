@@ -161,15 +161,24 @@ fn a_partial_or_unmatched_result_is_not_called_a_score_of_the_streams() {
         "Measured 3 pairs. The engine process ended. Measure again to export a report."
     );
     assert!(!ended.partial && !ended.can_export && ended.can_measure);
-    let mut interrupted = measured(&compare, &rows[..1], None);
+    // The process ends during the measurement. The engine did not check the
+    // files after the rows, so the section shows no value of them.
+    let mut interrupted = measured(&compare, &rows[..2], None);
+    interrupted.select(1);
     interrupted.interrupted("exit status 9");
+    assert_eq!(interrupted.selected_row(), None);
     let interrupted = view(&compare, &interrupted);
-    assert!(interrupted.problem && !interrupted.can_export && interrupted.can_measure);
-    assert!(
-        interrupted
-            .status
-            .contains("Measure again to export a report.")
+    assert_eq!(
+        interrupted.status,
+        "The engine stopped after 2 of 3 pairs. exit status 9. Studio did not check the files \
+         after the measured pairs. Their values are not a result. Studio keeps none of them. \
+         Measure again."
     );
+    assert!(interrupted.problem && !interrupted.can_export && interrupted.can_measure);
+    assert!(interrupted.scope.is_empty() && !interrupted.partial);
+    assert!(interrupted.aggregate.is_empty() && interrupted.frames.is_empty());
+    assert!(interrupted.graph.commands.is_empty() && interrupted.selection.is_empty());
+    assert_eq!(interrupted.policy.len(), 4);
 }
 
 #[test]

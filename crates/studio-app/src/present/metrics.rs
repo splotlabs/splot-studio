@@ -346,6 +346,10 @@ pub(crate) fn scope_text(
     }
 }
 
+/// Why an interrupted measurement shows no value.
+pub(crate) const UNCHECKED: &str = "Studio did not check the files after the measured pairs. \
+                                    Their values are not a result. Studio keeps none of them.";
+
 fn status(measurement: &Measurement) -> (String, bool) {
     let measured = measurement.rows().len() as u64;
     let total = pairs(measurement.request().coverage.pairs);
@@ -361,9 +365,7 @@ fn status(measurement: &Measurement) -> (String, bool) {
             false,
         ),
         Phase::Ended(end) => end_text(end, measured, &total),
-        Phase::Interrupted(message) => {
-            (format!("{message} Measure again to export a report."), true)
-        }
+        Phase::Interrupted(message) => (format!("{message} {UNCHECKED} Measure again."), true),
     }
 }
 
