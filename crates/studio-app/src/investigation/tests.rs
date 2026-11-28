@@ -172,6 +172,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
                 comparison: Some(comparison(&media.join("a.ivf"), &media.join("b.ivf"))),
                 investigation: record(),
                 metrics: Some(saved_metrics(&media)),
+                earlier_metrics: Vec::new(),
             },
             codec_revision: Some(CODEC.into()),
             refused: 0,

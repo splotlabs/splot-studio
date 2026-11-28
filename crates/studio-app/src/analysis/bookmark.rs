@@ -12,7 +12,7 @@
 
 use std::path::Path;
 
-use studio_domain::analysis::{Row, SourceDigest};
+use studio_domain::analysis::{DocumentSummary, Row, SourceDigest};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::timeline::TimelineTarget;
@@ -115,6 +115,15 @@ pub struct OutputTarget {
 }
 
 impl OutputTarget {
+    /// Whether `summary` is a read of the bytes that Compare read: the same
+    /// digest, or the same size and time when one side has no digest.
+    fn read_in(&self, summary: &DocumentSummary) -> bool {
+        match (&self.digest, whole_digest(summary)) {
+            (Some(then), Some(now)) => then == now,
+            _ => same_file(self.fingerprint, summary.fingerprint),
+        }
+    }
+
     /// Output `output` of the file that Compare read with this fingerprint
     /// and digest, at this decoder operating point.
     #[must_use]
@@ -139,6 +148,10 @@ impl Analysis {
     /// that file. Then selects output picture `target.output` once the read
     /// ends: Studio builds the timeline of the document when it has none.
     /// A read or a timeline that already exists is used again.
+    ///
+    /// A document that was read from other bytes than Compare read is read
+    /// again first: its read can be older than a change of the file. The
+    /// engine checks the file again when it locates the output.
     pub(crate) fn open_output(
         &mut self,
         path: &Path,
@@ -147,19 +160,19 @@ impl Analysis {
     ) -> Vec<Effect> {
         let mut out = Vec::new();
         self.dirty = true;
-        let usable = |doc: &Document| {
-            doc.path == path && !matches!(doc.phase, Phase::Failed { .. } | Phase::Missing)
-        };
-        match self.documents.iter().position(usable) {
-            Some(at) => {
-                self.cancel_timeline_location(self.shown);
-                self.show_document(at, &mut out);
-            }
-            None => self.open(path.to_path_buf(), origin, &mut out),
-        }
+        self.cancel_timeline_location(self.shown);
+        self.open(path.to_path_buf(), origin, &mut out);
         // `open` refuses a document over the limit and says so.
-        if let Some(at) = self.documents.iter().position(usable) {
-            self.documents[at].output_target = Some(target);
+        if let Some(at) = self.document_of(path) {
+            let doc = &mut self.documents[at];
+            let older = matches!(&doc.phase, Phase::Open(summary) if !target.read_in(summary));
+            doc.output_target = Some(target);
+            if older {
+                doc.notice = None;
+                self.read_again(at, &mut out);
+                // The output of Compare replaces the view of the older read.
+                self.documents[at].restore = None;
+            }
             self.advance_output(at, &mut out);
         }
         out
@@ -184,11 +197,7 @@ impl Analysis {
                 return;
             }
         };
-        let same = match (&target.digest, whole_digest(summary)) {
-            (Some(then), Some(now)) => then == now,
-            _ => same_file(target.fingerprint, summary.fingerprint),
-        };
-        let problem = if !same {
+        let problem = if !target.read_in(summary) {
             Some(format!(
                 "The file changed after Compare read it. Studio did not select output {output}."
             ))

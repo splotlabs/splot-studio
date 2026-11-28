@@ -12,7 +12,9 @@
 //!
 //! A stream must still have the size, the modification time and the SHA-256
 //! digest that the comparison recorded. A source must still match its
-//! fingerprint. Rows from an input that changed are dropped.
+//! fingerprint. Rows from an input that changed are dropped. A stop does
+//! not skip the check: the rest of each stream is hashed before the end is
+//! sent. Only the end of the process skips it, and then no end is sent.
 //!
 //! The process keeps the rows of its newest measurement for the report.
 
@@ -127,6 +129,7 @@ impl Archive {
                 let (rows, end) = measure(
                     &request,
                     &|| shared.cancelled(operation),
+                    &|| shared.stopped(),
                     &stop,
                     &mut |first, rows| {
                         shared.send(
@@ -215,17 +218,19 @@ impl Archive {
 ///
 /// The rows that stay valid are returned: all of them for a complete
 /// measurement, those before the stop or the failure otherwise, and none
-/// when an input changed.
+/// when an input changed. `cancelled` is a stop of this measurement or the
+/// end of the process. `ended` is the end of the process only.
 pub(super) fn measure(
     request: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     emit: &mut dyn FnMut(u64, &[MetricRow]),
 ) -> (Vec<MetricRow>, MetricEnd) {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
     let mut reported = Instant::now();
-    let outcome = run(request, cancelled, stop, &mut |row| {
+    let outcome = run(request, cancelled, ended, stop, &mut |row| {
         rows.push(row);
         let waiting = rows.len() - sent;
         if waiting >= MAX_METRIC_ROWS_PER_MESSAGE
@@ -242,7 +247,8 @@ pub(super) fn measure(
             rows.clear();
             MetricEnd::Failed { code, message }
         }
-        Err(_) if cancelled() => MetricEnd::Cancelled,
+        // `run` verified the inputs before it reports a stop.
+        Err(Refusal { code, .. }) if code == AnalysisFailure::Cancelled => MetricEnd::Cancelled,
         Err(Refusal { code, message }) => MetricEnd::Failed { code, message },
     };
     for page in rows
@@ -259,6 +265,7 @@ pub(super) fn measure(
 fn run(
     request: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_row: &mut dyn FnMut(MetricRow),
 ) -> Result<(), Refusal> {
@@ -273,8 +280,10 @@ fn run(
     let mut file_a = StreamFile::open(Side::A, &identity.a)?;
     let mut file_b = StreamFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
-    let mut hashed_a = file_a.as_mut().map(|file| file.hashed(cancelled));
-    let mut hashed_b = file_b.hashed(cancelled);
+    // The reads stop at the end of the process only. A stop of the
+    // measurement ends the decode, and the hash still reads the rest.
+    let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
+    let mut hashed_b = file_b.hashed(ended);
     let outcome = pairs(
         request,
         hashed_a.as_mut(),
@@ -284,13 +293,14 @@ fn run(
         on_row,
     );
     // The bytes after the last measured picture are part of the identity.
-    // A stop ends the read of those bytes. A failure does not.
-    let digests = if cancelled() {
+    // The end of the process ends the read of those bytes. A stop or a
+    // failure does not: the rows before it must come from the compared files.
+    let digests = if ended() {
         drop((hashed_a, hashed_b));
         None
     } else {
-        let digest_a = hashed_a.map(|hashed| rest(hashed, cancelled)).transpose();
-        Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, cancelled)?))))
+        let digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
+        Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
     if matches!(&outcome, Err(refusal) if refusal.code == AnalysisFailure::SourceChanged) {
@@ -305,7 +315,11 @@ fn run(
         file.verify(&digest)?;
     }
     file_b.verify(&digest_b)?;
-    outcome
+    match outcome {
+        // A stop can end a read or a decode with another code.
+        Err(_) if cancelled() => Err(cancelled_read()),
+        outcome => outcome,
+    }
 }
 
 /// Measures every pair of the request from the two open inputs.

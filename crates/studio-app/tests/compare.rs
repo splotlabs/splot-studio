@@ -1134,6 +1134,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     };
     assert_eq!(rig.session.compare_position(), Some(fitted_row));
     assert!(!restored.row_unmatched, "{}", restored.row_status);
+    finding_and_back(&mut rig, &scratch, fitted_row);
     // The first row has output 0 of side A only. The single view shows side B.
     let unmatched_row = rig.pictured("the first restored row", &[PictureInput::Seek(0)]);
     assert!(unmatched_row.row_unmatched);
@@ -1195,4 +1196,81 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(!rig.area().get_available());
     assert!(!rig.session.comparing_pictures());
     assert_eq!(rig.session.compare_position(), None);
+}
+
+/// A real validation finding in Analyze, the way back from it, and back to
+/// Compare: the comparison keeps its pair and its row, and nothing is read
+/// again.
+fn finding_and_back(rig: &mut Rig, scratch: &Scratch, row: studio_domain::compare::Position) {
+    use studio_app::analysis::Input as Analyze;
+
+    let window = rig.window.clone_strong();
+    let analysis = window.global::<studio_app::Analysis>();
+    let path = scratch.media("bad trailing bit.obu");
+    fs::write(&path, [0x01, 0x08, 0x02, 0x08, 0x00]).unwrap_or_else(|e| unreachable!("{e}"));
+    let session = rig.session.compare().saved();
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    let _ = rig.session.analysis_input(Analyze::Open(vec![path]));
+    let settled = |rig: &mut Rig, what: &str, done: &dyn Fn(&Session) -> bool| {
+        rig.settle(what, ANSWER_TIMEOUT, |s| done(s) && !s.analysis().waiting());
+        studio_app::render_analysis(&rig.window, rig.session.analysis());
+    };
+    settled(rig, "the fixture", &|s| {
+        s.analysis().shown().is_some_and(|d| d.summary().is_some())
+    });
+    let _ = rig.session.analysis_input(Analyze::RowClicked(0));
+    settled(rig, "the first row", &|s| {
+        s.analysis().shown().is_some_and(|d| d.selected().is_some())
+    });
+    let _ = rig.session.analysis_input(Analyze::Validate);
+    let _ = rig.session.analysis_input(Analyze::EvidenceView(2));
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        settled(rig, "the findings", &|_| true);
+        if !analysis.get_validation_running() && analysis.get_evidence_rows().row_count() > 0 {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "{}",
+            analysis.get_findings_status()
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(
+        analysis.get_evidence_rows().row_count() > 0,
+        "{}",
+        analysis.get_findings_status()
+    );
+    let before = rig
+        .session
+        .analysis()
+        .shown()
+        .and_then(|d| d.selected())
+        .map(|s| s.row.index);
+    let _ = rig.session.analysis_input(Analyze::EvidencePick(0));
+    settled(rig, "the finding", &|s| {
+        s.analysis()
+            .shown()
+            .and_then(|d| d.selected())
+            .map(|s| s.row.index)
+            != before
+    });
+    let _ = rig.session.analysis_input(Analyze::Back);
+    settled(rig, "the way back from the finding", &|s| {
+        s.analysis()
+            .shown()
+            .and_then(|d| d.selected())
+            .map(|s| s.row.index)
+            == before
+    });
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
+    rig.pictured("the pair again", &[]);
+    assert_eq!(
+        rig.session.compare().saved(),
+        session,
+        "the pair was not read again"
+    );
+    assert!(!rig.session.comparing(), "nothing is read again");
+    assert_eq!(rig.session.compare_position(), Some(row));
 }

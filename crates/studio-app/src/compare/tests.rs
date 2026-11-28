@@ -134,13 +134,82 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     assert!(saved.as_ref().is_some_and(|s| s.identity.is_some()));
     // An answer after the pair is ready changes nothing.
     assert_eq!(compare.event(b, facts(1, 1, "00")), []);
-    // Nor does Compare with Source again: the read pair stays.
+}
+
+/// Compare with Source on the shown pair reads both files again. The pair
+/// stays shown. Equal facts change nothing. Other facts fail the pair and
+/// name the side.
+#[test]
+fn compare_with_source_again_checks_both_files() {
+    let pair = |compare: &mut Compare, a: Event, b: Event| {
+        let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+        compare.event(ra, a);
+        compare.event(rb, b)
+    };
+    let mut compare = Compare::default();
+    pair(&mut compare, facts(9_000, 5, "aa"), facts(700, 5, "bb"));
+    compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    let session = ready(&compare).clone();
+    let saved = compare.saved();
+
+    // The same files: the session, its policy and its identity stay.
+    let effects = compare.pair_encode(stream("clip.ivf", Some(job(5, 700))));
+    let [a, b] = requests(&effects);
+    assert!(compare.reading() && compare.checking());
+    assert_eq!(ready(&compare), &session, "the pair stays shown");
+    // Another request while the check runs starts no other read.
     assert_eq!(
         compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))),
         []
     );
-    assert_eq!(ready(&compare).a.fingerprint.len, 9_000);
+    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert!(!compare.reading());
+    assert_eq!(ready(&compare), &session);
     assert_eq!(compare.saved(), saved);
+    assert_eq!(
+        compare.notice(),
+        Some("Studio read both files again. They did not change.")
+    );
+
+    // Side B has the same size and time but another digest.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.event(a, facts(9_000, 5, "aa"));
+    assert_eq!(compare.event(b, facts(700, 5, "cc")), [Effect::Stop]);
+    assert!(
+        failure(&compare).starts_with("The file of side B changed after Studio read it."),
+        "{}",
+        failure(&compare)
+    );
+    // Compare with Source on a failed pair reads it again as a new pair.
+    pair(&mut compare, facts(9_000, 5, "aa"), facts(700, 5, "cc"));
+    assert_eq!(
+        ready(&compare).b.digest.as_ref().map(|d| d.sha256.len()),
+        Some(64)
+    );
+
+    // A source with another fingerprint fails as a changed source.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.event(b, facts(700, 5, "cc"));
+    compare.event(a, facts(9_001, 5, "aa"));
+    assert!(
+        failure(&compare).starts_with("The file of side A changed after Studio read it."),
+        "{}",
+        failure(&compare)
+    );
+
+    // An engine that stops during the check leaves the pair as it was read.
+    pair(&mut compare, facts(9_000, 5, "aa"), facts(700, 5, "bb"));
+    let session = ready(&compare).clone();
+    let _ = compare.pair_encode(stream("clip.ivf", Some(job(5, 700))));
+    assert_eq!(compare.interrupted("It ended."), []);
+    assert!(!compare.reading());
+    assert_eq!(ready(&compare), &session);
+    assert!(
+        compare
+            .notice()
+            .is_some_and(|n| n.starts_with("Studio did not check"))
+    );
 }
 
 #[test]

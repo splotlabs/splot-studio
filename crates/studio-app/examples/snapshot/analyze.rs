@@ -302,6 +302,7 @@ fn restored(path: PathBuf) -> AppState {
                 comparison: None,
                 investigation: studio_app::investigation::Record::default(),
                 metrics: None,
+                earlier_metrics: Vec::new(),
             },
         }),
         problem: None,

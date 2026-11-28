@@ -207,6 +207,9 @@ pub struct RestoredView {
     pub investigation: crate::investigation::Record,
     /// The last quality measurement. A value that is not valid is dropped.
     pub metrics: Option<crate::metrics::SavedMetrics>,
+    /// The ended measurements of other pairs. A value that is not valid is
+    /// dropped. An investigation file has none.
+    pub earlier_metrics: Vec<crate::metrics::SavedMetrics>,
 }
 
 /// The model's values of a journalled view.
@@ -232,6 +235,7 @@ pub fn view(dto: &JournalView) -> RestoredView {
         comparison: dto.comparison.clone().filter(SavedComparison::is_native),
         investigation: dto.investigation.clone(),
         metrics: dto.metrics.clone().filter(|saved| saved.validate().is_ok()),
+        earlier_metrics: Vec::new(),
     }
 }
 
@@ -240,7 +244,12 @@ pub fn view(dto: &JournalView) -> RestoredView {
 /// [`Recovered::cleanups`] (and marked [`PartialFate::Pending`]).
 #[must_use]
 pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
-    let view = view(&journal.view);
+    let mut view = view(&journal.view);
+    view.earlier_metrics = journal
+        .earlier_metrics
+        .into_iter()
+        .filter(|saved| saved.validate().is_ok())
+        .collect();
     let mut exports = journal.exports;
     exports.recover();
     let mut items: Vec<Item> = Vec::with_capacity(journal.items.len());
@@ -507,6 +516,7 @@ mod tests {
 
     fn journal(state: JournalState) -> Journal {
         Journal {
+            earlier_metrics: Vec::new(),
             version: VERSION,
             next_id: 2,
             exports: crate::export_jobs::ExportJobs::default(),
