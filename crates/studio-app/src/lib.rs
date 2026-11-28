@@ -414,6 +414,14 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         move || send(Input::Close)
     });
     let side = |side: i32| if side == 0 { Side::A } else { Side::B };
+    global.on_choose_point({
+        let send = send.clone();
+        move |at, index| {
+            if let Ok(index) = usize::try_from(index) {
+                send(Input::OperatingPoint(side(at), index));
+            }
+        }
+    });
     global.on_analyze({
         let send = send.clone();
         move |at| send(Input::Analyze(side(at)))
