@@ -28,7 +28,7 @@ fn int(value: u64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
 }
 
-fn actions(actions: SideActions) -> CompareActions {
+fn actions(actions: &SideActions) -> CompareActions {
     let mut reasons: Vec<String> = Vec::new();
     for reason in [&actions.analyze, &actions.job]
         .into_iter()
@@ -39,7 +39,7 @@ fn actions(actions: SideActions) -> CompareActions {
         }
     }
     CompareActions {
-        analyze_text: match actions.analyze {
+        analyze_text: match &actions.analyze {
             Ok(output) => format!("Open Output {output} in Analyze").into(),
             Err(_) => "Open in Analyze".into(),
         },
@@ -56,8 +56,8 @@ fn actions(actions: SideActions) -> CompareActions {
 pub fn render_compare_actions(window: &AppWindow, session: &Session) {
     use studio_domain::compare::Side;
     let global = window.global::<Comparison>();
-    global.set_a_actions(actions(session.compare_actions(Side::A)));
-    global.set_b_actions(actions(session.compare_actions(Side::B)));
+    global.set_a_actions(actions(&session.compare_actions(Side::A)));
+    global.set_b_actions(actions(&session.compare_actions(Side::B)));
 }
 
 /// Pushes the whole Compare workspace.

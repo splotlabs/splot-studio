@@ -92,12 +92,12 @@ codec is young.
   file keep the selected row. Studio selects it again only when both files read again
   with the same identity. A step in the picture views selects the row of the same pair
   in the metrics table.
-- Each side of a comparison has **Open Output N in Analyze**, **Clone Settings** and
+- Each side of a comparison has **Open Output N in Analyze**, **Clone settings** and
   **Re-encode**. Open in Analyze shows that stream in Analyze and selects output N of
   the selected row. Studio uses an open document of the file and its timeline. When the
   document has no timeline, Studio builds it first. Studio selects nothing when the file
   changed after Compare read it. Compare keeps its pair, row and measurement, so the
-  Compare workspace shows them again when you return. Clone Settings and Re-encode use
+  Compare workspace shows them again when you return. Clone settings and Re-encode use
   the encode job that published the file. An action that is not available is disabled,
   and the side says why: for example, side A is the source, an encode runs, or the job
   is not in the list. **Compare with Source** on a result that Compare already shows

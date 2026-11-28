@@ -132,7 +132,7 @@ impl Session {
                 Some(position) => position
                     .ordinal(side)
                     .ok_or_else(|| format!("Side {side} has no output in the selected row.")),
-                None => Err("The alignment has no rows.".into()),
+                None => Err("No row of the alignment is selected.".into()),
             },
             Status::Reading(_) => Err("Studio reads the files. Wait until it is done.".into()),
             Status::Failed { .. } => Err("Studio cannot compare these files.".into()),
@@ -182,7 +182,7 @@ impl Session {
             .publisher(input)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
-        let effects = self.analysis.open_output(path, origin, target);
+        let effects = self.analysis.open_output(&path, origin, target);
         self.send_inspect(effects);
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
         self.persist_view();

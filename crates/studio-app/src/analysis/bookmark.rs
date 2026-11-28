@@ -10,7 +10,7 @@
 //! revisions. A block or transform selection is not kept. Its place is the
 //! element and the output picture that hold it.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use studio_domain::analysis::{Row, SourceDigest};
 use studio_domain::job::SourceFingerprint;
@@ -141,7 +141,7 @@ impl Analysis {
     /// A read or a timeline that already exists is used again.
     pub(crate) fn open_output(
         &mut self,
-        path: PathBuf,
+        path: &Path,
         origin: Origin,
         target: OutputTarget,
     ) -> Vec<Effect> {
@@ -155,7 +155,7 @@ impl Analysis {
                 self.cancel_timeline_location(self.shown);
                 self.show_document(at, &mut out);
             }
-            None => self.open(path.clone(), origin, &mut out),
+            None => self.open(path.to_path_buf(), origin, &mut out),
         }
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.documents.iter().position(usable) {

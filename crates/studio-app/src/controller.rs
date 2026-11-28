@@ -240,6 +240,7 @@ impl Controller {
         ctl.wire_presets(window);
         ctl.wire_preview(window);
         ctl.wire_analysis(window);
+        ctl.wire_job_actions(window);
         timeline::bind(window, &ctl.report_writers);
         ctl.wire_batch(window);
         ctl.wire_export(window);
@@ -340,6 +341,39 @@ impl Controller {
         };
         window.on_job_show(job(Session::show_job));
         window.on_job_cancel(job(Session::cancel_job));
+        window.on_job_generate_pass({
+            let ctl = Rc::downgrade(self);
+            move || {
+                with(&ctl, |ctl| {
+                    if !ctl.block_invalid_advanced() {
+                        let outcome = ctl.session.borrow_mut().generate_pass(Instant::now());
+                        ctl.handle(outcome);
+                    }
+                });
+            }
+        });
+        window.on_job_related_approve({
+            let ctl = Rc::downgrade(self);
+            move || with(&ctl, |ctl| ctl.dispatch(Intent::RelatedApproved))
+        });
+        window.on_job_related_decline({
+            let ctl = Rc::downgrade(self);
+            move || with(&ctl, |ctl| ctl.dispatch(Intent::RelatedDeclined))
+        });
+        window.on_workspace_chosen({
+            let ctl = Rc::downgrade(self);
+            move |index| {
+                if let Some(workspace) = Workspace::offered(index) {
+                    with(&ctl, |ctl| {
+                        ctl.dispatch(Intent::WorkspaceRequested(workspace));
+                    });
+                }
+            }
+        });
+    }
+
+    /// The actions of jobs and of the converted file in Encode.
+    fn wire_job_actions(self: &Rc<Self>, window: &AppWindow) {
         window.on_job_action({
             let ctl = Rc::downgrade(self);
             move |index, action| {
@@ -383,35 +417,6 @@ impl Controller {
                         .prepare_result_action(action, Instant::now());
                     ctl.handle(outcome);
                 });
-            }
-        });
-        window.on_job_generate_pass({
-            let ctl = Rc::downgrade(self);
-            move || {
-                with(&ctl, |ctl| {
-                    if !ctl.block_invalid_advanced() {
-                        let outcome = ctl.session.borrow_mut().generate_pass(Instant::now());
-                        ctl.handle(outcome);
-                    }
-                });
-            }
-        });
-        window.on_job_related_approve({
-            let ctl = Rc::downgrade(self);
-            move || with(&ctl, |ctl| ctl.dispatch(Intent::RelatedApproved))
-        });
-        window.on_job_related_decline({
-            let ctl = Rc::downgrade(self);
-            move || with(&ctl, |ctl| ctl.dispatch(Intent::RelatedDeclined))
-        });
-        window.on_workspace_chosen({
-            let ctl = Rc::downgrade(self);
-            move |index| {
-                if let Some(workspace) = Workspace::offered(index) {
-                    with(&ctl, |ctl| {
-                        ctl.dispatch(Intent::WorkspaceRequested(workspace));
-                    });
-                }
             }
         });
     }

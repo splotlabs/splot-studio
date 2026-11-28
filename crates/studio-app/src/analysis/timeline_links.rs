@@ -222,7 +222,7 @@ impl Analysis {
     }
 
     pub(super) fn cancel_timeline_if_selection_changes(&mut self, at: usize, input: &Input) {
-        if matches!(
+        let selects = matches!(
             input,
             Input::RowClicked(_)
                 | Input::Move(_)
@@ -235,9 +235,13 @@ impl Analysis {
                 | Input::EvidencePick(_)
                 | Input::EvidenceMove(_)
                 | Input::FindingStep(_)
-        ) {
+        );
+        if selects {
             self.cancel_timeline_location(at);
-            // The user chose another element than the output Compare asked for.
+        }
+        // The user chose another element, or stopped the timeline that the
+        // output Compare asked for needs.
+        if selects || matches!(input, Input::TimelineCancel) {
             self.documents[at].output_target = None;
         }
     }

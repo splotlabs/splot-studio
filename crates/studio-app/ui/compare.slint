@@ -147,7 +147,7 @@ component SideCard inherits Rectangle {
                 quiet: true;
                 text: root.actions.analyze-text;
                 enabled: root.actions.can-analyze;
-                description: "Show this stream in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
+                description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
                 clicked => {
                     root.analyze();
                 }
@@ -161,9 +161,9 @@ component SideCard inherits Rectangle {
             LinkButton {
                 min-height: 0;
                 quiet: true;
-                text: "Clone Settings";
+                text: "Clone settings";
                 enabled: root.actions.can-reuse;
-                description: "Check the settings of the encode job of this file. Then copy them into the settings of Encode. The job stays as it is.";
+                description: "Check the settings of the encode job of " + root.title + ". Then add its source to the list as a new file with these settings. The job stays as it is.";
                 clicked => {
                     root.clone-settings();
                 }
@@ -174,7 +174,7 @@ component SideCard inherits Rectangle {
                 quiet: true;
                 text: "Re-encode";
                 enabled: root.actions.can-reuse;
-                description: "Check a new encode with the settings of the encode job of this file. The old job and its file stay as they are.";
+                description: "Check a new encode with the settings of the encode job of " + root.title + ". The old job and its file stay as they are.";
                 clicked => {
                     root.reencode();
                 }

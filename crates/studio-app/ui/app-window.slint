@@ -414,6 +414,7 @@ component Bar inherits Rectangle {
 component JobList inherits VerticalLayout {
     in property <[JobRow]> jobs;
     in property <bool> actions-enabled;
+    in property <string> actions-reason;
     callback show(int);
     callback cancel(int);
     callback export-report(int, bool);
@@ -554,7 +555,7 @@ component JobList inherits VerticalLayout {
                 text: "Clone settings";
                 quiet: true;
                 enabled: root.actions-enabled;
-                description: "Review the settings recorded for " + job.name;
+                description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
                 clicked => { root.action(i, JobAction.clone-settings); }
             }
 
@@ -574,10 +575,15 @@ component JobList inherits VerticalLayout {
                 clicked => { root.action(i, JobAction.final-pass); }
             }
         }
+
+        if (job.can-clone-settings || job.can-reencode || job.can-encode-with-pass) && !root.actions-enabled && root.actions-reason != "": Caption {
+            text: root.actions-reason;
+            wrap: word-wrap;
+        }
     }
 }
 
-// Clone Settings and Re-encode for the converted file that Encode shows.
+// Clone settings and Re-encode for the converted file that Encode shows.
 // While they cannot start, the links are disabled and `reason` says why.
 component ResultReuse inherits VerticalLayout {
     in property <bool> enabled;
@@ -591,10 +597,10 @@ component ResultReuse inherits VerticalLayout {
         spacing: Tokens.space-4;
 
         LinkButton {
-            text: "Clone Settings";
+            text: "Clone settings";
             quiet: true;
             enabled: root.enabled;
-            description: "Check the settings of this encode. Then copy them into the settings. The job stays as it is.";
+            description: "Check the settings of this encode. Then add its source to the list as a new file with these settings. The job stays as it is.";
             clicked => { root.action(JobAction.clone-settings); }
         }
 
@@ -1250,7 +1256,7 @@ export component AppWindow inherits Window {
     callback validation-pick-context();
     callback validation-clear-context();
     callback job-action(int, JobAction);
-    // Clone Settings or Re-encode for the converted file that Encode shows.
+    // Clone settings or Re-encode for the converted file that Encode shows.
     callback result-action(JobAction);
     callback job-generate-pass();
     callback job-related-approve();
@@ -2913,6 +2919,7 @@ export component AppWindow inherits Window {
                             if root.jobs.length > 0: JobList {
                                 jobs: root.jobs;
                                 actions-enabled: root.job-actions-enabled;
+                                actions-reason: root.job-actions-reason;
                                 // Closing first would remove the handler.
                                 show(i) => {
                                     root.job-show(i);

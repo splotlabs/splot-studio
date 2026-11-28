@@ -5,6 +5,8 @@
 //! digest wherever it is, and to no other file. The documents of an opened
 //! investigation replace the open ones.
 
+use std::path::Path;
+
 use studio_domain::analysis::SourceDigest;
 
 use crate::recovery::{Disk, Kind, RestoredView};
@@ -251,13 +253,13 @@ fn a_compared_output_uses_the_open_document_and_builds_its_timeline() {
     let (mut analysis, _) = opened(40);
     let path = PathBuf::from("/media/clip.obu");
     let fingerprint = summary(40).fingerprint;
-    let effects = analysis.open_output(path.clone(), Origin::File, compared(fingerprint));
+    let effects = analysis.open_output(&path, Origin::File, compared(fingerprint));
     // No second document and no second read: the timeline build only.
     assert_eq!(analysis.documents().len(), 1);
     assert_eq!(scans(&effects), 1);
     assert_eq!(effects.len(), 1);
     // A second request while the build runs starts nothing.
-    let effects = analysis.open_output(path, Origin::File, compared(fingerprint));
+    let effects = analysis.open_output(&path, Origin::File, compared(fingerprint));
     assert_eq!(effects, []);
 }
 
@@ -269,7 +271,7 @@ fn a_compared_output_of_a_changed_file_is_not_selected() {
         ..summary(40).fingerprint
     };
     let effects = analysis.open_output(
-        PathBuf::from("/media/clip.obu"),
+        Path::new("/media/clip.obu"),
         Origin::File,
         compared(changed),
     );
@@ -288,7 +290,7 @@ fn a_compared_output_of_another_file_waits_for_its_read() {
     let (mut analysis, engine) = opened(40);
     let fingerprint = summary(40).fingerprint;
     let effects = analysis.open_output(
-        PathBuf::from("/media/other.obu"),
+        Path::new("/media/other.obu"),
         Origin::File,
         compared(fingerprint),
     );

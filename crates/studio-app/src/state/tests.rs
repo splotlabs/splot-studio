@@ -1710,6 +1710,7 @@ fn jobs_list_each_conversion_with_its_own_state() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn related_replay_checks_the_current_engine_and_keeps_the_original_record() {
     use studio_domain::protocol::OptionsIdentity;
 

@@ -817,7 +817,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
-    assert!(rig.sent().is_empty());
+    assert_eq!(rig.sent(), [] as [PictureInput; 0]);
     let a = rig.global().get_a_actions();
     assert!(!a.can_analyze && !a.can_reuse && !a.reason.is_empty());
     rig.inputs.borrow_mut().clear();
