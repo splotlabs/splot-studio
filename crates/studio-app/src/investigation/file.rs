@@ -38,6 +38,7 @@ use studio_domain::job::WirePath;
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
 use crate::journal::{JournalOrigin, JournalView};
+use crate::metrics::SavedMetrics;
 use crate::portable_preset::publish;
 use crate::recovery::{self, RestoredView};
 
@@ -416,29 +417,39 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         }
     }
     if let Some(saved) = &view.metrics {
-        let identity = &saved.request.identity;
-        if long(&identity.codec_revision, MAX_REVISION) {
-            return Err(FileError::Limit("a version text that is too long"));
-        }
-        if let MetricEnd::Failed { message, .. } = &saved.end
-            && long(message, MAX_MESSAGE)
-        {
-            return Err(FileError::Limit("a measurement message that is too long"));
-        }
-        if !identity
-            .a
-            .digest
-            .iter()
-            .chain(&identity.b.digest)
-            .all(digest)
-        {
-            return Err(malformed());
-        }
-        if saved.validate().is_err() {
-            return Err(FileError::Limit("a quality measurement that is not valid"));
-        }
+        check_metrics(saved, &long, &digest, &malformed)?;
     }
     Ok(())
+}
+
+/// The limits of a saved measurement, with the text and digest rules of [`check`].
+fn check_metrics(
+    saved: &SavedMetrics,
+    long: &dyn Fn(&str, usize) -> bool,
+    digest: &dyn Fn(&SourceDigest) -> bool,
+    malformed: &dyn Fn() -> FileError,
+) -> Result<(), FileError> {
+    let identity = &saved.request.identity;
+    if !identity
+        .a
+        .digest
+        .iter()
+        .chain(&identity.b.digest)
+        .all(digest)
+    {
+        return Err(malformed());
+    }
+    if long(&identity.codec_revision, MAX_REVISION) {
+        return Err(FileError::Limit("a version text that is too long"));
+    }
+    if let MetricEnd::Failed { message, .. } = &saved.end
+        && long(message, MAX_MESSAGE)
+    {
+        return Err(FileError::Limit("a measurement message that is too long"));
+    }
+    saved
+        .validate()
+        .map_err(|_| FileError::Limit("a quality measurement that is not valid"))
 }
 
 /// Whether each name and text in `value` is short and has nothing that

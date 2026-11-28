@@ -196,6 +196,12 @@ fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
         assert_eq!(loaded.view.metrics, None);
         assert_eq!(loaded.view.investigation, record());
     }
+    let message = FileError::Version(VERSION + 1).to_string();
+    assert!(
+        message.contains(&format!("format {}", VERSION + 1))
+            && message.contains(&format!("formats {OLDEST_VERSION} to {VERSION}")),
+        "{message}"
+    );
     Ok(())
 }
 
@@ -269,6 +275,38 @@ fn investigation_files_are_not_read_or_written_through_a_link() -> TestResult {
 }
 
 #[test]
+fn a_measurement_that_no_request_can_give_is_refused() -> TestResult {
+    let dir = Scratch::new("investigation-metrics-refused");
+    let valid = saved_json(&dir)?;
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = valid.clone();
+        edit(&mut value["view"]["metrics"]);
+        parse_value(&value, &dir.0)
+    };
+    // Four pairs of 32 x 32 V samples at 10 bits.
+    let most = 4_u64 * 32 * 32 * 1023 * 1023;
+    assert!(edit(&|m| m["sse"][2] = json!(most)).is_ok());
+    let refused: [&dyn Fn(&mut Value); 7] = [
+        &|m| m["measured"] = json!(5),
+        // A complete measurement has every pair of its request.
+        &|m| m["measured"] = json!(3),
+        &|m| m["sse"][2] = json!(most + 1),
+        &|m| m["request"]["format"]["bit_depth"] = json!(12),
+        &|m| m["request"]["identity"]["codec_revision"] = json!("x".repeat(65)),
+        &|m| m["request"]["identity"]["a"]["digest"]["sha256"] = json!("x".repeat(64)),
+        &|m| m["end"] = json!({"kind": "failed", "code": "io", "message": "x".repeat(1025)}),
+    ];
+    for (at, change) in refused.into_iter().enumerate() {
+        let result = edit(change);
+        assert!(
+            matches!(result, Err(FileError::Limit(_))),
+            "{at}: {result:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     let dir = Scratch::new("investigation-refused");
     let valid = saved_json(&dir)?;
@@ -286,12 +324,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             "{version}: {result:?}"
         );
     }
-    let message = FileError::Version(VERSION + 1).to_string();
-    assert!(
-        message.contains(&format!("format {}", VERSION + 1))
-            && message.contains(&format!("formats {OLDEST_VERSION} to {VERSION}")),
-        "{message}"
-    );
 
     let format: [&dyn Fn(&mut Value); 8] = [
         &|v| v["view"]["comparison"]["position"] = json!({"a": -1, "b": 2}),
@@ -330,7 +362,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
     let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 17] = [
+    let limit: [&dyn Fn(&mut Value); 11] = [
         &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
@@ -345,13 +377,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         &|v| v["view"]["documents"][0]["read"]["digest"]["sha256"] = json!("../".repeat(21) + "x"),
         &|v| v["view"]["documents"] = docs(17),
         &|v| v["codec_revision"] = long(65),
-        // A measurement must be one that a request of its comparison can give.
-        &|v| v["view"]["metrics"]["measured"] = json!(5),
-        &|v| v["view"]["metrics"]["measured"] = json!(3),
-        &|v| v["view"]["metrics"]["sse"][2] = json!(4_u64 * 32 * 32 * 1023 * 1023 + 1),
-        &|v| v["view"]["metrics"]["request"]["format"]["bit_depth"] = json!(12),
-        &|v| v["view"]["metrics"]["request"]["identity"]["codec_revision"] = long(65),
-        &|v| v["view"]["metrics"]["request"]["identity"]["a"]["digest"]["sha256"] = long(64),
     ];
     for (at, change) in limit.into_iter().enumerate() {
         let result = edit(change);
@@ -371,9 +396,6 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         "an unmatched row"
     );
     // The limits are inclusive.
-    assert!(
-        edit(&|v| v["view"]["metrics"]["sse"][2] = json!(4_u64 * 32 * 32 * 1023 * 1023)).is_ok()
-    );
     assert!(edit(&|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES)).is_ok());
     assert!(edit(&|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS)).is_ok());
 
