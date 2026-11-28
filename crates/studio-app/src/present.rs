@@ -7,6 +7,7 @@
 pub mod analysis;
 pub mod compare;
 pub mod jobs;
+pub mod metrics;
 pub mod preview;
 pub mod queue;
 

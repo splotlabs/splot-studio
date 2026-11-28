@@ -54,6 +54,10 @@ pub fn line(job: &Job<'_>) -> Line {
             let (name, detail) = super::compare::job(status);
             ("Compare", name, detail, None)
         }
+        Work::Measure(measurement) => {
+            let (name, detail, fraction) = super::metrics::job(measurement);
+            ("Measure", name, detail, fraction)
+        }
         Work::Export(file) => (
             match file.request.format {
                 ExportFormat::Y4m { .. } => "Export Y4M",
@@ -132,7 +136,7 @@ pub fn entry(jobs: &[Job<'_>]) -> (String, String) {
         format!("Jobs · {active}")
     };
     let description = format!(
-        "{active} running or queued, {ended} ended. Opens encode, inspect, validation, export and compare jobs."
+        "{active} running or queued, {ended} ended. Opens encode, inspect, validation, export, compare and measure jobs."
     );
     (label, description)
 }

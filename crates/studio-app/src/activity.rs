@@ -326,6 +326,10 @@ impl Activity {
             | Event::AnalysisLayerPage { .. }
             | Event::CompareDescribed { .. }
             | Event::CompareFailed { .. }
+            | Event::CompareMetricRows { .. }
+            | Event::CompareMeasured { .. }
+            | Event::CompareMetricsExportPrepared { .. }
+            | Event::CompareMetricsExported { .. }
             | Event::AnalysisFailed { .. } => Step::IGNORED,
         }
     }

@@ -175,6 +175,8 @@ fn a_request_covers_the_matched_pairs_of_its_range() {
         }
     );
     assert_eq!(all.pairs().last(), Some((4, 7)));
+    assert_eq!(all.pairs_from(3).collect::<Vec<_>>(), [(3, 6), (4, 7)]);
+    assert_eq!(all.pairs_from(5).next(), None);
     assert_eq!(all.validate(), Ok(()));
     // The outputs without a match keep the result from being a score of the streams.
     assert_eq!(

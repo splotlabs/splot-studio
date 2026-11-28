@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The quality measurement of the comparison in the Compare workspace.
+//!
+//! A measurement is one immutable [`MetricRequest`] made from the session.
+//! A dedicated inspect process measures it, sends the rows as it goes and
+//! keeps them for the report. This model holds the rows for the table and
+//! the graph. It never holds a sample.
+//!
+//! A measurement belongs to the [`EvidenceIdentity`] of its request.
+//! [`Metrics::sync`] drops it when the session has another identity: the
+//! files, the codec, the film grain policy or the alignment changed.
+//! Nothing is journalled: after a restart the pair is measured again.
+
+use std::path::{Path, PathBuf};
+
+use studio_domain::compare::metrics::{
+    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow,
+};
+use studio_domain::compare::{ComparisonSession, EvidenceIdentity};
+use studio_domain::job::WirePath;
+use studio_domain::protocol::{Command, Event};
+
+/// The rows the table shows at one time.
+pub const TABLE_ROWS: usize = 8;
+
+/// A move of the selected row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// One row up.
+    Up,
+    /// One row down.
+    Down,
+    /// One table page up.
+    PageUp,
+    /// One table page down.
+    PageDown,
+    /// The first row.
+    Home,
+    /// The last row.
+    End,
+}
+
+/// Something the user did in the metrics section.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Input {
+    /// Measure all matched pairs of the comparison.
+    Measure,
+    /// Stop the measurement. The rows before the stop are kept.
+    Stop,
+    /// Select the row at this index of the measured rows.
+    Select(usize),
+    /// Select the row that the graph shows at this share of its width.
+    SelectAt(f32),
+    /// Move the selection.
+    Step(Step),
+    /// Export a report in this format. The window asks for the file.
+    Export(MetricReportFormat),
+}
+
+/// What the session must do for the model.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Start a new inspect process and send this measurement under this ID.
+    Start(u64, Box<MetricRequest>),
+    /// Send a command to the process of the measurement.
+    Send(u64, Command),
+    /// Let the process go.
+    Stop,
+}
+
+/// Where a measurement is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Phase {
+    /// The engine measures.
+    Running,
+    /// A stop was sent.
+    Stopping,
+    /// The engine ended the measurement and holds its rows.
+    Ended(MetricEnd),
+    /// The engine process ended or sent rows that the request does not hold.
+    Interrupted(String),
+}
+
+/// One measurement and the rows received for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Measurement {
+    id: u64,
+    request: MetricRequest,
+    rows: Vec<MetricRow>,
+    phase: Phase,
+}
+
+impl Measurement {
+    /// What was asked.
+    #[must_use]
+    pub const fn request(&self) -> &MetricRequest {
+        &self.request
+    }
+
+    /// The rows measured so far, in request order.
+    #[must_use]
+    pub fn rows(&self) -> &[MetricRow] {
+        &self.rows
+    }
+
+    /// Where the measurement is.
+    #[must_use]
+    pub const fn phase(&self) -> &Phase {
+        &self.phase
+    }
+
+    /// How the engine ended it. `None` while it runs and after an interruption.
+    #[must_use]
+    pub const fn end(&self) -> Option<&MetricEnd> {
+        match &self.phase {
+            Phase::Ended(end) => Some(end),
+            _ => None,
+        }
+    }
+
+    /// The engine still works on it.
+    #[must_use]
+    pub const fn active(&self) -> bool {
+        matches!(self.phase, Phase::Running | Phase::Stopping)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Export {
+    request: u64,
+    destination: PathBuf,
+    partial: Option<PathBuf>,
+}
+
+/// The model of the metrics section.
+#[derive(Debug, Default)]
+pub struct Metrics {
+    measurement: Option<Measurement>,
+    selected: Option<usize>,
+    export: Option<Export>,
+    /// The format of the report whose Save dialog is open.
+    asking: Option<MetricReportFormat>,
+    notice: Option<String>,
+    next_id: u64,
+    dirty: bool,
+}
+
+impl Metrics {
+    /// The measurement, when there is one.
+    #[must_use]
+    pub const fn measurement(&self) -> Option<&Measurement> {
+        self.measurement.as_ref()
+    }
+
+    /// The index of the selected row.
+    #[must_use]
+    pub const fn selected(&self) -> Option<usize> {
+        self.selected
+    }
+
+    /// A message about the last action.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// Whether the model changed since the last call.
+    pub const fn take_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.dirty, false)
+    }
+
+    /// The engine process must stay: it measures, or it holds the rows for a report.
+    pub(crate) fn needs_worker(&self) -> bool {
+        self.measurement
+            .as_ref()
+            .is_some_and(|m| !matches!(m.phase, Phase::Interrupted(_)))
+    }
+
+    /// A report can be exported: the engine ended the measurement and holds
+    /// its rows, and no export runs.
+    #[must_use]
+    pub fn can_export(&self) -> bool {
+        self.export.is_none() && self.measurement.as_ref().is_some_and(|m| m.end().is_some())
+    }
+
+    fn next(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    /// Starts a measurement of all matched pairs of `session`.
+    pub(crate) fn measure(&mut self, session: Option<&ComparisonSession>) -> Vec<Effect> {
+        if self.measurement.as_ref().is_some_and(Measurement::active) {
+            return Vec::new();
+        }
+        // The section states why a pair cannot be measured. No notice repeats it.
+        let Some(Ok(request)) = session.map(|s| MetricRequest::of(s, MetricRange::All)) else {
+            return Vec::new();
+        };
+        self.dirty = true;
+        let id = self.next();
+        self.notice = None;
+        self.selected = None;
+        self.measurement = Some(Measurement {
+            id,
+            request: request.clone(),
+            rows: Vec::new(),
+            phase: Phase::Running,
+        });
+        vec![Effect::Start(id, Box::new(request))]
+    }
+
+    /// Stops the running measurement.
+    pub(crate) fn stop(&mut self) -> Vec<Effect> {
+        let Some(measurement) = self
+            .measurement
+            .as_mut()
+            .filter(|m| m.phase == Phase::Running)
+        else {
+            return Vec::new();
+        };
+        measurement.phase = Phase::Stopping;
+        let measurement = measurement.id;
+        self.dirty = true;
+        vec![Effect::Send(
+            self.next(),
+            Command::CompareMeasureCancel { measurement },
+        )]
+    }
+
+    /// Drops a measurement that `identity` does not own. `None` means that
+    /// the comparison is not read.
+    pub(crate) fn sync(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
+        let stale = self
+            .measurement
+            .as_ref()
+            .is_some_and(|m| identity != Some(&m.request.identity));
+        if !stale {
+            return Vec::new();
+        }
+        self.measurement = None;
+        self.selected = None;
+        // The session ends the export when it lets the process go.
+        self.asking = None;
+        self.notice = identity.map(|_| {
+            "The comparison changed. The earlier measurement does not apply. Measure again.".into()
+        });
+        self.dirty = true;
+        vec![Effect::Stop]
+    }
+
+    /// Selects one measured row.
+    pub(crate) fn select(&mut self, index: usize) {
+        let rows = self.measurement.as_ref().map_or(0, |m| m.rows.len());
+        if index < rows && self.selected != Some(index) {
+            self.selected = Some(index);
+            self.dirty = true;
+        }
+    }
+
+    /// Moves the selection. With no selection, a move selects the first row.
+    pub(crate) fn step(&mut self, step: Step) {
+        let rows = self.measurement.as_ref().map_or(0, |m| m.rows.len());
+        let Some(last) = rows.checked_sub(1) else {
+            return;
+        };
+        let target = match (self.selected, step) {
+            (_, Step::End) => last,
+            (None, Step::PageDown) => TABLE_ROWS,
+            (_, Step::Home) | (None, _) => 0,
+            (Some(at), Step::Up) => at.saturating_sub(1),
+            (Some(at), Step::Down) => at + 1,
+            (Some(at), Step::PageUp) => at.saturating_sub(TABLE_ROWS),
+            (Some(at), Step::PageDown) => at + TABLE_ROWS,
+        };
+        self.select(target.min(last));
+    }
+
+    /// The user asked for a report. The window then asks for the file.
+    /// Returns the suggested file name.
+    pub(crate) fn ask_export(&mut self, format: MetricReportFormat) -> Option<&'static str> {
+        if !self.can_export() || self.asking.is_some() {
+            return None;
+        }
+        self.asking = Some(format);
+        Some(match format {
+            MetricReportFormat::Json => "quality-metrics.json",
+            MetricReportFormat::Csv => "quality-metrics.csv",
+        })
+    }
+
+    /// The Save dialog closed. `None` means that it was cancelled.
+    pub(crate) fn export(&mut self, destination: Option<&Path>) -> Vec<Effect> {
+        let (Some(format), Some(destination), true) =
+            (self.asking.take(), destination, self.can_export())
+        else {
+            return Vec::new();
+        };
+        let Some(measurement) = self.measurement.as_ref().map(|m| m.id) else {
+            return Vec::new();
+        };
+        let request = self.next();
+        self.export = Some(Export {
+            request,
+            destination: destination.to_path_buf(),
+            partial: None,
+        });
+        self.notice = None;
+        self.dirty = true;
+        vec![Effect::Send(
+            request,
+            Command::CompareMetricsExport {
+                measurement,
+                destination: WirePath::from_path(destination),
+                format,
+            },
+        )]
+    }
+
+    /// Ends the export. Returns the temporary file of an export that did
+    /// not end, with its destination.
+    pub(crate) fn take_partial(&mut self) -> Option<(PathBuf, PathBuf)> {
+        let export = self.export.take()?;
+        Some((export.partial?, export.destination))
+    }
+
+    /// The engine process could not start, or it ended.
+    pub(crate) fn interrupted(&mut self, detail: &str) {
+        self.export = None;
+        self.asking = None;
+        if let Some(measurement) = &mut self.measurement {
+            measurement.phase = Phase::Interrupted(format!("The engine stopped. {detail}"));
+            self.dirty = true;
+        }
+    }
+
+    fn fail(&mut self, message: &str) -> Vec<Effect> {
+        if let Some(measurement) = &mut self.measurement {
+            measurement.phase = Phase::Interrupted(message.to_owned());
+        }
+        self.dirty = true;
+        vec![Effect::Stop]
+    }
+
+    /// One answer from the inspect process.
+    pub(crate) fn event(&mut self, request: u64, event: Event) -> Vec<Effect> {
+        if self.export.as_ref().is_some_and(|e| e.request == request) {
+            self.export_event(event);
+            return Vec::new();
+        }
+        let Some(measurement) = self
+            .measurement
+            .as_mut()
+            .filter(|m| m.id == request && m.active())
+        else {
+            return Vec::new();
+        };
+        match event {
+            Event::CompareMetricRows { first, rows } => {
+                // The rows must be the next pairs of the request, in order.
+                let fits = first == measurement.rows.len() as u64
+                    && rows.len() as u64 <= measurement.request.coverage.pairs - first
+                    && rows
+                        .iter()
+                        .zip(measurement.request.pairs_from(first))
+                        .all(|(row, pair)| (row.a, row.b) == pair);
+                if !fits {
+                    return self.fail("The engine sent rows that the request does not hold.");
+                }
+                measurement.rows.extend(rows);
+                self.dirty = true;
+                Vec::new()
+            }
+            Event::CompareMeasured { measured, end } => {
+                let kept = usize::try_from(measured).unwrap_or(usize::MAX);
+                let complete = measured == measurement.request.coverage.pairs;
+                if kept > measurement.rows.len() || (end == MetricEnd::Complete && !complete) {
+                    return self.fail("The engine ended with a row count that does not fit.");
+                }
+                measurement.rows.truncate(kept);
+                measurement.phase = Phase::Ended(end);
+                if self.selected.is_some_and(|at| at >= kept) {
+                    self.selected = None;
+                }
+                self.dirty = true;
+                Vec::new()
+            }
+            Event::Error { message, .. } => {
+                self.fail(&format!("The engine refused the measurement. {message}"))
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    fn export_event(&mut self, event: Event) {
+        let Some(mut export) = self.export.take() else {
+            return;
+        };
+        self.dirty = true;
+        match event {
+            Event::CompareMetricsExportPrepared { partial, .. } => {
+                export.partial = partial.to_path_buf().ok();
+                self.export = Some(export);
+            }
+            Event::CompareMetricsExported { bytes, .. } => {
+                self.notice = Some(format!(
+                    "The report was exported: {}, {bytes} bytes.",
+                    crate::present::file_name(&export.destination)
+                ));
+            }
+            Event::Error { message, .. } => {
+                self.notice = Some(format!("The report was not exported. {message}"));
+            }
+            _ => self.export = Some(export),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests;

@@ -314,9 +314,17 @@ impl MetricRequest {
     /// The pairs of the request in order: the output ordinals of side A and
     /// of side B.
     pub fn pairs(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        self.runs
-            .iter()
-            .flat_map(|run| (0..run.count).map(move |n| (run.a + n, run.b + n)))
+        self.pairs_from(0)
+    }
+
+    /// The pairs of the request from the pair at index `first`.
+    pub fn pairs_from(&self, first: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+        let mut skip = first;
+        self.runs.iter().flat_map(move |run| {
+            let start = skip.min(run.count);
+            skip -= start;
+            (start..run.count).map(move |n| (run.a + n, run.b + n))
+        })
     }
 }
 

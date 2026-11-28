@@ -10,6 +10,7 @@ mod advanced;
 mod batch;
 mod compare;
 mod export;
+mod metrics;
 mod presets;
 mod timeline;
 
@@ -28,7 +29,8 @@ use crate::activity::{self, Changed};
 use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
-    render, render_analysis, render_compare, render_counters, render_jobs, render_preview,
+    render, render_analysis, render_compare, render_counters, render_jobs, render_metrics,
+    render_preview,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -232,6 +234,7 @@ impl Controller {
         ctl.wire_batch(window);
         ctl.wire_export(window);
         ctl.wire_compare(window);
+        ctl.wire_metrics(window);
 
         let client = BuildIdentity {
             name: APP_NAME.to_owned(),
@@ -251,6 +254,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        render_metrics(window, session.compare(), session.metrics());
         render_jobs(window, &session.jobs());
         let all = Dirty {
             picture: true,
@@ -521,6 +525,9 @@ impl Controller {
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
                 UiEffect::ShowLocateDialog => self.show_locate_dialog(&window),
                 UiEffect::ShowCompareDialog => self.show_compare_dialog(&window),
+                UiEffect::ShowMetricsSaveDialog { file_name, format } => {
+                    self.show_metrics_save_dialog(&window, &file_name, format);
+                }
                 UiEffect::ShowSaveDialog {
                     directory,
                     file_name,
@@ -594,6 +601,7 @@ impl Controller {
         }
         if outcome.compare {
             render_compare(&window, session.compare());
+            render_metrics(&window, session.compare(), session.metrics());
         }
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
@@ -605,7 +613,7 @@ impl Controller {
         export::render_export_status(&window, &session);
         window.set_validation_active(session.batch_active());
         window.set_validation_job_notice(session.batch_notice().unwrap_or_default().into());
-        if outcome.analysis || outcome.changed != Changed::Nothing {
+        if outcome.analysis || outcome.compare || outcome.changed != Changed::Nothing {
             render_jobs(&window, &session.jobs());
         }
         drop(session);
