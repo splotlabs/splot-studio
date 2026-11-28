@@ -8,8 +8,6 @@
 //! sources) or from AVM output (streams). They never come from the engine.
 
 use std::fs;
-use std::io::Write;
-use std::path::Path;
 
 use studio_domain::compare::{DifferenceDisplay, PairContent, PairHeader, PairedOutput};
 use studio_domain::preview::{
@@ -507,7 +505,9 @@ fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResu
 }
 
 /// Changes one byte in place and restores the modification time.
-fn corrupt(path: &Path) -> TestResult {
+#[cfg(unix)]
+fn corrupt(path: &std::path::Path) -> TestResult {
+    use std::io::Write as _;
     let old = fs::metadata(path)?;
     let mut writer = fs::OpenOptions::new().write(true).open(path)?;
     writer.write_all(b"X")?;

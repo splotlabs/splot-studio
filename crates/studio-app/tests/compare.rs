@@ -745,12 +745,20 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::Return).as_slice(),
         [PictureInput::Sample(Some(_), Some(_))]
     ));
-    // The Y field and the X field take digits before the value they hold
-    // (2 and 3). Return reads the sample.
+    // The Y field and the X field take the typed digits. The field holds 2
+    // and 3 before. A style that selects the text on focus replaces them.
+    // Return reads the sample.
     assert_eq!(rig.back_to_pictures("7"), []);
     assert_eq!(rig.back_to_pictures("9"), []);
     rig.press(Key::Return);
-    assert_eq!(rig.sent(), [PictureInput::Sample(Some(93), Some(72))]);
+    let typed = rig.sent();
+    assert!(
+        matches!(
+            typed.as_slice(),
+            [PictureInput::Sample(Some(93 | 9), Some(72 | 7))]
+        ),
+        "{typed:?}"
+    );
     assert_eq!(
         rig.back_to_pictures(Key::RightArrow),
         [PictureInput::Seek(2)]
