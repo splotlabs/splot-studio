@@ -75,9 +75,9 @@ use crate::state::{AppState, JournalProblem, Startup};
 
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
-    render, render_analysis, render_compare, render_compare_pictures, render_counters,
-    render_decisions, render_investigation, render_jobs, render_metrics, render_preview,
-    render_trace,
+    render, render_analysis, render_compare, render_compare_actions, render_compare_pictures,
+    render_counters, render_decisions, render_investigation, render_jobs, render_metrics,
+    render_preview, render_trace,
 };
 pub use ui::{
     Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks, ByteRegion,
@@ -407,7 +407,20 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move |apply| send(Input::Grain(apply))
     });
-    global.on_close(move || send(Input::Close));
+    global.on_close({
+        let send = send.clone();
+        move || send(Input::Close)
+    });
+    let side = |side: i32| if side == 0 { Side::A } else { Side::B };
+    global.on_analyze({
+        let send = send.clone();
+        move |at| send(Input::Analyze(side(at)))
+    });
+    global.on_clone_settings({
+        let send = send.clone();
+        move |at| send(Input::CloneSettings(side(at)))
+    });
+    global.on_reencode(move |at| send(Input::Reencode(side(at))));
 }
 
 /// Wires the callbacks of the metrics section to `send`, as the app does.

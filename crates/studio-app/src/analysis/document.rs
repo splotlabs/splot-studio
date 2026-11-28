@@ -262,6 +262,8 @@ pub struct Document {
     /// The view to restore when the file is read again; while open, a
     /// restored view the read could not apply.
     pub(super) restore: Option<Restore>,
+    /// The output picture that Compare asked for and that is not selected yet.
+    pub(super) output_target: Option<super::OutputTarget>,
 }
 
 impl Document {
@@ -302,6 +304,7 @@ impl Document {
             notice: None,
             caution: None,
             restore,
+            output_target: None,
         }
     }
 

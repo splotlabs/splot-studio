@@ -30,6 +30,8 @@ impl Controller {
         if pictures {
             crate::render_compare_pictures(window, session.compare_pictures());
         }
+        // The actions also follow the queue, so they are drawn each time.
+        crate::render_compare_actions(window, session);
     }
 
     pub(super) fn wire_compare(self: &Rc<Self>, window: &AppWindow) {

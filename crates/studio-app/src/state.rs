@@ -49,7 +49,7 @@ use crate::workspace::Workspace;
 use self::options::OptionHistory;
 
 /// The report of a completed encode. A first pass publishes no stream.
-fn encode_report(item: &Item) -> Option<&studio_domain::job::JobReport> {
+pub(crate) fn encode_report(item: &Item) -> Option<&studio_domain::job::JobReport> {
     let attempt = item
         .attempt()
         .filter(|_| item.state == ItemState::Completed)?;
@@ -72,6 +72,17 @@ fn published(item: &Item) -> Option<StreamInput> {
         path: report.destination.clone(),
         selection: studio_domain::layers::LayerDecodeSelection::Default,
         encode: Some(Box::new(encode)),
+    })
+}
+
+/// The converted result of a completed encode, as Analyze takes it over.
+fn result_of(item: &Item) -> Option<ResultOf> {
+    let report = encode_report(item)?;
+    Some(ResultOf {
+        item: item.id,
+        source: item.source().to_path_buf(),
+        output: item.destination().path.clone(),
+        bytes: report.bytes,
     })
 }
 
@@ -833,21 +844,13 @@ impl AppState {
     /// selected file, once it converted and its result was verified.
     #[must_use]
     pub fn analyzable(&self) -> Option<ResultOf> {
-        let item = self
-            .selected()
-            .filter(|i| i.state == ItemState::Completed)?;
-        if item.attempt()?.job.purpose != studio_domain::job::JobPurpose::Encode {
-            return None;
-        }
-        match item.ending() {
-            Some(crate::queue::Ending::Completed(report)) => Some(ResultOf {
-                item: item.id,
-                source: item.source().to_path_buf(),
-                output: item.destination().path.clone(),
-                bytes: report.bytes,
-            }),
-            _ => None,
-        }
+        self.selected().and_then(result_of)
+    }
+
+    /// The converted result of item `id`, as Analyze takes it over.
+    #[must_use]
+    pub fn analyzable_item(&self, id: ItemId) -> Option<ResultOf> {
+        self.item(id).and_then(result_of)
     }
 
     /// The shown file's converted result with the job that published it,
@@ -855,6 +858,25 @@ impl AppState {
     #[must_use]
     pub fn comparable(&self) -> Option<StreamInput> {
         self.selected().and_then(published)
+    }
+
+    /// The converted result of item `id` with the job that published it.
+    #[must_use]
+    pub fn comparable_item(&self, id: ItemId) -> Option<StreamInput> {
+        self.item(id).and_then(published)
+    }
+
+    /// The item of the list whose completed encode published `input`, with
+    /// the job that `input` records. The newest one wins.
+    #[must_use]
+    pub fn publisher(&self, input: &StreamInput) -> Option<ItemId> {
+        input.encode.as_ref()?;
+        self.items
+            .iter()
+            .rev()
+            .filter(|item| encode_report(item).is_some_and(|r| r.destination == input.path))
+            .find(|item| published(item).as_ref() == Some(input))
+            .map(|item| item.id)
     }
 
     /// The decision trace report of the selected converted file.

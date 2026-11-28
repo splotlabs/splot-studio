@@ -112,6 +112,13 @@ impl Job<'_> {
         self.can_clone_settings() && self.purpose() == Some(JobPurpose::Encode)
     }
 
+    /// The job is a completed encode whose verified result can open in
+    /// Analyze and pair with its source in Compare.
+    #[must_use]
+    pub fn has_result(&self) -> bool {
+        matches!(self.work, Work::Convert(item) if crate::state::encode_report(item).is_some())
+    }
+
     /// The completed job published a first-pass artifact.
     #[must_use]
     pub fn can_encode_with_pass(&self) -> bool {

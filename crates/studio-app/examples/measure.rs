@@ -42,7 +42,11 @@
 //! Each view (A or B, side by side, wipe, difference) steps through every
 //! row through the window's own callback, recording how long each row took
 //! until its pictures were on screen, apart for the steps taken while the
-//! encoder ran. The rounds repeat once after the conversion ends. Closures
+//! encoder ran. After the first round, while the second clip converts, the
+//! workspaces are switched 30 times, the compared output of side B is opened
+//! in Analyze and Compare is shown again, each timed on the event loop. Then
+//! Cancel stops the conversion, timed until the encode ended, and the rounds
+//! repeat once with the encoder idle. Closures
 //! are posted every 20 ms as above. The resident memory of the app and of
 //! the preview process of the comparison is sampled with `ps` every 100 ms,
 //! and once more after Compare is left, when that process must be gone.
@@ -590,9 +594,17 @@ enum Compared {
         /// The row asked for and when. `None` after a change of view.
         asked: Option<(i32, Instant)>,
     },
+    /// Switching workspaces while the encoder runs: `n` switches done and
+    /// the time each switch took on the event loop.
+    Switching { n: u32, times: Vec<Duration> },
+    /// Cancel was asked for at this time.
+    Cancelling(Instant),
     /// Compare was left.
     Left(Instant),
 }
+
+/// Workspace switches timed while the encoder runs.
+const SWITCHES: u32 = 30;
 
 /// The step times of the comparison script.
 #[derive(Default)]
@@ -604,7 +616,7 @@ struct StepTimes {
 #[allow(clippy::too_many_lines)] // one script, read top to bottom
 fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     use slint::{ComponentHandle as _, Model as _};
-    use studio_app::ComparePictures;
+    use studio_app::{ComparePictures, Comparison};
 
     let (size, frames) = match args {
         [size, frames] => (size.clone(), frames.parse::<usize>()?),
@@ -724,6 +736,11 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         n: 0,
                         asked: None,
                     })
+                } else if round == 0 && encoding {
+                    Some(Compared::Switching {
+                        n: 0,
+                        times: Vec::new(),
+                    })
                 } else if encoding || round == 0 {
                     // Again, until one round ran with the encoder idle.
                     area.invoke_choose_mode(0);
@@ -741,6 +758,51 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                     win.invoke_workspace_chosen(0);
                     Some(Compared::Left(Instant::now()))
                 }
+            }
+            Compared::Switching { n, mut times } if n < SWITCHES => {
+                // Analyze, Compare, Encode, and again.
+                let at = Instant::now();
+                win.invoke_workspace_chosen([1, 2, 0][n as usize % 3]);
+                times.push(at.elapsed());
+                Some(Compared::Switching { n: n + 1, times })
+            }
+            Compared::Switching { mut times, .. } => {
+                log.borrow_mut().push(format!(
+                    "workspace switches while the encoder ran: {} switches took {} on the \
+                     event loop; encoder running: {encoding}",
+                    times.len(),
+                    summary(&mut times)
+                ));
+                win.invoke_workspace_chosen(2);
+                let at = Instant::now();
+                win.global::<Comparison>().invoke_analyze(1);
+                let analyze = at.elapsed();
+                let at = Instant::now();
+                win.invoke_workspace_chosen(2);
+                log.borrow_mut().push(format!(
+                    "Open in Analyze from Compare took {analyze:?} and the way back {:?} on the \
+                     event loop",
+                    at.elapsed()
+                ));
+                let at = Instant::now();
+                win.invoke_cancel_requested();
+                log.borrow_mut()
+                    .push(format!("Cancel took {:?} on the event loop", at.elapsed()));
+                Some(Compared::Cancelling(Instant::now()))
+            }
+            Compared::Cancelling(from) if !encoding => {
+                log.borrow_mut().push(format!(
+                    "the encode ended {:?} after Cancel ({:?})",
+                    from.elapsed(),
+                    win.get_job_view()
+                ));
+                area.invoke_choose_mode(0);
+                Some(Compared::Stepping {
+                    round: 1,
+                    view: 0,
+                    n: 0,
+                    asked: None,
+                })
             }
             Compared::Left(from) if from.elapsed() > Duration::from_secs(3) => {
                 let (own, engines) = resident(std::process::id());
