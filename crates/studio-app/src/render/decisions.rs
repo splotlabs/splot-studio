@@ -103,6 +103,8 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     global.set_located_problem(problem);
     lists(&global, decisions);
     selection(&global, decisions, summary);
+    let explanation = session.decisions_explanation(env!("CARGO_PKG_VERSION"));
+    global.set_explanation(explanation.unwrap_or_default().into());
 }
 
 /// The inspector without an attached trace.
@@ -137,6 +139,7 @@ fn clear(global: &EncoderDecisions<'_>, waiting: bool) {
         global.set_can_show_bytes(false);
         global.set_can_bookmark(false);
         global.set_can_filter_node(false);
+        global.set_explanation("".into());
     }
 }
 

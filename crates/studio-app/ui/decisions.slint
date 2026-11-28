@@ -66,6 +66,9 @@ export global EncoderDecisions {
     in property <bool> can-show-bytes;
     in property <bool> can-bookmark;
     in property <string> not-recorded;
+    // The text explanation of the selection with its provenance: what Copy
+    // and Export write. Empty without a selection.
+    in property <string> explanation;
 
     // The Encode result: the attached trace is of the selected file.
     in property <bool> can-open;
@@ -88,8 +91,10 @@ export global EncoderDecisions {
 
 // One list of the inspector. Up and Down move the selection, Page Up and
 // Page Down move by the rows that the list shows, Home and End go to the
-// first and last row of the whole list.
+// first and last row of the whole list. Ctrl+C copies the explanation of
+// the selection.
 component DecisionList inherits VerticalLayout {
+    callback copy();
     in property <int> which;
     in property <string> title;
     in property <string> range;
@@ -122,8 +127,12 @@ component DecisionList inherits VerticalLayout {
         height: root.shown-rows * 24px;
         accessible-role: list;
         accessible-label: root.title;
-        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row.";
+        accessible-description: root.range + ". Use Up or Down to select a row. Use Page Up or Page Down to move by a page, Home or End to go to the first or last row. Use Control C to copy the explanation of the selection.";
         key-pressed(event) => {
+            if event.modifiers.control && (event.text == "c" || event.text == "C") && EncoderDecisions.explanation != "" {
+                root.copy();
+                return accept;
+            }
             let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
                 : event.text == Key.PageUp ? -root.shown-rows : event.text == Key.PageDown ? root.shown-rows
                 : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
@@ -250,6 +259,8 @@ component Facts inherits VerticalLayout {
 
 export component DecisionsPanel inherits Rectangle {
     callback close();
+    // The window copies `text` to the clipboard.
+    callback copy(string);
 
     public function focus-start() {
         if EncoderDecisions.attached {
@@ -328,6 +339,7 @@ export component DecisionsPanel inherits Rectangle {
                         range: EncoderDecisions.codings-range;
                         rows: EncoderDecisions.codings;
                         total: EncoderDecisions.codings-total;
+                        copy => { root.copy(EncoderDecisions.explanation); }
                     }
 
                     DecisionList {
@@ -336,6 +348,7 @@ export component DecisionsPanel inherits Rectangle {
                         range: EncoderDecisions.superblocks-range;
                         rows: EncoderDecisions.superblocks;
                         total: EncoderDecisions.superblocks-total;
+                        copy => { root.copy(EncoderDecisions.explanation); }
                     }
 
                     HorizontalLayout {
@@ -386,6 +399,7 @@ export component DecisionsPanel inherits Rectangle {
                         rows: EncoderDecisions.events;
                         total: EncoderDecisions.events-total;
                         shown-rows: 9;
+                        copy => { root.copy(EncoderDecisions.explanation); }
                     }
                 }
 
@@ -448,6 +462,16 @@ export component DecisionsPanel inherits Rectangle {
                     enabled: EncoderDecisions.can-bookmark;
                     clicked => {
                         EncoderDecisions.bookmark();
+                    }
+                }
+
+                Button {
+                    text: "Copy";
+                    accessible-label: "Copy Decision Explanation";
+                    accessible-description: "Copy a text explanation of the selection with its provenance. It names files by name only and holds no media. Control C in a list does the same.";
+                    enabled: EncoderDecisions.explanation != "";
+                    clicked => {
+                        root.copy(EncoderDecisions.explanation);
                     }
                 }
 
