@@ -79,6 +79,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     let (rows, end) = measure(
         request,
         &|| false,
+        &|| false,
         &AtomicBool::new(false),
         &mut |first, page| {
             assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
@@ -275,7 +276,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
 
     // A stop after the second row: the third pair is not measured.
     let rows = Cell::new(0);
-    let outcome = run(&request, &|| rows.get() >= 2, &stop, &mut |_| {
+    let outcome = run(&request, &|| rows.get() >= 2, &|| false, &stop, &mut |_| {
         rows.set(rows.get() + 1);
     });
     assert_eq!(
@@ -292,6 +293,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
             polls.set(polls.get() + 1);
             false
         },
+        &|| false,
         &stop,
         &mut |_, _| {},
     );
@@ -305,6 +307,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
                 polls.set(polls.get() + 1);
                 polls.get() > limit
             },
+            &|| false,
             &stop,
             &mut |first, page| {
                 assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
@@ -377,7 +380,13 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     fs::write(&a.path, b"replaced")?;
     assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
     // A stop does not hide a changed input.
-    let (rows, end) = measure(&request, &|| true, &AtomicBool::new(true), &mut |_, _| {});
+    let (rows, end) = measure(
+        &request,
+        &|| true,
+        &|| false,
+        &AtomicBool::new(true),
+        &mut |_, _| {},
+    );
     assert_eq!(rows, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
@@ -414,6 +423,7 @@ fn a_stop_after_an_input_changed_keeps_no_row() -> TestResult {
             assert!(touched.is_ok());
             true
         },
+        &|| false,
         &AtomicBool::new(false),
         &mut |_| rows.set(rows.get() + 1),
     );
@@ -421,6 +431,59 @@ fn a_stop_after_an_input_changed_keeps_no_row() -> TestResult {
     assert_eq!(
         outcome.err().map(|refusal| refusal.code),
         Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
+/// Other content with the size and the modification time of the comparison,
+/// then a stop after two rows: only the digest finds the change. A stop
+/// still hashes the rest of each stream, so the rows before the stop,
+/// which come from the other content, are not kept.
+#[test]
+fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
+    let (a, b) = (
+        copy("syn-frame-sef-families-64x64.ivf")?,
+        copy("syn-mlayer2-derived-sef-8bit.obu")?,
+    );
+    let request = request(&a.path, &b.path)?;
+    let modified = fs::metadata(&b.path)?.modified()?;
+    let mut bytes = fs::read(&b.path)?;
+    let last = bytes.len() - 1;
+    bytes[last] ^= 0x01;
+    fs::write(&b.path, &bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&b.path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&b.path)?),
+        request.identity.b.fingerprint
+    );
+    let rows = Cell::new(0);
+    let outcome = run(
+        &request,
+        &|| rows.get() >= 2,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert_eq!(rows.get(), 2);
+    assert_eq!(
+        outcome.err().map(|refusal| refusal.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    // The whole measurement ends the same way and keeps no row.
+    let (kept, end) = measure(
+        &request,
+        &|| true,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    );
+    assert_eq!(kept, []);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
     );
     Ok(())
 }
@@ -541,7 +604,8 @@ fn json_and_csv_reports_agree_and_state_policy_and_coverage() -> TestResult {
     );
     assert_eq!(coverage["completion"], "cancelled");
     assert_eq!(coverage["scope"], "partial");
-    assert_eq!(coverage["inputs_verified"], false);
+    // A stop checks both inputs too.
+    assert_eq!(coverage["inputs_verified"], true);
     // SSE 4096 over two pictures of 4096 luma samples.
     let aggregate = &metadata["aggregate"];
     assert_eq!(aggregate["pairs"], 2);

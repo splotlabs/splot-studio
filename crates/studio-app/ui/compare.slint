@@ -45,6 +45,7 @@ export global Comparison {
     in property <string> message;
     // A change the user must know about that did not stop the comparison.
     in property <string> notice;
+    in property <bool> notice-problem;
     in property <CompareSide> a;
     in property <CompareSide> b;
     in property <CompareActions> a-actions;
@@ -308,7 +309,7 @@ export component CompareView inherits VerticalLayout {
 
     if Comparison.notice != "": Text {
         text: Comparison.notice;
-        color: Tokens.warning;
+        color: Comparison.notice-problem ? Tokens.warning : Tokens.text-secondary;
         font-size: Tokens.type-caption * 1rem;
         wrap: word-wrap;
         accessible-role: text;

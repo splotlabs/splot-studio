@@ -723,22 +723,31 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         aggregate
     );
     assert_eq!(rig.metrics().get_frames().row_count(), 0);
-    // Another film grain policy is another identity: the saved values do not apply.
+    // Another film grain policy is another identity: the saved values are
+    // not shown. They are kept for their identity and come back with it.
     let applied = saved.request.identity.grain == GrainPolicy::Apply;
     rig.inputs
         .borrow_mut()
         .push(Sent::Compare(CompareInput::Grain(!applied)));
     rig.compared("the changed policy of the reopened pair");
     assert!(
-        rig.metrics()
-            .get_status()
-            .starts_with("The saved measurement does not apply."),
+        rig.metrics().get_status().starts_with("Not measured."),
         "{}",
         rig.metrics().get_status()
     );
-    assert!(rig.metrics().get_problem() && rig.metrics().get_can_measure());
+    assert!(!rig.metrics().get_problem() && rig.metrics().get_can_measure());
     assert_eq!(rig.metrics().get_aggregate().row_count(), 0);
+    assert_eq!(rig.session.metrics().saved(), None);
+    assert_eq!(rig.session.metrics().earlier().last(), Some(&saved));
+    rig.inputs
+        .borrow_mut()
+        .push(Sent::Compare(CompareInput::Grain(applied)));
+    rig.compared("the policy of the saved measurement again");
     assert_eq!(rig.session.metrics().saved(), Some(&saved));
+    assert_eq!(
+        rig.metrics().get_aggregate().iter().collect::<Vec<_>>(),
+        aggregate
+    );
 
     // A stream of another picture size: nothing is measured.
     rig.picks.push_back(foreign);

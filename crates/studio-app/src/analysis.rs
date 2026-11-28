@@ -44,7 +44,7 @@
 //!   locates the file.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, KindFilter, LayerFilter, LocateTarget, ProblemKind, Row,
@@ -686,19 +686,25 @@ impl Analysis {
     fn reopen(&mut self, out: &mut Vec<Effect>) {
         let at = self.shown;
         if self.can_read_again() {
-            // The engine still holds the part that was read.
-            self.restore_from_live(at);
-            let document = self.documents[at].id;
-            self.pending.retain(|_, (d, _)| *d != document);
-            let validation = self.documents[at].evidence.running;
-            self.release(document, validation, out);
-            self.read(at, out);
+            self.read_again(at, out);
         } else if matches!(
             self.documents.get(at).map(Document::phase),
             Some(Phase::Failed { .. })
         ) {
             self.read(at, out);
         }
+    }
+
+    /// Reads document `at` again while the engine still holds the part
+    /// that was read. The engine gives that read back. Its view stays in
+    /// `restore`.
+    fn read_again(&mut self, at: usize, out: &mut Vec<Effect>) {
+        self.restore_from_live(at);
+        let document = self.documents[at].id;
+        self.pending.retain(|_, (d, _)| *d != document);
+        let validation = self.documents[at].evidence.running;
+        self.release(document, validation, out);
+        self.read(at, out);
     }
 
     /// The shown document's index, when it is open.
@@ -959,13 +965,26 @@ impl Analysis {
         self.shown = at;
     }
 
-    /// Opens `path`, or shows it when it is already open or opening.
+    /// The document of `path`, whatever its origin. A document whose read
+    /// failed or whose file is missing is not used again.
+    fn document_of(&self, path: &Path) -> Option<usize> {
+        self.documents.iter().position(|d| {
+            d.path == path && !matches!(d.phase, Phase::Failed { .. } | Phase::Missing)
+        })
+    }
+
+    /// Opens `path`, or shows it when it is already open or opening, also
+    /// from another origin: one file has one document. A file opened as a
+    /// file takes the converted result of `origin`.
     fn open(&mut self, path: PathBuf, origin: Origin, out: &mut Vec<Effect>) {
-        if let Some(at) = self.documents.iter().position(|d| {
-            d.path == path
-                && !matches!(d.phase, Phase::Failed { .. } | Phase::Missing)
-                && d.origin == origin
-        }) {
+        if let Some(at) = self.document_of(&path) {
+            let doc = &mut self.documents[at];
+            if doc.origin == Origin::File && matches!(origin, Origin::Result(_)) {
+                doc.origin = origin;
+                if let Some(summary) = doc.summary() {
+                    doc.caution = result_caution(&doc.origin, summary);
+                }
+            }
             self.show_document(at, out);
             return;
         }
@@ -1242,14 +1261,8 @@ impl Analysis {
         let document = doc.id;
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
-        if let Origin::Result(result) = &doc.origin
-            && summary.fingerprint.len != result.bytes
-        {
-            doc.caution = Some(format!(
-                "This file is {} bytes now; the conversion wrote {} bytes. It may have \
-                 changed since.",
-                summary.fingerprint.len, result.bytes
-            ));
+        if let Some(caution) = result_caution(&doc.origin, &summary) {
+            doc.caution = Some(caution);
         }
         match doc.restore.take() {
             Some(restore) if !restore.applies_to(&summary) => {
@@ -1893,6 +1906,19 @@ impl Analysis {
                 },
             );
         }
+    }
+}
+
+/// The caution for a converted result whose file has another size than
+/// the conversion wrote.
+fn result_caution(origin: &Origin, summary: &DocumentSummary) -> Option<String> {
+    match origin {
+        Origin::Result(result) if summary.fingerprint.len != result.bytes => Some(format!(
+            "This file is {} bytes now; the conversion wrote {} bytes. It may have \
+             changed since.",
+            summary.fingerprint.len, result.bytes
+        )),
+        _ => None,
     }
 }
 
