@@ -203,6 +203,9 @@ pub struct Compare {
     notice: Option<String>,
     /// The notice reports a check of the files. It is not a problem.
     notice_is_check: bool,
+    /// The picture views found a changed file while the check ran. The
+    /// check may have read the files before the change.
+    changed_during_check: bool,
     next_request: u64,
     dirty: bool,
 }
@@ -326,6 +329,7 @@ impl Compare {
         self.notice =
             Some("Studio reads both files again to check that they did not change.".into());
         self.notice_is_check = true;
+        self.changed_during_check = false;
         self.pair = Some(Pair::Checking {
             reading: Box::new(Reading {
                 setup: session.setup.clone(),
@@ -450,6 +454,11 @@ impl Compare {
             self.dirty = true;
         }
         vec![Effect::Stop]
+    }
+
+    /// The picture views found that a file changed after Studio read it.
+    pub(crate) fn change_found(&mut self) {
+        self.changed_during_check |= self.checking();
     }
 
     /// Stops the check of the shown session. The session, its position and
@@ -610,8 +619,17 @@ impl Compare {
             .collect();
         self.dirty = true;
         if changed.is_empty() && codec_revision == session.codec_revision {
-            self.notice = Some("Studio read both files again. They did not change.".into());
             self.pair = Some(Pair::Ready(session));
+            if std::mem::take(&mut self.changed_during_check) {
+                self.notice = Some(
+                    "A file changed while Studio checked the files. \
+                     Compare with Source again to check them."
+                        .into(),
+                );
+                self.notice_is_check = false;
+                return vec![Effect::Stop];
+            }
+            self.notice = Some("Studio read both files again. They did not change.".into());
             return vec![Effect::Stop, Effect::Checked];
         }
         let what = if changed.is_empty() {

@@ -77,6 +77,7 @@ impl Session {
             .compare_previewer
             .as_ref()
             .is_some_and(|(n, _)| *n == spawn);
+        let was_changed = self.compare_pictures.changed();
         let effects = match delivery {
             // The slot is emptied also for a process that was let go.
             Delivery::Pairs(slot) => match slot.take() {
@@ -132,6 +133,10 @@ impl Session {
         };
         let mut outcome = self.run_compare_pictures(effects);
         if self.compare_pictures.changed() {
+            if !was_changed {
+                // A check that read the files before this change cannot clear it.
+                self.compare.change_found();
+            }
             // The measurement of a changed file is not valid from now on.
             let identity = match self.compare.status() {
                 Status::Ready(session) => session.identity(),

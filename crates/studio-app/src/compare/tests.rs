@@ -215,6 +215,22 @@ fn compare_with_source_again_checks_both_files() {
             .is_some_and(|n| n.starts_with("Studio did not check"))
     );
     assert!(compare.notice_is_problem());
+
+    // The picture views find a change while the check runs. Equal facts
+    // may come from a read before that change, so they clear nothing.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.change_found();
+    compare.event(a, facts(9_000, 5, "aa"));
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert_eq!(ready(&compare), &session);
+    assert!(compare.notice_is_problem());
+    // A change found before the check does not hold back the next check.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.event(a, facts(9_000, 5, "aa"));
+    assert_eq!(
+        compare.event(b, facts(700, 5, "bb")),
+        [Effect::Stop, Effect::Checked]
+    );
 }
 
 /// Cancel of a check in Jobs stops the check only. The session stays as it
