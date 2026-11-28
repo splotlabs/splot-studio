@@ -23,8 +23,10 @@
 //! Version 12 adds the trace temporary file of a job. Version 13 adds the
 //! details tab, the operating point and the film grain policy of a document
 //! view, the timeline layout of Analyze, and the decoder block of a stream
-//! bookmark. Version 14 adds the experiment and the engine timing of a job
-//! report.
+//! bookmark.
+//! Version 14 adds the ended measurements of earlier pairs, outside the
+//! view, so an investigation file does not hold them.
+//! Version 15 adds the experiment and the engine timing of a job report.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -73,7 +75,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 14;
+pub const VERSION: u32 = 15;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -101,6 +103,11 @@ pub struct Journal {
         skip_serializing_if = "crate::export_jobs::ExportJobs::is_new"
     )]
     pub exports: crate::export_jobs::ExportJobs,
+    /// The ended measurements of other pairs than the shown one, oldest
+    /// first, at most [`crate::metrics::EARLIER_MEASUREMENTS`]. Absent
+    /// before version 14.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier_metrics: Vec<SavedMetrics>,
 }
 
 /// What the window showed: the workspace and the Analyze documents.
@@ -125,7 +132,7 @@ pub struct JournalView {
     /// The panels of Analyze that were shown, absent before version 13.
     #[serde(default)]
     pub layout: Layout,
-    /// The experiment and its results, absent before version 14.
+    /// The experiment and its results, absent before version 15.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<crate::experiment::Experiment>,
 }
@@ -386,6 +393,7 @@ pub fn snapshot(
         items: items.iter().map(item).collect(),
         view,
         exports: crate::export_jobs::ExportJobs::default(),
+        earlier_metrics: Vec::new(),
     }
 }
 
@@ -1132,6 +1140,10 @@ mod tests {
             version: VERSION,
             next_id: 9,
             exports: crate::export_jobs::ExportJobs::default(),
+            earlier_metrics: vec![crate::metrics::tests::saved(
+                &abs("/m/a.ivf"),
+                &abs("/m/2.ivf"),
+            )],
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 experiment: None,
@@ -1401,7 +1413,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {
@@ -1507,6 +1519,30 @@ mod tests {
         assert_eq!(loaded, Loaded::TooNew { version });
         assert!(!loaded.may_save());
         assert_eq!(fs::read(&path).ok().as_deref(), Some(future));
+    }
+
+    #[test]
+    fn a_version_13_journal_gains_no_earlier_measurement() -> serde_json::Result<()> {
+        let dir = Scratch::new("version-13");
+        let path = dir.path(FILE_NAME);
+        let mut old = serde_json::to_value(journal())?;
+        old["version"] = 13.into();
+        let removed = old
+            .as_object_mut()
+            .and_then(|journal| journal.remove("earlier_metrics"))
+            .is_some();
+        assert!(removed, "the fixture has no version 14 field");
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let expected = Journal {
+            earlier_metrics: Vec::new(),
+            ..journal()
+        };
+        assert_eq!(load(&path), Loaded::Found(expected.clone()));
+        // Version 14 keeps them through a save and a load.
+        let bytes = encode(&journal())?;
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(journal()));
+        Ok(())
     }
 
     #[test]

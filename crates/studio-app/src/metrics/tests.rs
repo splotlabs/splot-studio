@@ -494,3 +494,108 @@ fn the_selection_follows_the_row_of_the_picture_views() {
         assert_eq!(metrics.selected(), None, "{position:?}");
     }
 }
+
+/// The ended measurement of a pair stays when the comparison moves to
+/// another identity, and comes back when the identity comes back. A pair
+/// never shows the measurement of another identity.
+#[test]
+fn an_earlier_measurement_comes_back_with_its_identity() {
+    let mut compare = compared((4, 8), (4, 8));
+    let (first, basis) = (session(&compare).identity(), session(&compare).setup.basis);
+    let rows = [0, 1, 2, 3].map(|n| row(n, [n, 0, 0]));
+    let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
+    let kept = metrics.saved().cloned();
+
+    // Another identity: the measurement goes to the store. Nothing is shown.
+    compare.set_basis(studio_domain::compare::AlignmentBasis::AssumedOffset { offset: 1 });
+    let second = session(&compare).identity();
+    assert_eq!(metrics.sync(second.as_ref()), [Effect::Stop]);
+    assert!(metrics.measurement().is_none() && metrics.saved().is_none());
+    assert_eq!(metrics.earlier().len(), 1);
+
+    // A measurement of the second identity, then back to the first.
+    metrics = {
+        let mut store = Metrics::restored(None, metrics.earlier().to_vec());
+        let id = started(&mut store, &compare);
+        let _ = store.event(
+            id,
+            Event::CompareMetricRows {
+                first: 0,
+                rows: vec![MetricRow {
+                    a: 0,
+                    b: 1,
+                    sse: [9, 0, 0],
+                }],
+            },
+        );
+        let _ = store.event(
+            id,
+            Event::CompareMeasured {
+                measured: 1,
+                end: MetricEnd::Cancelled,
+            },
+        );
+        store
+    };
+    compare.set_basis(basis);
+    assert_eq!(session(&compare).identity(), first);
+    assert_eq!(metrics.sync(first.as_ref()), [Effect::Stop]);
+    assert_eq!(metrics.saved(), kept.as_ref(), "the first values come back");
+    assert!(
+        metrics
+            .saved()
+            .is_some_and(|s| s.applies_to(first.as_ref()))
+    );
+    assert_eq!(metrics.earlier().len(), 1);
+    assert!(metrics.earlier()[0].applies_to(second.as_ref()));
+    // The pair while it is read shows nothing and loses nothing.
+    assert_eq!(metrics.sync(None), []);
+    assert!(metrics.saved().is_none());
+    assert_eq!(metrics.sync(first.as_ref()), []);
+    assert_eq!(metrics.saved(), kept.as_ref());
+}
+
+/// The store keeps at most [`EARLIER_MEASUREMENTS`] identities, the newest.
+#[test]
+fn the_store_of_earlier_measurements_is_bounded() {
+    let all: Vec<SavedMetrics> = (0..=EARLIER_MEASUREMENTS)
+        .map(|n| {
+            saved(
+                std::path::Path::new("/media/a.ivf"),
+                std::path::Path::new(&format!("/media/b{n}.ivf")),
+            )
+        })
+        .collect();
+    let metrics = Metrics::restored(None, all.clone());
+    assert_eq!(metrics.earlier(), &all[1..]);
+    // One identity is kept once.
+    let twice = Metrics::restored(None, vec![all[0].clone(), all[0].clone()]);
+    assert_eq!(twice.earlier(), &all[..1]);
+}
+
+/// A changed file found by the picture views: the shown measurement does
+/// not apply at once. Its values come back only after the files are read
+/// again with the identity of that measurement.
+#[test]
+fn a_changed_file_invalidates_the_measurement_at_once() {
+    let compare = compared((4, 8), (4, 8));
+    let identity = session(&compare).identity();
+    let rows = [0, 1, 2, 3].map(|n| row(n, [n, 0, 0]));
+    let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
+    let kept = metrics.saved().cloned();
+    assert_eq!(metrics.invalidate(identity.as_ref()), [Effect::Stop]);
+    assert!(metrics.measurement().is_none() && metrics.saved().is_none());
+    assert!(metrics.notice().is_some_and(|n| n.contains("changed")));
+    assert_eq!(metrics.invalidate(identity.as_ref()), []);
+    // The same session: nothing comes back.
+    assert_eq!(metrics.sync(identity.as_ref()), []);
+    assert!(metrics.saved().is_none());
+    // The pair is read again and has the same identity: the values come back.
+    assert_eq!(metrics.sync(None), []);
+    assert_eq!(metrics.sync(identity.as_ref()), []);
+    assert_eq!(metrics.saved(), kept.as_ref());
+    // A running measurement stops.
+    let mut running = measured(&compare, &rows[..1], None);
+    assert_eq!(running.invalidate(identity.as_ref()), [Effect::Stop]);
+    assert!(running.measurement().is_none() && running.earlier().is_empty());
+}

@@ -59,6 +59,8 @@ pub struct SettingText {
 }
 
 /// Everything the Compare workspace shows.
+// Each flag is one independent display state.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct View {
     /// The state.
@@ -67,6 +69,8 @@ pub struct View {
     pub message: String,
     /// A change that did not stop the comparison.
     pub notice: String,
+    /// The notice is a problem, not the result of a check.
+    pub notice_problem: bool,
     /// Side A.
     pub a: SideText,
     /// Side B.
@@ -712,6 +716,7 @@ pub fn view(compare: &Compare) -> View {
         state: State::Empty,
         message: String::new(),
         notice: compare.notice().unwrap_or_default().to_owned(),
+        notice_problem: compare.notice_is_problem(),
         a: SideText::default(),
         b: SideText::default(),
         verdict: String::new(),

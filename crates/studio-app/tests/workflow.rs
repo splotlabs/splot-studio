@@ -7,9 +7,12 @@
 //!
 //! One scenario at each depth: an encode and its verification, Compare
 //! with Source from the result, the aligned pictures and their metrics, a
-//! compared output opened in Analyze and the way back, Clone Settings with
-//! a changed setting and a second encode. The same scenario then runs with
-//! a cancelled encode, a killed encoder process, a restart and a replaced
+//! compared output opened in Analyze with a reference followed and the way
+//! back, a validation and the way back, Compare with Source again as a
+//! check of both files, Clone Settings with a changed setting and a second
+//! encode, both measurements kept apart, and a result that changes outside
+//! Studio. The same scenario then runs with a stopped pair read, a
+//! cancelled encode, a killed encoder process, a restart and a replaced
 //! source. The window is driven through its own callbacks; the journal on
 //! disk shows what the jobs recorded.
 //!
@@ -41,7 +44,7 @@ use studio_app::experiment::{Experiment, TrialOutcome};
 use studio_app::journal::{self, Journal, JournalItem, JournalState, Loaded};
 use studio_app::{
     Analysis, AppWindow, ComparePictures, CompareState, Comparison, DecisionTraces, JobAction,
-    JobView, QualityMetrics, StageState, Studio, TimelineUi, WorkspaceView,
+    JobView, QualityMetrics, References, StageState, Studio, TimelineUi, WorkspaceView,
 };
 use studio_domain::compare::Reference;
 use studio_domain::job::{JobReport, JobSpec};
@@ -536,6 +539,8 @@ fn happy_path(rig: &Rig, depth: u8) {
     // Stream inspection: the selected element and its bytes.
     assert!(!analyze.get_selected_line().is_empty());
     assert!(!analyze.get_selected_offset().is_empty());
+    references_and_back(rig);
+    validation_and_back(rig);
 
     // Back to Compare: the same pair, row, policy and measurement. Nothing
     // is read again.
@@ -545,11 +550,25 @@ fn happy_path(rig: &Rig, depth: u8) {
     assert_eq!(rig.metrics().get_selected(), 4);
     assert!(rig.metrics().get_measured());
     rig.until("the pictures of row 5", ANSWER_TIMEOUT, shown);
-    // Compare with Source again keeps the read pair and its position.
+    // Compare with Source again reads both files again. They did not
+    // change: the pair, its row and its measurement stay.
     window.invoke_workspace_chosen(0);
     window.invoke_compare_result_requested();
     assert_eq!(rig.compare().get_state(), CompareState::Ready);
+    assert!(
+        rig.compare()
+            .get_notice()
+            .contains("reads both files again"),
+        "{}",
+        rig.compare().get_notice()
+    );
+    rig.until("the check of both files", ANSWER_TIMEOUT, |rig| {
+        rig.compare().get_notice().contains("did not change")
+    });
+    assert_eq!(rig.compare().get_state(), CompareState::Ready);
     assert_eq!(rig.pictures().get_row(), 4);
+    assert!(rig.metrics().get_measured());
+    assert_eq!(rig.metrics().get_selected(), 4);
     // Open in Analyze again: the open document and its timeline, at once.
     rig.pictures().invoke_seek(6);
     rig.until("row 7", ANSWER_TIMEOUT, |rig| {
@@ -605,23 +624,204 @@ fn happy_path(rig: &Rig, depth: u8) {
     assert_eq!(saved.setup.b.path, first_report.destination);
 
     // The revised result pairs from Jobs. The earlier measurement does not
-    // apply to it, and Compare says so.
-    window.invoke_job_action(rig.job_row(1), JobAction::Compare);
-    rig.until("the revised pair", ANSWER_TIMEOUT, |rig| {
-        rig.compare().get_state() == CompareState::Ready
-            && rig.compare().get_b().name == file_name(&second_report.destination)
-    });
+    // apply to it.
+    let pair = |row: usize, report: &JobReport| {
+        window.invoke_job_action(rig.job_row(row), JobAction::Compare);
+        rig.until("the pair", ANSWER_TIMEOUT, |rig| {
+            rig.compare().get_state() == CompareState::Ready
+                && rig.compare().get_b().name == file_name(&report.destination)
+                && !rig
+                    .compare()
+                    .get_notice()
+                    .contains("reads both files again")
+        });
+    };
+    let aggregate = |rig: &Rig| rig.metrics().get_aggregate().iter().collect::<Vec<_>>();
+    pair(1, second_report);
     // The measurement of the first result does not carry over. A new one
     // measures the revised result, with other values.
     assert!(!rig.metrics().get_measured());
+    assert_eq!(aggregate(rig), []);
     rig.metrics().invoke_measure();
     rig.until("the metrics of the revised result", ANSWER_TIMEOUT, |rig| {
         rig.metrics().get_measured() && !rig.metrics().get_running()
     });
-    assert_ne!(
-        rig.metrics().get_aggregate().iter().collect::<Vec<_>>(),
-        measured
+    let revised = aggregate(rig);
+    assert_ne!(revised, measured);
+    // Back to the first result: its own measurement comes back, kept apart
+    // from the revised one. Then the revised one comes back too.
+    pair(0, first_report);
+    rig.until("the kept measurement", ANSWER_TIMEOUT, |rig| {
+        aggregate(rig) == measured
+    });
+    assert!(!rig.metrics().get_measured());
+    assert!(
+        rig.metrics().get_status().starts_with("Saved measurement."),
+        "{}",
+        rig.metrics().get_status()
     );
+    pair(1, second_report);
+    rig.until("the kept revised measurement", ANSWER_TIMEOUT, |rig| {
+        aggregate(rig) == revised
+    });
+    changed_result(rig, second_report);
+}
+
+/// Reference navigation in Analyze and the way back: the selection of
+/// output 4 comes back, and Compare keeps its row.
+fn references_and_back(rig: &Rig) {
+    let window = rig.window();
+    let analyze = window.global::<Analysis>();
+    let timeline = window.global::<TimelineUi>();
+    let references = window.global::<References>();
+    analyze.invoke_evidence_view(4);
+    references.invoke_inspect();
+    rig.until("the references of output 4", ANSWER_TIMEOUT, |_| {
+        !references.get_busy()
+            && (references.get_links().row_count() > 0 || !references.get_status().is_empty())
+    });
+    // Output 4 is an inter frame: it has references.
+    let before = timeline.get_selection_detail();
+    let at = references
+        .get_links()
+        .iter()
+        .position(|link| link.available)
+        .unwrap_or_else(|| unreachable!("{}", references.get_status()));
+    references.invoke_follow(i32::try_from(at).unwrap_or(0));
+    rig.until("the referenced frame", ANSWER_TIMEOUT, |_| {
+        timeline.get_selection_detail() != before
+    });
+    analyze.invoke_back();
+    rig.until("output 4 again", ANSWER_TIMEOUT, |_| {
+        timeline.get_selection_detail() == before
+    });
+    window.invoke_workspace_chosen(2);
+    assert_eq!(rig.pictures().get_row(), 4);
+    window.invoke_workspace_chosen(1);
+}
+
+/// Validation of the compared stream in Analyze and the way back to
+/// Compare with the same row. An encoder output has no finding to open:
+/// `tests/compare.rs` opens a real finding of another stream and returns.
+fn validation_and_back(rig: &Rig) {
+    let window = rig.window();
+    let analyze = window.global::<Analysis>();
+    analyze.invoke_validate_stream();
+    rig.until("the validation", JOB_TIMEOUT, |_| {
+        !analyze.get_validation_running() && !analyze.get_findings_status().is_empty()
+    });
+    analyze.invoke_evidence_view(2);
+    rig.until("the findings", ANSWER_TIMEOUT, |_| {
+        analyze.get_evidence_tab() == 2
+    });
+    assert!(
+        analyze.get_findings_status().contains("checks"),
+        "{}",
+        analyze.get_findings_status()
+    );
+    if analyze.get_evidence_rows().row_count() > 0 {
+        let before = analyze.get_selected_offset();
+        analyze.invoke_evidence_pick(0);
+        rig.until("the finding", ANSWER_TIMEOUT, |_| {
+            analyze.get_selected_offset() != before
+        });
+    }
+    window.invoke_workspace_chosen(2);
+    assert_eq!(rig.compare().get_state(), CompareState::Ready);
+    assert_eq!(rig.pictures().get_row(), 4);
+    assert_eq!(rig.metrics().get_selected(), 4);
+    window.invoke_workspace_chosen(1);
+}
+
+/// Compare with Source on the shown pair after a file changed outside
+/// Studio: once with the same size and time and other content, once with
+/// a normal change. The pair fails and names side B. With the file as it
+/// was, the pair is read again and its measurement comes back.
+fn changed_result(rig: &Rig, report: &JobReport) {
+    let window = rig.window();
+    let path = report.destination.to_path_buf().unwrap_or_default();
+    let original = fs::read(&path).unwrap_or_else(|e| unreachable!("{e}"));
+    let modified = fs::metadata(&path)
+        .and_then(|m| m.modified())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert_eq!(original.get(..4), Some(&b"DKIF"[..]));
+    let measured = rig.metrics().get_aggregate().iter().collect::<Vec<_>>();
+    // Windows denies a write while a process reads the file. In Encode
+    // the preview process of the comparison is let go.
+    let write = |bytes: &[u8], time: std::time::SystemTime| {
+        window.invoke_workspace_chosen(0);
+        rig.until("the comparison pictures to end", ANSWER_TIMEOUT, |_| true);
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        while let Err(e) = fs::write(&path, bytes).and_then(|()| {
+            fs::File::options()
+                .write(true)
+                .open(&path)?
+                .set_modified(time)
+        }) {
+            assert!(Instant::now() < deadline, "{e}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    let check = |what: &str| {
+        window.invoke_job_action(rig.job_row(1), JobAction::Compare);
+        rig.until(what, ANSWER_TIMEOUT, |rig| {
+            !rig.compare()
+                .get_notice()
+                .contains("reads both files again")
+                && rig.compare().get_state() != CompareState::Reading
+        });
+    };
+    // The unused bytes of the IVF file header: the pictures stay the same.
+    let mut same_size = original.clone();
+    same_size[28] ^= 0x5a;
+    let later = modified + Duration::from_secs(5);
+    for (bytes, time, what) in [
+        (
+            &same_size,
+            modified,
+            "the check of a same-size, same-time change",
+        ),
+        (&original, later, "the check of a normal change"),
+    ] {
+        write(bytes, time);
+        assert_eq!(
+            fs::metadata(&path).map(|m| m.len()).ok(),
+            Some(original.len() as u64)
+        );
+        // The picture views read the file again and find the change. The
+        // measurement does not apply from that answer on.
+        window.invoke_workspace_chosen(2);
+        rig.until("the pictures of the changed file", ANSWER_TIMEOUT, |rig| {
+            rig.pictures()
+                .get_message()
+                .starts_with("A file changed after Studio read it.")
+        });
+        assert_eq!(rig.metrics().get_aggregate().row_count(), 0, "{what}");
+        assert!(
+            rig.metrics()
+                .get_notice()
+                .starts_with("A file changed after Studio read it."),
+            "{}",
+            rig.metrics().get_notice()
+        );
+        check(what);
+        assert_eq!(rig.compare().get_state(), CompareState::Failed, "{what}");
+        assert!(
+            rig.compare()
+                .get_message()
+                .starts_with("The file of side B changed after Studio read it."),
+            "{}",
+            rig.compare().get_message()
+        );
+        assert_eq!(rig.metrics().get_aggregate().row_count(), 0);
+        // The file as it was: a new read, and the kept measurement.
+        write(&original, modified);
+        check("the restored file");
+        assert_eq!(rig.compare().get_state(), CompareState::Ready);
+        rig.until("the kept measurement", ANSWER_TIMEOUT, |rig| {
+            rig.metrics().get_aggregate().iter().collect::<Vec<_>>() == measured
+        });
+    }
 }
 
 /// The file name of `path`, as Compare shows it.
@@ -663,11 +863,29 @@ fn slow_encode(rig: &Rig) -> usize {
 fn cancellation(rig: &Rig) {
     let window = rig.window();
     // A Stop while the pair is read: the pair closes, nothing else changes.
+    // No answer is handled between the request and the Stop, so the read
+    // is always running when the Stop comes. Its engine process ends by
+    // itself, before the app would kill it.
+    #[cfg(unix)]
+    let readers = engine_children("inspect");
     window.invoke_job_action(rig.job_row(0), JobAction::Compare);
-    if rig.compare().get_state() == CompareState::Reading {
-        rig.compare().invoke_close();
-        assert_eq!(rig.compare().get_state(), CompareState::Empty);
-    }
+    assert_eq!(rig.compare().get_state(), CompareState::Reading);
+    rig.compare().invoke_close();
+    let stopped = Instant::now();
+    assert_eq!(rig.compare().get_state(), CompareState::Empty);
+    #[cfg(unix)]
+    rig.until("the stopped read", ANSWER_TIMEOUT, |_| {
+        engine_children("inspect")
+            .iter()
+            .all(|pid| readers.contains(pid))
+    });
+    assert!(
+        stopped.elapsed() < studio_app::engine::EXIT_GRACE,
+        "the engine did not stop the read by itself"
+    );
+    let quiet = Instant::now() + Duration::from_millis(300);
+    rig.until("late answers", ANSWER_TIMEOUT, |_| Instant::now() >= quiet);
+    assert_eq!(rig.compare().get_state(), CompareState::Empty);
     window.invoke_job_action(rig.job_row(0), JobAction::Compare);
     rig.until("the first pair again", ANSWER_TIMEOUT, |rig| {
         rig.compare().get_state() == CompareState::Ready
@@ -791,7 +1009,22 @@ fn source_replacement(rig: &Rig, source: &Path, depth: u8) {
         window.get_job_related_detail()
     );
     window.invoke_job_related_decline();
+    // Clone settings checks the source too, and adds nothing.
     let items = rig.journal().map_or(0, |j| j.items.len());
+    window.invoke_job_action(rig.job_row(0), JobAction::CloneSettings);
+    rig.until("the refused clone", ANSWER_TIMEOUT, |_| {
+        window.get_job_related_failed() || window.get_job_related_ready()
+    });
+    assert!(window.get_job_related_failed());
+    assert!(
+        window
+            .get_job_related_detail()
+            .contains("source or its selected track changed"),
+        "{}",
+        window.get_job_related_detail()
+    );
+    window.invoke_job_related_decline();
+    assert_eq!(rig.journal().map_or(0, |j| j.items.len()), items);
     window.invoke_job_action(rig.job_row(0), JobAction::Analyze);
     assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
     rig.until("the converted file in Analyze", ANSWER_TIMEOUT, |_| {

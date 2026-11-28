@@ -342,7 +342,7 @@ fn a_saved_measurement_shows_its_aggregate_only_while_its_comparison_is_the_same
     assert_eq!((saved.measured, saved.sse), (3, [20, 10, 4]));
 
     // The same comparison: the aggregate of the saved sums equals the live one.
-    let restored = Metrics::restored(Some(saved.clone()));
+    let restored = Metrics::restored(Some(saved.clone()), Vec::new());
     assert_ne!(
         saved.request.identity.grain,
         studio_domain::preview::GrainPolicy::Skip
@@ -360,7 +360,7 @@ fn a_saved_measurement_shows_its_aggregate_only_while_its_comparison_is_the_same
     // Another film grain policy gives another identity: nothing of it is shown.
     let mut other = saved;
     other.request.identity.grain = studio_domain::preview::GrainPolicy::Skip;
-    let stale = view(&compare, &Metrics::restored(Some(other)));
+    let stale = view(&compare, &Metrics::restored(Some(other), Vec::new()));
     assert!(stale.problem && stale.can_measure);
     assert!(
         stale
@@ -371,7 +371,10 @@ fn a_saved_measurement_shows_its_aggregate_only_while_its_comparison_is_the_same
 
     // A stopped measurement stays a partial result when it is restored.
     let stopped = measured(&compare, &rows[..1], Some(MetricEnd::Cancelled));
-    let shown = view(&compare, &Metrics::restored(stopped.saved().cloned()));
+    let shown = view(
+        &compare,
+        &Metrics::restored(stopped.saved().cloned(), Vec::new()),
+    );
     assert!(shown.partial);
     assert!(shown.status.contains("Stopped after 1 of 3 pairs."));
 }
