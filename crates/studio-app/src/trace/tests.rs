@@ -112,7 +112,11 @@ fn an_edit_changes_one_value_or_says_what_to_type() {
 
 #[test]
 fn the_summary_says_scope_status_counts_size_and_identity() {
-    let view = result_view(&written(TraceStatus::Complete), None);
+    let view = result_view(
+        &written(TraceStatus::Complete),
+        None,
+        SourceMatch::SizeAndTime,
+    );
     assert!(view.status.starts_with("Complete."));
     assert!(!view.status_problem && view.can_verify);
     assert_eq!(view.verdict, "");
@@ -154,7 +158,7 @@ fn a_partial_or_missing_trace_is_never_shown_as_complete() {
     let outcome = TraceOutcome::Written {
         summary: Box::new(partial),
     };
-    let view = result_view(&outcome, None);
+    let view = result_view(&outcome, None, SourceMatch::SizeAndTime);
     assert!(view.status_problem);
     assert_eq!(
         view.status,
@@ -169,7 +173,11 @@ fn a_partial_or_missing_trace_is_never_shown_as_complete() {
     assert!(fact(&view, "Events").contains("mode trials not requested"));
     assert!(!fact(&view, "Events").contains("0 mode"));
 
-    let empty = result_view(&written(TraceStatus::Dropped(TraceStop::NoFrame)), None);
+    let empty = result_view(
+        &written(TraceStatus::Dropped(TraceStop::NoFrame)),
+        None,
+        SourceMatch::SizeAndTime,
+    );
     assert!(
         empty
             .status
@@ -180,7 +188,7 @@ fn a_partial_or_missing_trace_is_never_shown_as_complete() {
     let missing = TraceOutcome::NotWritten {
         reason: "the destination already exists".into(),
     };
-    let view = result_view(&missing, None);
+    let view = result_view(&missing, None, SourceMatch::SizeAndTime);
     assert!(view.status.starts_with("No trace file."));
     assert!(view.status.ends_with("the destination already exists"));
     assert!(view.status_problem && !view.can_verify && view.facts.is_empty());
@@ -194,7 +202,7 @@ fn the_check_answers_only_its_own_request_and_file() {
     assert_eq!(trace.verdict(7), Some(&Verdict::Checking));
     assert_eq!(trace.verdict(8), None);
     let outcome = written(TraceStatus::Complete);
-    assert!(!result_view(&outcome, trace.verdict(7)).can_verify);
+    assert!(!result_view(&outcome, trace.verdict(7), SourceMatch::SizeAndTime).can_verify);
 
     // A second check replaces the first. The late answer of the first is dropped.
     let second = trace.begin(7);
@@ -206,8 +214,24 @@ fn the_check_answers_only_its_own_request_and_file() {
     assert!(trace.event(second, attached.clone()));
     assert!(!trace.event(second, attached));
     // The facts are those that the engine read from the file.
-    let view = result_view(&outcome, trace.verdict(7));
+    let view = result_view(&outcome, trace.verdict(7), SourceMatch::SizeAndTime);
     assert!(view.verdict.starts_with("Verified."));
+    assert!(
+        view.verdict
+            .ends_with("The source matched by size and modification time only."),
+        "{}",
+        view.verdict
+    );
+    // A file system without modification times: the size is all that matched.
+    let size_only = result_view(&outcome, trace.verdict(7), SourceMatch::SizeOnly);
+    assert!(
+        size_only
+            .verdict
+            .ends_with("The source matched by size only.")
+            && !size_only.verdict.contains("modification"),
+        "{}",
+        size_only.verdict
+    );
     assert!(view.status.starts_with("Partial.") && !view.verdict_problem && view.can_verify);
     assert!(!trace.interrupted("ended"));
 
@@ -230,7 +254,7 @@ fn the_check_answers_only_its_own_request_and_file() {
     for (refusal, text) in refusals {
         let request = trace.begin(3);
         assert!(trace.event(request, Event::TraceRefused { refusal }));
-        let view = result_view(&outcome, trace.verdict(3));
+        let view = result_view(&outcome, trace.verdict(3), SourceMatch::SizeAndTime);
         assert!(
             view.verdict.starts_with("Not attached. "),
             "{}",
@@ -251,7 +275,7 @@ fn the_check_answers_only_its_own_request_and_file() {
     assert!(matches!(trace.verdict(3), Some(Verdict::Stopped(_))));
     trace.begin(3);
     assert!(trace.interrupted("The engine ended."));
-    let view = result_view(&outcome, trace.verdict(3));
+    let view = result_view(&outcome, trace.verdict(3), SourceMatch::SizeAndTime);
     assert_eq!(view.verdict, "The check did not finish. The engine ended.");
 
     trace.answered(Some("Enter a number.".into()));
@@ -261,4 +285,19 @@ fn the_check_answers_only_its_own_request_and_file() {
     );
     trace.answered(None);
     assert_eq!((trace.error.as_str(), trace.revision), ("", 2));
+}
+
+#[test]
+fn the_source_matches_by_size_only_when_the_job_has_no_modification_time() {
+    use studio_domain::job::SourceFingerprint;
+    let timed = SourceFingerprint {
+        len: 82,
+        modified: Some((1_800_000_000, 5)),
+    };
+    assert_eq!(SourceMatch::of(timed), SourceMatch::SizeAndTime);
+    let untimed = SourceFingerprint {
+        modified: None,
+        ..timed
+    };
+    assert_eq!(SourceMatch::of(untimed), SourceMatch::SizeOnly);
 }

@@ -95,7 +95,11 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     let outcome = TraceOutcome::Written {
         summary: summary.clone(),
     };
-    global.set_identity(facts(crate::trace::result_view(&outcome, None).facts));
+    // The facts do not depend on a check.
+    let facts_only = crate::trace::SourceMatch::SizeOnly;
+    global.set_identity(facts(
+        crate::trace::result_view(&outcome, None, facts_only).facts,
+    ));
     let (located, problem) = decisions
         .located()
         .map_or_default(|location| text::located(location, summary));
