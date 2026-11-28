@@ -96,7 +96,9 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
         summary: summary.clone(),
     };
     global.set_identity(facts(crate::trace::result_view(&outcome, None).facts));
-    let (located, problem) = decisions.located().map_or_default(text::located);
+    let (located, problem) = decisions
+        .located()
+        .map_or_default(|location| text::located(location, summary));
     global.set_located(located.into());
     global.set_located_problem(problem);
     lists(&global, decisions);

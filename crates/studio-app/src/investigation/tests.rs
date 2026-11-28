@@ -701,7 +701,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
 
     let hash = "ab".repeat(32);
     for expected in [
-        "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+        "Investigation format 3. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
         "It includes no media.",
         "    The second frame has a seam.\n    Check the tile edge.\n",
         &format!(
@@ -782,7 +782,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         headings(&text),
         [
             "Splot Studio investigation report",
-            "Investigation format 2. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
+            "Investigation format 3. Studio 0.1.0. Codec 0123456789abcdef0123456789abcdef01234567.",
             "This report names each file by its file name only. It includes no media.",
             "A value is verified only where the report says so.",
             "Notes",
@@ -807,6 +807,7 @@ fn decision_mark() -> Bookmark {
         target: Target::Decision {
             name: "out.ivf".into(),
             digest: digest("cd", 640),
+            request: studio_domain::trace::TraceRequest::default(),
             coding: 3,
             superblock: Some(9),
             event: Some(1_204),
@@ -856,8 +857,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
     );
     assert!(
         text.contains("2. out.ivf, encoder decision, Input frame 2 \u{b7} coding 3")
-            && text
-                .contains("not verified. No attached decision trace names an output with SHA-256"),
+            && text.contains("not verified. No attached decision trace is of the capture request"),
         "{text}"
     );
 
@@ -872,6 +872,20 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
     // A block without an area is refused with the whole file.
     let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
     value["view"]["investigation"]["bookmarks"][1]["target"]["block"]["coded"]["width"] = json!(0);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    // A request outside its limits is refused, and so is a decision
+    // bookmark in a format 2 file.
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["view"]["investigation"]["bookmarks"][1]["target"]["request"]["max_events"] = json!(0);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    let mut value: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    value["version"] = json!(2);
     assert!(matches!(
         parse_value(&value, &dir.0),
         Err(FileError::Limit(_))

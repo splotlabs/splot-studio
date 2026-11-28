@@ -115,7 +115,9 @@ impl Decisions {
             return Err(outside());
         };
         let bytes = match frame.outcome {
-            TraceFrameOutcome::Committed { packet, offset, .. } if frame.bits % 8 == 0 => {
+            TraceFrameOutcome::Committed { packet, offset, .. }
+                if frame.bits % 8 == 0 && frame.bits > 0 =>
+            {
                 usize::try_from(packet)
                     .ok()
                     .and_then(|packet| self.units.get(packet))

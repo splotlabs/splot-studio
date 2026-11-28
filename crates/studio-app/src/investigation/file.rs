@@ -252,6 +252,12 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     }
     let mut file: InvestigationFile = serde_json::from_slice(bytes)?;
     check(&file)?;
+    let marks = &file.view.investigation.bookmarks;
+    if version < 3 && marks.iter().any(|mark| mark.target.decision().is_some()) {
+        return Err(FileError::Limit(
+            "a decision bookmark in a format that has none",
+        ));
+    }
 
     let record = &mut file.view.investigation;
     record.notes = clean(&record.notes, MAX_NOTES, true);
@@ -357,13 +363,11 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         if !digest(target.digest()) {
             return Err(malformed());
         }
-        if let Target::Decision {
-            block: Some(block), ..
-        } = target
-            && !block.coded.is_valid()
+        if let Target::Decision { block, request, .. } = target
+            && (block.is_some_and(|block| !block.coded.is_valid()) || !request.is_valid())
         {
             return Err(FileError::Limit(
-                "a decision bookmark with a block that has no area",
+                "a decision bookmark with a value outside its limits",
             ));
         }
     }

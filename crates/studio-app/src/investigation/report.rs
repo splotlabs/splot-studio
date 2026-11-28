@@ -194,11 +194,11 @@ fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookm
             let _ = writeln!(text, "{name}, encoder decision, {element}");
             if trace_of(decisions, &bookmark.target) {
                 format!(
-                    "verified in this session. The attached decision trace names an output with SHA-256 {sha256}."
+                    "verified in this session. The attached decision trace is of the capture request of the bookmark and of an output with SHA-256 {sha256}."
                 )
             } else {
                 format!(
-                    "not verified. No attached decision trace names an output with SHA-256 {sha256}."
+                    "not verified. No attached decision trace is of the capture request of the bookmark and of an output with SHA-256 {sha256}."
                 )
             }
         }

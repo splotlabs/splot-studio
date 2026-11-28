@@ -95,6 +95,7 @@ component DecisionList inherits VerticalLayout {
     in property <string> range;
     in property <[DecisionRow]> rows;
     in property <int> total;
+    // Rust shows as many rows: `SHOWN_ROWS` in render/decisions.rs.
     in property <int> shown-rows: 7;
 
     public function focus-list() {

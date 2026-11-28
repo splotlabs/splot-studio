@@ -82,7 +82,7 @@ impl Session {
         for effect in effects {
             if let Err(error) = worker.send(effect.request_id, effect.command) {
                 self.decisions
-                    .say(format!("Studio cannot read the trace. {error}"), true);
+                    .refused(format!("Studio cannot read the trace. {error}"));
                 return;
             }
         }
@@ -133,17 +133,25 @@ impl Session {
         else {
             return;
         };
-        if doc
-            .digest()
-            .is_some_and(|digest| self.attached_output(digest))
-        {
+        let Some(digest) = doc.digest().cloned() else {
+            return;
+        };
+        if self.attached_output(&digest) {
             let effects = self.decisions.explain(coded_offset, block);
             self.send_decisions(effects);
         } else {
             // The trace of the converted file is checked first.
             let job = self.result_trace(doc);
             outcome.merge(self.verify_trace_job(job));
-            self.decisions.wait(coded_offset, block);
+            self.decisions.wait(coded_offset, block, digest);
+            if self.trace_worker.is_none() {
+                let why = match self.trace.last_verdict() {
+                    Some(crate::trace::Verdict::Stopped(why)) => why.clone(),
+                    _ => String::new(),
+                };
+                self.decisions
+                    .refused(format!("Studio cannot check the trace. {why}"));
+            }
         }
     }
 
@@ -202,6 +210,7 @@ impl Session {
                 sha256: attached.summary.output.sha256.clone(),
                 bytes: attached.summary.output.bytes,
             },
+            request: attached.summary.request,
             coding: place.coding,
             superblock: place.superblock,
             event: place.event.map(|(index, _)| index),

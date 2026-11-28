@@ -42,6 +42,13 @@ fn summary(status: TraceStatus) -> Box<TraceSummary> {
     })
 }
 
+fn output() -> SourceDigest {
+    SourceDigest {
+        sha256: "ab".repeat(32),
+        bytes: 640,
+    }
+}
+
 fn node(x: u32) -> BlockId {
     BlockId {
         tile: 0,
@@ -325,7 +332,7 @@ fn a_filter_reads_the_event_list_again_and_keeps_the_other_lists() {
 #[allow(clippy::too_many_lines)]
 fn a_decoded_block_selects_its_coding_superblock_and_node() {
     let mut decisions = Decisions::default();
-    decisions.wait(250, node(16));
+    decisions.wait(250, node(16), output());
     assert!(decisions.is_open() && decisions.waiting());
     let out = decisions.attach(7, summary(TraceStatus::Complete));
     assert_eq!(
@@ -440,7 +447,7 @@ fn a_decoded_block_selects_its_coding_superblock_and_node() {
 #[test]
 fn a_refused_check_keeps_the_inspector_open_to_say_why() {
     let mut decisions = Decisions::default();
-    decisions.wait(1, node(0));
+    decisions.wait(1, node(0), output());
     decisions.refused("Studio did not attach the trace. It changed.".into());
     assert!(decisions.is_open() && !decisions.waiting() && decisions.attached().is_none());
     assert_eq!(
@@ -522,4 +529,16 @@ fn labels_say_what_is_estimated_measured_missing_or_not_comparable() {
     assert!(text::stopped_in(&partial, &listing, &listing.rows[1]));
     let complete = summary(TraceStatus::Complete);
     assert!(!text::stopped_in(&complete, &listing, &listing.rows[1]));
+}
+
+#[test]
+fn a_waiting_block_of_another_output_is_not_explained() {
+    let mut decisions = Decisions::default();
+    let mut other = output();
+    other.bytes += 1;
+    decisions.wait(250, node(16), other);
+    assert_eq!(decisions.attach(7, summary(TraceStatus::Complete)).len(), 0);
+    assert!(decisions.located().is_none() && decisions.is_open());
+    assert!(decisions.notice().is_some_and(|(text, problem)| problem
+        && text.starts_with("The trace attached, but its output is not the file")));
 }

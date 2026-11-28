@@ -64,9 +64,9 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                         format!("{name} \u{b7} encoder decision \u{b7} {element}"),
                         usable,
                         if usable {
-                            "Verified. The attached decision trace names this output."
+                            "Verified. The attached decision trace is of this output and this capture request."
                         } else {
-                            "Not verified. No attached decision trace names this output. Use Verify Trace on its converted file."
+                            "Not verified. No attached decision trace is of this output and capture request. Use Verify Trace on its converted file."
                         },
                     )
                 }

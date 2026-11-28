@@ -26,6 +26,7 @@
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::BlockId;
+use studio_domain::trace::TraceRequest;
 
 use crate::analysis::Analysis;
 
@@ -74,6 +75,9 @@ pub enum Target {
         /// SHA-256 of the whole output. A trace is used only when it names
         /// an output with this digest.
         digest: SourceDigest,
+        /// The capture request of the trace. With the output digest it names
+        /// the capture: the indexes below are places in that capture only.
+        request: TraceRequest,
         /// The coding, by its index in the frame table of the trace.
         coding: u64,
         /// The superblock search, by its index in the superblock table.
@@ -201,14 +205,19 @@ pub fn document_of(analysis: &Analysis, target: &Target) -> Option<usize> {
         .position(|doc| doc.digest() == Some(digest))
 }
 
-/// Whether the attached trace of `decisions` names the output of the
-/// decision target `target`.
+/// Whether the attached trace of `decisions` is the capture of the decision
+/// target `target`: the same output and the same capture request.
 #[must_use]
 pub fn trace_of(decisions: &crate::decisions::Decisions, target: &Target) -> bool {
-    matches!(target, Target::Decision { .. })
-        && decisions
-            .attached()
-            .is_some_and(|attached| attached.is_output(target.digest()))
+    let Target::Decision {
+        digest, request, ..
+    } = target
+    else {
+        return false;
+    };
+    decisions
+        .attached()
+        .is_some_and(|attached| attached.is_output(digest) && attached.summary.request == *request)
 }
 
 /// Something the user did to the investigation.

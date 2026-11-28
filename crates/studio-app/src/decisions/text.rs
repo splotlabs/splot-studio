@@ -335,7 +335,7 @@ pub fn candidate(candidate: &TraceCandidate) -> String {
 
 /// The multiplier in Q16 as a decimal and as the recorded integer.
 fn lambda(lambda_q16: u64) -> String {
-    // Exact: a Q16 value has at most 16 binary fraction digits.
+    // Four decimal digits of the fraction, truncated. The Q16 integer is exact.
     let whole = lambda_q16 >> 16;
     let fraction = (lambda_q16 & 0xffff) * 10_000 / 65_536;
     format!("{}.{fraction:04} (Q16 {})", count(whole), count(lambda_q16))
@@ -424,7 +424,7 @@ pub fn coding_facts(coding: &TraceCoding, stopped: bool) -> Vec<Fact> {
                     format!(
                         "Output bytes {} to {}.",
                         count(range.offset),
-                        count(range.offset + range.len - 1)
+                        count(range.offset.saturating_add(range.len.saturating_sub(1)))
                     )
                 },
             );
@@ -562,7 +562,7 @@ pub fn event_facts(
                     format!(
                         "Decoder block evidence gives this node the same identity in the coded frame in output bytes {} to {}.",
                         count(range.offset),
-                        count(range.offset + range.len - 1)
+                        count(range.offset.saturating_add(range.len.saturating_sub(1)))
                     )
                 },
             );
@@ -585,27 +585,38 @@ pub fn event_facts(
     }
 }
 
-/// What the trace has for a decoded block, in words.
+/// What the trace has for a decoded block, in words. It states what the
+/// trace has and what the capture asked for. It does not guess a cause.
 #[must_use]
-pub fn located(location: &TraceLocation) -> (String, bool) {
+pub fn located(location: &TraceLocation, summary: &TraceSummary) -> (String, bool) {
     let decoded = block(&location.block);
+    let mut facts = String::new();
+    if summary.status != TraceStatus::Complete {
+        facts.push_str(" The trace is partial.");
+    }
+    if location.coding.is_some() && summary.request.region.is_some() {
+        facts.push_str(" The capture asked for a region of the picture.");
+    }
+    if location.superblock.is_some() && !summary.request.kinds.committed_blocks {
+        facts.push_str(" The capture did not ask for committed nodes.");
+    }
     match (location.coding, location.superblock, location.committed) {
         (None, _, _) => (
             format!(
-                "Decoded block {decoded}: no committed coding of the trace holds the coded frame at byte {}. The frame is outside the traced frames, after the stop of a partial trace, or a repeat.",
+                "Decoded block {decoded}: no committed coding of the trace holds the coded frame at byte {}. The trace has no decision for this frame.{facts}",
                 count(location.coded_offset)
             ),
             true,
         ),
         (Some(_), None, _) => (
             format!(
-                "Decoded block {decoded}: the trace has the coding of this frame, but no search of the superblock that holds the block. The block is outside the traced region, or after the stop of a partial trace."
+                "Decoded block {decoded}: the trace has the coding of this frame, but no search of the superblock that holds the block.{facts}"
             ),
             true,
         ),
         (Some(_), Some(_), None) => (
             format!(
-                "Decoded block {decoded}: the trace has no committed node with this identity. The capture did not record committed nodes, or it stopped before this node. {} trials name exactly this node.",
+                "Decoded block {decoded}: the trace has no committed node with this identity. {} trials name exactly this node.{facts}",
                 count(location.trials)
             ),
             true,
@@ -718,7 +729,11 @@ pub fn explanation(decisions: &Decisions, app_version: &str) -> Option<String> {
         ],
     );
     if let Some(location) = decisions.located() {
-        section(&mut text, "Decoded block", &[("Link", located(location).0)]);
+        section(
+            &mut text,
+            "Decoded block",
+            &[("Link", located(location, summary).0)],
+        );
     }
     section(
         &mut text,

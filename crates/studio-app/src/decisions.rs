@@ -188,8 +188,9 @@ pub struct Decisions {
     filter: TraceEventFilter,
     /// What the trace has for the decoded block that the user came from.
     located: Option<TraceLocation>,
-    /// A decoded block to explain once the check of its trace attaches it.
-    waiting: Option<(u64, BlockId)>,
+    /// A decoded block to explain once the check of its trace attaches it,
+    /// with the digest of the document that showed it.
+    waiting: Option<(u64, BlockId, SourceDigest)>,
     /// Where to go when the pages arrive.
     target: Option<Place>,
     notice: Option<(String, bool)>,
@@ -276,7 +277,21 @@ impl Decisions {
             open: waiting.is_some() && self.open,
             ..Self::default()
         };
-        waiting.map_or_else(Vec::new, |(offset, block)| self.explain(offset, block))
+        match waiting {
+            // The output may have changed after Analyze read it.
+            Some((_, _, digest))
+                if !self.attached.as_ref().is_some_and(|a| a.is_output(&digest)) =>
+            {
+                self.say(
+                    "The trace attached, but its output is not the file that Analyze read. Read \
+                     the output in Analyze again, then select the block.",
+                    true,
+                );
+                Vec::new()
+            }
+            Some((offset, block, _)) => self.explain(offset, block),
+            None => Vec::new(),
+        }
     }
 
     /// The trace is no longer attached: a new check started, or the
@@ -300,10 +315,11 @@ impl Decisions {
 
     /// Waits for the check of a trace, then explains the decoded block
     /// `block` of the frame at `coded_offset`.
-    pub fn wait(&mut self, coded_offset: u64, block: BlockId) {
+    /// `digest` is the digest of the document that shows the block.
+    pub fn wait(&mut self, coded_offset: u64, block: BlockId, digest: SourceDigest) {
         self.open = true;
         self.notice = None;
-        self.waiting = Some((coded_offset, block));
+        self.waiting = Some((coded_offset, block, digest));
     }
 
     fn ask(&mut self, asked: Asked, query: TraceQuery) -> Effect {
@@ -427,10 +443,6 @@ impl Decisions {
                 self.filter = TraceEventFilter::default();
                 self.go(None)
             }
-            Input::Close => {
-                self.open = false;
-                Vec::new()
-            }
             Input::Select(list, position) => self.select(list, position),
             Input::Move(list, step) => {
                 let from = match list {
@@ -462,7 +474,8 @@ impl Decisions {
                 self.filter.block = if on { node } else { None };
                 self.refilter()
             }
-            Input::ExplainBlock | Input::ShowBytes | Input::Bookmark => Vec::new(),
+            // Close is answered above.
+            Input::Close | Input::ExplainBlock | Input::ShowBytes | Input::Bookmark => Vec::new(),
         }
     }
 
@@ -635,11 +648,17 @@ impl Decisions {
                     .target
                     .take()
                     .and_then(|place| place.event)
-                    .map(|(index, _)| index)
-                    .or(self.located.and_then(|location| location.committed));
+                    .map(|(index, _)| index);
                 if let Some(wanted) = wanted {
                     let position = self.events.rows.iter().position(|row| row.index == wanted);
                     self.events.selected = position.map(|at| first + at as u64);
+                    if position.is_none() {
+                        self.say(
+                            "The event of this place is not in the first rows of the list. \
+                             Move through the list to find it.",
+                            true,
+                        );
+                    }
                 } else if self.events.selected.is_none() && total > 0 {
                     self.events.selected = Some(first);
                 }
@@ -663,10 +682,11 @@ impl Decisions {
             block: location.superblock.map(|_| location.block),
             ..TraceEventFilter::default()
         };
+        // The committed node is selected once, when its list first arrives.
         let place = Place {
             coding: coding.index,
             superblock: location.superblock.map(|sb| sb.index),
-            event: None,
+            event: location.committed.map(|index| (index, location.block)),
         };
         self.go(Some(place))
     }
