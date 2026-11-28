@@ -286,6 +286,8 @@ fn restored(path: PathBuf) -> AppState {
             tab: 0,
             layer: studio_domain::layers::LayerDecodeSelection::Default,
             grain: studio_domain::preview::GrainPolicy::Apply,
+            surface: studio_domain::preview::PictureSurface::Rgb,
+            zoom: 0,
         }),
     };
     AppState::new(Startup {

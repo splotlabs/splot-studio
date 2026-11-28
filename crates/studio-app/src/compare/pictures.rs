@@ -53,7 +53,8 @@ pub const GAINS: [u8; 7] = [1, 2, 4, 8, 16, 32, MAX_DIFFERENCE_GAIN];
 pub const WIPE_STEPS: u16 = 1000;
 
 /// How the pictures of the selected row are shown.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// One side at a time.
     Single,
@@ -63,6 +64,54 @@ pub enum Mode {
     Wipe,
     /// The exact sample differences of one plane.
     Difference,
+}
+
+/// The picture view that the journal and an investigation file keep with
+/// the comparison. It is display only: it changes no alignment, sample
+/// value or measurement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SavedView {
+    /// How the pictures are shown.
+    pub mode: Mode,
+    /// The side that the single view shows.
+    pub side: Side,
+    /// The surface of the pictures.
+    pub surface: PictureSurface,
+    /// The zoom, one of [`ZOOMS`].
+    pub zoom: u8,
+    /// The first sample of the zoomed view. `None` centres the view. The
+    /// view keeps it inside the picture.
+    pub origin: Option<(u32, u32)>,
+    /// The wipe position, `0..=`[`WIPE_STEPS`].
+    pub wipe: u16,
+    /// How a difference is shown. The gain is one of [`GAINS`].
+    pub display: DifferenceDisplay,
+}
+
+impl Default for SavedView {
+    fn default() -> Self {
+        Self {
+            mode: Mode::Single,
+            side: Side::B,
+            surface: PictureSurface::Rgb,
+            zoom: 0,
+            origin: None,
+            wipe: WIPE_STEPS / 2,
+            display: DifferenceDisplay {
+                signed: true,
+                gain: 1,
+            },
+        }
+    }
+}
+
+impl SavedView {
+    /// Whether the zoom, the wipe position and the gain are values that the
+    /// area offers.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        ZOOMS.contains(&self.zoom) && self.wipe <= WIPE_STEPS && GAINS.contains(&self.display.gain)
+    }
 }
 
 /// Something the user did in the picture area.
@@ -294,6 +343,10 @@ pub struct Pictures {
     row: u64,
     /// A saved position, selected when the pair of this identity is read.
     restore: Option<(EvidenceIdentity, Position)>,
+    /// A saved view, used when the next pair is read.
+    restore_view: Option<SavedView>,
+    /// Why the restored view is not the saved one.
+    view_note: Option<String>,
     sample: Option<Sample>,
     next_generation: u64,
     inflight: Option<(u64, Key)>,
@@ -309,25 +362,25 @@ pub struct Pictures {
 
 impl Default for Pictures {
     fn default() -> Self {
+        let view = SavedView::default();
         Self {
             plan: None,
             epoch: 0,
             visible: false,
             area: None,
-            mode: Mode::Single,
-            side: Side::B,
+            mode: view.mode,
+            side: view.side,
             held: false,
-            surface: PictureSurface::Rgb,
-            zoom: 0,
-            origin: None,
+            surface: view.surface,
+            zoom: view.zoom,
+            origin: view.origin,
             pan_remainder: (0, 0),
-            wipe: WIPE_STEPS / 2,
-            display: DifferenceDisplay {
-                signed: true,
-                gain: 1,
-            },
+            wipe: view.wipe,
+            display: view.display,
             row: 0,
             restore: None,
+            restore_view: None,
+            view_note: None,
             sample: None,
             next_generation: 1,
             inflight: None,
@@ -375,11 +428,68 @@ impl Pictures {
             .or_else(|| self.restore.as_ref().map(|(_, position)| *position))
     }
 
+    /// The view to save: the view on screen, or a restored view whose pair
+    /// is not read yet.
+    #[must_use]
+    pub fn saved_view(&self) -> SavedView {
+        self.restore_view.unwrap_or(SavedView {
+            mode: self.mode,
+            side: self.side,
+            surface: self.surface,
+            zoom: self.zoom,
+            origin: self.origin,
+            wipe: self.wipe,
+            display: self.display,
+        })
+    }
+
     /// Selects the position of `saved` once its pair is read again with the
     /// identity that `saved` recorded. A saved position without an identity
-    /// is not used.
+    /// is not used. The view of `saved` is used for the next pair that is
+    /// read, as far as that pair allows it.
     pub(crate) fn restore(&mut self, saved: Option<&SavedComparison>) {
         self.restore = saved.and_then(|saved| Some((saved.identity.clone()?, saved.position?)));
+        self.restore_view = saved.map(|saved| saved.view);
+        self.view_note = None;
+    }
+
+    /// Shows `saved` on the pair of the new plan. A value outside its limits
+    /// gives the default view. A mode that the pair does not offer gives the
+    /// single view. The note says so in each case.
+    fn apply_view(&mut self, saved: SavedView) {
+        let mut saved = saved;
+        if !saved.is_valid() {
+            self.view_note = Some(
+                "The saved picture view has a value outside its limits. Studio shows the \
+                 default view."
+                    .into(),
+            );
+            saved = SavedView::default();
+        }
+        if !self.modes().contains(&saved.mode) {
+            self.view_note = Some(format!(
+                "The saved view showed {}. This comparison does not allow it now. Studio shows \
+                 side A or B.",
+                view::mode_label(saved.mode)
+            ));
+            saved.mode = Mode::Single;
+        }
+        self.mode = saved.mode;
+        self.side = saved.side;
+        self.surface = saved.surface;
+        self.wipe = saved.wipe;
+        self.display = saved.display;
+        // The view checks the surface. Zoom and pan need one shared size.
+        if !self.surfaces().contains(&self.surface) {
+            self.surface = if self.mode == Mode::Difference {
+                PictureSurface::Y
+            } else {
+                PictureSurface::Rgb
+            };
+        }
+        let shared = self.shared_size().is_some();
+        self.zoom = if shared { saved.zoom } else { 0 };
+        self.origin = saved.origin.filter(|_| shared);
     }
 
     /// The number of rows of the alignment.
@@ -677,6 +787,12 @@ impl Pictures {
             self.deaths = 0;
             self.origin = None;
             self.pan_remainder = (0, 0);
+            if self.plan.is_some() {
+                self.view_note = None;
+                if let Some(saved) = self.restore_view.take() {
+                    self.apply_view(saved);
+                }
+            }
             if !self.modes().contains(&self.mode) {
                 self.mode = Mode::Single;
             }
@@ -825,6 +941,7 @@ impl Pictures {
                     && mode != self.mode
                 {
                     self.mode = mode;
+                    self.view_note = None;
                     self.held = false;
                     if !self.surfaces().contains(&self.surface) {
                         // A difference has no RGB surface: it starts at luma.

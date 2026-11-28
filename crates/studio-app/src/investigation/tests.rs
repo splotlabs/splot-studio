@@ -7,13 +7,17 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use studio_domain::analysis::{RowFilter, SourceDigest};
-use studio_domain::compare::{AlignmentBasis, ComparisonSetup, Reference, StreamInput};
+use studio_domain::compare::{
+    AlignmentBasis, ComparisonSetup, DifferenceDisplay, Reference, Side, StreamInput,
+};
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::PictureSurface;
 
 use super::file::parse;
 use super::*;
 use crate::analysis::{self, Origin, Restore, Saved};
+use crate::compare::pictures::{Mode, SavedView};
 use crate::compare::{Compare, SavedComparison};
 use crate::decisions::Decisions;
 use crate::journal::{JournalDocument, JournalOrigin, JournalRead, JournalView, JournalWorkspace};
@@ -52,6 +56,8 @@ fn document(path: &Path, origin: JournalOrigin) -> JournalDocument {
             tab: 5,
             layer: operating_point(),
             grain: studio_domain::preview::GrainPolicy::Skip,
+            surface: studio_domain::preview::PictureSurface::V,
+            zoom: 4,
         }),
     }
 }
@@ -88,6 +94,18 @@ fn comparison(a: &Path, b: &Path) -> SavedComparison {
         setup,
         identity: None,
         position: None,
+        view: SavedView {
+            mode: Mode::Wipe,
+            side: Side::A,
+            surface: PictureSurface::U,
+            zoom: 2,
+            origin: Some((3, 4)),
+            wipe: 250,
+            display: DifferenceDisplay {
+                signed: false,
+                gain: 8,
+            },
+        },
     }
 }
 
@@ -153,9 +171,26 @@ fn saved_json(dir: &Scratch) -> Result<Value, Box<dyn std::error::Error>> {
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
 
-/// `value` without the values that format 5 adds: the layout, and the
+/// `value` without the values that format 6 adds: the picture view of the
+/// comparison, and the surface and the zoom of each document.
+fn without_format_6(value: &mut Value) {
+    let view = &mut value["view"];
+    if let Some(comparison) = view["comparison"].as_object_mut() {
+        comparison.remove("view");
+    }
+    for doc in view["documents"].as_array_mut().into_iter().flatten() {
+        if let Some(read) = doc["read"].as_object_mut() {
+            for name in ["surface", "zoom"] {
+                read.remove(name);
+            }
+        }
+    }
+}
+
+/// `value` without the values that formats 5 and 6 add: the layout, and the
 /// tab, the operating point and the grain policy of each document.
 fn without_format_5(value: &mut Value) {
+    without_format_6(value);
     let view = &mut value["view"];
     if let Some(view) = view.as_object_mut() {
         view.remove("layout");
@@ -192,6 +227,8 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
         tab: 5,
         layer: operating_point(),
         grain: studio_domain::preview::GrainPolicy::Skip,
+        surface: studio_domain::preview::PictureSurface::V,
+        zoom: 4,
     });
     // A queue item of the saving system is not carried: each is a plain file.
     let documents: Vec<Saved> = ["a.ivf", "b.ivf"]
@@ -781,6 +818,8 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
             tab: 0,
             layer: studio_domain::layers::LayerDecodeSelection::Default,
             grain: studio_domain::preview::GrainPolicy::Apply,
+            surface: studio_domain::preview::PictureSurface::Rgb,
+            zoom: 0,
         }),
     };
     let mut analysis = analysis::Analysis::restored(RestoredView {
@@ -1054,7 +1093,7 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
     // A format without experiments cannot hold one.
     let mut old = value.clone();
-    old["version"] = json!(5);
+    old["version"] = json!(6);
     assert!(matches!(
         parse_value(&old, &dir.0),
         Err(FileError::Limit(_))
@@ -1293,6 +1332,96 @@ fn a_format_4_file_opens_with_the_default_view_and_no_block() -> TestResult {
         // The rest of the view is kept.
         assert_eq!(restore.selected, Some(3));
     }
+    Ok(())
+}
+
+#[test]
+fn a_format_5_file_opens_with_the_default_picture_views() -> TestResult {
+    let dir = Scratch::new("investigation-format-5");
+    let mut value = saved_json(&dir)?;
+    value["version"] = json!(5);
+    // Format 5 has no picture view.
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit("a view value in a format that has none"))
+    ));
+    without_format_6(&mut value);
+    let loaded = parse_value(&value, &dir.0)?;
+    assert_eq!(
+        loaded.view.comparison.map(|saved| saved.view),
+        Some(SavedView::default())
+    );
+    for doc in &loaded.view.documents {
+        let restore = doc.restore.clone().ok_or("a view")?;
+        assert_eq!((restore.surface, restore.zoom), (PictureSurface::Rgb, 0));
+        // The values of format 5 are kept.
+        assert_eq!((restore.tab, restore.layer), (5, operating_point()));
+    }
+    Ok(())
+}
+
+#[test]
+fn a_picture_view_value_outside_its_limits_refuses_the_whole_file() -> TestResult {
+    use studio_domain::compare::MAX_DIFFERENCE_GAIN;
+    let dir = Scratch::new("investigation-view-limits");
+    let saved = saved_json(&dir)?;
+    let edit = |edit: &dyn Fn(&mut Value)| {
+        let mut value = saved.clone();
+        edit(&mut value);
+        parse_value(&value, &dir.0)
+    };
+    let refused = "a comparison view with a value outside its limits";
+    for (field, wrong) in [
+        ("gain", json!(MAX_DIFFERENCE_GAIN + 1)),
+        ("gain", json!(0)),
+        ("gain", json!(3)),
+    ] {
+        let result = edit(&|v| v["view"]["comparison"]["view"]["display"][field] = wrong.clone());
+        assert!(matches!(result, Err(FileError::Limit(why)) if why == refused));
+    }
+    for (field, wrong) in [
+        ("wipe", json!(crate::compare::pictures::WIPE_STEPS + 1)),
+        ("zoom", json!(3)),
+    ] {
+        let result = edit(&|v| v["view"]["comparison"]["view"][field] = wrong.clone());
+        assert!(matches!(result, Err(FileError::Limit(why)) if why == refused));
+    }
+    // A value that is not of its type is not an investigation file.
+    for (field, wrong) in [
+        ("wipe", json!(-1)),
+        ("wipe", json!(0.5)),
+        ("mode", json!("overlay")),
+    ] {
+        let result = edit(&|v| v["view"]["comparison"]["view"][field] = wrong.clone());
+        assert!(matches!(result, Err(FileError::Format(_))));
+    }
+    assert!(matches!(
+        edit(&|v| v["view"]["documents"][0]["read"]["zoom"] = json!(32)),
+        Err(FileError::Limit("a picture zoom that Studio does not have"))
+    ));
+    // The limits themselves are values of the view. A pan is any position:
+    // the view keeps it inside the picture.
+    let loaded = edit(&|v| {
+        let view = &mut v["view"]["comparison"]["view"];
+        view["wipe"] = json!(crate::compare::pictures::WIPE_STEPS);
+        view["display"]["gain"] = json!(MAX_DIFFERENCE_GAIN);
+        view["origin"] = json!([u32::MAX, 0]);
+        v["view"]["documents"][0]["read"]["zoom"] = json!(16);
+    })?;
+    let view = loaded.view.comparison.map(|saved| saved.view);
+    assert_eq!(
+        view.map(|view| (view.wipe, view.display.gain, view.origin)),
+        Some((
+            crate::compare::pictures::WIPE_STEPS,
+            MAX_DIFFERENCE_GAIN,
+            Some((u32::MAX, 0))
+        ))
+    );
+    // A field that Studio does not write is still refused.
+    assert!(matches!(
+        edit(&|v| v["view"]["comparison"]["view"]["overlay"] = json!(true)),
+        Err(FileError::Limit("a field that Studio does not write"))
+    ));
     Ok(())
 }
 

@@ -60,6 +60,8 @@ fn restore(n: u64, selected: Option<u64>, filter: RowFilter) -> Restore {
         tab: 0,
         layer: studio_domain::layers::LayerDecodeSelection::Default,
         grain: studio_domain::preview::GrainPolicy::Apply,
+        surface: studio_domain::preview::PictureSurface::Rgb,
+        zoom: 0,
     }
 }
 
@@ -710,9 +712,9 @@ fn only_a_real_choice_replaces_the_kept_view() {
 }
 
 #[test]
-fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
+fn the_tab_operating_point_grain_surface_and_zoom_apply_again_only_to_the_same_file() {
     use studio_domain::layers::{LayerDecodeSelection, LayerScope};
-    use studio_domain::preview::GrainPolicy;
+    use studio_domain::preview::{GrainPolicy, PictureSurface};
     let engine = Engine { rows: stream(200) };
     let point = LayerDecodeSelection::OperatingPoint {
         scope: LayerScope::Global,
@@ -723,18 +725,25 @@ fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
         tab: 5,
         layer: point,
         grain: GrainPolicy::Skip,
+        surface: PictureSurface::U,
+        zoom: 4,
         ..restore(n, None, RowFilter::default())
     };
     let kept = |analysis: &Analysis| {
         analysis.saved().0[0]
             .restore
             .clone()
-            .map(|r| (r.tab, r.layer, r.grain))
+            .map(|r| (r.tab, r.layer, r.grain, r.surface, r.zoom))
     };
+    let skip_u4 = (GrainPolicy::Skip, PictureSurface::U, 4);
     let mut analysis = restored(vec![saved(Some(view(200)))], 0, 0);
     // Before the read nothing applies, and the record stays.
     assert_eq!(doc(&analysis).tab(), 0);
-    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
+    assert_eq!(doc(&analysis).picture_view(), (PictureSurface::Rgb, 0));
+    assert_eq!(
+        kept(&analysis),
+        Some((5, point, skip_u4.0, skip_u4.1, skip_u4.2))
+    );
     let effects = analysis.read_shown(&Everything(Kind::File));
     engine.settle(&mut analysis, effects);
     let shown = doc(&analysis);
@@ -743,13 +752,21 @@ fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
         (shown.tab(), shown.layer_decode_selection(), shown.grain()),
         (5, point, GrainPolicy::Skip)
     );
-    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
-    // The layers tab and another grain policy are saved as they change.
+    assert_eq!(shown.picture_view(), (PictureSurface::U, 4));
+    assert_eq!(
+        kept(&analysis),
+        Some((5, point, skip_u4.0, skip_u4.1, skip_u4.2))
+    );
+    // The layers tab and another picture view are saved as they change.
     let effects = analysis.input(Input::EvidenceView(3));
     engine.settle(&mut analysis, effects);
     let id = doc(&analysis).id();
-    analysis.set_grain(id, GrainPolicy::Apply);
-    assert_eq!(kept(&analysis), Some((3, point, GrainPolicy::Apply)));
+    assert!(analysis.set_picture_view(id, GrainPolicy::Apply, PictureSurface::Y, 16));
+    assert!(!analysis.set_picture_view(id, GrainPolicy::Apply, PictureSurface::Y, 16));
+    assert_eq!(
+        kept(&analysis),
+        Some((3, point, GrainPolicy::Apply, PictureSurface::Y, 16))
+    );
 
     // Another file at the path: nothing of the view applies. Read as New
     // starts from the defaults.
@@ -758,7 +775,10 @@ fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
     let after_open = engine.answer(&mut analysis, effects);
     engine.settle(&mut analysis, after_open);
     assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
-    assert_eq!(kept(&analysis), Some((5, point, GrainPolicy::Skip)));
+    assert_eq!(
+        kept(&analysis),
+        Some((5, point, skip_u4.0, skip_u4.1, skip_u4.2))
+    );
     let effects = analysis.input(Input::Resolve);
     engine.settle(&mut analysis, effects);
     let shown = doc(&analysis);
@@ -767,4 +787,5 @@ fn the_tab_operating_point_and_grain_apply_again_only_to_the_same_file() {
         (shown.tab(), shown.layer_decode_selection(), shown.grain()),
         (0, LayerDecodeSelection::Default, GrainPolicy::Apply)
     );
+    assert_eq!(shown.picture_view(), (PictureSurface::Rgb, 0));
 }

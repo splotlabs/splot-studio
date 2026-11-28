@@ -310,6 +310,8 @@ impl Session {
         self.investigation.opened(record, status.join(" "));
 
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(workspace), now);
+        // The pair is read again. The restored view and position apply to it.
+        outcome.pictures |= self.sync_compare_pictures();
         self.read_if_shown();
         self.persist();
         self.sync_analysis_preview();

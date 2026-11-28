@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use studio_domain::analysis::{DocumentSummary, Element, Row, RowFilter, SourceDigest, Span};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::preview::GrainPolicy;
+use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineSelection;
 
 use super::evidence::{Evidence, Pick};
@@ -106,6 +106,10 @@ pub struct Restore {
     pub layer: LayerDecodeSelection,
     /// The film grain policy of the picture view.
     pub grain: GrainPolicy,
+    /// The surface of the picture view.
+    pub surface: PictureSurface,
+    /// The zoom of the picture view, one of [`crate::preview::ZOOMS`].
+    pub zoom: u8,
 }
 
 /// A document as the journal keeps it: no facts, only where to read them
@@ -255,6 +259,9 @@ pub struct Document {
     pub(crate) layers: super::layers::LayerInspector,
     /// The film grain policy of the picture view of this document.
     pub(super) grain: GrainPolicy,
+    /// The surface and the zoom of the picture view of this document.
+    pub(super) surface: PictureSurface,
+    pub(super) zoom: u8,
     pub(crate) stages: super::stages::Stages,
     pub(crate) blocks: super::blocks::Blocks,
     pub(crate) references: super::references::References,
@@ -299,6 +306,8 @@ impl Document {
             timeline: Timeline::default(),
             layers: super::layers::LayerInspector::default(),
             grain: GrainPolicy::default(),
+            surface: PictureSurface::default(),
+            zoom: 0,
             stages: super::stages::Stages::default(),
             blocks: super::blocks::Blocks::default(),
             references: super::references::References::default(),
@@ -355,6 +364,8 @@ impl Document {
                 tab: self.tab(),
                 layer: self.layers.selection,
                 grain: self.grain,
+                surface: self.surface,
+                zoom: self.zoom,
                 ..r
             }),
             Phase::Open(summary) => Some(Restore {
@@ -366,6 +377,8 @@ impl Document {
                 tab: self.tab(),
                 layer: self.layers.selection,
                 grain: self.grain,
+                surface: self.surface,
+                zoom: self.zoom,
             }),
             _ => self.restore.clone(),
         }
@@ -424,6 +437,12 @@ impl Document {
     #[must_use]
     pub const fn grain(&self) -> GrainPolicy {
         self.grain
+    }
+
+    /// The surface and the zoom of the picture view of this document.
+    #[must_use]
+    pub const fn picture_view(&self) -> (PictureSurface, u8) {
+        (self.surface, self.zoom)
     }
 
     /// The tab of the details pane, as [`super::Input::EvidenceView`] takes it.

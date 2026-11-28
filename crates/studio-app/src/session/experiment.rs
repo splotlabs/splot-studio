@@ -387,6 +387,7 @@ impl Session {
             setup: ComparisonSetup::new(Reference::EncodeSource, result),
             identity: Some(saved.request.identity.clone()),
             position,
+            view: crate::compare::pictures::SavedView::default(),
         };
         self.compare_dialog = None;
         self.compare_pictures.restore(Some(&comparison));
