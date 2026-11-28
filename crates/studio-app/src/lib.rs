@@ -39,6 +39,7 @@ pub mod engine;
 pub mod experiment;
 pub mod export_jobs;
 pub mod export_setup;
+pub mod free_space;
 pub mod instance;
 pub mod investigation;
 pub mod jobs;

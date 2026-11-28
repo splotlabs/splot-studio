@@ -261,6 +261,9 @@ pub enum Delivery {
     /// The size and modification time of a file, or `None` when it is not a
     /// readable regular file.
     Fingerprint(Option<studio_domain::job::SourceFingerprint>),
+    /// The bytes that the user can write in a folder, or why Studio could
+    /// not read them.
+    FreeSpace(Result<u64, String>),
 }
 
 /// The catalog and validation result for one Advanced generation.
@@ -593,7 +596,8 @@ impl EngineStatus {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_) => Self::Failed("The engine did not answer Hello.".into()),
+            | Delivery::Fingerprint(_)
+            | Delivery::FreeSpace(_) => Self::Failed("The engine did not answer Hello.".into()),
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }
