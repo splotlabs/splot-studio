@@ -556,6 +556,36 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         2.0,
         "compare-encode-dark-2x.ppm",
     );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "compare-encode-dark.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        2.0,
+        "compare-encode-light-2x.ppm",
+    );
+    // Compare with Source again: both files are read again to check them.
+    rig.inputs.borrow_mut().push(Input::PairResult);
+    rig.settle("the check of both files", ANSWER_TIMEOUT, |s| {
+        !s.compare().checking() && !s.comparing()
+    });
+    assert_eq!(
+        rig.session.compare().notice(),
+        Some("Studio read both files again. They did not change.")
+    );
+    assert_eq!(rig.global().get_state(), CompareState::Ready);
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-checked-light.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-checked-dark-2x.ppm",
+    );
 
     // The pictures of the pair: the source and its result, row by row.
     let shown = rig.pictured("the first row", &[]);

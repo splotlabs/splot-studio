@@ -197,6 +197,8 @@ pub struct Compare {
     /// The identity of the facts the journal recorded.
     expected: Option<EvidenceIdentity>,
     notice: Option<String>,
+    /// The notice reports a check of the files. It is not a problem.
+    notice_is_check: bool,
     next_request: u64,
     dirty: bool,
 }
@@ -258,6 +260,13 @@ impl Compare {
         self.notice.as_deref()
     }
 
+    /// Whether the notice is a problem. The progress and the result of a
+    /// check that found no change are not.
+    #[must_use]
+    pub const fn notice_is_problem(&self) -> bool {
+        self.notice.is_some() && !self.notice_is_check
+    }
+
     /// Whether the model changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.dirty, false)
@@ -312,6 +321,7 @@ impl Compare {
         self.next_request += 2;
         self.notice =
             Some("Studio reads both files again to check that they did not change.".into());
+        self.notice_is_check = true;
         self.pair = Some(Pair::Checking {
             reading: Box::new(Reading {
                 setup: session.setup.clone(),
@@ -343,6 +353,7 @@ impl Compare {
                 self.picked = [a, b];
                 self.expected = None;
                 self.notice = None;
+                self.notice_is_check = false;
                 vec![Effect::Stop]
             }
         }
@@ -352,6 +363,7 @@ impl Compare {
         self.dirty = true;
         self.picked = [None, None];
         self.notice = None;
+        self.notice_is_check = false;
         self.expected = None;
         self.read(setup)
     }
@@ -442,6 +454,7 @@ impl Compare {
             self.notice = Some(format!(
                 "Studio did not check the files again. The engine stopped. {detail}"
             ));
+            self.notice_is_check = false;
             self.dirty = true;
             Vec::new()
         } else if self.reading() {
@@ -586,6 +599,7 @@ impl Compare {
             )
         };
         self.notice = None;
+        self.notice_is_check = false;
         self.pair = Some(Pair::Failed {
             setup: session.setup,
             message: format!(

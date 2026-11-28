@@ -248,7 +248,10 @@ pub(super) fn measure(
             MetricEnd::Failed { code, message }
         }
         // `run` verified the inputs before it reports a stop.
-        Err(Refusal { code, .. }) if code == AnalysisFailure::Cancelled => MetricEnd::Cancelled,
+        Err(Refusal {
+            code: AnalysisFailure::Cancelled,
+            ..
+        }) => MetricEnd::Cancelled,
         Err(Refusal { code, message }) => MetricEnd::Failed { code, message },
     };
     for page in rows

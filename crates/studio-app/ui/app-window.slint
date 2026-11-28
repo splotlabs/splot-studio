@@ -2148,27 +2148,33 @@ export component AppWindow inherits Window {
                                             }
                                         }
 
-                                        if root.can-analyze-result: Button {
-                                            text: "Open in Analyze";
-                                            accessible-description: "Inspect the converted file's OBUs and bytes, without reading it in again as a source";
-                                            clicked => {
-                                                root.analyze-result-requested();
-                                            }
-                                        }
-
-                                        if root.can-compare-result: Button {
-                                            text: "Compare with Source";
-                                            accessible-description: "Pair the converted file with the source that its job read. Studio checks the size and time of the source and the size and picture count of the result.";
-                                            clicked => {
-                                                root.compare-result-requested();
-                                            }
-                                        }
-
                                         Button {
                                             text: "Convert Another";
                                             accessible-description: "Clear this result and choose another video";
                                             clicked => {
                                                 root.reset-requested();
+                                            }
+                                        }
+                                    }
+
+                                    // Links, as in the list: four buttons do not fit the narrowest window.
+                                    if root.can-analyze-result: HorizontalLayout {
+                                        alignment: start;
+                                        spacing: Tokens.space-4;
+
+                                        LinkButton {
+                                            text: "Open in Analyze";
+                                            description: "Inspect the converted file's OBUs and bytes, without reading it in again as a source";
+                                            clicked => {
+                                                root.analyze-result-requested();
+                                            }
+                                        }
+
+                                        if root.can-compare-result: LinkButton {
+                                            text: "Compare with Source";
+                                            description: "Pair the converted file with the source that its job read. Studio checks the size and time of the source and the size and picture count of the result.";
+                                            clicked => {
+                                                root.compare-result-requested();
                                             }
                                         }
                                     }

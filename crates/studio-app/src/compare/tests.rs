@@ -171,6 +171,7 @@ fn compare_with_source_again_checks_both_files() {
         compare.notice(),
         Some("Studio read both files again. They did not change.")
     );
+    assert!(!compare.notice_is_problem(), "a check that found no change");
 
     // Side B has the same size and time but another digest.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
@@ -210,6 +211,7 @@ fn compare_with_source_again_checks_both_files() {
             .notice()
             .is_some_and(|n| n.starts_with("Studio did not check"))
     );
+    assert!(compare.notice_is_problem());
 }
 
 #[test]

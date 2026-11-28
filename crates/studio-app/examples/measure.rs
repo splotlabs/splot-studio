@@ -854,11 +854,22 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 None => Some(Compared::Returning(at, frame)),
             },
-            Compared::Cancelling(from) if !encoding => {
+            // The job of the second clip reports its end in Jobs.
+            Compared::Cancelling(from)
+                if win.get_jobs().iter().any(|job| {
+                    job.kind == "Convert"
+                        && job.name.starts_with("second")
+                        && !matches!(job.state.as_str(), "Queued" | "Running" | "Cancelling")
+                }) =>
+            {
+                let state = win
+                    .get_jobs()
+                    .iter()
+                    .find(|job| job.kind == "Convert" && job.name.starts_with("second"))
+                    .map_or_else(String::new, |job| job.state.to_string());
                 log.borrow_mut().push(format!(
-                    "Cancel: the job reported its end {:?} after the request ({:?})",
-                    from.elapsed(),
-                    win.get_job_view()
+                    "Cancel: the job reported its end ({state}) {:?} after the request",
+                    from.elapsed()
                 ));
                 area.invoke_choose_mode(0);
                 Some(Compared::Stepping {

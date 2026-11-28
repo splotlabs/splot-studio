@@ -74,6 +74,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     });
     global.set_message(view.message.into());
     global.set_notice(view.notice.into());
+    global.set_notice_problem(view.notice_problem);
     global.set_a(side(&view.a));
     global.set_b(side(&view.b));
     global.set_verdict(view.verdict.into());
