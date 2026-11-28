@@ -1550,17 +1550,6 @@ export component AppWindow inherits Window {
 
                         LinkButton {
                             min-height: 0;
-                            text: "Experiment";
-                            quiet: true;
-                            description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
-                            enabled: !root.sheet-open;
-                            clicked => {
-                                root.experiment-requested();
-                            }
-                        }
-
-                        LinkButton {
-                            min-height: 0;
                             text: Investigation.label;
                             quiet: true;
                             description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
@@ -1578,6 +1567,17 @@ export component AppWindow inherits Window {
                             enabled: !root.sheet-open;
                             clicked => {
                                 root.show-jobs();
+                            }
+                        }
+
+                        LinkButton {
+                            min-height: 0;
+                            text: "Experiment";
+                            quiet: true;
+                            description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                            enabled: !root.sheet-open;
+                            clicked => {
+                                root.experiment-requested();
                             }
                         }
                     }
