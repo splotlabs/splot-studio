@@ -73,6 +73,21 @@ pub enum Input {
     Grain(bool),
     /// Close the comparison, or stop its read.
     Close,
+    /// Open in Analyze: the stream of this side at the selected row.
+    Analyze(Side),
+    /// Clone Settings: the requested settings of the encode job of this side.
+    CloneSettings(Side),
+    /// Re-encode: a new job with the settings of the encode job of this side.
+    Reencode(Side),
+}
+
+/// The actions that Compare offers for one side, or why each is unavailable.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SideActions {
+    /// Open in Analyze: the output ordinal of the selected row that it selects.
+    pub analyze: Result<u64, String>,
+    /// Clone Settings and Re-encode: the list item of the encode job.
+    pub job: Result<crate::queue::ItemId, String>,
 }
 
 /// What the session must do for the model.
@@ -235,8 +250,18 @@ impl Compare {
         matches!(self.pair, Some(Pair::Reading(_)))
     }
 
-    /// Pairs a completed encode with the source its job recorded.
+    /// Pairs a completed encode with the source its job recorded. The pair
+    /// that is already this one stays, with its policy, its read and its
+    /// position. A pair that failed is read again.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
+        let current = self.pair.as_ref().filter(|pair| {
+            !matches!(pair, Pair::Failed { .. })
+                && pair.setup().a == Reference::EncodeSource
+                && pair.setup().b == result
+        });
+        if current.is_some() {
+            return Vec::new();
+        }
         self.start(ComparisonSetup::new(Reference::EncodeSource, result))
     }
 

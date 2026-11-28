@@ -98,8 +98,8 @@ fn failure(compare: &Compare) -> &str {
 #[test]
 fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     let mut compare = Compare::default();
-    let first = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    // A second request for the same pair replaces the first read.
+    let first = requests(&compare.pair_encode(stream("other.ivf", Some(job(5, 700)))));
+    // A request for another result replaces the first read.
     let effects = compare.pair_encode(stream("clip.ivf", Some(job(5, 700))));
     match effects.as_slice() {
         [Effect::Read(sent)] => {
@@ -112,6 +112,12 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
         other => unreachable!("{other:?}"),
     }
     let [a, b] = requests(&effects);
+    assert!(compare.reading());
+    // A request for the pair that is read keeps its read.
+    assert_eq!(
+        compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))),
+        []
+    );
     assert!(compare.reading());
     for stale in first {
         assert_eq!(compare.event(stale, facts(1, 1, "00")), []);
@@ -128,6 +134,12 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     assert!(saved.as_ref().is_some_and(|s| s.identity.is_some()));
     // An answer after the pair is ready changes nothing.
     assert_eq!(compare.event(b, facts(1, 1, "00")), []);
+    // Nor does Compare with Source again: the read pair stays.
+    assert_eq!(
+        compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))),
+        []
+    );
+    assert_eq!(ready(&compare).a.fingerprint.len, 9_000);
     assert_eq!(compare.saved(), saved);
 }
 
