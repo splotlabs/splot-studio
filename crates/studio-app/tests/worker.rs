@@ -277,6 +277,7 @@ fn start_with(
         unreachable!("the worker must report its option identity")
     };
     let job = JobSpec {
+        trace: None,
         source: WirePath::from_path(source),
         fingerprint: facts.fingerprint,
         video_stream: facts.video_stream,

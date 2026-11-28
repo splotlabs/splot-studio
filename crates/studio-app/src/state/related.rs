@@ -131,6 +131,7 @@ impl AppState {
                 }
                 let destination = original.destination.path.with_extension("splotpass");
                 JobSpec {
+                    trace: None,
                     source: WirePath::from_path(&original.source),
                     fingerprint: facts.fingerprint,
                     video_stream: facts.video_stream,

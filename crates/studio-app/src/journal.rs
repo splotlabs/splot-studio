@@ -16,9 +16,10 @@
 //! their publication receipts. Version 6 adds the Compare workspace and its
 //! saved comparison. Version 7 adds the notes and bookmarks of the
 //! investigation, and the digest of the file a document view was made on.
-//! Version 8 adds the selected position of the comparison.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
+//! Version 8 adds the decision trace request of a job and the trace outcome
+//! of its report. Version 9 adds the selected position of the comparison.
 //! Older journals keep their items and reports. Legacy settings become Simple
 //! requests, and unavailable policy and view data use their defaults. Waiting
 //! items with incomplete source facts need a new probe before preflight.
@@ -59,7 +60,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 8;
+pub const VERSION: u32 = 9;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -974,6 +975,7 @@ mod tests {
 
     fn job() -> JobSpec {
         JobSpec {
+            trace: None,
             source: WirePath::from_path(&abs("/m/a.mp4")),
             fingerprint: SourceFingerprint {
                 len: 10,
@@ -1009,6 +1011,7 @@ mod tests {
         };
         let job = job();
         let report = JobReport {
+            trace: None,
             destination: job.destination.clone(),
             pass_digest: None,
             frames: 5,
@@ -1307,7 +1310,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {

@@ -37,6 +37,7 @@ use studio_domain::job::{Failure, FailureCode, JobSpec, Omissions, SourceFacts};
 use studio_domain::options::{EffectiveOption, OptionRequest, OptionValue};
 use studio_domain::protocol::Capabilities;
 use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
+use studio_domain::trace::{TraceAssociation, TraceOutcome, TraceRequest};
 
 use crate::activity::{self, Changed};
 use crate::analysis::ResultOf;
@@ -150,6 +151,8 @@ pub enum Intent {
     },
     /// Replaces the editable option draft with one undoable edit.
     ReplaceOptions(OptionRequest),
+    /// Sets or clears the decision trace that the next jobs ask for.
+    TraceEdited(Option<TraceRequest>),
     /// Restores the previous option draft.
     UndoOptions,
     /// Restores the next option draft after an undo.
@@ -409,6 +412,8 @@ enum Dialog {
 struct Run {
     /// Settings to use for files whose probe completes during this run.
     settings: OptionRequest,
+    /// The decision trace of the jobs of this run.
+    trace: Option<TraceRequest>,
     /// Items this run started or decided not to start, in order.
     attempted: Vec<ItemId>,
     /// Cancel was pressed: end the run when the current item ends.
@@ -433,6 +438,8 @@ pub struct AppState {
     items: Vec<Item>,
     next_id: ItemId,
     settings: OptionRequest,
+    /// The decision trace that the next jobs ask for. Off at each launch.
+    trace: Option<TraceRequest>,
     option_history: OptionHistory,
     /// `None` until the startup handshake answers; `Err` when the engine
     /// cannot be used, with the reason for the user.
@@ -479,6 +486,7 @@ impl AppState {
                 base: INITIAL_SETTINGS,
                 values: BTreeMap::new(),
             },
+            trace: None,
             option_history: OptionHistory::default(),
             engine: None,
             selected: None,
@@ -630,6 +638,7 @@ impl AppState {
             | Intent::ReplaceOptions(_)
             | Intent::UndoOptions
             | Intent::RedoOptions => self.edit_options(intent, disk),
+            Intent::TraceEdited(request) => self.edit_trace(request),
             Intent::ResetRequested => {
                 if self.items.len() == 1 && !self.items[0].state.is_active() {
                     self.remove(self.items[0].id);
@@ -838,6 +847,37 @@ impl AppState {
     #[must_use]
     pub fn comparable(&self) -> Option<StreamInput> {
         self.selected().and_then(published)
+    }
+
+    /// The decision trace report of the selected converted file.
+    #[must_use]
+    pub fn trace_outcome(&self) -> Option<(ItemId, &TraceOutcome)> {
+        let item = self.selected()?;
+        Some((item.id, encode_report(item)?.trace.as_ref()?))
+    }
+
+    /// What an engine needs to check the trace file of the selected
+    /// converted file against its job.
+    #[must_use]
+    pub fn trace_job(&self) -> Option<(ItemId, TraceAssociation)> {
+        let item = self.selected()?;
+        let report = encode_report(item)?;
+        let Some(TraceOutcome::Written { summary }) = &report.trace else {
+            return None;
+        };
+        let job = &item.attempt()?.job;
+        Some((
+            item.id,
+            TraceAssociation {
+                sidecar: summary.sidecar.clone(),
+                output: report.destination.clone(),
+                source: job.source.clone(),
+                fingerprint: job.fingerprint,
+                video_stream: job.video_stream,
+                settings: job.settings.clone(),
+                options: job.identity.clone()?,
+            },
+        ))
     }
 
     /// Whether [`Self::comparable`] has a result, without a copy of its job.

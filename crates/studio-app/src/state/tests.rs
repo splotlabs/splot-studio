@@ -194,6 +194,7 @@ impl App {
             id,
             Event::Completed {
                 report: JobReport {
+                    trace: None,
                     pass_digest: None,
                     destination: destination.unwrap_or(WirePath::Utf8(String::new())),
                     frames: 3,
@@ -1856,6 +1857,7 @@ fn final_pass_uses_its_completed_artifact_and_starts_no_other_job() {
         request,
         Event::Completed {
             report: JobReport {
+                trace: None,
                 destination: first.destination.clone(),
                 frames: 3,
                 bytes: 100,

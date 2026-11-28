@@ -261,6 +261,7 @@ impl Driver {
 
 fn report(destination: &str, long: bool) -> JobReport {
     JobReport {
+        trace: None,
         pass_digest: None,
         destination: WirePath::Utf8(destination.into()),
         frames: 300,
@@ -455,6 +456,7 @@ fn restored_scenario(now: Instant) -> AppState {
         state,
     };
     let job = |source: &str| JobSpec {
+        trace: None,
         source: WirePath::Utf8(source.into()),
         fingerprint: facts(None).fingerprint,
         video_stream: 0,

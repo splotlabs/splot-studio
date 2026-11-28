@@ -80,6 +80,7 @@ fn encode(
     };
     print_inventory(&facts, started, omissions_acknowledged);
     let spec = JobSpec {
+        trace: None,
         source: WirePath::from_path(source),
         fingerprint: facts.fingerprint,
         video_stream: facts.video_stream,

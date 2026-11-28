@@ -28,4 +28,5 @@ pub mod settings;
 pub mod stages;
 pub mod syntax;
 pub mod timeline;
+pub mod trace;
 pub mod validation;

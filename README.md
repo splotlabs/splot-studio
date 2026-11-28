@@ -74,6 +74,20 @@ codec is young.
   steps through the rows. It does not play them. The next start and an investigation
   file keep the selected row. Studio selects it again only when both files read again
   with the same identity.
+- In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
+  conversions for a decision trace. It is off by default. You select the frames, an
+  optional region, the kinds of events and two limits. The encoder then records what its
+  search tried and selected for those frames: partition trials, mode trials with their
+  estimated rate, distortion and cost, the blocks that the output codes, and each coding
+  of a frame with its measured size. The output file has the same bytes with and without
+  a trace. Studio writes the trace to `<output>.splot-trace` next to the output and does
+  not replace a file there. The first event that does not fit a limit stops the capture,
+  and the summary says that the trace is partial. If Studio cannot write the trace, the
+  conversion still completes and the result says that there is no trace file. The result
+  of a converted file shows the scope, status, event counts, size and identity of its
+  trace. **Verify Trace** reads the trace file, the output and the source again. It
+  attaches the trace only when the file names exactly this output, source, settings and
+  codec revision. Studio does not show the recorded events yet.
 - **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
