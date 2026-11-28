@@ -26,10 +26,15 @@
 //! Idle, nothing runs: every thread waits on a condition variable or a
 //! pipe. The process ends at the end of its input.
 //!
+//! A comparison row ([`compare`]) is one request that decodes one output of
+//! each side. Its answer carries all its pictures, and the two decoded
+//! outputs stay for sample queries until another row replaces them.
+//!
 //! Document verification and replay check cancellation between bounded reads.
 //! A media source runs `ffprobe` with a timeout.
 
 mod cache;
+mod compare;
 mod document;
 mod result;
 mod source;
@@ -43,6 +48,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use studio_domain::compare::{PairContent, PairHeader};
 use studio_domain::preview::{
     ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
     MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
@@ -50,8 +56,8 @@ use studio_domain::preview::{
     SamplePoint,
 };
 use studio_domain::protocol::{
-    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_message,
-    write_picture,
+    Command, Envelope, ErrorCode, Event, ProtocolError, decode, read_frame, write_compare_pictures,
+    write_message, write_picture,
 };
 
 pub(crate) use self::document::picture_info;
@@ -191,6 +197,12 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 grain,
                 point,
             },
+            command @ (Command::ComparePictures { .. } | Command::CompareSample { .. }) => {
+                match compare::request(command) {
+                    Some(request) => request,
+                    None => continue,
+                }
+            }
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);
@@ -240,15 +252,38 @@ enum Request {
         grain: GrainPolicy,
         point: SamplePoint,
     },
+    /// The pictures of one comparison row, side A then side B.
+    Pair {
+        generation: u64,
+        sides: Box<compare::Sides>,
+        content: PairContent,
+        display: Display,
+    },
+    /// The exact samples of one comparison row.
+    PairSample {
+        generation: u64,
+        sides: Box<compare::Sides>,
+        grain: GrainPolicy,
+        point: SamplePoint,
+        difference: bool,
+    },
     Stop,
 }
 
 impl Request {
+    /// The document whose close drops this request. A comparison row names
+    /// the first document of its sides. The other one closes after the row.
     fn document(&self) -> Option<u64> {
         let target = match self {
             Self::Picture { target, .. }
             | Self::Play { target, .. }
             | Self::Sample { target, .. } => target,
+            Self::Pair { sides, .. } | Self::PairSample { sides, .. } => {
+                return sides.iter().flatten().find_map(|side| match side.target {
+                    PictureTarget::Document { document, .. } => Some(document),
+                    _ => None,
+                });
+            }
             Self::Stop => return None,
         };
         match target {
@@ -267,7 +302,6 @@ struct Display {
 
 impl Display {
     fn check(self, target: &PictureTarget) -> Outcome<()> {
-        valid(self.size)?;
         if self.options != PictureOptions::default()
             && !matches!(target, PictureTarget::Document { .. })
         {
@@ -276,6 +310,12 @@ impl Display {
                 "Plane and grain controls require a document.",
             ));
         }
+        self.check_view()
+    }
+
+    /// Whether the box and the zoom are in range.
+    fn check_view(self) -> Outcome<()> {
+        valid(self.size)?;
         if let PictureView::Zoom { factor, .. } = self.view
             && (!(2..=MAX_PICTURE_ZOOM).contains(&factor)
                 || u16::from(factor) > self.size.width.min(self.size.height))
@@ -320,6 +360,9 @@ enum Item {
     Picture(u64, PictureHeader, Vec<u8>),
 }
 
+/// The pictures of one comparison row with their `request_id`.
+type PairAnswer = (u64, PairHeader, Vec<u8>);
+
 #[derive(Debug, Default)]
 struct State {
     /// Frames that are never dropped, in order.
@@ -327,6 +370,8 @@ struct State {
     /// The newest picture, not yet written. Replaced, never queued, unless
     /// an event must follow it.
     picture: Option<(u64, PictureHeader, Vec<u8>)>,
+    /// The newest comparison row, not yet written. A newer request drops it.
+    pair: Option<PairAnswer>,
     /// The newest progress event. It never enters the control backlog.
     progress: Option<Envelope<Event>>,
     /// Release requests must run even when a newer picture replaces the request.
@@ -373,6 +418,7 @@ impl Shared {
         let mut state = self.lock();
         let serial = self.serial.fetch_add(1, Ordering::SeqCst) + 1;
         state.request = Some((serial, request_id, request));
+        state.pair = None;
         state.discard_document_update();
         if let Some(killer) = state.abort.take() {
             killer.kill();
@@ -464,6 +510,9 @@ impl Shared {
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
                 write_picture(&mut output, id, header, &pixels)
+            } else if let Some((id, header, pixels)) = state.pair.take() {
+                self.notify(state);
+                write_compare_pictures(&mut output, id, header, &pixels)
             } else if let Some(envelope) = state.progress.take() {
                 self.notify(state);
                 write_message(&mut output, &envelope)
@@ -481,6 +530,7 @@ impl Shared {
                 state.broken = true;
                 state.queue.clear();
                 state.picture = None;
+                state.pair = None;
                 state.progress = None;
                 self.notify(state);
                 // Nobody can see pictures any more; stop working on them.
@@ -628,6 +678,16 @@ impl Context<'_> {
         self.shared.notify(state);
     }
 
+    /// Offers the pictures of a comparison row. They replace a row not yet written.
+    fn pair(&self, header: PairHeader, pixels: Vec<u8>) {
+        let mut state = self.shared.lock();
+        if !state.broken && !self.superseded() {
+            state.progress = None;
+            state.pair = Some((self.request_id, header, pixels));
+        }
+        self.shared.notify(state);
+    }
+
     /// Queues an event behind any picture already offered.
     fn event(&self, event: Event) {
         let playback_end = matches!(event, Event::PlaybackEnded { .. });
@@ -683,7 +743,9 @@ fn work(shared: &Shared) {
         let generation = match &request {
             Request::Picture { generation, .. }
             | Request::Play { generation, .. }
-            | Request::Sample { generation, .. } => *generation,
+            | Request::Sample { generation, .. }
+            | Request::Pair { generation, .. }
+            | Request::PairSample { generation, .. } => *generation,
             Request::Stop => continue,
         };
         let context = Context {
@@ -693,40 +755,63 @@ fn work(shared: &Shared) {
             generation,
             last_progress: Cell::new(None),
         };
-        let (target, answer) = match request {
+        // A comparison row and a single picture do not keep decoded
+        // pictures for each other.
+        let target = match &request {
+            Request::Picture { target, .. }
+            | Request::Play { target, .. }
+            | Request::Sample { target, .. } => {
+                previews.pair = compare::Pair::default();
+                Some(target.clone())
+            }
+            _ => {
+                previews.recent = Recent::default();
+                None
+            }
+        };
+        let answer = match request {
             Request::Picture {
                 target,
                 frame,
                 display,
                 ..
-            } => {
-                let answer = previews.picture(&context, &target, frame, display);
-                (target, answer)
-            }
+            } => previews.picture(&context, &target, frame, display),
             Request::Play {
                 target,
                 from,
                 display,
                 ..
-            } => {
-                let answer = previews.play(&context, &target, from, display);
-                (target, answer)
-            }
+            } => previews.play(&context, &target, from, display),
             Request::Sample {
                 target,
                 ordinal,
                 grain,
                 point,
                 ..
-            } => {
-                let answer = previews.sample(&context, &target, ordinal, grain, point);
-                (target, answer)
-            }
+            } => previews.sample(&context, &target, ordinal, grain, point),
+            Request::Pair {
+                sides,
+                content,
+                display,
+                ..
+            } => previews.pair_pictures(&context, &sides, content, display),
+            Request::PairSample {
+                sides,
+                grain,
+                point,
+                difference,
+                ..
+            } => previews.pair_sample(&context, &sides, grain, point, difference),
             Request::Stop => continue,
         };
         if let Err(Stopped::Unavailable(code, message)) = answer {
-            if code == PictureFailure::SourceChanged {
-                previews.recent.forget_matching(|entry| *entry == target);
+            match &target {
+                Some(target) if code == PictureFailure::SourceChanged => {
+                    previews.recent.forget_matching(|entry| entry == target);
+                }
+                // A row that failed keeps no decoded picture.
+                None => previews.pair = compare::Pair::default(),
+                Some(_) => {}
             }
             if !context.superseded() {
                 context.event(Event::PictureUnavailable {
@@ -946,6 +1031,8 @@ struct Previews {
     targets: Vec<Entry>,
     cache: cache::Cache<PictureTarget>,
     recent: Recent,
+    /// The decoded outputs of the comparison row last asked for.
+    pair: compare::Pair,
 }
 
 /// The open entry for `target`, opened or checked now.
@@ -992,6 +1079,7 @@ impl Previews {
         self.targets.retain(|entry| !matches(&entry.key));
         self.cache.forget_matching(matches);
         self.recent.forget_matching(matches);
+        self.pair.forget_matching(matches);
     }
 
     fn picture(

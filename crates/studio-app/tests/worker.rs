@@ -142,7 +142,9 @@ fn event(rx: &Receiver<Delivery>, id: u64, timeout: Duration) -> Event {
         Delivery::Advanced(_) | Delivery::Related(_) | Delivery::JournalSaved(_) => {
             unreachable!("unexpected app delivery")
         }
-        Delivery::Pictures(_) => unreachable!("no live pictures were asked for"),
+        Delivery::Pictures(_) | Delivery::Pairs(_) => {
+            unreachable!("no live pictures were asked for")
+        }
     }
 }
 
@@ -156,7 +158,9 @@ fn expect_clean_end(rx: &Receiver<Delivery>) -> Ending {
         Delivery::Advanced(_) | Delivery::Related(_) | Delivery::JournalSaved(_) => {
             unreachable!("unexpected app delivery")
         }
-        Delivery::Pictures(_) => unreachable!("no live pictures were asked for"),
+        Delivery::Pictures(_) | Delivery::Pairs(_) => {
+            unreachable!("no live pictures were asked for")
+        }
     }
 }
 
@@ -549,7 +553,7 @@ fn shutdown_mid_job_stops_and_reaps_the_worker() {
     let deadline = Instant::now() + ANSWER_TIMEOUT;
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Delivery::Event(_) | Delivery::Pictures(_)) => {}
+            Ok(Delivery::Event(_) | Delivery::Pictures(_) | Delivery::Pairs(_)) => {}
             Ok(Delivery::Ended(_)) => break,
             Ok(Delivery::Advanced(_) | Delivery::Related(_) | Delivery::JournalSaved(_)) => {
                 unreachable!("unexpected app delivery")
@@ -571,7 +575,7 @@ fn a_killed_worker_ends_without_a_terminal_event() {
     let deadline = Instant::now() + ANSWER_TIMEOUT;
     loop {
         match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            Ok(Delivery::Pictures(_)) => {}
+            Ok(Delivery::Pictures(_) | Delivery::Pairs(_)) => {}
             Ok(Delivery::Event(e)) => {
                 assert!(!is_terminal(&e.body), "a killed worker sent {e:?}");
                 activity.apply(Input::Event(e.body), Instant::now());

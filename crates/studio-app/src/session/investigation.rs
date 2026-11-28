@@ -210,6 +210,7 @@ impl Session {
         self.compare_dialog = None;
         let effects = self.analysis.replace(view);
         self.send_inspect(effects);
+        self.compare_pictures.restore(comparison.as_ref());
         let effects = self.compare.replace(comparison);
         self.run_compare(effects);
         let effects = self.metrics.replace(metrics);

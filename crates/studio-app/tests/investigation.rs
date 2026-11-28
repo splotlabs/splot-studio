@@ -819,13 +819,13 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
         rig.session.investigation().record().clone(),
     );
     let newer = work.join("newer.json");
-    let version = investigation::VERSION + 1;
-    rewrite(&file, &newer, |v| v["version"] = version.into());
+    let next = investigation::VERSION + 1;
+    rewrite(&file, &newer, |v| v["version"] = next.into());
     let refused = rig.open_file(&newer);
     assert!(
         refused
             .as_ref()
-            .is_err_and(|e| e.contains(&format!("format {version}"))),
+            .is_err_and(|e| e.contains(&format!("format {next}"))),
         "{refused:?}"
     );
     assert!(rig.global().get_status_problem());

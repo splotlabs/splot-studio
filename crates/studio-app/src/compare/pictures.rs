@@ -1,0 +1,1258 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The picture area of the Compare workspace: one selected row of the
+//! alignment, shown as side A or side B, side by side, as a wipe, or as
+//! exact sample differences.
+//!
+//! [`Pictures`] is a state machine without I/O. It decides what to ask a
+//! dedicated preview process for and what is on screen. The rules:
+//!
+//! - The selected [`Position`] is one row of the alignment mapping. A row
+//!   names the output of each side. Studio never pairs two outputs that the
+//!   mapping does not pair. No mapping means no picture.
+//! - One request asks for all pictures of a row and one answer carries
+//!   them. An answer is used only when its generation is the generation of
+//!   the newest request and each picture is the output that the request
+//!   named. A request is made for one session epoch. The epoch changes
+//!   when an input, the codec or the policy changes.
+//! - The views share one zoom and one pan only when both sides have one
+//!   picture size and one chroma layout. Otherwise each picture is scaled
+//!   to fit and the workspace says so. Wipe, zoom and sample values are
+//!   then unavailable.
+//! - A difference exists only for a matched row of a pair whose sample
+//!   values are comparable. The engine computes it from the decoded planes.
+//! - The area keeps the pictures of one answer: at most two. It keeps none
+//!   while Compare is not shown, and the process is let go then.
+
+use studio_domain::compare::{
+    ComparisonSession, Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN,
+    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, StreamInput,
+};
+use studio_domain::job::ChromaLayout;
+use studio_domain::preview::{
+    GrainPolicy, PictureBox, PictureFailure, PictureHeader, PictureOrigin, PictureStage,
+    PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
+};
+use studio_domain::protocol::Command;
+
+use super::SavedComparison;
+use crate::engine::PairPictures;
+use crate::preview::{MAX_DEATHS, ZOOMS, position_in_view};
+
+#[cfg(test)]
+mod tests;
+mod view;
+
+pub use view::{Arrangement, Pane, PicturesView, Stage, view};
+
+/// The display amplifications of a difference picture.
+pub const GAINS: [u8; 7] = [1, 2, 4, 8, 16, 32, MAX_DIFFERENCE_GAIN];
+
+/// The steps of the wipe position, from all of side B to all of side A.
+pub const WIPE_STEPS: u16 = 1000;
+
+/// How the pictures of the selected row are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// One side at a time.
+    Single,
+    /// Both sides next to each other.
+    SideBySide,
+    /// Side A left of a movable line and side B right of it.
+    Wipe,
+    /// The exact sample differences of one plane.
+    Difference,
+}
+
+/// Something the user did in the picture area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// A mode, by its index in the list the area shows.
+    Mode(usize),
+    /// The side that the single view shows.
+    Show(Side),
+    /// Show the other side while this is true.
+    Hold(bool),
+    /// A surface, by its index in the list the area shows.
+    Surface(usize),
+    /// A zoom, by its index in [`ZOOMS`].
+    Zoom(usize),
+    /// Move the view by this many physical pixels.
+    Pan(i64, i64),
+    /// The wipe position, `0..=`[`WIPE_STEPS`].
+    Wipe(u16),
+    /// Show signed differences, or absolute differences.
+    Signed(bool),
+    /// A display amplification, by its index in [`GAINS`].
+    Gain(usize),
+    /// Move the selected row by this many rows.
+    Step(i64),
+    /// Select the row with this index.
+    Seek(u64),
+    /// The size of the picture area and of the gap between two pictures,
+    /// in physical pixels.
+    Resized {
+        /// The width of the area.
+        width: u32,
+        /// The height of the area.
+        height: u32,
+        /// The gap between the two pictures of the side-by-side view.
+        gap: u32,
+    },
+    /// A click at (`x`, `y`) of a painted picture of `width` x `height`
+    /// physical pixels.
+    Pick {
+        /// The column in the painted picture.
+        x: i32,
+        /// The row in the painted picture.
+        y: i32,
+        /// The painted width.
+        width: i32,
+        /// The painted height.
+        height: i32,
+    },
+    /// The sample coordinate the user typed. `None` is not a number.
+    Sample(Option<u32>, Option<u32>),
+    /// Move the sample coordinate by this many samples.
+    MoveSample(i64, i64),
+    /// Forget the sample coordinate.
+    ClearSample,
+}
+
+/// What the session must do for the model.
+// An effect lives for one call. A box would only add an allocation.
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Effect {
+    /// Send this to the preview process of the comparison. Start it first
+    /// when none runs.
+    Send(u64, Command),
+    /// Let the preview process go.
+    Release,
+}
+
+/// What a request asks for. Two equal keys give equal pictures.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Key {
+    epoch: u64,
+    position: Position,
+    surface: PictureSurface,
+    content: PairContent,
+    view: PictureView,
+    size: PictureBox,
+}
+
+#[derive(Debug, Clone)]
+struct Shown {
+    key: Key,
+    pictures: PairPictures,
+}
+
+/// The exact values at the sample coordinate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Values {
+    position: Position,
+    a: Option<u16>,
+    b: Option<u16>,
+    difference: Option<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum SampleState {
+    /// Not asked for yet.
+    Wanted,
+    /// Asked for with this generation.
+    Sent(u64),
+    Read(Values),
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Sample {
+    point: SamplePoint,
+    state: SampleState,
+}
+
+/// What the area needs from one comparison session.
+#[derive(Debug, Clone)]
+struct Plan {
+    identity: EvidenceIdentity,
+    /// The rows, or why there are none.
+    mapping: Result<Mapping, String>,
+    /// The targets of side A and side B, or why a side cannot be read.
+    targets: Result<[PictureTarget; 2], String>,
+    domains: [Option<SampleDomain>; 2],
+    grain: GrainPolicy,
+    /// Sample values of the two sides are comparable as they are.
+    exact: bool,
+    /// A file changed after the engine read it. No picture is valid.
+    changed: bool,
+}
+
+impl Plan {
+    fn new(session: &ComparisonSession) -> Option<Self> {
+        let stream = |side: Side, input: &StreamInput, document| {
+            let facts = session.facts(side);
+            let digest = facts
+                .digest
+                .clone()
+                .ok_or_else(|| format!("Studio has no digest of side {side}."))?;
+            Ok(PictureTarget::Document {
+                document,
+                path: input.path.clone(),
+                fingerprint: facts.fingerprint,
+                digest: Box::new(digest),
+                selection: input.selection,
+            })
+        };
+        let a = match &session.setup.a {
+            Reference::Stream(input) => stream(Side::A, input, 1),
+            Reference::EncodeSource => session
+                .setup
+                .b
+                .encode
+                .as_ref()
+                .map(|encode| PictureTarget::Source {
+                    source: encode.source.clone(),
+                })
+                .ok_or_else(|| "Side B has no recorded encode job.".to_owned()),
+        };
+        Some(Self {
+            identity: session.identity()?,
+            mapping: session.alignment().map_err(|refusal| refusal.to_string()),
+            targets: a.and_then(|a| Ok([a, stream(Side::B, &session.setup.b, 2)?])),
+            domains: [session.a.domain, session.b.domain],
+            grain: session.setup.grain,
+            exact: matches!(session.compatibility(), Compatibility::Exact { .. }),
+            changed: false,
+        })
+    }
+
+    /// The domain both sides share for one zoom, pan and sample coordinate:
+    /// one picture size and one chroma layout.
+    fn common(&self) -> Option<SampleDomain> {
+        let [Some(a), Some(b)] = self.domains else {
+            return None;
+        };
+        ((a.width, a.height, a.chroma) == (b.width, b.height, b.chroma)).then_some(a)
+    }
+
+    fn rows(&self) -> u64 {
+        self.mapping.as_ref().map_or(0, Mapping::rows)
+    }
+
+    /// Whether at least one side has chroma planes.
+    fn has_chroma(&self) -> bool {
+        self.domains
+            .iter()
+            .flatten()
+            .any(|domain| domain.chroma != ChromaLayout::Monochrome)
+    }
+}
+
+/// The plane that sample coordinates of `surface` refer to.
+const fn plane(surface: PictureSurface) -> SamplePlane {
+    match surface {
+        PictureSurface::Rgb | PictureSurface::Y => SamplePlane::Y,
+        PictureSurface::U => SamplePlane::U,
+        PictureSurface::V => SamplePlane::V,
+    }
+}
+
+/// The visible size of `surface` in samples.
+fn surface_size(domain: SampleDomain, surface: PictureSurface) -> Option<(u32, u32)> {
+    let (sx, sy) = match (plane(surface), domain.chroma) {
+        (SamplePlane::Y, _) | (_, ChromaLayout::Yuv444) => (1, 1),
+        (_, ChromaLayout::Yuv420) => (2, 2),
+        (_, ChromaLayout::Yuv422) => (2, 1),
+        (_, ChromaLayout::Monochrome) => return None,
+    };
+    Some((domain.width.div_ceil(sx), domain.height.div_ceil(sy)))
+}
+
+/// The picture area of the Compare workspace.
+// Each flag is one independent state.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug)]
+pub struct Pictures {
+    plan: Option<Plan>,
+    /// Counts the sessions the area has seen. A request belongs to one.
+    epoch: u64,
+    visible: bool,
+    /// The area and the gap between two pictures, in physical pixels.
+    area: Option<(u32, u32, u32)>,
+    mode: Mode,
+    side: Side,
+    held: bool,
+    surface: PictureSurface,
+    zoom: u8,
+    origin: Option<(u32, u32)>,
+    pan_remainder: (i64, i64),
+    wipe: u16,
+    display: DifferenceDisplay,
+    row: u64,
+    /// A saved position, selected when the pair of this identity is read.
+    restore: Option<(EvidenceIdentity, Position)>,
+    sample: Option<Sample>,
+    next_generation: u64,
+    inflight: Option<(u64, Key)>,
+    shown: Option<Shown>,
+    failed: Option<(Key, String)>,
+    progress: String,
+    /// A process may run.
+    running: bool,
+    deaths: u32,
+    broken: Option<String>,
+    dirty: bool,
+}
+
+impl Default for Pictures {
+    fn default() -> Self {
+        Self {
+            plan: None,
+            epoch: 0,
+            visible: false,
+            area: None,
+            mode: Mode::Single,
+            side: Side::B,
+            held: false,
+            surface: PictureSurface::Rgb,
+            zoom: 0,
+            origin: None,
+            pan_remainder: (0, 0),
+            wipe: WIPE_STEPS / 2,
+            display: DifferenceDisplay {
+                signed: true,
+                gain: 1,
+            },
+            row: 0,
+            restore: None,
+            sample: None,
+            next_generation: 1,
+            inflight: None,
+            shown: None,
+            failed: None,
+            progress: String::new(),
+            running: false,
+            deaths: 0,
+            broken: None,
+            dirty: false,
+        }
+    }
+}
+
+impl Pictures {
+    /// Whether the area changed since the last call.
+    pub const fn take_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.dirty, false)
+    }
+
+    /// The selected row. `None` when the comparison has no rows.
+    #[must_use]
+    pub fn position(&self) -> Option<Position> {
+        self.mapping()?.row(self.row)
+    }
+
+    /// Whether the window reported the size of the area.
+    #[must_use]
+    pub const fn sized(&self) -> bool {
+        self.area.is_some()
+    }
+
+    /// The position to save: the selected row, or a restored position whose
+    /// pair is not read yet.
+    #[must_use]
+    pub fn saved_position(&self) -> Option<Position> {
+        self.position()
+            .or_else(|| self.restore.as_ref().map(|(_, position)| *position))
+    }
+
+    /// Selects the position of `saved` once its pair is read again with the
+    /// identity that `saved` recorded. A saved position without an identity
+    /// is not used.
+    pub(crate) fn restore(&mut self, saved: Option<&SavedComparison>) {
+        self.restore = saved.and_then(|saved| Some((saved.identity.clone()?, saved.position?)));
+    }
+
+    /// The number of rows of the alignment.
+    #[must_use]
+    pub fn rows(&self) -> u64 {
+        self.plan.as_ref().map_or(0, Plan::rows)
+    }
+
+    /// The memory the pictures on screen take.
+    #[must_use]
+    pub fn picture_bytes(&self) -> usize {
+        self.shown
+            .as_ref()
+            .map_or(0, |shown| shown.pictures.bytes())
+    }
+
+    fn mapping(&self) -> Option<&Mapping> {
+        self.plan.as_ref()?.mapping.as_ref().ok()
+    }
+
+    /// The modes the area offers for the pair.
+    fn modes(&self) -> Vec<Mode> {
+        let mut modes = vec![Mode::Single, Mode::SideBySide];
+        if let Some(plan) = &self.plan
+            && plan.common().is_some()
+        {
+            modes.push(Mode::Wipe);
+            if plan.exact {
+                modes.push(Mode::Difference);
+            }
+        }
+        modes
+    }
+
+    /// The surfaces the area offers. A difference is of one plane.
+    fn surfaces(&self) -> Vec<PictureSurface> {
+        let mut surfaces = Vec::with_capacity(4);
+        if self.mode != Mode::Difference {
+            surfaces.push(PictureSurface::Rgb);
+        }
+        surfaces.push(PictureSurface::Y);
+        if self.plan.as_ref().is_some_and(Plan::has_chroma) {
+            surfaces.extend([PictureSurface::U, PictureSurface::V]);
+        }
+        surfaces
+    }
+
+    /// The side the single view shows now.
+    const fn single_side(&self) -> Side {
+        match (self.side, self.held) {
+            (Side::A, false) | (Side::B, true) => Side::A,
+            _ => Side::B,
+        }
+    }
+
+    /// The largest picture of one pane.
+    fn pane(&self) -> Option<PictureBox> {
+        let (width, height, gap) = self.area?;
+        let width = if self.mode == Mode::SideBySide {
+            width.saturating_sub(gap) / 2
+        } else {
+            width
+        };
+        (width > 0 && height > 0).then(|| PictureBox::clamped(width, height))
+    }
+
+    /// The size of the shared surface, when the sides share one.
+    fn shared_size(&self) -> Option<(u32, u32)> {
+        surface_size(self.plan.as_ref()?.common()?, self.surface)
+    }
+
+    fn max_origin(&self, size: PictureBox) -> (u32, u32) {
+        let visible = |pixels: u16| (u32::from(pixels) / u32::from(self.zoom.max(1))).max(1);
+        self.shared_size().map_or((0, 0), |(width, height)| {
+            (
+                width.saturating_sub(visible(size.width)),
+                height.saturating_sub(visible(size.height)),
+            )
+        })
+    }
+
+    /// The view of each picture. Sides without one shared size are fitted.
+    fn picture_view(&self, size: PictureBox) -> PictureView {
+        // The engine refuses a zoom larger than the box.
+        let fits = u16::from(self.zoom) <= size.width.min(size.height);
+        if self.zoom == 0 || self.shared_size().is_none() || !fits {
+            return PictureView::Fit;
+        }
+        let max = self.max_origin(size);
+        let (x, y) = self.origin.map_or((max.0 / 2, max.1 / 2), |(x, y)| {
+            (x.min(max.0), y.min(max.1))
+        });
+        match self.zoom {
+            1 => PictureView::Native { x, y },
+            factor => PictureView::Zoom { x, y, factor },
+        }
+    }
+
+    /// Why the selected row has no picture in the current mode.
+    fn row_gap(&self) -> Option<&'static str> {
+        let position = self.position()?;
+        (self.mode == Mode::Difference && !position.is_matched())
+            .then_some("One side has no picture in this row. Studio computes no difference for it.")
+    }
+
+    fn want(&self) -> Option<Key> {
+        let plan = self.plan.as_ref()?;
+        if !self.visible || self.broken.is_some() || plan.changed || plan.targets.is_err() {
+            return None;
+        }
+        let position = self.position()?;
+        if self.row_gap().is_some() {
+            return None;
+        }
+        let size = self.pane()?;
+        Some(Key {
+            epoch: self.epoch,
+            position,
+            surface: self.surface,
+            content: if self.mode == Mode::Difference {
+                PairContent::Difference {
+                    display: self.display,
+                }
+            } else {
+                PairContent::Sides
+            },
+            view: self.picture_view(size),
+            size,
+        })
+    }
+
+    const fn take_generation(&mut self) -> u64 {
+        let generation = self.next_generation;
+        self.next_generation += 1;
+        generation
+    }
+
+    fn outputs(&self, position: Position) -> Option<[Option<PairedOutput>; 2]> {
+        let [a, b] = self.plan.as_ref()?.targets.as_ref().ok()?;
+        let output = |target: &PictureTarget, ordinal: Option<u64>| {
+            ordinal.map(|ordinal| PairedOutput {
+                target: target.clone(),
+                ordinal,
+            })
+        };
+        Some([output(a, position.a), output(b, position.b)])
+    }
+
+    /// Stops the request in flight. Its answer is not used.
+    fn cancel(&mut self, out: &mut Vec<Effect>) {
+        let picture = self.inflight.take().map(|(generation, _)| generation);
+        let sample = self.unsend_sample();
+        if let Some(generation) = picture.or(sample) {
+            out.push(Effect::Send(generation, Command::StopPlayback));
+        }
+        if !self.progress.is_empty() {
+            self.progress.clear();
+            self.dirty = true;
+        }
+    }
+
+    /// Marks a sample request in flight as not sent. Returns its generation.
+    fn unsend_sample(&mut self) -> Option<u64> {
+        let sample = self.sample.as_mut()?;
+        let SampleState::Sent(generation) = sample.state else {
+            return None;
+        };
+        sample.state = SampleState::Wanted;
+        Some(generation)
+    }
+
+    /// Sends what the area wants next.
+    fn pump(&mut self) -> Vec<Effect> {
+        let mut out = Vec::new();
+        let Some(key) = self.want() else {
+            self.cancel(&mut out);
+            return out;
+        };
+        let settled = self.shown.as_ref().is_some_and(|shown| shown.key == key)
+            || self
+                .failed
+                .as_ref()
+                .is_some_and(|(failed, _)| *failed == key);
+        if settled {
+            if self.inflight.is_some() {
+                self.cancel(&mut out);
+            }
+        } else if self
+            .inflight
+            .as_ref()
+            .is_none_or(|(_, pending)| *pending != key)
+            && let Some([a, b]) = self.outputs(key.position)
+        {
+            let grain = self
+                .plan
+                .as_ref()
+                .map_or_else(GrainPolicy::default, |p| p.grain);
+            let generation = self.take_generation();
+            out.push(Effect::Send(
+                generation,
+                Command::ComparePictures {
+                    generation,
+                    a,
+                    b,
+                    grain,
+                    surface: key.surface,
+                    content: key.content,
+                    view: key.view,
+                    size: key.size,
+                },
+            ));
+            // The newer request replaces a sample request in the engine.
+            self.unsend_sample();
+            self.inflight = Some((generation, key));
+            self.progress.clear();
+            self.running = true;
+            self.dirty = true;
+        }
+        if self.inflight.is_none() {
+            self.pump_sample(&mut out);
+        }
+        out
+    }
+
+    /// Reads the sample once the pictures of its row are on screen.
+    fn pump_sample(&mut self, out: &mut Vec<Effect>) {
+        let Some(key) = self.want() else {
+            return;
+        };
+        if self.shown.as_ref().is_none_or(|shown| shown.key != key) {
+            return;
+        }
+        let (Some(plan), Some(sample)) = (&self.plan, &self.sample) else {
+            return;
+        };
+        if sample.state != SampleState::Wanted {
+            return;
+        }
+        let (point, grain, exact) = (sample.point, plan.grain, plan.exact);
+        let Some([a, b]) = self.outputs(key.position) else {
+            return;
+        };
+        let generation = self.take_generation();
+        out.push(Effect::Send(
+            generation,
+            Command::CompareSample {
+                generation,
+                a,
+                b,
+                grain,
+                point,
+                difference: exact && key.position.is_matched(),
+            },
+        ));
+        if let Some(sample) = &mut self.sample {
+            sample.state = SampleState::Sent(generation);
+        }
+        self.running = true;
+        self.dirty = true;
+    }
+
+    /// Follows the comparison and the workspace. `session` is the pair when
+    /// both sides are read. `visible` says whether Compare is shown.
+    pub(crate) fn sync(
+        &mut self,
+        session: Option<&ComparisonSession>,
+        visible: bool,
+    ) -> Vec<Effect> {
+        let identity = session.and_then(ComparisonSession::identity);
+        if identity.as_ref() != self.plan.as_ref().map(|plan| &plan.identity) {
+            let position = self.position();
+            self.plan = session.and_then(Plan::new);
+            self.epoch += 1;
+            // A restored position applies only to the facts it was saved for.
+            let restored = match (&self.plan, self.restore.take()) {
+                (Some(plan), Some((identity, saved))) => {
+                    (plan.identity == identity).then_some(saved)
+                }
+                (None, pending) => {
+                    self.restore = pending;
+                    None
+                }
+                (Some(_), None) => None,
+            };
+            self.row = self
+                .mapping()
+                .and_then(|mapping| match restored {
+                    Some(saved) => mapping.index_of(saved),
+                    None => mapping.index_near(position?),
+                })
+                .unwrap_or(0);
+            self.shown = None;
+            self.failed = None;
+            self.broken = None;
+            self.deaths = 0;
+            self.origin = None;
+            self.pan_remainder = (0, 0);
+            if !self.modes().contains(&self.mode) {
+                self.mode = Mode::Single;
+            }
+            if !self.surfaces().contains(&self.surface) {
+                self.surface = PictureSurface::Rgb;
+            }
+            self.sample = self
+                .sample
+                .take()
+                .filter(|sample| self.point_is_valid(sample.point))
+                .map(|sample| Sample {
+                    point: sample.point,
+                    state: SampleState::Wanted,
+                });
+            self.dirty = true;
+        }
+        if self.visible != visible {
+            self.visible = visible;
+            // A hidden area keeps no picture.
+            self.shown = None;
+            self.failed = None;
+            self.dirty = true;
+        }
+        let mut out = Vec::new();
+        if self.plan.is_none() || !self.visible {
+            self.inflight = None;
+            self.progress.clear();
+            self.unsend_sample();
+            if std::mem::take(&mut self.running) {
+                out.push(Effect::Release);
+            }
+            return out;
+        }
+        self.pump()
+    }
+
+    /// Selects the row that is exactly `position`. `false` when the
+    /// alignment has no such row.
+    pub(crate) fn seek(&mut self, position: Position) -> (bool, Vec<Effect>) {
+        match self
+            .mapping()
+            .and_then(|mapping| mapping.index_of(position))
+        {
+            Some(row) => (true, self.select(row)),
+            None => (false, Vec::new()),
+        }
+    }
+
+    fn select(&mut self, row: u64) -> Vec<Effect> {
+        let row = row.min(self.rows().saturating_sub(1));
+        if row != self.row {
+            self.row = row;
+            self.failed = None;
+            if let Some(sample) = &mut self.sample {
+                sample.state = SampleState::Wanted;
+            }
+            self.dirty = true;
+        }
+        self.pump()
+    }
+
+    fn point_is_valid(&self, point: SamplePoint) -> bool {
+        self.plan
+            .as_ref()
+            .and_then(Plan::common)
+            .and_then(|domain| {
+                surface_size(
+                    domain,
+                    match point.plane {
+                        SamplePlane::Y => PictureSurface::Y,
+                        SamplePlane::U => PictureSurface::U,
+                        SamplePlane::V => PictureSurface::V,
+                    },
+                )
+            })
+            .is_some_and(|(width, height)| point.x < width && point.y < height)
+    }
+
+    /// Sets the sample coordinate, or says why it is not a sample.
+    fn set_sample(&mut self, x: Option<u32>, y: Option<u32>) {
+        let Some((width, height)) = self.shared_size() else {
+            return;
+        };
+        let point = plane(self.surface);
+        let state = match (x.filter(|x| *x < width), y.filter(|y| *y < height)) {
+            (Some(x), Some(y)) => Ok(SamplePoint { plane: point, x, y }),
+            _ => Err(format!(
+                "Enter X from 0 to {} and Y from 0 to {}.",
+                width - 1,
+                height - 1
+            )),
+        };
+        let previous = self.sample.as_ref().map(|sample| sample.point);
+        self.sample = Some(match state {
+            Ok(point) => Sample {
+                point,
+                state: SampleState::Wanted,
+            },
+            Err(message) => Sample {
+                point: previous.unwrap_or(SamplePoint {
+                    plane: point,
+                    x: 0,
+                    y: 0,
+                }),
+                state: SampleState::Failed(message),
+            },
+        });
+        self.dirty = true;
+    }
+
+    fn pan(&mut self, dx: i64, dy: i64) {
+        let Some(size) = self.pane() else {
+            return;
+        };
+        let (x, y, factor) = match self.picture_view(size) {
+            PictureView::Fit => return,
+            PictureView::Native { x, y } => (x, y, 1),
+            PictureView::Zoom { x, y, factor } => (x, y, i64::from(factor)),
+        };
+        let max = self.max_origin(size);
+        // Pixels that do not make a whole sample stay for the next move.
+        let shift = |origin: u32, delta: i64, remainder: &mut i64, max: u32| {
+            let pixels = remainder.saturating_add(delta);
+            let moved = i64::from(origin)
+                .saturating_add(pixels / factor)
+                .clamp(0, i64::from(max));
+            let at_edge = (moved == 0 && pixels < 0) || (moved == i64::from(max) && pixels > 0);
+            *remainder = if at_edge { 0 } else { pixels % factor };
+            u32::try_from(moved).unwrap_or(0)
+        };
+        let (rx, ry) = &mut self.pan_remainder;
+        let moved = (shift(x, dx, rx, max.0), shift(y, dy, ry, max.1));
+        if moved != (x, y) {
+            self.origin = Some(moved);
+            self.failed = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The user did something in the picture area.
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn input(&mut self, input: Input) -> Vec<Effect> {
+        match input {
+            Input::Mode(index) => {
+                if let Some(mode) = self.modes().get(index).copied()
+                    && mode != self.mode
+                {
+                    self.mode = mode;
+                    self.held = false;
+                    if !self.surfaces().contains(&self.surface) {
+                        // A difference has no RGB surface: it starts at luma.
+                        self.surface = PictureSurface::Y;
+                    }
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Show(side) => {
+                if self.side != side {
+                    self.side = side;
+                    self.dirty = true;
+                }
+            }
+            Input::Hold(held) => {
+                let held = held && self.mode == Mode::Single;
+                if self.held != held {
+                    self.held = held;
+                    self.dirty = true;
+                }
+            }
+            Input::Surface(index) => {
+                if let Some(surface) = self.surfaces().get(index).copied()
+                    && surface != self.surface
+                {
+                    if plane(surface) != plane(self.surface) {
+                        // The coordinates of another plane are not these.
+                        self.sample = None;
+                        self.origin = None;
+                        self.pan_remainder = (0, 0);
+                    }
+                    self.surface = surface;
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Zoom(index) => {
+                if let Some(zoom) = ZOOMS.get(index).copied()
+                    && zoom != self.zoom
+                    && self.shared_size().is_some()
+                {
+                    self.zoom = zoom;
+                    self.origin = None;
+                    self.pan_remainder = (0, 0);
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Pan(dx, dy) => self.pan(dx, dy),
+            Input::Wipe(position) => {
+                let position = position.min(WIPE_STEPS);
+                if self.wipe != position {
+                    self.wipe = position;
+                    self.dirty = true;
+                }
+            }
+            Input::Signed(signed) => {
+                if self.display.signed != signed {
+                    self.display.signed = signed;
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Gain(index) => {
+                if let Some(gain) = GAINS.get(index).copied()
+                    && gain != self.display.gain
+                {
+                    self.display.gain = gain;
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Step(rows) => {
+                let row = i128::from(self.row) + i128::from(rows);
+                let last = i128::from(self.rows().saturating_sub(1));
+                return self.select(u64::try_from(row.clamp(0, last)).unwrap_or(0));
+            }
+            Input::Seek(row) => return self.select(row),
+            Input::Resized { width, height, gap } => {
+                if self.area != Some((width, height, gap)) {
+                    self.area = Some((width, height, gap));
+                    self.failed = None;
+                    self.dirty = true;
+                }
+            }
+            Input::Pick {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let at =
+                    self.shown
+                        .as_ref()
+                        .and_then(Shown::geometry)
+                        .and_then(|(view, frame, _)| {
+                            position_in_view(view, frame, x, y, width, height)
+                        });
+                if let Some((x, y)) = at {
+                    self.set_sample(Some(x), Some(y));
+                }
+            }
+            Input::Sample(x, y) => self.set_sample(x, y),
+            Input::MoveSample(dx, dy) => {
+                if let (Some(sample), Some((width, height))) = (&self.sample, self.shared_size()) {
+                    let step = |at: u32, delta: i64, size: u32| {
+                        let moved = i64::from(at)
+                            .saturating_add(delta)
+                            .clamp(0, i64::from(size) - 1);
+                        u32::try_from(moved).ok()
+                    };
+                    let (x, y) = (
+                        step(sample.point.x, dx, width),
+                        step(sample.point.y, dy, height),
+                    );
+                    self.set_sample(x, y);
+                } else {
+                    // The first key press puts the sample in the centre of the view.
+                    let centre = self
+                        .shown
+                        .as_ref()
+                        .and_then(Shown::geometry)
+                        .and_then(|(view, frame, _)| position_in_view(view, frame, 1, 1, 2, 2));
+                    if let Some((x, y)) = centre {
+                        self.set_sample(Some(x), Some(y));
+                    }
+                }
+            }
+            Input::ClearSample => {
+                let stop = self.unsend_sample();
+                if self.sample.take().is_some() {
+                    self.dirty = true;
+                }
+                return stop
+                    .map(|generation| Effect::Send(generation, Command::StopPlayback))
+                    .into_iter()
+                    .collect();
+            }
+        }
+        self.pump()
+    }
+
+    /// The pictures of one row arrived.
+    pub(crate) fn pictures(&mut self, pictures: PairPictures) -> Vec<Effect> {
+        let Some((generation, key)) = self
+            .inflight
+            .take_if(|(generation, _)| *generation == pictures.generation)
+        else {
+            // An answer to a request that a newer one replaced.
+            return Vec::new();
+        };
+        debug_assert_eq!(generation, pictures.generation);
+        self.progress.clear();
+        self.dirty = true;
+        if self.want().as_ref() != Some(&key) {
+            return self.pump();
+        }
+        match self.check(&key, &pictures) {
+            Ok(()) => {
+                self.deaths = 0;
+                self.failed = None;
+                self.shown = Some(Shown { key, pictures });
+            }
+            Err(message) => {
+                self.shown = None;
+                self.failed = Some((key, message.to_owned()));
+            }
+        }
+        self.pump()
+    }
+
+    /// Whether `pictures` are what the request of `key` named.
+    fn check(&self, key: &Key, pictures: &PairPictures) -> Result<(), &'static str> {
+        const WRONG: &str = "The engine sent pictures that the request did not name.";
+        let plan = self.plan.as_ref().ok_or(WRONG)?;
+        let fits = |view: PictureView, width: u16, height: u16, frame: (u32, u32)| {
+            let (x, y, factor) = match (key.view, view) {
+                (PictureView::Fit, PictureView::Fit) => (0, 0, 1),
+                (PictureView::Native { .. }, PictureView::Native { x, y }) => (x, y, 1),
+                (PictureView::Zoom { factor: asked, .. }, PictureView::Zoom { x, y, factor })
+                    if asked == factor =>
+                {
+                    (x, y, u32::from(factor))
+                }
+                _ => return false,
+            };
+            let (width, height) = (u32::from(width), u32::from(height));
+            width * factor <= u32::from(key.size.width)
+                && height * factor <= u32::from(key.size.height)
+                && (view == PictureView::Fit
+                    || (x.checked_add(width).is_some_and(|end| end <= frame.0)
+                        && y.checked_add(height).is_some_and(|end| end <= frame.1)))
+        };
+        let side = |picture: &Option<crate::engine::Picture>,
+                    ordinal: Option<u64>,
+                    target: &PictureTarget| {
+            let (Some(picture), Some(ordinal)) = (picture, ordinal) else {
+                return picture.is_none() && ordinal.is_none();
+            };
+            let header: &PictureHeader = &picture.header;
+            let origin = match target {
+                PictureTarget::Source { .. } => PictureOrigin::Source,
+                PictureTarget::Document { .. } => PictureOrigin::Document,
+                PictureTarget::Result { .. } => PictureOrigin::Result,
+            };
+            header.generation == pictures.generation
+                && header.frame == ordinal
+                && header.origin == origin
+                && header.output.is_none_or(|output| output.ordinal == ordinal)
+                && (header.options.surface, header.options.grain) == (key.surface, plan.grain)
+                && fits(
+                    header.view,
+                    header.width,
+                    header.height,
+                    (header.frame_width, header.frame_height),
+                )
+        };
+        let [a, b] = plan.targets.as_ref().map_err(|_| WRONG)?;
+        match key.content {
+            PairContent::Sides => {
+                if pictures.difference.is_some()
+                    || !side(&pictures.a, key.position.a, a)
+                    || !side(&pictures.b, key.position.b, b)
+                {
+                    return Err(WRONG);
+                }
+                // One zoom and one pan need one geometry on both sides.
+                if let (Some(a), Some(b), Some(shared)) =
+                    (&pictures.a, &pictures.b, self.shared_size())
+                {
+                    let geometry = |header: &PictureHeader| {
+                        (
+                            header.view,
+                            (header.width, header.height),
+                            (header.frame_width, header.frame_height),
+                        )
+                    };
+                    if geometry(&a.header) != geometry(&b.header) || geometry(&a.header).2 != shared
+                    {
+                        return Err("The pictures of the two sides do not have one geometry.");
+                    }
+                }
+            }
+            PairContent::Difference { display } => {
+                let Some(difference) = &pictures.difference else {
+                    return Err(WRONG);
+                };
+                let header = difference.header;
+                let frame = (header.frame_width, header.frame_height);
+                if pictures.a.is_some()
+                    || pictures.b.is_some()
+                    || !plan.exact
+                    || !key.position.is_matched()
+                    || header.plane != plane(key.surface)
+                    || header.display != display
+                    || Some(frame) != self.shared_size()
+                    || plan
+                        .common()
+                        .is_none_or(|d| d.bit_depth != header.bit_depth)
+                    || !fits(header.view, header.width, header.height, frame)
+                {
+                    return Err(WRONG);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Exact sample values arrived.
+    pub(crate) fn sample_answer(
+        &mut self,
+        generation: u64,
+        point: SamplePoint,
+        a: Option<u16>,
+        b: Option<u16>,
+        difference: Option<i32>,
+    ) -> Vec<Effect> {
+        let (Some(position), Some(plan)) = (self.position(), &self.plan) else {
+            return Vec::new();
+        };
+        let Some(sample) = self.sample.as_mut().filter(|sample| {
+            sample.state == SampleState::Sent(generation) && sample.point == point
+        }) else {
+            return Vec::new();
+        };
+        let in_depth = |value: Option<u16>, side: usize| match (value, plan.domains[side]) {
+            (Some(value), Some(domain)) => u32::from(value) < 1 << domain.bit_depth.min(16),
+            (None, _) => true,
+            (Some(_), None) => false,
+        };
+        let wanted = plan.exact && position.is_matched();
+        let subtracted = match (a, b) {
+            (Some(a), Some(b)) if wanted => Some(i32::from(a) - i32::from(b)),
+            _ => None,
+        };
+        // The values are for the sides the row names, and the difference is theirs.
+        sample.state = if (a.is_some(), b.is_some()) == (position.a.is_some(), position.b.is_some())
+            && in_depth(a, 0)
+            && in_depth(b, 1)
+            && difference == subtracted
+        {
+            SampleState::Read(Values {
+                position,
+                a,
+                b,
+                difference,
+            })
+        } else {
+            SampleState::Failed("The engine sent values that the request did not name.".into())
+        };
+        self.dirty = true;
+        Vec::new()
+    }
+
+    /// Progress of the request in flight.
+    pub(crate) fn progress(
+        &mut self,
+        generation: u64,
+        stage: PictureStage,
+        completed: u64,
+        total: Option<u64>,
+    ) {
+        if self.inflight.as_ref().map(|(current, _)| *current) != Some(generation) {
+            return;
+        }
+        let count = total.map_or_else(
+            || completed.to_string(),
+            |total| format!("{completed} of {total}"),
+        );
+        self.progress = match stage {
+            PictureStage::Scan => format!("Studio reads the file ({count} bytes)."),
+            PictureStage::Replay => format!("Studio decodes the pictures before it ({count})."),
+        };
+        self.dirty = true;
+    }
+
+    /// The engine cannot answer a request.
+    pub(crate) fn unavailable(
+        &mut self,
+        generation: u64,
+        code: PictureFailure,
+        message: &str,
+    ) -> Vec<Effect> {
+        let changed = code == PictureFailure::SourceChanged;
+        if let Some((_, key)) = self.inflight.take_if(|(current, _)| *current == generation) {
+            self.shown = None;
+            self.failed = Some((key, message.to_owned()));
+        } else if let Some(sample) = self
+            .sample
+            .as_mut()
+            .filter(|sample| sample.state == SampleState::Sent(generation))
+        {
+            sample.state = SampleState::Failed(format!("Studio cannot read the sample. {message}"));
+        } else {
+            return Vec::new();
+        }
+        if changed && let Some(plan) = &mut self.plan {
+            // No picture of a changed file stays on screen.
+            plan.changed = true;
+            self.shown = None;
+            self.sample = None;
+        }
+        self.progress.clear();
+        self.dirty = true;
+        self.pump()
+    }
+
+    /// The preview process refused a request it cannot serve.
+    pub(crate) fn refused(&mut self, message: &str) -> Vec<Effect> {
+        self.give_up(format!("The engine refused the request. {message}"))
+    }
+
+    /// The preview process could not start.
+    pub(crate) fn spawn_failed(&mut self, why: &str) -> Vec<Effect> {
+        self.running = false;
+        self.give_up(format!("Studio cannot start the engine. {why}"))
+    }
+
+    /// The preview process ended. It is started again for the next request,
+    /// at most [`MAX_DEATHS`] times in a row without an answer.
+    pub(crate) fn process_ended(&mut self, why: &str, incompatible: bool) -> Vec<Effect> {
+        if !std::mem::take(&mut self.running) {
+            // The area let the process go.
+            return Vec::new();
+        }
+        self.inflight = None;
+        self.unsend_sample();
+        self.deaths += 1;
+        if incompatible || self.deaths > MAX_DEATHS {
+            return self.give_up(format!("The engine stopped. {why}"));
+        }
+        self.dirty = true;
+        self.pump()
+    }
+
+    fn give_up(&mut self, why: String) -> Vec<Effect> {
+        self.inflight = None;
+        self.shown = None;
+        self.progress.clear();
+        self.broken = Some(why);
+        self.dirty = true;
+        if std::mem::take(&mut self.running) {
+            vec![Effect::Release]
+        } else {
+            Vec::new()
+        }
+    }
+}
+
+/// A view, the surface size in samples and the picture size in pixels.
+type Geometry = (PictureView, (u32, u32), (u16, u16));
+
+impl Shown {
+    /// The view, the surface size in samples and the picture size in pixels
+    /// of the pictures on screen.
+    fn geometry(&self) -> Option<Geometry> {
+        if let Some(difference) = &self.pictures.difference {
+            let header = difference.header;
+            return Some((
+                header.view,
+                (header.frame_width, header.frame_height),
+                (header.width, header.height),
+            ));
+        }
+        let header = &self
+            .pictures
+            .a
+            .as_ref()
+            .or(self.pictures.b.as_ref())?
+            .header;
+        Some((
+            header.view,
+            (header.frame_width, header.frame_height),
+            (header.width, header.height),
+        ))
+    }
+}

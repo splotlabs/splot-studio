@@ -17,8 +17,9 @@
 //! saved comparison. Version 7 adds the notes and bookmarks of the
 //! investigation, and the digest of the file a document view was made on.
 //! Version 8 adds the decision trace request of a job and the trace outcome
-//! of its report. Version 9 adds the last quality measurement of the
-//! comparison, without its rows.
+//! of its report. Version 9 adds the selected position of the comparison.
+//! Version 10 adds the last quality measurement of the comparison, without
+//! its rows.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -62,7 +63,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 9;
+pub const VERSION: u32 = 10;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -108,7 +109,7 @@ pub struct JournalView {
     /// The notes and bookmarks of the investigation, absent before version 7.
     #[serde(default, skip_serializing_if = "Record::is_empty")]
     pub investigation: Record,
-    /// The last quality measurement of the comparison, absent before version 9.
+    /// The last quality measurement of the comparison, absent before version 10.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<SavedMetrics>,
 }
@@ -1038,6 +1039,11 @@ mod tests {
         SavedComparison {
             setup,
             identity: None,
+            // An unmatched row: only side B has an output.
+            position: Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(4),
+            }),
         }
     }
 
@@ -1315,7 +1321,7 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, VERSION] {
+        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, VERSION] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {

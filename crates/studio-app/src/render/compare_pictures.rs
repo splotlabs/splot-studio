@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Pushes the picture area of Compare into the window's `ComparePictures`
+//! global.
+
+use slint::{ComponentHandle, Image, SharedString};
+
+use super::model;
+use crate::compare::pictures::{Arrangement, Pane, Pictures, Stage, view};
+use crate::ui::{AppWindow, CompareArrangement, ComparePictures, StageState};
+
+fn labels<T: AsRef<str>>(labels: &[T]) -> slint::ModelRc<SharedString> {
+    model(labels.iter().map(|label| label.as_ref().into()).collect())
+}
+
+fn int(value: u64) -> i32 {
+    i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+fn image(pane: &Pane) -> Image {
+    pane.pixels
+        .clone()
+        .map_or_else(Image::default, Image::from_rgb8)
+}
+
+/// Pushes the whole picture area of Compare.
+///
+/// Public so renderer snapshots and UI tests can show a state.
+pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
+    let view = view(pictures);
+    let global = window.global::<ComparePictures>();
+    global.set_available(view.available);
+    global.set_state(match view.stage {
+        Stage::Unavailable => StageState::Unavailable,
+        Stage::Loading => StageState::Loading,
+        Stage::Picture => StageState::Picture,
+    });
+    global.set_message(view.message.into());
+    global.set_arrangement(match view.arrangement {
+        Arrangement::One => CompareArrangement::One,
+        Arrangement::Two => CompareArrangement::Two,
+        Arrangement::Wipe => CompareArrangement::Wipe,
+    });
+    let [first, second] = &view.panes;
+    global.set_first(image(first));
+    global.set_second(image(second));
+    global.set_has_first(first.pixels.is_some());
+    global.set_has_second(second.pixels.is_some());
+    global.set_first_label(first.label.as_str().into());
+    global.set_second_label(second.label.as_str().into());
+    global.set_magnification(view.magnification);
+    global.set_mode_labels(labels(&view.modes));
+    global.set_mode_index(int(view.mode as u64));
+    global.set_single(view.single);
+    global.set_showing_b(view.showing_b);
+    global.set_difference(view.difference);
+    global.set_surface_labels(labels(&view.surfaces));
+    global.set_surface_index(int(view.surface as u64));
+    global.set_zoom_labels(labels(&view.zooms));
+    global.set_zoom_index(int(view.zoom as u64));
+    global.set_shared(view.shared);
+    global.set_signed(view.signed);
+    global.set_gain_labels(labels(&view.gains));
+    global.set_gain_index(int(view.gain as u64));
+    global.set_wipe(view.wipe);
+    global.set_row(int(view.row));
+    global.set_rows(int(view.rows));
+    global.set_row_text(view.row_text.into());
+    global.set_row_status(view.row_status.into());
+    global.set_row_unmatched(view.row_unmatched);
+    global.set_notes(labels(&view.notes));
+    global.set_sample_x(view.sample_x.into());
+    global.set_sample_y(view.sample_y.into());
+    global.set_sample_lines(labels(&view.sample_lines));
+    global.set_sample_problem(view.sample_problem);
+    global.set_sample_copy(view.sample_copy.into());
+    global.set_marker(view.marker.is_some());
+    let (x, y) = view.marker.unwrap_or_default();
+    global.set_marker_x(x);
+    global.set_marker_y(y);
+    global.set_spoken(view.spoken.into());
+}

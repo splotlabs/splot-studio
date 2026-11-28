@@ -66,6 +66,7 @@ fn comparison(a: &Path, b: &Path) -> SavedComparison {
     SavedComparison {
         setup,
         identity: None,
+        position: None,
     }
 }
 
@@ -182,17 +183,19 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
 }
 
 #[test]
-fn a_format_1_file_opens_without_a_measurement() -> TestResult {
-    let dir = Scratch::new("investigation-format-1");
+fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
+    let dir = Scratch::new("investigation-older-format");
     let mut value = saved_json(&dir)?;
     assert_eq!(value["version"], json!(VERSION));
-    value["version"] = json!(1);
     if let Some(view) = value["view"].as_object_mut() {
         view.remove("metrics");
     }
-    let loaded = parse_value(&value, &dir.0)?;
-    assert_eq!(loaded.view.metrics, None);
-    assert_eq!(loaded.view.investigation, record());
+    for version in OLDEST_VERSION..VERSION {
+        value["version"] = json!(version);
+        let loaded = parse_value(&value, &dir.0)?;
+        assert_eq!(loaded.view.metrics, None);
+        assert_eq!(loaded.view.investigation, record());
+    }
     Ok(())
 }
 
@@ -290,7 +293,9 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         "{message}"
     );
 
-    let format: [&dyn Fn(&mut Value); 6] = [
+    let format: [&dyn Fn(&mut Value); 8] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": -1, "b": 2}),
+        &|v| v["view"]["comparison"]["position"] = json!({"a": "0", "b": null}),
         &|v| v["version"] = json!("1"),
         &|v| v["version"] = json!(-1),
         &|v| v["command"] = json!("rm -rf /"),
@@ -313,15 +318,20 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             && !e.to_string().contains("saved the investigation")),
         "the parser message is shown"
     );
-    for bytes in [&b"not json"[..], b"{}", b"[1]", b""] {
+    for bytes in [&b"not json"[..], b"{}", b"[1]", b"[2]", b""] {
         let result = parse(bytes, &dir.0);
-        assert!(matches!(result, Err(FileError::Format(_))), "{result:?}");
+        // serde reads a one-element array as the header: `[1]` names format 1.
+        assert!(
+            matches!(result, Err(FileError::Format(_) | FileError::Version(1))),
+            "{result:?}"
+        );
     }
 
     let long = |n: usize| json!("x".repeat(n));
     let marks = |n: usize| json!(vec![bookmark("a.ivf", ""); n]);
     let docs = |n: usize| json!(vec![document(&dir.path("a.ivf"), JournalOrigin::File); n]);
-    let limit: [&dyn Fn(&mut Value); 16] = [
+    let limit: [&dyn Fn(&mut Value); 17] = [
+        &|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": null}),
         &|v| v["view"]["investigation"]["notes"] = long(MAX_NOTES + 1),
         &|v| v["view"]["investigation"]["bookmarks"] = marks(MAX_BOOKMARKS + 1),
         &|v| v["view"]["investigation"]["bookmarks"][0]["note"] = long(MAX_BOOKMARK_NOTE + 1),
@@ -350,6 +360,16 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
             "{at}: {result:?}"
         );
     }
+    // A row that only one side has is a position.
+    let unmatched = edit(&|v| v["view"]["comparison"]["position"] = json!({"a": null, "b": 3}));
+    assert!(
+        unmatched.is_ok_and(|loaded| loaded.view.comparison.and_then(|c| c.position)
+            == Some(studio_domain::compare::Position {
+                a: None,
+                b: Some(3)
+            })),
+        "an unmatched row"
+    );
     // The limits are inclusive.
     assert!(
         edit(&|v| v["view"]["metrics"]["sse"][2] = json!(4_u64 * 32 * 32 * 1023 * 1023)).is_ok()
@@ -361,7 +381,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
     assert!(matches!(parse(&large, &dir.0), Err(FileError::Size)));
     // Nesting is bounded by the parser, far below the size limit.
     let deep = format!(
-        r#"{{"version":1,"view":{}{}}}"#,
+        r#"{{"version":{VERSION},"view":{}{}}}"#,
         "[".repeat(100_000),
         "]".repeat(100_000)
     );

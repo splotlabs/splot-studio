@@ -1,0 +1,626 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Comparison rows from the real preview process: paired pictures, exact
+//! sample differences and their refusals.
+//!
+//! The expected differences come from samples this test writes (Y4M
+//! sources) or from AVM output (streams). They never come from the engine.
+
+use std::fs;
+
+use studio_domain::compare::{DifferenceDisplay, PairContent, PairHeader, PairedOutput};
+use studio_domain::preview::{
+    GrainPolicy, PictureFailure, PictureOrigin, PictureSurface, PictureTarget, PictureView,
+    SamplePlane, SamplePoint,
+};
+use studio_domain::protocol::{Command, Event};
+
+use super::super::common::Clip;
+use super::super::{BIG, Fallible, NATIVE, Preview, TestResult, source_target};
+use super::{Fixture, I420, IVF_8, IVF_10, target as fixture_target};
+
+const ODD_422: &[u8] =
+    include_bytes!("fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
+const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
+const SURFACES: [PictureSurface; 3] = [PictureSurface::Y, PictureSurface::U, PictureSurface::V];
+const ABSOLUTE: PairContent = PairContent::Difference {
+    display: DifferenceDisplay {
+        signed: false,
+        gain: 1,
+    },
+};
+
+type Side<'a> = Option<(&'a PictureTarget, u64)>;
+type Refusal = (PictureFailure, String);
+/// The samples of side A and side B and their difference.
+type Values = (Option<u16>, Option<u16>, Option<i32>);
+
+struct Rows {
+    worker: Preview,
+    generation: u64,
+}
+
+fn output(side: Side<'_>) -> Option<PairedOutput> {
+    side.map(|(target, ordinal)| PairedOutput {
+        target: target.clone(),
+        ordinal,
+    })
+}
+
+impl Rows {
+    fn open() -> Fallible<Self> {
+        Ok(Self {
+            worker: Preview::spawn()?,
+            generation: 0,
+        })
+    }
+
+    fn ask(&mut self, command: impl FnOnce(u64) -> Command) -> Fallible<(Event, Option<Vec<u8>>)> {
+        self.generation += 1;
+        self.worker
+            .send(self.generation, command(self.generation))?;
+        let (answer, pixels) = self.worker.picture_answer(self.generation)?;
+        assert_eq!(answer.request_id, self.generation);
+        Ok((answer.body, pixels))
+    }
+
+    fn pictures(
+        &mut self,
+        a: Side<'_>,
+        b: Side<'_>,
+        surface: PictureSurface,
+        content: PairContent,
+        view: PictureView,
+    ) -> Fallible<Result<(PairHeader, Vec<u8>), Refusal>> {
+        let (event, pixels) = self.ask(|generation| Command::ComparePictures {
+            generation,
+            a: output(a),
+            b: output(b),
+            grain: GrainPolicy::Apply,
+            surface,
+            content,
+            view,
+            size: BIG,
+        })?;
+        match event {
+            Event::ComparePictures { pictures } => {
+                assert_eq!(pictures.generation, self.generation);
+                Ok(Ok((pictures, pixels.ok_or("missing pixels")?)))
+            }
+            Event::PictureUnavailable {
+                generation,
+                code,
+                message,
+            } => {
+                assert_eq!(generation, self.generation);
+                assert!(pixels.is_none());
+                Ok(Err((code, message)))
+            }
+            other => Err(format!("unexpected answer {other:?}").into()),
+        }
+    }
+
+    fn sample(
+        &mut self,
+        a: Side<'_>,
+        b: Side<'_>,
+        point: SamplePoint,
+        difference: bool,
+    ) -> Fallible<Result<Values, Refusal>> {
+        let (event, pixels) = self.ask(|generation| Command::CompareSample {
+            generation,
+            a: output(a),
+            b: output(b),
+            grain: GrainPolicy::Apply,
+            point,
+            difference,
+        })?;
+        assert!(pixels.is_none());
+        match event {
+            Event::CompareSample {
+                generation,
+                point: answered,
+                a,
+                b,
+                difference,
+            } => {
+                assert_eq!((generation, answered), (self.generation, point));
+                Ok(Ok((a, b, difference)))
+            }
+            Event::PictureUnavailable {
+                generation,
+                code,
+                message,
+            } => {
+                assert_eq!(generation, self.generation);
+                Ok(Err((code, message)))
+            }
+            other => Err(format!("unexpected answer {other:?}").into()),
+        }
+    }
+}
+
+const fn point(plane: SamplePlane, x: usize, y: usize) -> SamplePoint {
+    // The planes of these tests are far smaller than `u32::MAX`.
+    #[allow(clippy::cast_possible_truncation)]
+    SamplePoint {
+        plane,
+        x: x as u32,
+        y: y as u32,
+    }
+}
+
+/// The byte of an absolute difference at amplification 1.
+fn absolute_byte(difference: i32, depth: u32) -> u8 {
+    let max = (1_u32 << depth) - 1;
+    u8::try_from((difference.unsigned_abs() * 255 * 2 + max) / (2 * max)).unwrap_or(u8::MAX)
+}
+
+fn code<T>(answer: Result<T, Refusal>) -> Option<PictureFailure> {
+    answer.err().map(|refusal| refusal.0)
+}
+
+/// Every coordinate of a small plane, so each edge and corner is read.
+fn coordinates((width, height): (usize, usize)) -> impl Iterator<Item = (usize, usize)> {
+    (0..height).flat_map(move |y| (0..width).map(move |x| (x, y)))
+}
+
+#[test]
+fn known_patterns_give_exact_differences_at_edges_and_in_chroma() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut rows = Rows::open()?;
+    // Odd sizes: the last luma column and row have chroma that 4:2:0 and
+    // 4:2:2 round up.
+    for colorspace in ["420", "420p10", "422p10", "444"] {
+        let clip = Clip::new(13, 7, colorspace, 3);
+        let depth = clip.depth();
+        let (a, b) = (
+            dir.path().join(format!("{colorspace}-a.y4m")),
+            dir.path().join(format!("{colorspace}-b.y4m")),
+        );
+        clip.write(&a)?;
+        clip.write(&b)?;
+        let (a, b) = (source_target(&a), source_target(&b));
+        let mut signs = [false; 3];
+        for (fa, fb) in [(0, 2), (1, 1), (2, 0)] {
+            let (sa, sb) = (clip.samples(fa), clip.samples(fb));
+            let (ra, rb) = (Some((&a, fa as u64)), Some((&b, fb as u64)));
+            for (index, plane) in PLANES.into_iter().enumerate() {
+                let (width, height) = clip.planes()[index];
+                let expected = |x: usize, y: usize| {
+                    let at = y * width + x;
+                    (sa[index][at], sb[index][at])
+                };
+                for (x, y) in coordinates((width, height)) {
+                    let (va, vb) = expected(x, y);
+                    let exact = i32::from(va) - i32::from(vb);
+                    assert_eq!(
+                        rows.sample(ra, rb, point(plane, x, y), true)?,
+                        Ok((Some(va), Some(vb), Some(exact))),
+                        "{colorspace} {plane:?} ({x}, {y}) frames {fa} and {fb}"
+                    );
+                    signs[usize::try_from(exact.signum() + 1)?] = true;
+                }
+                // One past each edge is outside the plane.
+                for outside in [point(plane, width, 0), point(plane, 0, height)] {
+                    let refused = rows.sample(ra, rb, outside, true)?;
+                    assert_eq!(refused.err().map(|e| e.0), Some(PictureFailure::OutOfRange));
+                }
+                // The difference picture shows the same exact values.
+                let (header, pixels) = rows
+                    .pictures(ra, rb, SURFACES[index], ABSOLUTE, NATIVE)?
+                    .map_err(|e| e.1)?;
+                let shown = header.difference.ok_or("no difference header")?;
+                assert!(header.a.is_none() && header.b.is_none());
+                assert_eq!(
+                    (shown.plane, u32::from(shown.bit_depth)),
+                    (plane, depth),
+                    "{colorspace}"
+                );
+                assert_eq!(
+                    (shown.frame_width as usize, shown.frame_height as usize),
+                    (width, height)
+                );
+                assert_eq!(
+                    (usize::from(shown.width), usize::from(shown.height)),
+                    (width, height)
+                );
+                let want: Vec<u8> = coordinates((width, height))
+                    .flat_map(|(x, y)| {
+                        let (va, vb) = expected(x, y);
+                        [absolute_byte(i32::from(va) - i32::from(vb), depth); 3]
+                    })
+                    .collect();
+                assert_eq!(pixels, want, "{colorspace} {plane:?} frames {fa} and {fb}");
+            }
+        }
+        assert_eq!(signs, [true; 3], "{colorspace}: negative, zero, positive");
+    }
+    rows.worker.finish()
+}
+
+/// The planes of one AVM output of a 64 x 64 4:2:0 fixture.
+fn avm_planes(fixture: &Fixture, ordinal: u64) -> Fallible<[Vec<u16>; 3]> {
+    let bytes_per_sample = if fixture.depth == 8 { 1 } else { 2 };
+    let frame = (64 * 64 + 2 * 32 * 32) * bytes_per_sample;
+    let start = usize::try_from(ordinal)? * frame;
+    let mut samples = fixture.avm[start..start + frame]
+        .chunks_exact(bytes_per_sample)
+        .map(|sample| match sample {
+            [lo, hi] => u16::from_le_bytes([*lo, *hi]),
+            _ => u16::from(sample[0]),
+        });
+    Ok(I420.map(|(w, h)| samples.by_ref().take(w * h).collect()))
+}
+
+#[test]
+fn stream_differences_match_avm_output_at_both_depths() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut rows = Rows::open()?;
+    for fixture in [&IVF_8, &IVF_10] {
+        let a = fixture.write(dir.path(), 1)?;
+        let copy = dir.path().join(format!("b-{}", fixture.name));
+        fs::write(&copy, fixture.input)?;
+        let b = fixture_target(&copy, 2)?;
+        for (oa, ob) in [(0, 3), (2, 2), (3, 1)] {
+            let (pa, pb) = (avm_planes(fixture, oa)?, avm_planes(fixture, ob)?);
+            let (ra, rb) = (Some((&a, oa)), Some((&b, ob)));
+            // Both sides of the row are the AVM pictures of their own outputs.
+            let (header, pixels) = rows
+                .pictures(ra, rb, PictureSurface::Rgb, PairContent::Sides, NATIVE)?
+                .map_err(|e| e.1)?;
+            let (ha, hb) = (header.a.ok_or("no side A")?, header.b.ok_or("no side B")?);
+            assert!(header.difference.is_none());
+            for (side, ordinal) in [(&ha, oa), (&hb, ob)] {
+                assert_eq!(side.origin, PictureOrigin::Document);
+                assert_eq!((side.frame, side.generation), (ordinal, rows.generation));
+                assert_eq!(side.output.ok_or("no output identity")?.ordinal, ordinal);
+            }
+            let (first, second) = pixels.split_at(ha.payload_len().ok_or("size")? as usize);
+            assert_eq!(first, fixture.rgb(oa)?, "{} side A", fixture.name);
+            assert_eq!(second, fixture.rgb(ob)?, "{} side B", fixture.name);
+            for (index, plane) in PLANES.into_iter().enumerate() {
+                let (width, height) = I420[index];
+                let exact = |x: usize, y: usize| {
+                    let at = y * width + x;
+                    i32::from(pa[index][at]) - i32::from(pb[index][at])
+                };
+                for (x, y) in [
+                    (0, 0),
+                    (width - 1, 0),
+                    (0, height - 1),
+                    (width - 1, height - 1),
+                ] {
+                    let at = y * width + x;
+                    assert_eq!(
+                        rows.sample(ra, rb, point(plane, x, y), true)?,
+                        Ok((Some(pa[index][at]), Some(pb[index][at]), Some(exact(x, y)))),
+                        "{} {plane:?} ({x}, {y})",
+                        fixture.name
+                    );
+                }
+                let (header, pixels) = rows
+                    .pictures(ra, rb, SURFACES[index], ABSOLUTE, NATIVE)?
+                    .map_err(|e| e.1)?;
+                assert_eq!(
+                    header.difference.map(|d| (d.plane, d.bit_depth)),
+                    Some((plane, fixture.depth))
+                );
+                let want: Vec<u8> = coordinates((width, height))
+                    .flat_map(|(x, y)| [absolute_byte(exact(x, y), u32::from(fixture.depth)); 3])
+                    .collect();
+                assert_eq!(pixels, want, "{} {plane:?}", fixture.name);
+                if oa == ob {
+                    assert!(pixels.iter().all(|byte| *byte == 0));
+                }
+            }
+        }
+    }
+    rows.worker.finish()
+}
+
+#[test]
+fn the_amplification_changes_the_picture_and_not_the_values() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut rows = Rows::open()?;
+    let a = IVF_10.write(dir.path(), 1)?;
+    let copy = dir.path().join("b.ivf");
+    fs::write(&copy, IVF_10.input)?;
+    let b = fixture_target(&copy, 2)?;
+    let (ra, rb) = (Some((&a, 0)), Some((&b, 3)));
+    let (pa, pb) = (avm_planes(&IVF_10, 0)?, avm_planes(&IVF_10, 3)?);
+    let exact: Vec<i32> = pa[0]
+        .iter()
+        .zip(&pb[0])
+        .map(|(a, b)| i32::from(*a) - i32::from(*b))
+        .collect();
+    assert!(exact.iter().any(|d| *d > 0) && exact.iter().any(|d| *d < 0));
+    let mut grey = |signed, gain| -> Fallible<Vec<u8>> {
+        let content = PairContent::Difference {
+            display: DifferenceDisplay { signed, gain },
+        };
+        let (header, pixels) = rows
+            .pictures(ra, rb, PictureSurface::Y, content, NATIVE)?
+            .map_err(|e| e.1)?;
+        assert_eq!(
+            header.difference.map(|d| d.display),
+            Some(DifferenceDisplay { signed, gain })
+        );
+        Ok(pixels.iter().step_by(3).copied().collect())
+    };
+    let (plain, amplified) = (grey(true, 1)?, grey(true, 64)?);
+    for ((difference, plain), amplified) in exact.iter().zip(&plain).zip(&amplified) {
+        // Mid grey is zero. A lighter pixel means side A is larger. At ×1 a
+        // small 10-bit difference can round to mid grey.
+        match difference.signum() {
+            0 => assert_eq!((*plain, *amplified), (128, 128)),
+            1 => assert!(*plain >= 128 && *amplified > 128 && amplified >= plain),
+            _ => assert!(*plain <= 128 && *amplified < 128 && amplified <= plain),
+        }
+    }
+    // The sample values are the same after any amplification.
+    let at = exact.iter().position(|d| *d != 0).ok_or("no difference")?;
+    let read = rows.sample(ra, rb, point(SamplePlane::Y, at % 64, at / 64), true)?;
+    assert_eq!(
+        read,
+        Ok((Some(pa[0][at]), Some(pb[0][at]), Some(exact[at])))
+    );
+    // An amplification outside the range is refused.
+    for gain in [0, 65] {
+        let content = PairContent::Difference {
+            display: DifferenceDisplay { signed: true, gain },
+        };
+        let refused = rows.pictures(ra, rb, PictureSurface::Y, content, NATIVE)?;
+        assert_eq!(
+            refused.err().map(|e| e.0),
+            Some(PictureFailure::InvalidRequest)
+        );
+    }
+    rows.worker.finish()
+}
+
+#[test]
+fn chroma_edges_of_an_odd_four_two_two_stream_agree_with_single_samples() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("odd-a.ivf");
+    fs::write(&path, ODD_422)?;
+    let a = fixture_target(&path, 1)?;
+    let path = dir.path().join("odd-b.ivf");
+    fs::write(&path, ODD_422)?;
+    let b = fixture_target(&path, 2)?;
+    let mut rows = Rows::open()?;
+    let (ra, rb) = (Some((&a, 0)), Some((&b, 2)));
+    // 134 x 69 luma. 4:2:2 chroma is 67 x 69.
+    let points = [
+        point(SamplePlane::Y, 133, 68),
+        point(SamplePlane::U, 66, 68),
+        point(SamplePlane::V, 66, 0),
+        point(SamplePlane::U, 0, 68),
+    ];
+    for at in points {
+        let (va, vb, difference) = rows.sample(ra, rb, at, true)?.map_err(|e| e.1)?;
+        // The single-picture sample path has its own checks against AVM.
+        let mut single = |target: &PictureTarget, ordinal| -> Fallible<u16> {
+            let (event, _) = rows.ask(|generation| Command::PictureSample {
+                generation,
+                target: target.clone(),
+                ordinal,
+                grain: GrainPolicy::Apply,
+                point: at,
+            })?;
+            match event {
+                Event::PictureSample { value, .. } => Ok(value),
+                other => Err(format!("unexpected answer {other:?}").into()),
+            }
+        };
+        let (sa, sb) = (single(&a, 0)?, single(&b, 2)?);
+        assert_eq!((va, vb), (Some(sa), Some(sb)), "{at:?}");
+        assert_eq!(difference, Some(i32::from(sa) - i32::from(sb)), "{at:?}");
+    }
+    for outside in [point(SamplePlane::U, 67, 0), point(SamplePlane::Y, 134, 0)] {
+        let refused = rows.sample(ra, rb, outside, true)?;
+        assert_eq!(refused.err().map(|e| e.0), Some(PictureFailure::OutOfRange));
+    }
+    rows.worker.finish()
+}
+
+#[test]
+fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let eight = IVF_8.write(dir.path(), 1)?;
+    let ten = IVF_10.write(dir.path(), 2)?;
+    let path = dir.path().join("odd.ivf");
+    fs::write(&path, ODD_422)?;
+    let odd = fixture_target(&path, 3)?;
+    let mut rows = Rows::open()?;
+    let origin = point(SamplePlane::Y, 0, 0);
+
+    // Two depths, one size: both pictures are shown, no sample is subtracted.
+    let (ra, rb) = (Some((&eight, 0)), Some((&ten, 0)));
+    let shown = rows.pictures(ra, rb, PictureSurface::Y, PairContent::Sides, NATIVE)?;
+    assert!(shown.is_ok_and(|(header, _)| header.a.is_some() && header.b.is_some()));
+    let refused = rows.pictures(ra, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
+    assert_eq!(code(refused), Some(PictureFailure::Unsupported));
+    assert_eq!(
+        code(rows.sample(ra, rb, origin, true)?),
+        Some(PictureFailure::Unsupported)
+    );
+    let apart = rows.sample(ra, rb, origin, false)?.map_err(|e| e.1)?;
+    assert_eq!(apart.0, Some(avm_planes(&IVF_8, 0)?[0][0]));
+    assert_eq!(apart.1, Some(avm_planes(&IVF_10, 0)?[0][0]));
+    assert_eq!(apart.2, None);
+
+    // Two sizes at one depth.
+    let (ra, rb) = (Some((&ten, 0)), Some((&odd, 0)));
+    let refused = rows.pictures(ra, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
+    assert_eq!(code(refused), Some(PictureFailure::Unsupported));
+    assert_eq!(
+        code(rows.sample(ra, rb, origin, true)?),
+        Some(PictureFailure::Unsupported)
+    );
+
+    // A row with one side has one picture and no difference.
+    let (header, pixels) = rows
+        .pictures(None, rb, PictureSurface::Rgb, PairContent::Sides, NATIVE)?
+        .map_err(|e| e.1)?;
+    assert!(header.a.is_none() && header.difference.is_none());
+    let side = header.b.ok_or("no side B")?;
+    assert_eq!(pixels.len(), side.payload_len().ok_or("size")? as usize);
+    assert_eq!((side.frame_width, side.frame_height), (134, 69));
+    let refused = rows.pictures(None, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
+    assert_eq!(code(refused), Some(PictureFailure::InvalidRequest));
+    // The RGB surface is not a plane of samples.
+    let both = (Some((&ten, 0)), Some((&ten, 1)));
+    let refused = rows.pictures(both.0, both.1, PictureSurface::Rgb, ABSOLUTE, NATIVE)?;
+    assert_eq!(code(refused), Some(PictureFailure::InvalidRequest));
+    assert_eq!(
+        code(rows.sample(ra, None, origin, true)?),
+        Some(PictureFailure::InvalidRequest)
+    );
+    assert_eq!(
+        rows.sample(ra, None, origin, false)?.map_err(|e| e.1)?,
+        (Some(avm_planes(&IVF_10, 0)?[0][0]), None, None)
+    );
+    let nothing = rows.pictures(None, None, PictureSurface::Rgb, PairContent::Sides, NATIVE)?;
+    assert_eq!(code(nothing), Some(PictureFailure::InvalidRequest));
+    assert_eq!(
+        code(rows.sample(None, None, origin, false)?),
+        Some(PictureFailure::InvalidRequest)
+    );
+
+    // An output after the last one is named with its side. It is not
+    // replaced by another output.
+    let missing = rows.pictures(
+        Some((&ten, 0)),
+        Some((&ten, IVF_10.outputs)),
+        PictureSurface::Rgb,
+        PairContent::Sides,
+        NATIVE,
+    )?;
+    let (failure, message) = missing.err().ok_or("a missing output was shown")?;
+    assert_eq!(failure, PictureFailure::OutOfRange);
+    assert!(message.starts_with("Side B: "), "{message}");
+    rows.worker.finish()
+}
+
+/// Changes one byte in place and restores the modification time.
+#[cfg(unix)]
+fn corrupt(path: &std::path::Path) -> TestResult {
+    use std::io::Write as _;
+    let old = fs::metadata(path)?;
+    let mut writer = fs::OpenOptions::new().write(true).open(path)?;
+    writer.write_all(b"X")?;
+    writer.set_times(fs::FileTimes::new().set_modified(old.modified()?))?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn a_changed_side_is_refused_even_when_its_picture_is_cached() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let a = IVF_10.write(dir.path(), 1)?;
+    let copy = dir.path().join("b.ivf");
+    fs::write(&copy, IVF_10.input)?;
+    let b = fixture_target(&copy, 2)?;
+    let mut rows = Rows::open()?;
+    let (ra, rb) = (Some((&a, 1)), Some((&b, 1)));
+    let sides = PairContent::Sides;
+    assert!(
+        rows.pictures(ra, rb, PictureSurface::Rgb, sides, NATIVE)?
+            .is_ok()
+    );
+    assert!(
+        rows.sample(ra, rb, point(SamplePlane::Y, 0, 0), true)?
+            .is_ok()
+    );
+
+    corrupt(&copy)?;
+    // The picture of side B is in the cache and its samples are decoded.
+    for _ in 0..2 {
+        let refused = rows.pictures(ra, rb, PictureSurface::Rgb, sides, NATIVE)?;
+        let (failure, message) = refused.err().ok_or("a changed file was shown")?;
+        assert_eq!(failure, PictureFailure::SourceChanged);
+        assert!(message.starts_with("Side B: "), "{message}");
+        let refused = rows.sample(ra, rb, point(SamplePlane::Y, 0, 0), true)?;
+        assert_eq!(
+            refused.err().map(|e| e.0),
+            Some(PictureFailure::SourceChanged)
+        );
+        let refused = rows.pictures(ra, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
+        assert_eq!(
+            refused.err().map(|e| e.0),
+            Some(PictureFailure::SourceChanged)
+        );
+    }
+    // Side A is still valid by itself.
+    assert!(
+        rows.pictures(ra, None, PictureSurface::Rgb, sides, NATIVE)?
+            .is_ok()
+    );
+    rows.worker.finish()
+}
+
+#[test]
+fn a_newer_row_supersedes_older_rows_and_answers_stay_in_order() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let a = IVF_8.write(dir.path(), 1)?;
+    let copy = dir.path().join("b.ivf");
+    fs::write(&copy, IVF_8.input)?;
+    let b = fixture_target(&copy, 2)?;
+    let mut worker = Preview::spawn()?;
+    // Twenty rows at once: the outputs go back and forth, so most rows need
+    // a decode from the start of both files.
+    let rows: Vec<(u64, u64)> = (0..20_u64)
+        .map(|n| ((n * 3) % 4, (n * 5 + 1) % 4))
+        .collect();
+    for (n, (oa, ob)) in rows.iter().enumerate() {
+        let generation = n as u64 + 1;
+        worker.send(
+            generation,
+            Command::ComparePictures {
+                generation,
+                a: output(Some((&a, *oa))),
+                b: output(Some((&b, *ob))),
+                grain: GrainPolicy::Apply,
+                surface: PictureSurface::Rgb,
+                content: PairContent::Sides,
+                view: PictureView::Fit,
+                size: BIG,
+            },
+        )?;
+    }
+    let last = rows.len() as u64;
+    let mut newest = 0;
+    while newest < last {
+        let (envelope, pixels) = worker.next()?;
+        let Event::ComparePictures { pictures } = envelope.body else {
+            assert!(
+                matches!(envelope.body, Event::PictureProgress { .. }),
+                "unexpected answer {:?}",
+                envelope.body
+            );
+            continue;
+        };
+        // No answer of an older row follows a newer one, and the two
+        // pictures of an answer are the outputs that its row named.
+        assert!(pictures.generation > newest);
+        newest = pictures.generation;
+        assert_eq!(envelope.request_id, newest);
+        let (oa, ob) = rows[usize::try_from(newest - 1)?];
+        let (ha, hb) = (
+            pictures.a.ok_or("no side A")?,
+            pictures.b.ok_or("no side B")?,
+        );
+        assert_eq!((ha.frame, hb.frame), (oa, ob));
+        assert_eq!((ha.generation, hb.generation), (newest, newest));
+        let pixels = pixels.ok_or("missing pixels")?;
+        let (first, second) = pixels.split_at(ha.payload_len().ok_or("size")? as usize);
+        assert_eq!(first, IVF_8.rgb(oa)?);
+        assert_eq!(second, IVF_8.rgb(ob)?);
+    }
+    // A single picture after the rows still works.
+    let (header, _) = worker.frame(last + 1, &a, 0)?;
+    assert_eq!(header.frame, 0);
+    worker.finish()
+}

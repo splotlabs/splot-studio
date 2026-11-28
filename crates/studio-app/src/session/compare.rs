@@ -34,6 +34,12 @@ impl Session {
     /// The user did something in the Compare workspace. Nothing in the
     /// queue changes.
     pub fn compare_input(&mut self, input: Input, now: Instant) -> Outcome {
+        let mut outcome = self.compare_edit(input, now);
+        outcome.pictures |= self.sync_compare_pictures();
+        outcome
+    }
+
+    fn compare_edit(&mut self, input: Input, now: Instant) -> Outcome {
         let mut outcome = Outcome::nothing();
         if self.shut_down {
             return outcome;
@@ -108,7 +114,9 @@ impl Session {
             encode: None,
         });
         let effects = self.compare.pick(side, input);
-        self.perform_compare(effects)
+        let mut outcome = self.perform_compare(effects);
+        outcome.pictures |= self.sync_compare_pictures();
+        outcome
     }
 
     /// Reads a restored comparison once Compare is shown.
@@ -135,7 +143,9 @@ impl Session {
             }
             _ => return Outcome::nothing(),
         };
-        self.perform_compare(effects)
+        let mut outcome = self.perform_compare(effects);
+        outcome.pictures |= self.sync_compare_pictures();
+        outcome
     }
 
     fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {

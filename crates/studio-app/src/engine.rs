@@ -15,7 +15,8 @@
 //!
 //! Pictures are converted into the window's pixel format on the reader
 //! thread, never on the Slint thread, and are not queued: each process keeps
-//! only its newest unclaimed picture in a [`PictureSlot`].
+//! only its newest unclaimed picture in a [`PictureSlot`], and its newest
+//! unclaimed comparison row in a [`PairSlot`].
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -26,6 +27,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
+use studio_domain::compare::{DifferenceHeader, PairHeader};
 use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor};
 use studio_domain::preview::PictureHeader;
 use studio_domain::protocol::{
@@ -118,25 +120,119 @@ impl std::fmt::Debug for Picture {
     }
 }
 
-/// The newest picture a process sent that nobody has taken yet. A newer
-/// picture replaces an untaken one: pictures are never queued.
-#[derive(Debug, Clone, Default)]
-pub struct PictureSlot(Arc<Mutex<Option<Picture>>>);
+/// The pictures of one comparison row from the engine, their pixels
+/// already in the window's format.
+#[derive(Debug, Clone)]
+pub struct PairPictures {
+    /// The generation of the request they answer.
+    pub generation: u64,
+    /// The picture of side A.
+    pub a: Option<Picture>,
+    /// The picture of side B.
+    pub b: Option<Picture>,
+    /// The difference picture.
+    pub difference: Option<DifferencePicture>,
+}
 
-impl PictureSlot {
-    /// Takes the newest picture, if one is waiting.
+/// A picture of exact sample differences.
+#[derive(Clone)]
+pub struct DifferencePicture {
+    /// What the pixels are.
+    pub header: DifferenceHeader,
+    /// `header.width` x `header.height` RGB pixels.
+    pub pixels: SharedPixelBuffer<Rgb8Pixel>,
+}
+
+impl std::fmt::Debug for DifferencePicture {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DifferencePicture")
+            .field("header", &self.header)
+            .finish_non_exhaustive()
+    }
+}
+
+impl PairPictures {
+    /// Splits `bytes` into the pictures `header` names; `None` unless they
+    /// are exactly what it promises.
     #[must_use]
-    pub fn take(&self) -> Option<Picture> {
+    pub fn new(request_id: u64, header: PairHeader, bytes: &[u8]) -> Option<Self> {
+        let [a, b, difference] = header.payload_lens()?.map(|len| len as usize);
+        if bytes.len() != a + b + difference {
+            return None;
+        }
+        let (first, rest) = bytes.split_at(a);
+        let (second, third) = rest.split_at(b);
+        let side = |header: Option<Box<PictureHeader>>, bytes| match header {
+            Some(header) => Picture::new(request_id, *header, bytes).map(Some),
+            None => Some(None),
+        };
+        Some(Self {
+            generation: header.generation,
+            a: side(header.a, first)?,
+            b: side(header.b, second)?,
+            difference: header.difference.map(|header| DifferencePicture {
+                header,
+                pixels: SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(
+                    third,
+                    u32::from(header.width),
+                    u32::from(header.height),
+                ),
+            }),
+        })
+    }
+
+    /// The memory the pixels take.
+    #[must_use]
+    pub fn bytes(&self) -> usize {
+        [&self.a, &self.b]
+            .into_iter()
+            .flatten()
+            .map(Picture::bytes)
+            .chain(
+                self.difference
+                    .iter()
+                    .map(|picture| picture.pixels.as_bytes().len()),
+            )
+            .sum()
+    }
+}
+
+/// The newest value a process sent that nobody has taken yet. A newer
+/// value replaces an untaken one: pictures are never queued.
+#[derive(Debug)]
+pub struct Slot<T>(Arc<Mutex<Option<T>>>);
+
+/// The newest picture of a process.
+pub type PictureSlot = Slot<Picture>;
+/// The newest comparison row of a process.
+pub type PairSlot = Slot<PairPictures>;
+
+impl<T> Default for Slot<T> {
+    fn default() -> Self {
+        Self(Arc::default())
+    }
+}
+
+impl<T> Clone for Slot<T> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<T> Slot<T> {
+    /// Takes the newest value, if one is waiting.
+    #[must_use]
+    pub fn take(&self) -> Option<T> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).take()
     }
 
-    /// Stores `picture`; `true` when the slot was empty, so the consumer
+    /// Stores `value`; `true` when the slot was empty, so the consumer
     /// needs telling.
-    fn put(&self, picture: Picture) -> bool {
+    fn put(&self, value: T) -> bool {
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .replace(picture)
+            .replace(value)
             .is_none()
     }
 }
@@ -150,6 +246,9 @@ pub enum Delivery {
     /// each run of pictures nobody took, so the consumer must always take
     /// it, or no further `Pictures` is delivered.
     Pictures(PictureSlot),
+    /// A comparison row arrived: take the newest from this slot. The same
+    /// rule as for [`Self::Pictures`] applies.
+    Pairs(PairSlot),
     /// The event stream is over and the process has been reaped. Always the
     /// last delivery.
     Ended(Ending),
@@ -283,12 +382,31 @@ impl Worker {
             .name("engine-events".to_owned())
             .spawn(move || {
                 let slot = PictureSlot::default();
+                let pairs = PairSlot::default();
                 let error = loop {
                     match read_event(&mut stdout) {
                         Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
                         Ok(Some((envelope, Some(bytes)))) => {
-                            let Event::Picture { picture: header } = envelope.body else {
-                                continue;
+                            let header = match envelope.body {
+                                Event::Picture { picture } => picture,
+                                Event::ComparePictures { pictures } => {
+                                    // `read_event` checked the length; this cannot fail.
+                                    let Some(pair) =
+                                        PairPictures::new(envelope.request_id, pictures, &bytes)
+                                    else {
+                                        break Some(ProtocolError::InvalidPicture {
+                                            width: 0,
+                                            height: 0,
+                                            bytes: bytes.len(),
+                                        });
+                                    };
+                                    drop(bytes);
+                                    if pairs.put(pair) {
+                                        deliver(Delivery::Pairs(pairs.clone()));
+                                    }
+                                    continue;
+                                }
+                                _ => continue,
                             };
                             let (width, height) = (header.width, header.height);
                             // `read_event` checked the length; this cannot fail.
@@ -472,7 +590,9 @@ impl EngineStatus {
             Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
                 Self::Failed("The engine did not answer Hello.".into())
             }
-            Delivery::Pictures(_) => Self::Failed("answered Hello with a picture".to_owned()),
+            Delivery::Pictures(_) | Delivery::Pairs(_) => {
+                Self::Failed("answered Hello with a picture".to_owned())
+            }
             Delivery::Ended(Ending {
                 error: Some(ProtocolError::IncompatibleVersion { theirs }),
                 ..

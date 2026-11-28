@@ -3,12 +3,13 @@
 
 // The Compare workspace: the two sides of one comparison, whether their
 // sample values can be compared, how their pictures align and which
-// settings differ. Rust owns every value and string. This view shows no
-// picture and computes no number.
+// settings differ. The pictures of the pair are in compare-pictures.slint.
+// Rust owns every value and string. This view computes no number.
 
 import { CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
 import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
 import { MetricsSection } from "metrics.slint";
+import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
 import { Tokens } from "tokens.slint";
 
 export enum CompareState { empty, reading, ready, failed }
@@ -222,6 +223,12 @@ export component CompareView inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: text;
         accessible-live-region: polite;
+    }
+
+    if Comparison.state == CompareState.ready && ComparePictures.available: ComparePicturesPanel {
+        copy(text) => {
+            root.copy(text);
+        }
     }
 
     if Comparison.state == CompareState.ready: Section {

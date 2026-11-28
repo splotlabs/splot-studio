@@ -68,12 +68,25 @@ codec is young.
   value for more than one picture comes from the summed error. It is not a mean of PSNR
   values. Studio shows the pairs in a graph and a table, and says what the values cover:
   pictures without a match are not measured, and a stopped measurement is a partial
-  result. **Export JSON** and **Export CSV** save the policy, the coverage and all values.
+  result. A row of the table or a point of the graph shows its pair in the picture views.
+  **Export JSON** and **Export CSV** save the policy, the coverage and all values.
   A report names files, not folders. A changed file, film grain policy or alignment
   drops the measurement. Studio does not measure SSIM or VMAF. Studio keeps the identity,
   the coverage and the summed error of the last ended measurement, not its rows. After a
   restart or an open of an investigation, Compare shows the saved values only while the
   files, the codec, the film grain policy and the alignment are the same.
+- Compare shows the pictures of the pair. One selected row of the alignment gives the
+  picture of each side: side A or side B, both side by side, a wipe, or the exact sample
+  differences of one plane. All views share the row, the zoom and the position. A row
+  that has a picture of one side only shows that side and says so. Studio computes a
+  difference only when the sample values can be compared, from the decoded samples at
+  their own bit depth. The display amplification of a difference changes the picture,
+  not the values. A selected sample shows the exact value of each side and the
+  difference. When the two sides have different picture sizes or chroma layouts, Studio
+  scales each picture to fit and offers no wipe, zoom, sample or difference. Compare
+  steps through the rows. It does not play them. The next start and an investigation
+  file keep the selected row. Studio selects it again only when both files read again
+  with the same identity.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
   conversions for a decision trace. It is off by default. You select the frames, an
   optional region, the kinds of events and two limits. The encoder then records what its
@@ -92,10 +105,11 @@ codec is young.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
   new investigation file with the open documents and their selection, the comparison
-  and its policy, the notes, the bookmarks and the last quality measurement. The file
-  names your media files. It does not contain them. **Open…** reads an investigation file. It replaces the documents,
-  the comparison, the notes and the bookmarks. The queue and its jobs do not change.
-  Studio reads each media file again before it shows the file. A saved selection and a
+  with its policy and selected row, the notes, the bookmarks and the last quality
+  measurement. The file names your media files. It does not contain them. **Open…** reads
+  an investigation file. It replaces the documents, the comparison, the notes and the
+  bookmarks. The queue and its jobs do not change. Studio reads each media file again
+  before it shows the file. A saved selection and a
   bookmark apply only to a file with the same content. A file name is not proof. Studio
   looks for a moved file only in the folder of the investigation file. For a missing
   file, use **Locate…**. When a file changed, your notes stay and its bookmarks cannot
@@ -239,7 +253,7 @@ rotation or cropping, RGB or alpha, encrypted streams, network and playlist inpu
 
 **What it does not do yet**
 
-- Synchronized pictures and difference views in Compare, and more of
+- Playback in Compare, and more of
   Analyze. The approved direction is one AV2 workbench with three workspaces (Encode,
   Analyze and Compare) and shared Jobs; see the
   [roadmap](https://github.com/splotlabs/splot-studio/issues/33).

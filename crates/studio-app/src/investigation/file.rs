@@ -4,8 +4,8 @@
 //! The investigation file: one versioned JSON document with the journal's
 //! view record ([`JournalView`]: the documents and their views, the
 //! comparison, the notes, the bookmarks and the last quality measurement)
-//! and where it was saved. Format 2 adds the measurement. A format 1 file
-//! opens without one.
+//! and where it was saved. Format 3 adds the measurement. A file of an
+//! older format opens without one.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -41,8 +41,10 @@ use crate::journal::{JournalOrigin, JournalView};
 use crate::portable_preset::publish;
 use crate::recovery::{self, RestoredView};
 
-/// The investigation file format this build writes.
-pub const VERSION: u32 = 2;
+/// The investigation file format this build writes. Format 2 adds the
+/// selected position of the comparison. Format 3 adds the last quality
+/// measurement.
+pub const VERSION: u32 = 3;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -399,6 +401,14 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
                     "an encoder setting text that Studio cannot show",
                 ));
             }
+        }
+        if saved
+            .position
+            .is_some_and(|position| position.a.is_none() && position.b.is_none())
+        {
+            return Err(FileError::Limit(
+                "a comparison position that names no picture",
+            ));
         }
         let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
         if revision.is_some_and(|text| long(text, MAX_REVISION)) {
