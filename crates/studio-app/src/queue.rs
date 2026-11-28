@@ -264,6 +264,8 @@ pub struct Interruption {
     pub destination_present: bool,
     /// Its temporary file.
     pub partial: PartialFate,
+    /// The temporary file of its decision trace.
+    pub trace_partial: PartialFate,
 }
 
 /// How an attempt ended.
@@ -283,30 +285,54 @@ pub enum Ending {
         publishing: bool,
         /// Its temporary file.
         partial: PartialFate,
+        /// The temporary file of its decision trace.
+        trace_partial: PartialFate,
     },
     /// The app closed or stopped while it ran.
     Interrupted(Interruption),
 }
 
 impl Ending {
-    /// The temporary file's fate, for the endings that can leave one.
+    /// The fates of the output and the trace temporary files, for the
+    /// endings that can leave them.
     #[must_use]
-    pub const fn partial(&self) -> Option<&PartialFate> {
+    pub const fn partials(&self) -> Option<(&PartialFate, &PartialFate)> {
         match self {
-            Self::Lost { partial, .. } | Self::Interrupted(Interruption { partial, .. }) => {
-                Some(partial)
+            Self::Lost {
+                partial,
+                trace_partial,
+                ..
             }
+            | Self::Interrupted(Interruption {
+                partial,
+                trace_partial,
+                ..
+            }) => Some((partial, trace_partial)),
             Self::Completed(_) | Self::Cancelled | Self::Failed(_) => None,
         }
     }
 
-    /// Replaces the temporary file's fate where the ending has one.
-    pub fn set_partial(&mut self, fate: PartialFate) {
-        match self {
-            Self::Lost { partial, .. } | Self::Interrupted(Interruption { partial, .. }) => {
-                *partial = fate;
+    /// Replaces the fate of the temporary file that is
+    /// [`PartialFate::Pending`] at `path`.
+    pub fn settle(&mut self, path: &Path, fate: PartialFate) {
+        let (Self::Lost {
+            partial,
+            trace_partial,
+            ..
+        }
+        | Self::Interrupted(Interruption {
+            partial,
+            trace_partial,
+            ..
+        })) = self
+        else {
+            return;
+        };
+        for slot in [partial, trace_partial] {
+            if matches!(slot, PartialFate::Pending(pending) if pending == path) {
+                *slot = fate;
+                return;
             }
-            Self::Completed(_) | Self::Cancelled | Self::Failed(_) => {}
         }
     }
 }
@@ -335,6 +361,8 @@ pub struct Attempt {
     pub activity: Option<Activity>,
     /// The temporary file the engine announced with `Working`.
     pub partial: Option<PathBuf>,
+    /// The trace temporary file the engine announced with a second `Working`.
+    pub trace_partial: Option<PathBuf>,
     /// How it ended; `None` while it runs.
     pub ending: Option<Ending>,
 }

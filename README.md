@@ -99,8 +99,9 @@ codec is young.
   conversion still completes and the result says that there is no trace file. The result
   of a converted file shows the scope, status, event counts, size and identity of its
   trace. **Verify Trace** reads the trace file, the output and the source again. It
-  attaches the trace only when the file names exactly this output, source, settings and
-  codec revision.
+  attaches the trace only when the file names this output (by its SHA-256 digest), these
+  settings and this codec revision, and the source has the recorded size and modification
+  time. Studio does not compare the content of the source.
 - **Explore Decisions** opens the Encoder Decisions inspector of a verified trace. It
   lists the frame codings with their quantizer, measured bits and recodes, the
   superblock searches of the selected coding, and the block events of the selected

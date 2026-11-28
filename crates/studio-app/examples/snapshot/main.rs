@@ -488,6 +488,7 @@ fn restored_scenario(now: Instant) -> AppState {
                             "/home/user/Videos/.park walk.ivf.Hq3xZ1.partial".into(),
                         ),
                     },
+                    trace_partial: JournalPartial::None,
                 },
             ),
             item(2, LIST[3], JournalState::Waiting),

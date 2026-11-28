@@ -25,12 +25,16 @@ use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::instance::{self, Acquired, DATA_DIR_VAR};
 use studio_app::journal::{self, Journal, JournalState, Loaded};
 use studio_app::queue::{Attempt, Cause, Ending, Interruption, ItemState, PartialFate};
+#[cfg(target_os = "linux")]
+use studio_app::recovery::check_partial_path;
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::{Opening, Prepared};
 use studio_domain::job::{FailureCode, Stage};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
+#[cfg(target_os = "linux")]
+use studio_domain::trace::{TraceRequest, sidecar_path};
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -578,13 +582,13 @@ fn a_killed_worker_is_lost_and_its_temporary_file_removed() {
     h.pump_until("the worker ended", ANSWER_TIMEOUT, |s| {
         s.items()[0].state() == ItemState::Lost
             && !matches!(
-                s.items()[0].ending().and_then(Ending::partial),
-                Some(PartialFate::Pending(_))
+                s.items()[0].ending().and_then(Ending::partials),
+                Some((PartialFate::Pending(_), _))
             )
     });
     assert_eq!(
-        h.state().items()[0].ending().and_then(Ending::partial),
-        Some(&PartialFate::Removed(partial.clone()))
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((&PartialFate::Removed(partial.clone()), &PartialFate::None))
     );
     assert_eq!(scratch.media_entries(), ["long.y4m"]);
     assert!(h.state().items()[0].state().can_retry());
@@ -623,6 +627,7 @@ fn after_a_crash_with_a_killed_worker_the_reload_cleans_up_and_retry_converts() 
             cause: Cause::AppStopped,
             destination_present: false,
             partial: PartialFate::Removed(partial.clone()),
+            trace_partial: PartialFate::None,
         }))
     );
     assert_eq!(scratch.media_entries(), ["long.y4m"]);
@@ -637,6 +642,92 @@ fn after_a_crash_with_a_killed_worker_the_reload_cleans_up_and_retry_converts() 
     };
     assert_eq!(report.frames, 60);
     assert_eq!(scratch.media_entries(), ["long.ivf", "long.y4m"]);
+    assert_eq!(fs::read(&source).unwrap_or_default(), original);
+}
+
+/// Converts `source` with a decision trace until the worker announced the
+/// temporary files of the output and the trace. Returns them.
+#[cfg(target_os = "linux")]
+fn start_traced(h: &mut Harness, source: &Path) -> (PathBuf, PathBuf) {
+    h.dispatch(Intent::PresetEdited(0));
+    h.dispatch(Intent::TraceEdited(Some(TraceRequest::default())));
+    h.add(&[source.to_path_buf()]);
+    h.dispatch(Intent::ConvertRequested);
+    h.pump_until("the temporary files", JOB_TIMEOUT, |s| {
+        s.items()[0]
+            .attempt()
+            .is_some_and(|a| a.partial.is_some() && a.trace_partial.is_some())
+    });
+    let attempt = h.state().items()[0].attempt();
+    let partial = attempt.and_then(|a| a.partial.clone()).unwrap_or_default();
+    let trace = attempt.and_then(|a| a.trace_partial.clone());
+    let trace = trace.unwrap_or_default();
+    assert!(partial.is_file() && trace.is_file(), "{}", trace.display());
+    let destination = attempt.and_then(|a| a.job.destination.to_path_buf().ok());
+    let sidecar = sidecar_path(&destination.unwrap_or_default());
+    assert_eq!(check_partial_path(&trace, &sidecar), Ok(()));
+    (partial, trace)
+}
+
+// Linux only: the worker is found (and killed) through `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_worker_killed_during_a_trace_capture_leaves_neither_temporary_file() {
+    let scratch = Scratch::new("trace-killed");
+    let source = scratch.media("long.y4m");
+    write_y4m(&source, 320, 180, 60);
+    let original = fs::read(&source).unwrap_or_default();
+    let mut h = Harness::open(&scratch);
+    let (partial, trace) = start_traced(&mut h, &source);
+    let pid = worker_holding(&partial).unwrap_or_else(|| unreachable!("no worker holds it"));
+    kill(pid);
+    h.pump_until("the worker ended", ANSWER_TIMEOUT, |s| {
+        s.items()[0].state() == ItemState::Lost
+            && s.items()[0]
+                .ending()
+                .and_then(Ending::partials)
+                .is_some_and(|(output, trace)| {
+                    ![output, trace]
+                        .iter()
+                        .any(|fate| matches!(fate, PartialFate::Pending(_)))
+                })
+    });
+    assert_eq!(
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((&PartialFate::Removed(partial), &PartialFate::Removed(trace)))
+    );
+    assert_eq!(scratch.media_entries(), ["long.y4m"]);
+    assert_eq!(fs::read(&source).unwrap_or_default(), original);
+}
+
+// Linux only: the worker is found (and killed) through `/proc`.
+#[cfg(target_os = "linux")]
+#[test]
+fn after_a_crash_during_a_trace_capture_recovery_removes_both_temporary_files() {
+    let scratch = Scratch::new("trace-crash");
+    let source = scratch.media("long.y4m");
+    write_y4m(&source, 320, 180, 60);
+    let original = fs::read(&source).unwrap_or_default();
+    let mut h = Harness::open(&scratch);
+    let (partial, trace) = start_traced(&mut h, &source);
+    // The worker and the app die together: nobody removes the files.
+    let pid = worker_holding(&partial).unwrap_or_else(|| unreachable!("no worker holds it"));
+    kill(pid);
+    h.die(&scratch, &trace.to_string_lossy());
+    assert!(partial.is_file() && trace.is_file());
+
+    let h = Harness::open(&scratch);
+    assert_eq!(
+        h.state().items()[0].ending(),
+        Some(&Ending::Interrupted(Interruption {
+            publishing: false,
+            cause: Cause::AppStopped,
+            destination_present: false,
+            partial: PartialFate::Removed(partial),
+            trace_partial: PartialFate::Removed(trace),
+        }))
+    );
+    assert_eq!(scratch.media_entries(), ["long.y4m"]);
     assert_eq!(fs::read(&source).unwrap_or_default(), original);
 }
 
@@ -767,6 +858,7 @@ fn app_crash_leaves_an_interrupted_item_and_no_partial() {
             publishing: false,
             destination_present: false,
             partial: PartialFate::Gone,
+            trace_partial: PartialFate::None,
         }))
     ));
     assert_eq!(scratch.media_entries(), ["long.y4m"]);

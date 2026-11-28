@@ -31,7 +31,7 @@ use studio_domain::trace::{
 use super::super::Cancellation;
 use super::super::blocks::replay;
 use crate::job::{Control, options_identity, run};
-use crate::trace::{MAX_EVENTS_PER_READ, Sidecar, associate};
+use crate::trace::{Sidecar, associate};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
@@ -173,17 +173,14 @@ impl Encode {
             .map_err(|e| format!("{e:?}"))?)
     }
 
-    /// Every event, read in bounded parts.
+    /// Every event.
     fn events(&self) -> TestResult<Vec<TraceEvent>> {
-        let mut sidecar = self.sidecar()?;
-        let total = sidecar.header().events;
-        let mut events = Vec::new();
-        while (events.len() as u64) < total {
-            let count = (total - events.len() as u64).min(u64::from(MAX_EVENTS_PER_READ));
-            let part = sidecar.events(events.len() as u64, u32::try_from(count)?);
-            events.append(&mut part.map_err(|e| format!("{e:?}"))?);
-        }
-        Ok(events)
+        let sidecar = self.sidecar()?;
+        let total = u32::try_from(sidecar.header().events)?;
+        Ok(sidecar
+            .events(0, total)
+            .map_err(|e| format!("{e:?}"))?
+            .to_vec())
     }
 }
 
@@ -326,11 +323,11 @@ fn committed_nodes_are_the_blocks_that_the_decoder_reads_at_the_named_bytes() ->
     let encode = Encode::new(8, OutputKind::Ivf, 3, Some(all_frames()), None)?;
     let bytes = fs::read(encode.output()?)?;
     let packets = ivf_packets(&bytes)?;
-    let mut sidecar = encode.sidecar()?;
-    let frames = sidecar.frames().map_err(|e| format!("{e:?}"))?;
+    let sidecar = encode.sidecar()?;
+    let frames = sidecar.frames();
     assert_eq!(frames.len(), 3);
     let mut coded = BTreeSet::new();
-    for entry in &frames {
+    for entry in frames {
         // The frame table leads to the frame event without another read.
         let first = sidecar
             .events(entry.first_event, 1)
@@ -363,13 +360,10 @@ fn committed_nodes_are_the_blocks_that_the_decoder_reads_at_the_named_bytes() ->
         // The decoder finds a coded frame at the bytes that the trace names,
         // and reads the nodes that the trace calls committed.
         let mut committed = BTreeMap::new();
-        let mut events = Vec::new();
-        for part in (0..entry.events).step_by(MAX_EVENTS_PER_READ as usize) {
-            let count = (entry.events - part).min(u64::from(MAX_EVENTS_PER_READ));
-            let read = sidecar.events(entry.first_event + part, u32::try_from(count)?);
-            events.append(&mut read.map_err(|e| format!("{e:?}"))?);
-        }
-        for event in &events {
+        let events = sidecar
+            .events(entry.first_event, u32::try_from(entry.events)?)
+            .map_err(|e| format!("{e:?}"))?;
+        for event in events {
             if let TraceEvent::Committed(node) = event {
                 let data = match node.data {
                     TraceCommittedData::Partition(shape) => shape.name().to_owned(),
@@ -607,20 +601,86 @@ fn a_sidecar_attaches_only_to_its_own_encode() -> TestResult {
 #[test]
 fn reads_are_bounded_and_inside_the_sidecar() -> TestResult {
     let encode = Encode::new(8, OutputKind::Ivf, 1, Some(all_frames()), None)?;
-    let mut sidecar = encode.sidecar()?;
+    let sidecar = encode.sidecar()?;
     let header = sidecar.header();
     assert!(header.events > 2);
-    assert!(sidecar.events(0, MAX_EVENTS_PER_READ + 1).is_err());
     assert!(sidecar.events(header.events - 1, 2).is_err());
     assert!(sidecar.events(u64::MAX, 1).is_err());
     assert!(sidecar.superblocks(header.superblocks, 1).is_err());
-    assert_eq!(sidecar.events(header.events, 0), Ok(Vec::new()));
-    assert_eq!(
-        sidecar
-            .events(header.events - 1, 1)
-            .map(|events| events.len()),
-        Ok(1)
+    assert_eq!(sidecar.events(header.events, 0), Ok(&[][..]));
+    assert_eq!(sidecar.events(header.events - 1, 1).map(<[_]>::len), Ok(1));
+    Ok(())
+}
+
+#[test]
+fn a_traced_job_announces_its_trace_temporary_file_before_it_encodes() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.y4m");
+    clip(&source, 8, 2)?;
+    let destination = dir.path().join("output.ivf");
+    let mut job = spec(&source, &destination, OutputKind::Ivf)?;
+    job.trace = Some(Box::new(all_frames()));
+    let mut announced = Vec::new();
+    let mut progress_before = None;
+    let end = run(&job, &AtomicBool::new(false), &mut |event| match event {
+        Event::Working { partial } => {
+            let path = partial.to_path_buf().ok();
+            // Both files exist at their announcement.
+            announced.push(path.filter(|path| path.is_file()));
+            progress_before.get_or_insert(false);
+        }
+        Event::Progress { .. } => {
+            progress_before.get_or_insert(true);
+        }
+        _ => {}
+    });
+    assert!(matches!(end, Event::Completed { .. }), "{end:?}");
+    assert_eq!(progress_before, Some(false));
+    let [Some(output), Some(trace)] = &announced[..] else {
+        return Err(format!("{announced:?}").into());
+    };
+    let name = |path: &Path| {
+        path.file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+    };
+    let (output, trace) = (
+        name(output).unwrap_or_default(),
+        name(trace).unwrap_or_default(),
     );
+    assert!(
+        output.starts_with(".output.ivf.") && output.ends_with(".partial"),
+        "{output}"
+    );
+    assert!(
+        trace.starts_with(".output.ivf.splot-trace.") && trace.ends_with(".partial"),
+        "{trace}"
+    );
+    // After the end, both are published or gone.
+    assert_eq!(
+        names(dir.path())?,
+        ["output.ivf", "output.ivf.splot-trace", "source.y4m"]
+    );
+    Ok(())
+}
+
+#[test]
+fn a_change_after_the_check_does_not_reach_the_checked_records() -> TestResult {
+    let encode = Encode::new(8, OutputKind::Ivf, 1, Some(all_frames()), None)?;
+    let expected = encode.events()?;
+    let sidecar = encode.sidecar()?;
+    // Another process changes an event record after the one read.
+    let path = sidecar_path(&encode.output()?);
+    let mut changed = fs::read(&path)?;
+    let event = usize::try_from(sidecar.header().events_offset())?;
+    changed[event + EVENT_BYTES] ^= 1;
+    redigest(&mut changed);
+    fs::write(&path, &changed)?;
+    let total = u32::try_from(sidecar.header().events)?;
+    assert_eq!(sidecar.events(0, total), Ok(expected.as_slice()));
+    // A new read sees the change.
+    let reread =
+        Sidecar::open(&path, &|| false).map(|again| again.events(0, total).map(<[_]>::to_vec));
+    assert_ne!(reread, Ok(Ok(expected)));
     Ok(())
 }
 
@@ -808,10 +868,10 @@ fn a_replaced_coding_is_a_frame_event_without_blocks() -> TestResult {
     assert_eq!(summary.status, TraceStatus::Complete);
     assert!(summary.counts.recoded > 0, "{summary:?}");
 
-    let mut sidecar = traced.sidecar()?;
-    let entries = sidecar.frames().map_err(|e| format!("{e:?}"))?;
+    let sidecar = traced.sidecar()?;
+    let entries = sidecar.frames();
     let mut codings = BTreeMap::<u64, Vec<_>>::new();
-    for entry in &entries {
+    for entry in entries {
         let first = sidecar
             .events(entry.first_event, 1)
             .map_err(|e| format!("{e:?}"))?;

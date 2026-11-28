@@ -264,7 +264,7 @@ export component TraceResult inherits VerticalLayout {
         LinkButton {
             enabled: DecisionTraces.can-verify;
             text: "Verify Trace";
-            description: "Read the trace file, the output and the source again. Check that the trace names exactly this output, source, settings and codec.";
+            description: "Read the trace file, the output and the source again. Check the output digest, the source size and modification time, the settings and the codec.";
             clicked => {
                 DecisionTraces.verify();
             }
