@@ -920,9 +920,8 @@ mod headless {
                     .unwrap_or(Duration::from_millis(100));
                 match self.receiver.recv_timeout(wait) {
                     Ok(Message::Run(event)) => event(),
-                    Ok(Message::Quit) => return Ok(()),
+                    Ok(Message::Quit) | Err(RecvTimeoutError::Disconnected) => return Ok(()),
                     Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
                 }
             }
         }
