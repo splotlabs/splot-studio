@@ -34,10 +34,12 @@ use tempfile::NamedTempFile;
 use crate::job::{Control, Stop};
 use crate::output;
 
+mod decisions;
 mod events;
 mod sidecar;
 
-pub use sidecar::{MAX_EVENTS_PER_READ, Sidecar, associate, digest};
+pub use decisions::Decisions;
+pub use sidecar::{MAX_EVENTS_PER_READ, Sidecar, associate, attach, digest};
 
 /// Starts the capture of `request` on an encoder that has no frame yet.
 ///

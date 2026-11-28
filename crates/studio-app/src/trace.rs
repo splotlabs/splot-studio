@@ -238,6 +238,18 @@ impl Trace {
         true
     }
 
+    /// The verdict of the last check, of any file.
+    #[must_use]
+    pub fn last_verdict(&self) -> Option<&Verdict> {
+        self.check.as_ref().map(|(_, _, verdict)| verdict)
+    }
+
+    /// Whether `request` is the check that waits for its answer.
+    #[must_use]
+    pub fn awaits(&self, request: u64) -> bool {
+        matches!(&self.check, Some((_, current, Verdict::Checking)) if *current == request)
+    }
+
     /// The engine process ended. Returns whether a check had no answer.
     pub fn interrupted(&mut self, why: &str) -> bool {
         match &mut self.check {
@@ -246,6 +258,15 @@ impl Trace {
                 true
             }
             _ => false,
+        }
+    }
+
+    /// The file and the summary of the last check, when it attached the trace.
+    #[must_use]
+    pub fn attached(&self) -> Option<(ItemId, &TraceSummary)> {
+        match &self.check {
+            Some((item, _, Verdict::Attached(summary))) => Some((*item, summary)),
+            _ => None,
         }
     }
 
@@ -429,7 +450,9 @@ fn facts(summary: &TraceSummary) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn refusal_text(refusal: &TraceRefusal) -> String {
+/// Why a check did not attach a trace, in words.
+#[must_use]
+pub fn refusal_text(refusal: &TraceRefusal) -> String {
     match refusal {
         TraceRefusal::Unreadable { message } | TraceRefusal::Corrupt { message } => message.clone(),
         TraceRefusal::UnknownSchema { found } => format!(

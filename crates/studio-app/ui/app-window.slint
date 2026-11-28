@@ -23,6 +23,7 @@ import { DecodeExport, ExportForm, ExportPurpose, ExportSetup, ExportSourceRow }
 
 export { DecodeExport, ExportForm, ExportPurpose, ExportSourceRow }
 export { BookmarkRow, Investigation } from "investigation.slint";
+export { DecisionRow, EncoderDecisions } from "decisions.slint";
 import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
 
 export { AdvancedOptionRow, FieldRow }
@@ -46,6 +47,7 @@ export { CompareSetting, CompareSide, CompareState, Comparison } from "compare.s
 export { MetricFrame, MetricValue, QualityMetrics } from "metrics.slint";
 export { CompareArrangement, ComparePictures } from "compare-pictures.slint";
 import { DecisionTraces, TraceResult, TraceSetup } from "trace.slint";
+import { DecisionsPanel, EncoderDecisions } from "decisions.slint";
 
 export { DecisionTraces, TraceFact, TraceField } from "trace.slint";
 
@@ -1231,6 +1233,16 @@ export component AppWindow inherits Window {
     // Also used by the UI tests.
     public function show-investigation() {
         investigation-popup.show();
+    }
+
+    // Rust opens and closes the Encoder Decisions inspector.
+    property <bool> decisions-open: EncoderDecisions.shown;
+    changed decisions-open => {
+        if root.decisions-open {
+            decisions-popup.show();
+        } else {
+            decisions-popup.close();
+        }
     }
 
     public function show-export-setup() {
@@ -2648,6 +2660,23 @@ export component AppWindow inherits Window {
             }
             close => {
                 investigation-popup.close();
+            }
+        }
+    }
+
+    decisions-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: Tokens.space-3;
+        y: Tokens.space-6;
+        width: root.width - 2 * Tokens.space-3;
+        height: root.height - 2 * Tokens.space-6;
+
+        DecisionsPanel {
+            init => {
+                self.focus-start();
+            }
+            close => {
+                EncoderDecisions.close();
             }
         }
     }

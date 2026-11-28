@@ -35,6 +35,8 @@ use crate::trace::{MAX_EVENTS_PER_READ, Sidecar, associate};
 
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
+mod decisions;
+
 const SIZE: usize = 64;
 
 /// A moving texture: the search has real choices, and inter frames differ.

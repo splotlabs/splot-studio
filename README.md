@@ -100,7 +100,19 @@ codec is young.
   of a converted file shows the scope, status, event counts, size and identity of its
   trace. **Verify Trace** reads the trace file, the output and the source again. It
   attaches the trace only when the file names exactly this output, source, settings and
-  codec revision. Studio does not show the recorded events yet.
+  codec revision.
+- **Explore Decisions** opens the Encoder Decisions inspector of a verified trace. It
+  lists the frame codings with their quantizer, measured bits and recodes, the
+  superblock searches of the selected coding, and the block events of the selected
+  superblock: partition trials, mode trials and committed nodes. Each list says how
+  many rows it has. A filter hides rows and changes no recorded value. Rates and costs
+  are estimates of the search. A deadzone-stage cost is not compared with a full-stage
+  cost. A value that the encoder did not record shows as not recorded. In Analyze,
+  **Encoder Decisions** under the decoder overlay shows the recorded decisions of the
+  selected block. Studio links the block to the trace only through the bytes of its
+  frame and its exact block identity. **Show Bytes in Analyze** selects the bytes of a
+  coding. **Bookmark** adds the decision to the investigation, and **Export…** writes a
+  text explanation that names files by name only.
 - **Investigation** in the toolbar (or File > Investigation…) keeps notes and bookmarks.
   A bookmark names an element of a stream by the SHA-256 of the file and a byte offset.
   It also names the output picture when the timeline selected one. **Save…** writes a
