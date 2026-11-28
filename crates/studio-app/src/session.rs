@@ -1264,7 +1264,11 @@ impl Session {
                 destination,
             } => {
                 let fate = recovery::remove_partial(&partial, &destination);
-                pending.push_back(Intent::PartialCleaned { item, fate });
+                pending.push_back(Intent::PartialCleaned {
+                    item,
+                    partial,
+                    fate,
+                });
             }
         }
     }

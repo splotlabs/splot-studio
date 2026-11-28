@@ -5,14 +5,17 @@
 //! output, and the check that attaches a sidecar to an encode.
 //!
 //! A job that asks for a trace starts the capture before its first frame. The
-//! encoder writes the same packets with and without a capture. After the
-//! output is verified, the job writes the sidecar to a temporary file beside
-//! the output, publishes the output, and then publishes the sidecar. Both
-//! publications refuse to replace a file. A trace that cannot be written does
-//! not fail the encode: the job reports that there is no sidecar.
+//! encoder writes the same packets with and without a capture. With the
+//! temporary file of the output, the job creates and announces a temporary
+//! file for the sidecar beside it. After the output is verified, the job
+//! writes the sidecar to that file, publishes the output, and then publishes
+//! the sidecar. Both publications refuse to replace a file. A trace that
+//! cannot be written does not fail the encode: the job reports that there is
+//! no sidecar.
 //!
-//! [`Sidecar`] reads a sidecar in bounded parts and [`associate`] checks that
-//! one belongs to an encode. The format is in [`studio_domain::trace`].
+//! [`Sidecar`] reads and checks a sidecar in one pass, and [`associate`]
+//! checks that one belongs to an encode. The format is in
+//! [`studio_domain::trace`].
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -39,7 +42,7 @@ mod events;
 mod sidecar;
 
 pub use decisions::Decisions;
-pub use sidecar::{MAX_EVENTS_PER_READ, Sidecar, associate, attach, digest};
+pub use sidecar::{Sidecar, associate, attach, digest};
 
 /// Starts the capture of `request` on an encoder that has no frame yet.
 ///
@@ -136,15 +139,32 @@ pub(crate) struct Capture {
     pub(crate) effective: Vec<EffectiveOption>,
 }
 
-/// Writes the sidecar of `trace` to a temporary file beside `destination`.
+/// Creates the empty temporary file of the sidecar of `destination`.
+///
+/// # Errors
+/// Why there is no sidecar. The encode is not affected.
+pub(crate) fn create(destination: &Path, control: &dyn Control) -> Result<NamedTempFile, String> {
+    // The control removes the file if the job is abandoned.
+    let mut made = None;
+    control.hold_temp(&mut || {
+        let temp = output::prepare_new(&sidecar_path(destination));
+        let held = temp.as_ref().ok().map(|temp| temp.path().to_path_buf());
+        made = Some(temp);
+        held
+    });
+    made.ok_or("The job stopped before the trace file was created.")?
+        .map_err(|stop| stop.to_string())
+}
+
+/// Writes the sidecar of `trace` to `temp`, the file of [`create`].
 ///
 /// # Errors
 /// Why there is no sidecar. The encode is not affected.
 pub(crate) fn prepare(
     trace: Option<DecisionTrace>,
     capture: Capture,
+    temp: NamedTempFile,
     destination: &Path,
-    control: &dyn Control,
 ) -> Result<Pending, String> {
     const UNKNOWN: &str =
         "The encoder returned a trace value that this Studio build does not know.";
@@ -180,17 +200,6 @@ pub(crate) fn prepare(
         return Err("The manifest of the trace is over its size limit.".into());
     }
     let path = sidecar_path(destination);
-    // The control removes the file if the job is abandoned.
-    let mut made = None;
-    control.hold_temp(&mut || {
-        let temp = output::prepare_new(&path);
-        let held = temp.as_ref().ok().map(|temp| temp.path().to_path_buf());
-        made = Some(temp);
-        held
-    });
-    let temp = made
-        .ok_or("The job stopped before the trace file was created.")?
-        .map_err(|stop| stop.to_string())?;
     let write = |error: std::io::Error| format!("cannot write the trace file: {error}");
     let bytes =
         sidecar::write(std::io::BufWriter::new(temp.as_file()), &json, &records).map_err(write)?;

@@ -724,7 +724,7 @@ pub fn explanation(decisions: &Decisions, app_version: &str) -> Option<String> {
             ("Status", status_text),
             (
                 "Evidence",
-                "Studio verified the trace against the output, the source, the settings and the codec of the job in this session.".to_owned(),
+                "In this session, Studio compared the trace with the job. The output matched by SHA-256 digest and size. The source matched by size and modification time only, not by its content. The settings and the codec revision matched.".to_owned(),
             ),
         ],
     );

@@ -1168,6 +1168,7 @@ fn a_dead_workers_temporary_file_is_cleaned_up_once_it_is_gone() {
     let item = app.state.items()[0].id();
     app.apply(Intent::PartialCleaned {
         item,
+        partial: abs("/m/.a.ivf.Xy12Z9.partial"),
         fate: PartialFate::Removed(abs("/m/.a.ivf.Xy12Z9.partial")),
     });
     assert!(matches!(
@@ -1177,6 +1178,70 @@ fn a_dead_workers_temporary_file_is_cleaned_up_once_it_is_gone() {
             ..
         })
     ));
+}
+
+#[test]
+fn a_dead_workers_trace_temporary_file_is_cleaned_up_with_its_output() {
+    let mut app = App::new();
+    app.apply(Intent::TraceEdited(Some(TraceRequest::default())));
+    app.add(&["/m/a.y4m"], ready);
+    let (id, _) = convert(&mut app);
+    let (output, trace) = (
+        abs("/m/.a.ivf.Xy12Z9.partial"),
+        abs("/m/.a.ivf.splot-trace.Q1.partial"),
+    );
+    for partial in [&output, &trace, &abs("/elsewhere/x")] {
+        app.event(
+            id,
+            Event::Working {
+                partial: WirePath::from_path(partial),
+            },
+        );
+    }
+    // The first two are recorded; a third announcement changes nothing.
+    let attempt = app.state.items()[0].attempt();
+    assert_eq!(
+        attempt.map(|a| (a.partial.clone(), a.trace_partial.clone())),
+        Some((Some(output.clone()), Some(trace.clone())))
+    );
+    let update = app.apply(Intent::Job {
+        id,
+        input: Input::WorkerEnded {
+            detail: "signal: 9 (SIGKILL)".into(),
+        },
+    });
+    let item = app.state.items()[0].id();
+    let cleanups: Vec<_> = update
+        .effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::CleanPartial { .. }))
+        .collect();
+    assert_eq!(
+        cleanups,
+        [
+            &Effect::CleanPartial {
+                item,
+                partial: output.clone(),
+                destination: abs("/m/a.ivf"),
+            },
+            &Effect::CleanPartial {
+                item,
+                partial: trace.clone(),
+                destination: abs("/m/a.ivf.splot-trace"),
+            },
+        ]
+    );
+    for partial in [&trace, &output] {
+        app.apply(Intent::PartialCleaned {
+            item,
+            partial: partial.clone(),
+            fate: PartialFate::Removed(partial.clone()),
+        });
+    }
+    assert_eq!(
+        app.state.items()[0].ending().and_then(Ending::partials),
+        Some((&PartialFate::Removed(output), &PartialFate::Removed(trace)))
+    );
 }
 
 #[test]
@@ -1200,6 +1265,7 @@ fn shutdown_records_the_converting_file_as_interrupted_with_its_partial() {
             cause: Cause::AppClosed,
             destination_present: false,
             partial: PartialFate::Pending(abs("/m/.a.ivf.Q1.partial")),
+            trace_partial: PartialFate::None,
         }))
     );
 }
