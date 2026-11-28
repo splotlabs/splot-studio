@@ -47,6 +47,8 @@ pub struct Controller {
     cancel_deadline: Timer,
     /// Fires [`RESIZE_SETTLE`] after the picture area's size last changed.
     resize_settle: Timer,
+    /// Fires [`RESIZE_SETTLE`] after the Compare picture area's size last changed.
+    compare_resize_settle: Timer,
     advanced: RefCell<advanced::Editor>,
     advanced_settle: Timer,
     preset_files: presets::PresetFiles,
@@ -108,7 +110,7 @@ const FIT_SETTLE: Duration = Duration::from_millis(300);
 
 /// How long the picture area's size must hold before pictures are asked
 /// for at the new size (moving between screens can change it repeatedly).
-const RESIZE_SETTLE: Duration = Duration::from_millis(150);
+pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
 
 /// The picture area and a row thumbnail, in physical pixels.
 fn geometry(window: &AppWindow) -> Input {
@@ -157,6 +159,7 @@ impl Controller {
             clock: Timer::default(),
             cancel_deadline: Timer::default(),
             resize_settle: Timer::default(),
+            compare_resize_settle: Timer::default(),
             advanced: RefCell::default(),
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
@@ -760,6 +763,7 @@ impl Controller {
         self.clock.stop();
         self.cancel_deadline.stop();
         self.resize_settle.stop();
+        self.compare_resize_settle.stop();
         self.session.borrow_mut().shutdown();
         self.report_writers.finish();
     }

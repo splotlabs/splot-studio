@@ -353,11 +353,12 @@ fn the_amplification_changes_the_picture_and_not_the_values() -> TestResult {
     };
     let (plain, amplified) = (grey(true, 1)?, grey(true, 64)?);
     for ((difference, plain), amplified) in exact.iter().zip(&plain).zip(&amplified) {
-        // Mid grey is zero. A lighter pixel means side A is larger.
+        // Mid grey is zero. A lighter pixel means side A is larger. At ×1 a
+        // small 10-bit difference can round to mid grey.
         match difference.signum() {
             0 => assert_eq!((*plain, *amplified), (128, 128)),
             1 => assert!(*plain >= 128 && *amplified > 128 && amplified >= plain),
-            _ => assert!(*plain < 128 && amplified <= plain),
+            _ => assert!(*plain <= 128 && *amplified < 128 && amplified <= plain),
         }
     }
     // The sample values are the same after any amplification.

@@ -221,6 +221,14 @@ impl Pictures {
         let heading = format!("{} ({}, {})", plane_label(point.plane), point.x, point.y);
         match &sample.state {
             SampleState::Failed(message) => (vec![message.clone()], true),
+            // A sample is read after the pictures of its row. None comes.
+            SampleState::Wanted if self.inflight.is_none() => (
+                vec![
+                    heading,
+                    "No values: the row has no picture in this view.".into(),
+                ],
+                false,
+            ),
             SampleState::Wanted | SampleState::Sent(_) => {
                 (vec![heading, "Studio reads the values.".into()], false)
             }

@@ -690,6 +690,21 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
 }
 
 #[test]
+fn a_row_without_pictures_reads_no_sample() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    let generation = asked(&pictures.input(Input::Step(1))).generation;
+    assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
+    // The pictures of the row fail: the values are never asked for.
+    let effects = pictures.unavailable(generation, PictureFailure::Unreadable, "Bad frame.");
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let lines = view(&pictures).sample_lines;
+    assert_eq!(lines[1], "No values: the row has no picture in this view.");
+}
+
+#[test]
 fn a_changed_file_removes_every_picture() {
     let session = alike(0);
     let (mut pictures, effects) = shown(&session);

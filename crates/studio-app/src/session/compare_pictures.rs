@@ -129,37 +129,32 @@ impl Session {
     /// none runs. A process that cannot be written to ends by itself, and
     /// the end of its output reports that.
     fn run_compare_pictures(&mut self, effects: Vec<Effect>) -> Outcome {
-        let mut pending = effects;
-        // A start failure gives one more round: the model lets the process go.
-        for _ in 0..2 {
-            let mut next = Vec::new();
-            for effect in std::mem::take(&mut pending) {
-                let (request_id, command) = match effect {
-                    Effect::Release => {
-                        // Dropping the worker closes its input. It exits.
-                        self.compare_previewer = None;
-                        continue;
-                    }
-                    Effect::Send(request_id, command) => (request_id, command),
-                };
-                if self.compare_previewer.is_none() {
-                    let spawn = self.compare_previewers_started;
-                    self.compare_previewers_started += 1;
-                    match self.spawn_as(Role::Preview, Route::ComparePictures(spawn)) {
-                        Ok(worker) => self.compare_previewer = Some((spawn, worker)),
-                        Err(why) => {
-                            next = self.compare_pictures.spawn_failed(&why);
-                            break;
-                        }
-                    }
+        for effect in effects {
+            let (request_id, command) = match effect {
+                Effect::Release => {
+                    // Dropping the worker closes its input. It exits.
+                    self.compare_previewer = None;
+                    continue;
                 }
-                if let Some((_, worker)) = &mut self.compare_previewer
-                    && worker.send(request_id, command).is_err()
-                {
-                    worker.close_input();
+                Effect::Send(request_id, command) => (request_id, command),
+            };
+            if self.compare_previewer.is_none() {
+                let spawn = self.compare_previewers_started;
+                self.compare_previewers_started += 1;
+                match self.spawn_as(Role::Preview, Route::ComparePictures(spawn)) {
+                    Ok(worker) => self.compare_previewer = Some((spawn, worker)),
+                    Err(why) => {
+                        // No process runs: the area gives up and the rest is not sent.
+                        let _ = self.compare_pictures.spawn_failed(&why);
+                        break;
+                    }
                 }
             }
-            pending = next;
+            if let Some((_, worker)) = &mut self.compare_previewer
+                && worker.send(request_id, command).is_err()
+            {
+                worker.close_input();
+            }
         }
         Outcome {
             pictures: self.compare_pictures.take_dirty(),

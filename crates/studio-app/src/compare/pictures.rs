@@ -350,6 +350,12 @@ impl Pictures {
         self.mapping()?.row(self.row)
     }
 
+    /// Whether the window reported the size of the area.
+    #[must_use]
+    pub const fn sized(&self) -> bool {
+        self.area.is_some()
+    }
+
     /// The number of rows of the alignment.
     #[must_use]
     pub fn rows(&self) -> u64 {

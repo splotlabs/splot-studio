@@ -46,6 +46,10 @@
 //! are posted every 20 ms as above. The resident memory of the app and of
 //! the preview process of the comparison is sampled with `ps` every 100 ms,
 //! and once more after Compare is left, when that process must be gone.
+//!
+//! `--headless` before the mode runs the window on Slint's software renderer
+//! without a display (for example while the screen is locked): the same app,
+//! callbacks and engine processes, a 1280 x 900 window drawn into memory.
 
 use std::cell::RefCell;
 use std::fs;
@@ -200,7 +204,11 @@ fn advance(
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().is_some_and(|a| a == "--headless") {
+        args.remove(0);
+        headless::install()?;
+    }
     if args.first().is_some_and(|a| a == "concurrent") {
         return concurrent(&args[1..]);
     }
@@ -846,4 +854,87 @@ fn compare(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = fs::remove_dir_all(&scratch);
     Ok(())
+}
+
+/// A display-less platform: Slint's software renderer drawing into memory,
+/// and an event loop that runs posted closures and timers.
+mod headless {
+    use std::rc::Rc;
+    use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+    use std::time::Duration;
+
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{EventLoopProxy, Platform, WindowAdapter};
+    use slint::{EventLoopError, PhysicalSize, PlatformError, Rgb565Pixel};
+
+    enum Message {
+        Run(Box<dyn FnOnce() + Send>),
+        Quit,
+    }
+
+    struct Proxy(Sender<Message>);
+
+    impl EventLoopProxy for Proxy {
+        fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+            self.0
+                .send(Message::Quit)
+                .map_err(|_| EventLoopError::EventLoopTerminated)
+        }
+
+        fn invoke_from_event_loop(
+            &self,
+            event: Box<dyn FnOnce() + Send>,
+        ) -> Result<(), EventLoopError> {
+            self.0
+                .send(Message::Run(event))
+                .map_err(|_| EventLoopError::EventLoopTerminated)
+        }
+    }
+
+    struct Headless {
+        window: Rc<MinimalSoftwareWindow>,
+        sender: Sender<Message>,
+        receiver: Receiver<Message>,
+    }
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.window.clone())
+        }
+
+        fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+            Some(Box::new(Proxy(self.sender.clone())))
+        }
+
+        fn run_event_loop(&self) -> Result<(), PlatformError> {
+            let size = PhysicalSize::new(1280, 900);
+            self.window.set_size(size);
+            let mut pixels = vec![Rgb565Pixel::default(); 1280 * 900];
+            loop {
+                slint::platform::update_timers_and_animations();
+                self.window.draw_if_needed(|renderer| {
+                    renderer.render(&mut pixels, 1280);
+                });
+                // Wake for the next timer, or at once for a posted closure.
+                let wait = slint::platform::duration_until_next_timer_update()
+                    .unwrap_or(Duration::from_millis(100));
+                match self.receiver.recv_timeout(wait) {
+                    Ok(Message::Run(event)) => event(),
+                    Ok(Message::Quit) => return Ok(()),
+                    Err(RecvTimeoutError::Timeout) => {}
+                    Err(RecvTimeoutError::Disconnected) => return Ok(()),
+                }
+            }
+        }
+    }
+
+    pub fn install() -> Result<(), PlatformError> {
+        let (sender, receiver) = mpsc::channel();
+        slint::platform::set_platform(Box::new(Headless {
+            window: MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer),
+            sender,
+            receiver,
+        }))
+        .map_err(|e| PlatformError::Other(e.to_string()))
+    }
 }

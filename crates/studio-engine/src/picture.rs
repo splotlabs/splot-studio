@@ -410,7 +410,8 @@ pub fn render_difference(
     for value in resample(&plane, &across, &down, ow) {
         let scaled = (value - bias) * gain / max;
         let level = if display.signed {
-            0.5 + scaled / 2.0
+            // Zero is exactly 128, and +d and -d are equally far from it: 1..=255.
+            (128.0 + scaled.clamp(-1.0, 1.0) * 127.0) / 255.0
         } else {
             scaled
         };
@@ -936,6 +937,9 @@ mod tests {
             };
             let fit = render_difference(&p, &q, depth, display, PictureView::Fit, one);
             assert_eq!(fit.map(|r| r.pixels), Some(vec![128; 3]));
+            // +max and -max are equally far from mid grey.
+            let ends = render_difference(&p, &q, depth, display, NATIVE, BOX);
+            assert_eq!(ends.map(|r| r.pixels), Some(vec![255, 255, 255, 1, 1, 1]));
         }
         Ok(())
     }
