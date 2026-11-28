@@ -163,14 +163,16 @@ fn sentence(text: &str) -> String {
 }
 
 /// Why a document read again waits: its file is not the one it was.
+/// `hashed` says that the content was compared, not only the time.
 #[must_use]
-pub fn changed(name: &str, path: &Path, was: Option<u64>, now: u64) -> String {
+pub fn changed(name: &str, path: &Path, was: Option<u64>, now: u64, hashed: bool) -> String {
     let sizes = match was {
         Some(was) if was != now => format!(
             "It was {} then and is {} now.",
             byte_count(was),
             byte_count(now)
         ),
+        _ if hashed => "Its content is not the content it had then.".to_owned(),
         _ => "Its modification time is not the one it had then.".to_owned(),
     };
     format!(

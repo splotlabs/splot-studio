@@ -34,6 +34,8 @@ and shared Jobs are available. Read-only Analyze shows envelope and header
 facts, bytes, observed syntax and validation findings. Compare pairs a result
 with the verified source of its encode job, or two AV2 streams. It shows
 sample-domain compatibility, output alignment and recorded setting differences.
+An investigation file saves notes, bookmarks and the view. It holds references
+to media and their identities, never media.
 Show Compare pictures, metrics and deeper Analyze features only when their
 workflows are available.
 Keep Analyze read-only. Preserve the source bitstream.

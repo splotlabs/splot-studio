@@ -284,7 +284,9 @@ impl Rig {
     /// returns how many Tabs that took. `probe` must be a key only that
     /// control answers.
     fn tab_to(&mut self, probe: Key, focused: impl Fn(&Input) -> bool) -> usize {
-        for tabs in 1..30 {
+        // The Investigation panel opens on Return and holds the focus for
+        // its own stops before Close gives it back.
+        for tabs in 1..40 {
             self.press(Key::Tab);
             self.press(probe);
             let hit = self.inputs.borrow().iter().any(&focused);
