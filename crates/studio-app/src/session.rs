@@ -781,7 +781,10 @@ impl Session {
             return Outcome::nothing();
         }
         let effects = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
             Delivery::Event(envelope) => self.analysis.event(envelope.request_id, envelope.body),
@@ -828,7 +831,10 @@ impl Session {
             }
             Route::Probe(id) => {
                 let result = match delivery {
-                    Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+                    Delivery::Advanced(_)
+                    | Delivery::JournalSaved(_)
+                    | Delivery::Related(_)
+                    | Delivery::Pairs(_) => {
                         return nothing;
                     }
                     Delivery::Event(e) if e.request_id != id => return nothing,
@@ -913,7 +919,10 @@ impl Session {
             return self.deliver_preflight(id, delivery, now);
         }
         let input = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return nothing;
             }
             Delivery::Event(e) if e.request_id != id => {
@@ -977,7 +986,10 @@ impl Session {
     fn deliver_preview(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
         let current = self.previewer.as_ref().is_some_and(|(n, _)| *n == spawn);
         let effects = match delivery {
-            Delivery::Advanced(_) | Delivery::JournalSaved(_) | Delivery::Related(_) => {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
             Delivery::Pictures(slot) => match slot.take() {

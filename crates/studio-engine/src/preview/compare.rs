@@ -1,0 +1,310 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! One comparison row: one output of each side, shown side by side or as
+//! exact sample differences.
+//!
+//! The request names the outputs. This module does not align them. It reads
+//! each side through the same open files, decoders and display transform as
+//! a single picture. Differences are computed from the decoded planes, and
+//! only when both planes have one size and one bit depth. The two decoded
+//! outputs of the newest row stay in [`Pair`] for sample queries: at most
+//! two decoded frames, released when another kind of request arrives.
+
+use studio_domain::compare::{DifferenceHeader, PairContent, PairHeader, PairedOutput, Side};
+use studio_domain::preview::{
+    GrainPolicy, PictureFailure, PictureHeader, PictureTarget, SamplePlane, SamplePoint,
+};
+use studio_domain::protocol::Event;
+
+use super::{Context, Decoded, Display, Outcome, Previews, Stopped, open, render};
+use crate::picture::{self, Frame};
+
+/// The outputs of side A and side B in one row.
+pub(super) type Sides = [Option<PairedOutput>; 2];
+
+const SIDES: [Side; 2] = [Side::A, Side::B];
+
+struct Held {
+    output: PairedOutput,
+    grain: GrainPolicy,
+    decoded: Decoded,
+}
+
+/// The decoded outputs of the newest row, side A then side B.
+#[derive(Default)]
+pub(super) struct Pair([Option<Held>; 2]);
+
+impl Pair {
+    pub(super) fn forget_matching(&mut self, matches: impl Fn(&PictureTarget) -> bool) {
+        for held in &mut self.0 {
+            if held
+                .as_ref()
+                .is_some_and(|held| matches(&held.output.target))
+            {
+                *held = None;
+            }
+        }
+    }
+
+    fn frame(&self, side: Side) -> Outcome<Frame<'_>> {
+        self.0[side as usize]
+            .as_ref()
+            .and_then(|held| held.decoded.frame())
+            .ok_or_else(|| unreadable(side, "The planes of the frame are inconsistent."))
+    }
+}
+
+/// Names the side in a failure, so one answer tells which file it is about.
+fn of_side<T>(side: Side, outcome: Outcome<T>) -> Outcome<T> {
+    outcome.map_err(|stopped| match stopped {
+        Stopped::Unavailable(code, message) => {
+            Stopped::Unavailable(code, format!("Side {side}: {message}"))
+        }
+        Stopped::Superseded => Stopped::Superseded,
+    })
+}
+
+fn unreadable(side: Side, message: &str) -> Stopped {
+    Stopped::unavailable(
+        PictureFailure::Unreadable,
+        format!("Side {side}: {message}"),
+    )
+}
+
+fn invalid(message: &str) -> Stopped {
+    Stopped::unavailable(PictureFailure::InvalidRequest, message)
+}
+
+fn incomparable(message: &str) -> Stopped {
+    Stopped::unavailable(PictureFailure::Unsupported, message)
+}
+
+/// The planes to subtract: one size and one bit depth, or a refusal.
+fn planes<'a>(
+    a: &'a Frame<'a>,
+    b: &'a Frame<'a>,
+    plane: SamplePlane,
+) -> Outcome<(&'a picture::Plane<'a>, &'a picture::Plane<'a>)> {
+    if a.bit_depth != b.bit_depth {
+        return Err(incomparable(
+            "The sides have different bit depths. Studio does not subtract their samples.",
+        ));
+    }
+    let missing = || incomparable("A side has no selected plane.");
+    let (a, b) = (
+        a.plane(plane).ok_or_else(missing)?,
+        b.plane(plane).ok_or_else(missing)?,
+    );
+    if a.size() != b.size() {
+        return Err(incomparable(
+            "The planes of the sides have different sizes. Studio does not subtract their samples.",
+        ));
+    }
+    Ok((a, b))
+}
+
+impl Previews {
+    /// Decodes the output of `side` unless the row already holds it. The
+    /// file is checked against its identity in both cases.
+    fn hold(
+        &mut self,
+        context: &Context<'_>,
+        side: Side,
+        output: &PairedOutput,
+        grain: GrainPolicy,
+    ) -> Outcome<()> {
+        let slot = side as usize;
+        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        if self.pair.0[slot]
+            .as_ref()
+            .is_some_and(|held| held.output == *output && held.grain == grain)
+        {
+            return entry.target.check_document();
+        }
+        // The replaced frame goes before the next one is decoded.
+        self.pair.0[slot] = None;
+        entry.target.prepare(grain);
+        let decoded = entry.target.decode_at(context, output.ordinal, grain)?;
+        context.check()?;
+        entry.target.check_document()?;
+        self.pair.0[slot] = Some(Held {
+            output: output.clone(),
+            grain,
+            decoded,
+        });
+        Ok(())
+    }
+
+    /// Drops the decoded frame of each side the row does not name.
+    fn release_unnamed(&mut self, sides: &Sides) {
+        for (held, side) in self.pair.0.iter_mut().zip(sides) {
+            if side.is_none() {
+                *held = None;
+            }
+        }
+    }
+
+    /// The picture of one side: from the picture cache, or rendered from
+    /// the decoded output.
+    fn side_picture(
+        &mut self,
+        context: &Context<'_>,
+        side: Side,
+        output: &PairedOutput,
+        display: Display,
+    ) -> Outcome<(PictureHeader, Vec<u8>)> {
+        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        if let Some((mut header, pixels)) = self.cache.get(&output.target, output.ordinal, display)
+        {
+            header.generation = context.generation;
+            header.frame_count = entry.target.frame_count();
+            entry.target.check_document()?;
+            return Ok((header, pixels));
+        }
+        self.hold(context, side, output, display.options.grain)?;
+        let held = self.pair.0[side as usize]
+            .as_ref()
+            .ok_or_else(|| unreadable(side, "The decoder returned no picture."))?;
+        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        let (header, pixels) = render(
+            &entry.target,
+            output.ordinal,
+            &held.decoded,
+            display,
+            context.generation,
+        )?;
+        entry.target.check_document()?;
+        self.cache
+            .put(output.target.clone(), display, &header, &pixels);
+        Ok((header, pixels))
+    }
+
+    pub(super) fn pair_pictures(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        content: PairContent,
+        display: Display,
+    ) -> Outcome<()> {
+        display.check_view()?;
+        self.release_unnamed(sides);
+        let mut header = PairHeader {
+            generation: context.generation,
+            a: None,
+            b: None,
+            difference: None,
+        };
+        let mut pixels = Vec::new();
+        match content {
+            PairContent::Sides => {
+                if sides.iter().all(Option::is_none) {
+                    return Err(invalid("The row names no side."));
+                }
+                for (side, output) in SIDES.into_iter().zip(sides) {
+                    let Some(output) = output else {
+                        continue;
+                    };
+                    let (picture, bytes) =
+                        of_side(side, self.side_picture(context, side, output, display))?;
+                    pixels.extend_from_slice(&bytes);
+                    let picture = Some(Box::new(picture));
+                    match side {
+                        Side::A => header.a = picture,
+                        Side::B => header.b = picture,
+                    }
+                }
+            }
+            PairContent::Difference { display: shown } => {
+                let (Some(plane), [Some(a), Some(b)]) = (display.plane(), sides) else {
+                    return Err(invalid("A difference needs both sides and a native plane."));
+                };
+                if !shown.is_valid() {
+                    return Err(invalid("The amplification is outside the allowed range."));
+                }
+                let grain = display.options.grain;
+                of_side(Side::A, self.hold(context, Side::A, a, grain))?;
+                of_side(Side::B, self.hold(context, Side::B, b, grain))?;
+                let (fa, fb) = (self.pair.frame(Side::A)?, self.pair.frame(Side::B)?);
+                let (pa, pb) = planes(&fa, &fb, plane)?;
+                let rendered = picture::render_difference(
+                    pa,
+                    pb,
+                    fa.bit_depth,
+                    shown,
+                    display.view,
+                    display.size,
+                )
+                .ok_or_else(|| incomparable("The planes of the sides have different sizes."))?;
+                let (width, height) = pa.size();
+                header.difference = Some(DifferenceHeader {
+                    plane,
+                    bit_depth: fa.bit_depth,
+                    display: shown,
+                    width: rendered.width,
+                    height: rendered.height,
+                    frame_width: u32::try_from(width).unwrap_or(u32::MAX),
+                    frame_height: u32::try_from(height).unwrap_or(u32::MAX),
+                    view: rendered.view,
+                });
+                pixels = rendered.pixels;
+            }
+        }
+        context.check()?;
+        context.pair(header, pixels);
+        Ok(())
+    }
+
+    pub(super) fn pair_sample(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        grain: GrainPolicy,
+        point: SamplePoint,
+        difference: bool,
+    ) -> Outcome<()> {
+        if sides.iter().all(Option::is_none) {
+            return Err(invalid("The row names no side."));
+        }
+        if difference && sides.iter().any(Option::is_none) {
+            return Err(invalid("A difference needs both sides."));
+        }
+        self.release_unnamed(sides);
+        for (side, output) in SIDES.into_iter().zip(sides) {
+            if let Some(output) = output {
+                of_side(side, self.hold(context, side, output, grain))?;
+            }
+        }
+        let value = |side: Side| -> Outcome<Option<u16>> {
+            if sides[side as usize].is_none() {
+                return Ok(None);
+            }
+            let frame = self.pair.frame(side)?;
+            let plane = frame
+                .plane(point.plane)
+                .ok_or_else(|| incomparable("A side has no selected plane."))?;
+            plane.sample(point.x, point.y).map(Some).ok_or_else(|| {
+                Stopped::unavailable(
+                    PictureFailure::OutOfRange,
+                    format!("Side {side}: The sample coordinate is outside the visible plane."),
+                )
+            })
+        };
+        let (a, b) = (value(Side::A)?, value(Side::B)?);
+        let difference = if difference {
+            let (fa, fb) = (self.pair.frame(Side::A)?, self.pair.frame(Side::B)?);
+            let (pa, pb) = planes(&fa, &fb, point.plane)?;
+            picture::difference(pa, pb, point.x, point.y)
+        } else {
+            None
+        };
+        context.event(Event::CompareSample {
+            generation: context.generation,
+            point,
+            a,
+            b,
+            difference,
+        });
+        Ok(())
+    }
+}

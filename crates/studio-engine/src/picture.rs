@@ -16,6 +16,7 @@
 //! The matrix is the one the source states. When it states none, the rule
 //! of [`basis`] picks one and the picture says it was assumed.
 
+use studio_domain::compare::DifferenceDisplay;
 use studio_domain::preview::{ColorBasis, ColorMatrix, PictureBox, PictureView, SamplePlane};
 
 /// One plane's samples, row by row.
@@ -350,6 +351,78 @@ pub fn render_plane(
     rendered(pixels, ow, oh, used)
 }
 
+/// The exact difference of one sample: `a` minus `b` at a visible
+/// coordinate. `None` outside either plane.
+#[must_use]
+pub fn difference(a: &Plane<'_>, b: &Plane<'_>, x: u32, y: u32) -> Option<i32> {
+    Some(i32::from(a.sample(x, y)?) - i32::from(b.sample(x, y)?))
+}
+
+/// Shows the exact differences `a - b` of two planes of one size as
+/// diagnostic grayscale. `None` when the sizes differ.
+///
+/// Signed: mid grey is zero, lighter means `a` is larger, darker means `b`
+/// is larger. Not signed: black is zero and the brightness is the absolute
+/// difference. The full scale is the largest code value of `bit_depth`.
+/// `gain` multiplies the differences before the display clips them. Fit
+/// averages the differences with the area filter of [`render_plane`]. The
+/// integer views show one difference per pixel.
+#[must_use]
+pub fn render_difference(
+    a: &Plane<'_>,
+    b: &Plane<'_>,
+    bit_depth: u8,
+    display: DifferenceDisplay,
+    view: PictureView,
+    size: PictureBox,
+) -> Option<Rendered> {
+    let (width, height) = a.size();
+    if b.size() != (width, height) {
+        return None;
+    }
+    let (ow, oh, used) = layout(width, height, view, size);
+    // The part of the plane the picture shows: the crop, or all of it.
+    let (left, top, w, h) =
+        crop_origin(used).map_or((0, 0, width, height), |(x, y)| (x, y, ow, oh));
+    let max = (1_u16 << bit_depth.clamp(1, 15)) - 1;
+    let bias = if display.signed { i32::from(max) } else { 0 };
+    let mut values = Vec::with_capacity(w * h);
+    for y in top..top + h {
+        for x in left..left + w {
+            let (x, y) = (u32::try_from(x).ok()?, u32::try_from(y).ok()?);
+            let exact = difference(a, b, x, y)?;
+            let shown = if display.signed {
+                exact + bias
+            } else {
+                exact.abs()
+            };
+            values.push(u16::try_from(shown).unwrap_or(u16::MAX));
+        }
+    }
+    let plane = Plane::packed(&values, w, h)?;
+    let (bias, max, gain) = (
+        f32::from(max) * f32::from(u8::from(display.signed)),
+        f32::from(max),
+        f32::from(display.gain),
+    );
+    let mut pixels = Vec::with_capacity(ow * oh * 3);
+    for value in resample(
+        &plane,
+        &axis(w, ow, 1, w, None),
+        &axis(h, oh, 1, h, None),
+        ow,
+    ) {
+        let scaled = (value - bias) * gain / max;
+        let level = if display.signed {
+            0.5 + scaled / 2.0
+        } else {
+            scaled
+        };
+        pixels.extend([to_byte(level); 3]);
+    }
+    Some(rendered(pixels, ow, oh, used))
+}
+
 fn crop_origin(view: PictureView) -> Option<(usize, usize)> {
     match view {
         PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
@@ -477,6 +550,7 @@ mod tests {
         width: 1280,
         height: 720,
     };
+    const NATIVE: PictureView = PictureView::Native { x: 0, y: 0 };
 
     fn basis_of(matrix: ColorMatrix) -> ColorBasis {
         ColorBasis {
@@ -792,6 +866,120 @@ mod tests {
         assert_eq!((stated.matrix, stated.assumed), (ColorMatrix::Bt601, false));
         assert_eq!(ffmpeg_matrix("bt470bg"), Some(ColorMatrix::Bt601));
         assert_eq!(ffmpeg_matrix("fcc"), None);
+    }
+
+    #[test]
+    fn differences_are_exact_at_both_depths_and_at_plane_edges() -> Result<(), &'static str> {
+        // 5 x 3 luma and 3 x 2 chroma: odd sizes, so the last column and
+        // row of each plane are edges that 4:2:0 rounds up.
+        let sizes = [(5, 3), (3, 2), (3, 2)];
+        for (depth, max) in [(8_u8, 255_u16), (10, 1023)] {
+            let mut a = [vec![100; 15], vec![max; 6], vec![0; 6]];
+            let mut b = [vec![100; 15], vec![0; 6], vec![max; 6]];
+            a[0][0] = max;
+            b[0][0] = 0;
+            a[0][14] = 3;
+            b[0][14] = 10;
+            let (fa, fb) = (
+                Frame::packed(&a, sizes, depth).ok_or("frame A")?,
+                Frame::packed(&b, sizes, depth).ok_or("frame B")?,
+            );
+            let at = |plane, x, y| {
+                let (a, b) = (fa.plane(plane)?, fb.plane(plane)?);
+                difference(a, b, x, y)
+            };
+            // Zero, the largest positive value and a negative value.
+            assert_eq!(at(SamplePlane::Y, 1, 1), Some(0));
+            assert_eq!(at(SamplePlane::Y, 0, 0), Some(i32::from(max)));
+            assert_eq!(at(SamplePlane::Y, 4, 2), Some(-7));
+            assert_eq!(at(SamplePlane::Y, 5, 2), None);
+            assert_eq!(at(SamplePlane::Y, 4, 3), None);
+            // Chroma coordinates are in the chroma plane: 3 x 2 samples.
+            assert_eq!(at(SamplePlane::U, 2, 1), Some(i32::from(max)));
+            assert_eq!(at(SamplePlane::V, 2, 1), Some(-i32::from(max)));
+            assert_eq!(at(SamplePlane::U, 3, 1), None);
+            assert_eq!(at(SamplePlane::V, 2, 2), None);
+
+            // The picture shows the same differences: grey for zero, white
+            // and black for the largest values, and the amplification
+            // changes only the picture.
+            let grey = |rendered: &Rendered, x: usize, y: usize| {
+                rendered.pixels[(y * usize::from(rendered.width) + x) * 3]
+            };
+            let show = |signed, gain| {
+                let display = DifferenceDisplay { signed, gain };
+                render_difference(&fa.luma, &fb.luma, depth, display, NATIVE, BOX)
+            };
+            let signed = show(true, 1).ok_or("signed")?;
+            assert_eq!((signed.width, signed.height), (5, 3));
+            assert_eq!(grey(&signed, 1, 1), 128);
+            assert_eq!(grey(&signed, 0, 0), 255);
+            assert!(grey(&signed, 4, 2) < 128);
+            let absolute = show(false, 1).ok_or("absolute")?;
+            assert_eq!(grey(&absolute, 1, 1), 0);
+            assert_eq!(grey(&absolute, 0, 0), 255);
+            let expected = u8::try_from((7 * 255 + u32::from(max) / 2) / u32::from(max));
+            assert_eq!(Ok(grey(&absolute, 4, 2)), expected);
+            let amplified = show(false, 64).ok_or("amplified")?;
+            assert!(grey(&amplified, 4, 2) > grey(&absolute, 4, 2));
+            assert_eq!(grey(&amplified, 1, 1), 0);
+            assert_eq!(at(SamplePlane::Y, 4, 2), Some(-7));
+            // Fit averages signed differences: +max and -max cancel to grey.
+            let (p, q) = ([max, 0], [0, max]);
+            let (p, q) = (
+                Plane::packed(&p, 2, 1).ok_or("plane P")?,
+                Plane::packed(&q, 2, 1).ok_or("plane Q")?,
+            );
+            let display = DifferenceDisplay {
+                signed: true,
+                gain: 1,
+            };
+            let one = PictureBox {
+                width: 1,
+                height: 1,
+            };
+            let fit = render_difference(&p, &q, depth, display, PictureView::Fit, one);
+            assert_eq!(fit.map(|r| r.pixels), Some(vec![128; 3]));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_difference_needs_planes_of_one_size() -> Result<(), &'static str> {
+        let (a, b) = (vec![1_u16; 12], vec![1_u16; 6]);
+        let (a, b) = (
+            Plane::packed(&a, 4, 3).ok_or("plane A")?,
+            Plane::packed(&b, 3, 2).ok_or("plane B")?,
+        );
+        let display = DifferenceDisplay {
+            signed: false,
+            gain: 1,
+        };
+        assert_eq!(render_difference(&a, &b, 8, display, NATIVE, BOX), None);
+        // A crop of a larger plane keeps its coordinates.
+        let wide: Vec<u16> = (0..64).collect();
+        let zero = vec![0_u16; 64];
+        let (wide, zero) = (
+            Plane::packed(&wide, 8, 8).ok_or("wide")?,
+            Plane::packed(&zero, 8, 8).ok_or("zero")?,
+        );
+        let size = PictureBox {
+            width: 2,
+            height: 2,
+        };
+        let crop = render_difference(
+            &wide,
+            &zero,
+            8,
+            display,
+            PictureView::Native { x: 6, y: 6 },
+            size,
+        )
+        .ok_or("crop")?;
+        assert_eq!(crop.view, PictureView::Native { x: 6, y: 6 });
+        let grey: Vec<u8> = crop.pixels.iter().step_by(3).copied().collect();
+        assert_eq!(grey, [54, 55, 62, 63]);
+        Ok(())
     }
 
     #[test]

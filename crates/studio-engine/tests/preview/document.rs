@@ -3,6 +3,8 @@
 
 //! Playback from independently opened AV2 documents.
 
+#[path = "compare.rs"]
+mod compare;
 #[path = "samples.rs"]
 mod samples;
 

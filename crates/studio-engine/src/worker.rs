@@ -212,6 +212,8 @@ fn serve<'scope>(
             Command::Picture { .. }
             | Command::Play { .. }
             | Command::PictureSample { .. }
+            | Command::ComparePictures { .. }
+            | Command::CompareSample { .. }
             | Command::StopPlayback
             | Command::CloseDocumentPlayback { .. } => {
                 reject_mode(outbox, id, "Use the preview process for pictures.");
