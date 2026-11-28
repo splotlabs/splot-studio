@@ -26,6 +26,7 @@ use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferTyp
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
 use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
 use studio_app::analysis::{self, Phase};
+use studio_app::compare::pictures::{Input as PicturesInput, Mode as PicturesMode};
 use studio_app::compare::{self, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::investigation::{self, Input, Target};
@@ -581,6 +582,32 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
         .compare_input(compare::Input::Offset(1), Instant::now());
     rig.session
         .compare_input(compare::Input::Grain(false), Instant::now());
+    // The picture view of the user: a wipe on side A, zoomed.
+    let mode_index = |rig: &Rig, label: &str| {
+        compare::pictures::view(rig.session.compare_pictures())
+            .modes
+            .iter()
+            .position(|mode| *mode == label)
+            .unwrap_or_else(|| unreachable!("{label} is not offered"))
+    };
+    for input in [
+        PicturesInput::Mode(mode_index(&rig, "Wipe")),
+        PicturesInput::Wipe(300),
+        PicturesInput::Show(Side::A),
+        PicturesInput::Zoom(2),
+    ] {
+        rig.session.compare_pictures_input(input);
+    }
+    let saved_view = rig.session.compare_pictures().saved_view();
+    assert_eq!(
+        (
+            saved_view.mode,
+            saved_view.side,
+            saved_view.wipe,
+            saved_view.zoom
+        ),
+        (PicturesMode::Wipe, Side::A, 300, 2)
+    );
     rig.analyze(analysis::Input::RowClicked(1), "row 1 selected again");
 
     // Save. The file names the media. It does not contain them.
@@ -646,6 +673,14 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     rig.settle("the edits", ANSWER_TIMEOUT, |_| true);
     rig.session.analysis_input(analysis::Input::Close);
     rig.session.analysis_input(analysis::Input::Close);
+    for input in [
+        PicturesInput::Mode(mode_index(&rig, "A or B")),
+        PicturesInput::Show(Side::B),
+        PicturesInput::Zoom(0),
+    ] {
+        rig.session.compare_pictures_input(input);
+    }
+    assert_ne!(rig.session.compare_pictures().saved_view(), saved_view);
     rig.session
         .compare_input(compare::Input::Close, Instant::now());
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
@@ -681,6 +716,8 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
     rig.compared("the opened pair");
     assert_eq!(rig.session.compare().saved(), saved_comparison);
+    // The picture view of the pair comes back with it.
+    assert_eq!(rig.session.compare_pictures().saved_view(), saved_view);
     assert_eq!(rig.session.compare().notice(), None);
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
     // The queue, its job and every file are as they were. The open wrote nothing.
@@ -929,13 +966,28 @@ fn pick_block(rig: &mut Rig, a: &Path) {
     });
 }
 
+/// The surface and the zoom of the picture of the user.
+fn picture_view(rig: &mut Rig, surface: studio_domain::preview::PictureSurface, zoom: u8) {
+    use studio_app::preview::Input as PreviewInput;
+    rig.session.preview_input(PreviewInput::Surface(surface));
+    rig.session.preview_input(PreviewInput::Zoom(zoom));
+    // The view is the view of the shown document.
+    assert_eq!(
+        rig.session
+            .analysis()
+            .shown()
+            .map(analysis::Document::picture_view),
+        Some((surface, zoom))
+    );
+}
+
 /// The decoder block of a picture, with the picture view and the layout of
 /// Analyze, is saved and opened again. Under another codec revision the
 /// bookmark leads to the frame that holds the block and says why.
 fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     use studio_app::analysis::{BlockOverlayInput, Layout};
     use studio_app::preview::Input as PreviewInput;
-    use studio_domain::preview::GrainPolicy;
+    use studio_domain::preview::{GrainPolicy, PictureSurface};
 
     pick_block(rig, a);
     let picked = rig.session.analysis().selected_block();
@@ -960,6 +1012,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     });
     rig.inputs.borrow_mut().push(Input::Add);
     rig.settle("the block bookmark", ANSWER_TIMEOUT, |_| true);
+    picture_view(rig, PictureSurface::Y, 2);
     let marks = rig.session.investigation().record().bookmarks.len();
     let Target::Stream {
         block: Some(block), ..
@@ -979,6 +1032,7 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
     rig.session
         .preview_input(PreviewInput::Grain(GrainPolicy::Apply));
+    picture_view(rig, PictureSurface::Rgb, 0);
     rig.session
         .analysis_input(analysis::Input::TimelineLayout(Layout::default()));
     rig.analyze(analysis::Input::EvidenceView(0), "the details tab");
@@ -987,8 +1041,8 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
     rig.read("stream a with its view");
     let shown = rig.session.analysis().shown();
     assert_eq!(
-        shown.map(|d| (d.tab(), d.grain())),
-        Some((5, GrainPolicy::Skip))
+        shown.map(|d| (d.tab(), d.grain(), d.picture_view())),
+        Some((5, GrainPolicy::Skip, (PictureSurface::Y, 2)))
     );
     assert_eq!(rig.session.analysis().layout(), layout);
     let timeline = rig.window.global::<studio_app::TimelineUi>();
@@ -997,6 +1051,11 @@ fn block_bookmark(rig: &mut Rig, a: &Path, work: &Path) {
         .invoke_go(i32::try_from(marks - 1).unwrap_or(0));
     rig.settle("the bookmarked block", ANSWER_TIMEOUT, |s| {
         s.analysis().selected_block().is_some()
+    });
+    // The viewer shows the picture with the saved surface and zoom.
+    rig.settle("the saved picture view", ANSWER_TIMEOUT, |s| {
+        let viewer = &s.preview().view().viewer;
+        viewer.surface == 1 && viewer.magnification == 2
     });
     assert_eq!(rig.session.analysis().selected_block(), picked);
     assert!(

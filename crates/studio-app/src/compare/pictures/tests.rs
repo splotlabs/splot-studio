@@ -832,6 +832,7 @@ fn a_saved_position_is_selected_again_only_for_the_same_facts() {
         setup: session.setup.clone(),
         identity,
         position: Some(position),
+        view: SavedView::default(),
     };
     let mut pictures = Pictures::default();
     pictures.restore(Some(&saved(unmatched, session.identity())));
@@ -923,4 +924,166 @@ fn a_process_that_dies_is_started_again_a_few_times_only() {
     assert_eq!(pictures.spawn_failed("no engine"), []);
     assert!(view(&pictures).message.contains("cannot start the engine"));
     assert_eq!(pictures.input(Input::Step(1)), []);
+}
+
+/// The comparison of `session` with the picture view `view`.
+fn saved_with(session: &ComparisonSession, view: SavedView) -> SavedComparison {
+    SavedComparison {
+        setup: session.setup.clone(),
+        identity: session.identity(),
+        position: None,
+        view,
+    }
+}
+
+#[test]
+fn a_saved_picture_view_is_shown_again_with_its_comparison() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    for input in [
+        mode(Mode::Difference, &pictures),
+        Input::Signed(false),
+        Input::Gain(GAINS.len() - 1),
+        Input::Surface(0),
+        Input::Zoom(5),
+        Input::Pan(-10_000, -10_000),
+        Input::Pan(32, 16),
+        Input::Wipe(250),
+        Input::Show(Side::A),
+    ] {
+        pictures.input(input);
+    }
+    let saved = pictures.saved_view();
+    assert_eq!(
+        saved,
+        SavedView {
+            mode: Mode::Difference,
+            side: Side::A,
+            surface: PictureSurface::Y,
+            zoom: 16,
+            origin: Some((2, 1)),
+            wipe: 250,
+            display: DifferenceDisplay {
+                signed: false,
+                gain: MAX_DIFFERENCE_GAIN,
+            },
+        }
+    );
+
+    let mut restored = Pictures::default();
+    restored.restore(Some(&saved_with(&session, saved)));
+    // Before the read the saved view is what a save keeps.
+    assert_eq!(restored.saved_view(), saved);
+    assert_eq!(restored.input(AREA), []);
+    assert_eq!(restored.sync(None, true), []);
+    let request = asked(&restored.sync(Some(&session), true));
+    assert_eq!(restored.saved_view(), saved);
+    assert_eq!(request.surface, PictureSurface::Y);
+    assert_eq!(
+        request.content,
+        PairContent::Difference {
+            display: saved.display
+        }
+    );
+    assert_eq!(
+        request.view,
+        PictureView::Zoom {
+            x: 2,
+            y: 1,
+            factor: 16
+        }
+    );
+    let shown = view(&restored);
+    assert!(shown.difference && (shown.wipe - 0.25).abs() < f32::EPSILON && !shown.showing_b);
+    assert!(shown.notes.iter().all(|note| !note.contains("saved")));
+    // A view is display only: the rows and the position are the same.
+    assert_eq!(restored.rows(), pictures.rows());
+    assert_eq!(restored.position(), pictures.position());
+}
+
+#[test]
+fn a_saved_difference_falls_back_to_a_visual_view_when_values_cannot_be_compared() {
+    let difference = SavedView {
+        mode: Mode::Difference,
+        surface: PictureSurface::Y,
+        zoom: 2,
+        ..SavedView::default()
+    };
+    // Two depths at one size: no difference, but one zoom.
+    let depths = session(0, domain(64, 48, 8), domain(64, 48, 10));
+    let mut pictures = Pictures::default();
+    pictures.restore(Some(&saved_with(&depths, difference)));
+    pictures.input(AREA);
+    let request = asked(&pictures.sync(Some(&depths), true));
+    assert_eq!(request.content, PairContent::Sides);
+    assert_eq!(request.surface, PictureSurface::Y);
+    assert!(matches!(request.view, PictureView::Zoom { factor: 2, .. }));
+    let fallback = view(&pictures);
+    assert!(fallback.single && !fallback.difference);
+    assert!(
+        fallback.notes[0].contains("showed Difference")
+            && fallback.notes[0].contains("side A or B"),
+        "{:?}",
+        fallback.notes
+    );
+    // The note goes when the user picks a mode.
+    pictures.input(mode(Mode::Wipe, &pictures));
+    assert!(view(&pictures).notes.iter().all(|n| !n.contains("saved")));
+
+    // Two sizes: no shared zoom either. Each picture is fitted.
+    let sizes = session(0, domain(64, 48, 10), domain(128, 96, 10));
+    let mut pictures = Pictures::default();
+    pictures.restore(Some(&saved_with(&sizes, difference)));
+    pictures.input(AREA);
+    let request = asked(&pictures.sync(Some(&sizes), true));
+    assert_eq!(request.view, PictureView::Fit);
+    assert_eq!(pictures.saved_view().zoom, 0);
+}
+
+#[test]
+fn a_journalled_view_outside_its_limits_gives_the_default_view() {
+    let session = alike(0);
+    let wrong = [
+        SavedView {
+            zoom: 3,
+            ..SavedView::default()
+        },
+        SavedView {
+            wipe: WIPE_STEPS + 1,
+            ..SavedView::default()
+        },
+        SavedView {
+            display: DifferenceDisplay {
+                signed: true,
+                gain: MAX_DIFFERENCE_GAIN + 1,
+            },
+            mode: Mode::Difference,
+            ..SavedView::default()
+        },
+    ];
+    for saved in wrong {
+        assert!(!saved.is_valid());
+        let mut pictures = Pictures::default();
+        pictures.restore(Some(&saved_with(&session, saved)));
+        pictures.input(AREA);
+        let request = asked(&pictures.sync(Some(&session), true));
+        assert_eq!(request.view, PictureView::Fit);
+        assert_eq!(pictures.saved_view(), SavedView::default());
+        assert!(view(&pictures).notes[0].contains("outside its limits"));
+    }
+    // A saved pan outside the picture is kept inside it.
+    let far = SavedView {
+        zoom: 4,
+        origin: Some((u32::MAX, u32::MAX)),
+        ..SavedView::default()
+    };
+    let mut pictures = Pictures::default();
+    pictures.restore(Some(&saved_with(&session, far)));
+    pictures.input(AREA);
+    let request = asked(&pictures.sync(Some(&session), true));
+    let PictureView::Zoom { x, y, factor: 4 } = request.view else {
+        unreachable!("{:?}", request.view)
+    };
+    assert!(x < FRAME.0 && y < FRAME.1);
 }

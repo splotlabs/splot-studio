@@ -1164,9 +1164,19 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     };
     assert_eq!(rig.session.compare_position(), Some(fitted_row));
     assert!(!restored.row_unmatched, "{}", restored.row_status);
+    // The journal kept the picture view too.
+    assert_eq!(restored.modes[restored.mode], "Side by Side");
     finding_and_back(&mut rig, &scratch, fitted_row);
-    // The first row has output 0 of side A only. The single view shows side B.
-    let unmatched_row = rig.pictured("the first restored row", &[PictureInput::Seek(0)]);
+    // The first row has output 0 of side A only. The single view of side B
+    // says so.
+    let unmatched_row = rig.pictured(
+        "the first restored row",
+        &[
+            PictureInput::Mode(0),
+            PictureInput::Show(Side::B),
+            PictureInput::Seek(0),
+        ],
+    );
     assert!(unmatched_row.row_unmatched);
     assert_eq!(
         unmatched_row.panes[0].label,
