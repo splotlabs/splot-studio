@@ -751,6 +751,7 @@ fn a_session_compares_settings_only_when_both_jobs_are_known() {
 #[test]
 fn a_first_pass_job_publishes_no_stream() {
     let report = JobReport {
+        timing: None,
         trace: None,
         destination: WirePath::Utf8("/media/clip.ivf".into()),
         pass_digest: None,

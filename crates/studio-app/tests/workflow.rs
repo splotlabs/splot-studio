@@ -16,6 +16,12 @@
 //! source. The window is driven through its own callbacks; the journal on
 //! disk shows what the jobs recorded.
 //!
+//! Between them, an experiment on the source: a matrix typed with the
+//! keyboard, its trials through preflight, encode, verification, safe
+//! naming and measurement, the ranked table and plot, each link to Compare,
+//! Analyze and Encode, and the stop, the killed worker and the output
+//! failure of a trial. A restart keeps the completed results.
+//!
 //! Runs headless on Slint's software renderer: one test function, because a
 //! process has one Slint platform. Build the engine first (`cargo build -p
 //! studio-engine`, same profile). The killed process is found with `ps`, so
@@ -29,13 +35,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, EventLoopProxy, Platform, WindowAdapter};
-use slint::{ComponentHandle, EventLoopError, LogicalSize, Model, PlatformError, Rgb8Pixel};
+use slint::platform::{self, EventLoopProxy, Key, Platform, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, EventLoopError, LogicalSize, Model, PlatformError, Rgb8Pixel, SharedString,
+};
 use studio_app::engine::ENGINE_NAME;
+use studio_app::experiment::{Experiment, TrialOutcome};
 use studio_app::journal::{self, Journal, JournalItem, JournalState, Loaded};
 use studio_app::{
-    Analysis, AppWindow, ComparePictures, CompareState, Comparison, JobAction, JobView,
-    QualityMetrics, References, StageState, Studio, TimelineUi, WorkspaceView,
+    Analysis, AppWindow, ComparePictures, CompareState, Comparison, DecisionTraces, JobAction,
+    JobView, QualityMetrics, References, StageState, Studio, TimelineUi, WorkspaceView,
 };
 use studio_domain::compare::Reference;
 use studio_domain::job::{JobReport, JobSpec};
@@ -306,6 +315,66 @@ impl Rig {
         );
         assert_eq!(window.get_job_related_title(), title);
         window.invoke_job_related_approve();
+    }
+
+    fn panel(&self) -> studio_app::Experiment<'_> {
+        self.window().global::<studio_app::Experiment>()
+    }
+
+    fn press(&self, key: impl Into<SharedString>) {
+        let text = key.into();
+        let window = self.window().window();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+    }
+
+    /// Replaces the text of the focused line with `text`, key by key. The
+    /// text is short: the keys delete before and after the cursor.
+    fn retype(&self, text: &str) {
+        for _ in 0..24 {
+            self.press(Key::Delete);
+            self.press(Key::Backspace);
+        }
+        for c in text.chars() {
+            self.press(c.to_string());
+        }
+    }
+
+    /// The experiment that the journal keeps.
+    fn experiment(&self) -> Option<Experiment> {
+        self.journal()?.view.experiment
+    }
+
+    /// Writes the window in `scheme` at `scale` to the folder that
+    /// `SPLOT_STUDIO_TEST_SNAPSHOTS` names, as a PPM file.
+    fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        use std::io::Write;
+        let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
+        else {
+            return;
+        };
+        fs::create_dir_all(&folder).unwrap_or_else(|e| unreachable!("{e}"));
+        let native = self.window().window();
+        let palette = self.window().global::<studio_app::Palette>();
+        palette.set_color_scheme(scheme);
+        native.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        native.set_size(LogicalSize::new(1100.0, 900.0));
+        native.request_redraw();
+        let (width, height) = (native.size().width, native.size().height);
+        let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        self.platform.borrow().draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        });
+        let mut out =
+            fs::File::create(folder.join(file_name)).unwrap_or_else(|e| unreachable!("{e}"));
+        write!(out, "P6\n{width} {height}\n255\n").unwrap_or_else(|e| unreachable!("{e}"));
+        let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
+        out.write_all(&rgb).unwrap_or_else(|e| unreachable!("{e}"));
+        native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+        native.set_size(LogicalSize::new(1100.0, 900.0));
+        palette.set_color_scheme(slint::language::ColorScheme::Light);
     }
 
     fn encode_state(&self, index: usize) -> Option<JournalState> {
@@ -996,6 +1065,369 @@ fn source_replacement(rig: &Rig, source: &Path, depth: u8) {
     assert_eq!(rig.journal().map_or(0, |j| j.items.len()), items);
 }
 
+/// The journal state of item `id`.
+fn item_state(rig: &Rig, id: Option<u64>) -> Option<JournalState> {
+    rig.journal()?
+        .items
+        .into_iter()
+        .find(|item| Some(item.id) == id)
+        .map(|item| item.state)
+}
+
+/// Opens the panel, types the matrix and queues it with Return: keyboard
+/// only. Returns once the panel previewed `count` trials.
+fn queue_matrix(rig: &Rig, crfs: &str, presets: &str, count: usize) {
+    if rig.panel().get_shown() {
+        rig.press(Key::Escape);
+        assert!(!rig.panel().get_shown());
+    }
+    rig.window().invoke_experiment_requested();
+    rig.until("the panel", ANSWER_TIMEOUT, |rig| rig.panel().get_shown());
+    // The panel opens with the focus in the rate factors.
+    rig.retype(crfs);
+    rig.press(Key::Tab);
+    rig.retype(presets);
+    rig.until("the preview", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_plan().row_count() > 0
+    });
+    let plan: Vec<_> = rig.panel().get_plan().iter().collect();
+    assert!(
+        rig.panel().get_can_queue(),
+        "{plan:?} {} {}",
+        rig.panel().get_crfs(),
+        rig.panel().get_presets()
+    );
+    let trials = if count == 1 {
+        "1 trial:".to_owned()
+    } else {
+        format!("{count} trials:")
+    };
+    assert!(plan[0].starts_with(&trials), "{plan:?}");
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("Basis: each output at most"))
+    );
+    rig.press(Key::Return);
+    rig.until("the queued trials", ANSWER_TIMEOUT, |rig| {
+        rig.experiment()
+            .is_some_and(|e| e.trials.len() == count && !e.ended())
+    });
+}
+
+/// Waits until the trials of the experiment are measured or say why not.
+fn settled(rig: &Rig, what: &str) -> Experiment {
+    rig.until(what, JOB_TIMEOUT, |rig| {
+        rig.experiment().is_some_and(|e| {
+            e.ended()
+                && e.trials
+                    .iter()
+                    .all(|t| t.result().is_none() || t.metrics.is_some() || t.unmeasured.is_some())
+        }) && rig.panel().get_summary().contains("ranked")
+            && !rig.panel().get_summary().contains("measures")
+    });
+    rig.experiment().unwrap_or_else(|| unreachable!())
+}
+
+/// Waits until trial `trial` encodes and its encoder wrote its temporary file.
+fn trial_running(rig: &Rig, trial: usize) -> Option<u64> {
+    let id = rig.experiment().and_then(|e| e.trials[trial].item);
+    rig.until("the running trial", JOB_TIMEOUT, |rig| {
+        matches!(
+            item_state(rig, id),
+            Some(JournalState::Running {
+                partial: Some(_),
+                ..
+            })
+        )
+    });
+    id
+}
+
+/// The failures of an experiment: a stop of a running trial with one more
+/// waiting, a killed encoder and an output folder that refuses writes. The
+/// source, the earlier jobs and the completed trials stay.
+fn experiment_failures(rig: &Rig, source: &Path) {
+    let window = rig.window();
+    let source_bytes = fs::read(source).unwrap_or_default();
+    // A checked source waits: Clone Settings queues it again.
+    window.invoke_workspace_chosen(2);
+    rig.compare().invoke_clone_settings(1);
+    rig.approve("Clone settings");
+    rig.until("the waiting source", ANSWER_TIMEOUT, |_| {
+        window.get_can_encode()
+    });
+    let before = rig.journal().unwrap_or_else(|| unreachable!());
+
+    // Stop: two fast trials complete, the slow third one runs, the fourth waits.
+    queue_matrix(rig, "40 50", "0, 10", 4);
+    trial_running(rig, 2);
+    rig.panel().invoke_stop();
+    let stopped = settled(rig, "the stopped experiment");
+    let outcomes: Vec<_> = stopped.trials.iter().map(|t| t.outcome.clone()).collect();
+    assert!(
+        matches!(outcomes[0], Some(TrialOutcome::Completed { .. })),
+        "{outcomes:?}"
+    );
+    assert!(
+        matches!(outcomes[1], Some(TrialOutcome::Completed { .. })),
+        "{outcomes:?}"
+    );
+    assert_eq!(outcomes[2], Some(TrialOutcome::Cancelled));
+    assert!(
+        matches!(outcomes[3], Some(TrialOutcome::NotRun { .. })),
+        "{outcomes:?}"
+    );
+    for trial in &stopped.trials[..2] {
+        let output = trial.job.destination.to_path_buf().unwrap_or_default();
+        assert_eq!(fs::metadata(&output).map(|m| m.len()).ok(), trial.bytes());
+    }
+    for trial in &stopped.trials[2..] {
+        let output = trial.job.destination.to_path_buf().unwrap_or_default();
+        assert!(!output.exists(), "{}", output.display());
+    }
+    // The waiting trial left the queue. Nothing else changed.
+    let after = rig.journal().unwrap_or_else(|| unreachable!());
+    assert!(
+        after
+            .items
+            .iter()
+            .all(|i| Some(i.id) != stopped.trials[3].item)
+    );
+    assert_eq!(after.items[..before.items.len()], before.items[..]);
+    assert_eq!(rig.panel().get_rows().row_count(), 4);
+
+    // A killed encoder: the trial is lost.
+    #[cfg(unix)]
+    {
+        queue_matrix(rig, "40", "0", 1);
+        trial_running(rig, 0);
+        let workers = engine_children("worker");
+        assert_eq!(workers.len(), 1, "{workers:?}");
+        for pid in workers {
+            let killed = std::process::Command::new("kill")
+                .args(["-KILL", &pid.to_string()])
+                .status();
+            assert!(killed.is_ok_and(|s| s.success()), "could not kill {pid}");
+        }
+        let lost = settled(rig, "the lost trial");
+        assert!(
+            matches!(lost.trials[0].outcome, Some(TrialOutcome::Lost { .. })),
+            "{:?}",
+            lost.trials[0].outcome
+        );
+        assert!(
+            rig.panel()
+                .get_rows()
+                .row_data(0)
+                .is_some_and(|row| { row.status.starts_with("Lost") && !row.ranked })
+        );
+    }
+
+    // The output folder refuses writes: the trial fails and leaves no file.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let folder = source.parent().unwrap_or_else(|| unreachable!());
+        let set = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode));
+        set(0o555).unwrap_or_else(|e| unreachable!("{e}"));
+        queue_matrix(rig, "45", "10", 1);
+        let failed = settled(rig, "the failed trial");
+        set(0o755).unwrap_or_else(|e| unreachable!("{e}"));
+        let trial = &failed.trials[0];
+        assert!(
+            matches!(&trial.outcome, Some(TrialOutcome::Failed { .. })),
+            "{:?}",
+            trial.outcome
+        );
+        assert!(
+            !trial
+                .job
+                .destination
+                .to_path_buf()
+                .unwrap_or_default()
+                .exists()
+        );
+    }
+    assert_eq!(fs::read(source).unwrap_or_default(), source_bytes);
+}
+
+/// An experiment of two trials at both depths, the 8-bit one with a
+/// decision trace: the keyboard queues it, and each trial completes,
+/// verifies and is measured. A file at a trial name stays. The table ranks
+/// both trials and orders them, the plot shows them, and each trial opens in
+/// Compare and Analyze and clones its settings. The experiment and the
+/// earlier jobs do not change.
+#[allow(clippy::too_many_lines)]
+fn experiment_results(rig: &Rig, source: &Path, depth: u8) -> Experiment {
+    let window = rig.window();
+    let stem = source
+        .file_stem()
+        .map_or_default(|s| s.to_string_lossy().into_owned());
+    let taken = source.with_file_name(format!("{stem}-crf45-p10.ivf"));
+    fs::write(&taken, b"keep").unwrap_or_else(|e| unreachable!("{e}"));
+    if depth == 8 {
+        window.set_advanced_open(true);
+        window.set_advanced_expert_enabled(true);
+        window.global::<DecisionTraces>().invoke_toggle(true);
+        window.set_advanced_open(false);
+    }
+    let before = rig.journal().unwrap_or_else(|| unreachable!());
+    queue_matrix(rig, "35, 45", "10", 2);
+    let done = settled(rig, "the measured trials");
+    assert_eq!(fs::read(&taken).unwrap_or_default(), b"keep");
+    let names: Vec<String> = done
+        .trials
+        .iter()
+        .map(|t| file_name(&t.job.destination))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            format!("{stem}-crf35-p10.ivf"),
+            format!("{stem}-crf45-p10 (2).ivf")
+        ]
+    );
+    for trial in &done.trials {
+        let Some(TrialOutcome::Completed {
+            wall_us: Some(wall),
+            timing: Some(timing),
+            result,
+        }) = &trial.outcome
+        else {
+            unreachable!("{:?}", trial.outcome);
+        };
+        assert!(timing.encoder_us > 0 && timing.verifying_us > 0 && *wall > timing.encoder_us);
+        assert_eq!(timing.trace_us > 0, depth == 8);
+        let encode = result.encode.as_deref().unwrap_or_else(|| unreachable!());
+        assert_eq!(encode.requested.base.crf.get(), trial.crf);
+        assert_eq!(encode.frames, FRAMES as u64);
+        assert_ne!(encode.effective.len(), 0);
+        let metrics = trial.metrics.as_ref().unwrap_or_else(|| unreachable!());
+        assert_eq!(metrics.measured, FRAMES as u64);
+        assert_eq!(metrics.request.format.bit_depth, depth);
+        let Some(JournalState::Completed { job, report }) = item_state(rig, trial.item) else {
+            unreachable!();
+        };
+        assert_eq!(job.trace.is_some(), depth == 8);
+        assert_eq!(report.trace.is_some(), depth == 8);
+    }
+    // The earlier jobs stay as they were.
+    let after = rig.journal().unwrap_or_else(|| unreachable!());
+    assert_eq!(after.items[..before.items.len()], before.items[..]);
+
+    // Both trials are ranked. A higher rate factor makes a smaller file
+    // with a lower PSNR.
+    let panel = rig.panel();
+    let column = |what: fn(&studio_app::TrialRow) -> SharedString| -> Vec<String> {
+        panel
+            .get_rows()
+            .iter()
+            .map(|r| what(&r).to_string())
+            .collect()
+    };
+    assert_eq!(column(|r| r.rank.clone()), ["", ""]);
+    panel.invoke_sort_by(1);
+    assert_eq!(column(|r| r.crf.clone()), ["45", "35"]);
+    panel.invoke_sort_by(2);
+    assert_eq!(column(|r| r.crf.clone()), ["35", "45"]);
+    assert!(!panel.get_plot_commands().is_empty());
+    assert!(panel.get_plot_caption().contains("2 ranked trials"));
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        &format!("experiment-{depth}-light.ppm"),
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        &format!("experiment-{depth}-dark-2x.ppm"),
+    );
+
+    // Keyboard only: Tab reaches the table, Down selects the first row,
+    // Tab and Return open it in Compare.
+    let mut stops = 0;
+    while panel.get_selected() < 0 {
+        stops += 1;
+        assert!(stops < 40, "Tab does not reach the table of trials.");
+        rig.press(Key::Tab);
+        rig.press(Key::DownArrow);
+    }
+    let shown = panel
+        .get_rows()
+        .row_data(0)
+        .unwrap_or_else(|| unreachable!());
+    let trial = &done.trials[usize::try_from(shown.index).unwrap_or_default()];
+    let lowest = trial
+        .lowest
+        .and_then(|p| p.b)
+        .unwrap_or_else(|| unreachable!());
+    rig.press(Key::Tab);
+    rig.press(Key::Return);
+    assert_eq!(window.get_workspace(), WorkspaceView::Compare);
+    assert!(!panel.get_shown());
+    rig.until("the pair of the trial", ANSWER_TIMEOUT, |rig| {
+        rig.compare().get_state() == CompareState::Ready && rig.pictures().get_available()
+    });
+    assert_eq!(
+        rig.compare().get_b().name,
+        file_name(&trial.job.destination)
+    );
+    rig.until("the pair with the largest error", ANSWER_TIMEOUT, |rig| {
+        i64::from(rig.pictures().get_row()) == i64::try_from(lowest).unwrap_or(-1)
+    });
+    // The measurement of the experiment applies to the pair that was read.
+    assert!(rig.metrics().get_aggregate().row_count() > 0);
+
+    // Analyze: the output of the trial at its picture with the largest error.
+    window.invoke_experiment_requested();
+    panel.invoke_select(shown.index);
+    panel.invoke_open_analyze();
+    assert_eq!(window.get_workspace(), WorkspaceView::Analyze);
+    let timeline = window.global::<TimelineUi>();
+    rig.until("the picture of the trial in Analyze", JOB_TIMEOUT, |_| {
+        timeline
+            .get_selection_detail()
+            .contains(&format!(" Output {lowest} "))
+    });
+
+    // Clone Settings: Encode takes the settings of the trial. The
+    // experiment does not change.
+    let kept = rig.experiment();
+    window.invoke_experiment_requested();
+    panel.invoke_select(shown.index);
+    assert!(panel.get_can_clone(), "{}", panel.get_clone_reason());
+    panel.invoke_clone_settings();
+    rig.approve("Clone settings");
+    rig.until("the cloned settings", ANSWER_TIMEOUT, |_| {
+        window.get_crf() == i32::from(trial.crf)
+    });
+    assert_eq!(rig.experiment(), kept);
+
+    // Escape closes the panel.
+    window.invoke_experiment_requested();
+    rig.until("the panel", ANSWER_TIMEOUT, |rig| rig.panel().get_shown());
+    rig.press(Key::Escape);
+    assert!(!panel.get_shown());
+    if depth == 8 {
+        window.global::<DecisionTraces>().invoke_toggle(false);
+    }
+    done
+}
+
+/// After a restart the completed results of the experiment are there, as
+/// they were, and the table ranks them again.
+fn experiment_restored(rig: &Rig, done: &Experiment) {
+    rig.until("the restored experiment", ANSWER_TIMEOUT, |rig| {
+        rig.panel().get_rows().row_count() == done.trials.len()
+    });
+    assert_eq!(rig.experiment().as_ref(), Some(done));
+    let rows: Vec<_> = rig.panel().get_rows().iter().collect();
+    assert!(
+        rows.iter().all(|row| row.ranked && row.psnr != "—"),
+        "{rows:?}"
+    );
+}
+
 #[test]
 fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
     let scratch =
@@ -1012,7 +1444,10 @@ fn a_result_compares_opens_in_analyze_and_encodes_again_at_both_depths() {
         cancellation(&rig);
         #[cfg(unix)]
         worker_loss(&rig);
+        experiment_failures(&rig, &source);
+        let done = experiment_results(&rig, &source, depth);
         let rig = restart(rig);
+        experiment_restored(&rig, &done);
         source_replacement(&rig, &source, depth);
         (events, platform) = rig.close();
     }

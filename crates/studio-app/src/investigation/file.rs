@@ -4,8 +4,8 @@
 //! The investigation file: one versioned JSON document with the journal's
 //! view record ([`JournalView`]: the documents and their views, the
 //! comparison, the notes, the bookmarks and the last quality measurement)
-//! and where it was saved. Format 3 adds the measurement. A file of an
-//! older format opens without one.
+//! and where it was saved. Format 3 adds the measurement. Format 7 adds
+//! the experiment. A file of an older format opens without them.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -43,6 +43,7 @@ use studio_domain::job::WirePath;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
+use crate::experiment::{Experiment, TrialOutcome};
 use crate::journal::{JournalOrigin, JournalView};
 use crate::metrics::SavedMetrics;
 use crate::portable_preset::publish;
@@ -55,7 +56,8 @@ use crate::recovery::{self, RestoredView};
 /// timeline layout of Analyze, and the decoder block of a stream bookmark.
 /// Format 6 adds the surface and the zoom of each document view, and the
 /// picture view of the comparison.
-pub const VERSION: u32 = 6;
+/// Format 7 adds the experiment with its trials and results.
+pub const VERSION: u32 = 7;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -218,6 +220,9 @@ pub fn save(path: &Path, snapshot: Snapshot) -> Result<(), FileError> {
     view.shown_document = shown
         .and_then(|shown| view.documents.iter().position(|doc| doc.source == shown))
         .unwrap_or(0);
+    for trial in view.experiment.iter_mut().flat_map(|e| &mut e.trials) {
+        trial.item = None;
+    }
     let file = InvestigationFile {
         version: VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -335,6 +340,12 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
             refused += 1;
         }
     }
+    if let Some(experiment) = &mut view.experiment
+        && !settle_experiment(experiment, &mut places)
+    {
+        view.experiment = None;
+        refused += 1;
+    }
     Ok(Loaded {
         relocated: places.relocated,
         view: recovery::view(&file.view),
@@ -388,6 +399,9 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
         return Err(FileError::Limit(
             "a block bookmark in a format that has none",
         ));
+    }
+    if version < 7 && file.view.experiment.is_some() {
+        return Err(FileError::Limit("an experiment in a format that has none"));
     }
     Ok(())
 }
@@ -483,6 +497,38 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     if let Some(saved) = &view.metrics {
         check_metrics(saved, &long, &digest, &malformed)?;
     }
+    if let Some(experiment) = &view.experiment {
+        check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+/// The limits of an experiment, with the text and digest rules of [`check`].
+fn check_experiment(
+    experiment: &Experiment,
+    long: &dyn Fn(&str, usize) -> bool,
+    digest: &dyn Fn(&SourceDigest) -> bool,
+    malformed: &dyn Fn() -> FileError,
+) -> Result<(), FileError> {
+    experiment.validate().map_err(FileError::Limit)?;
+    if long(&experiment.codec.codec_revision, MAX_REVISION) {
+        return Err(FileError::Limit("a version text that is too long"));
+    }
+    for trial in &experiment.trials {
+        let job = trial.result().and_then(|result| result.encode.as_deref());
+        let shown = (
+            &trial.job.settings.values,
+            job.map(|job| (&job.codec, &job.effective)),
+        );
+        if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
+            return Err(FileError::Limit(
+                "an encoder setting text that Studio cannot show",
+            ));
+        }
+        if let Some(saved) = &trial.metrics {
+            check_metrics(saved, long, digest, malformed)?;
+        }
+    }
     Ok(())
 }
 
@@ -507,6 +553,59 @@ fn check_picture_views(view: &JournalView) -> Result<(), FileError> {
         ));
     }
     Ok(())
+}
+
+/// Cleans the text of an experiment from a file and applies the path
+/// policy to its files. `false` refuses the experiment.
+fn settle_experiment(experiment: &mut Experiment, places: &mut Places<'_>) -> bool {
+    experiment.codec.codec_revision = clean(&experiment.codec.codec_revision, MAX_REVISION, false);
+    // A queue item of the system that saved the file means nothing here.
+    for trial in &mut experiment.trials {
+        trial.item = None;
+        if let Some(MetricEnd::Failed { message, .. }) = trial.metrics.as_mut().map(|m| &mut m.end)
+        {
+            *message = clean(message, MAX_MESSAGE, false);
+        }
+        if let Some(
+            TrialOutcome::Failed { message }
+            | TrialOutcome::Lost { message }
+            | TrialOutcome::NotRun { message },
+        ) = &mut trial.outcome
+        {
+            *message = clean(message, MAX_MESSAGE, false);
+        }
+        if let Some(text) = &mut trial.unmeasured {
+            *text = clean(text, MAX_MESSAGE, false);
+        }
+    }
+    // The trials name the files of the experiment again. They are not counted again.
+    let found = places.relocated;
+    let named = experiment_paths(experiment)
+        .into_iter()
+        .all(|path| places.settle(path));
+    places.relocated = found;
+    named && experiment.validate().is_ok()
+}
+
+/// Every path that an experiment names.
+fn experiment_paths(experiment: &mut Experiment) -> Vec<&mut WirePath> {
+    let mut paths = vec![&mut experiment.source.path];
+    for trial in &mut experiment.trials {
+        paths.push(&mut trial.job.source);
+        paths.push(&mut trial.job.destination);
+        if let Some(TrialOutcome::Completed { result, .. }) = &mut trial.outcome {
+            paths.push(&mut result.path);
+            if let Some(job) = &mut result.encode {
+                paths.push(&mut job.source.path);
+            }
+        }
+        if let Some(saved) = &mut trial.metrics {
+            let identity = &mut saved.request.identity;
+            paths.push(input_path(&mut identity.a.input));
+            paths.push(input_path(&mut identity.b.input));
+        }
+    }
+    paths
 }
 
 /// The limits of the evidence identity of a bookmark.

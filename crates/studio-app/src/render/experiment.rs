@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Pushes the experiment into the window's `Experiment` global: the
+//! preview, the table, the plot and the actions of the selected trial.
+
+use std::fmt::Write as _;
+
+use slint::{ComponentHandle, SharedString};
+use studio_domain::compare::metrics::Psnr;
+use studio_domain::job::JobTiming;
+
+use super::model;
+use crate::experiment::{Experiment, Ranked, Row, Sort, Trial, TrialOutcome};
+use crate::present::{self, metrics::psnr_text};
+use crate::queue::ItemState;
+use crate::session::Session;
+use crate::state::AppState;
+use crate::ui::{AppWindow, Experiment as Panel, TrialRow};
+
+/// The size of the plot, in logical pixels.
+const PLOT: (f32, f32) = (360.0, 160.0);
+/// The space between the plot border and its outer points.
+const PLOT_MARGIN: f32 = 12.0;
+
+fn seconds(us: u64) -> String {
+    // Display precision only.
+    #[allow(clippy::cast_precision_loss)]
+    let seconds = us as f64 / 1e6;
+    format!("{seconds:.2} s")
+}
+
+/// The full timing of a trial: each part that the engine measured and the
+/// wall time that the app saw.
+fn timing_text(wall: Option<u64>, timing: Option<&JobTiming>) -> String {
+    let mut parts = Vec::new();
+    if let Some(t) = timing {
+        parts.push(format!("encoder {}", seconds(t.encoder_us)));
+        parts.push(format!("source reading {}", seconds(t.source_us)));
+        parts.push(format!("verification {}", seconds(t.verifying_us)));
+        if t.trace_us > 0 {
+            parts.push(format!("trace {}", seconds(t.trace_us)));
+        }
+    }
+    if let Some(wall) = wall {
+        parts.push(format!("wall {}", seconds(wall)));
+    }
+    if parts.is_empty() {
+        "Not measured".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// The timing of a trial in the table: the encoder and the wall time.
+fn timing_cell(wall: Option<u64>, timing: Option<&JobTiming>) -> String {
+    let parts: Vec<String> = [
+        timing.map(|t| format!("encoder {}", seconds(t.encoder_us))),
+        wall.map(|w| format!("wall {}", seconds(w))),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    if parts.is_empty() {
+        "Not measured".into()
+    } else {
+        parts.join(" · ")
+    }
+}
+
+/// The state of a trial in words.
+fn status(trial: &Trial, state: &AppState, measuring: bool) -> String {
+    match &trial.outcome {
+        Some(TrialOutcome::Completed { .. }) if measuring => "Completed. Measuring".into(),
+        Some(TrialOutcome::Completed { .. }) => "Completed".into(),
+        Some(TrialOutcome::Failed { message }) => format!("Failed. {message}"),
+        Some(TrialOutcome::Cancelled) => "Cancelled".into(),
+        Some(TrialOutcome::Lost { message }) => format!("Lost. {message}"),
+        Some(TrialOutcome::Interrupted) => "Interrupted when Studio stopped".into(),
+        Some(TrialOutcome::NotRun { message }) => format!("Not run. {message}"),
+        None => {
+            let item = trial
+                .item
+                .and_then(|id| state.items().iter().find(|i| i.id() == id));
+            match item.map(|i| (i.state(), i.destination().exists)) {
+                Some((ItemState::Running | ItemState::Publishing, _)) => "Encoding".into(),
+                Some((ItemState::Waiting, true)) => {
+                    "Waiting. A file is at its destination, so it cannot start.".into()
+                }
+                Some((ItemState::Waiting, false)) => "Waiting".into(),
+                _ => "Waiting for its job".into(),
+            }
+        }
+    }
+}
+
+fn coverage(trial: &Trial) -> String {
+    match &trial.metrics {
+        Some(m) => format!("{} of {} pairs", m.measured, m.request.coverage.pairs),
+        None if trial.result().is_some() => "Not yet".into(),
+        None => "—".into(),
+    }
+}
+
+fn row_of(
+    experiment: &Experiment,
+    row: &Row,
+    state: &AppState,
+    measuring: Option<usize>,
+) -> TrialRow {
+    let trial = &experiment.trials[row.index];
+    let psnr = trial
+        .metrics
+        .as_ref()
+        .map(|m| psnr_text(m.scores().all.psnr(m.request.format.peak())));
+    let size = trial.bytes().map(present::bytes);
+    let timing = match &trial.outcome {
+        Some(TrialOutcome::Completed {
+            wall_us, timing, ..
+        }) => timing_cell(*wall_us, timing.as_ref()),
+        _ => "—".into(),
+    };
+    let status = status(trial, state, measuring == Some(row.index));
+    let rank = match &row.rank {
+        Ok(_) => String::new(),
+        Err(why) => why.clone(),
+    };
+    let number = row.index + 1;
+    let mut label = format!(
+        "Trial {number}, rate factor {}, speed preset {}. {status}.",
+        trial.crf, trial.preset
+    );
+    if let Some(size) = &size {
+        let _ = write!(label, " Size {size}.");
+    }
+    if let Some(psnr) = &psnr {
+        let _ = write!(label, " PSNR of all planes {psnr} decibels.");
+    }
+    label.push(' ');
+    label.push_str(if rank.is_empty() {
+        "Ranked."
+    } else {
+        "Not ranked: "
+    });
+    label.push_str(&rank);
+    TrialRow {
+        index: i32::try_from(row.index).unwrap_or(-1),
+        trial: number.to_string().into(),
+        crf: trial.crf.to_string().into(),
+        preset: trial.preset.to_string().into(),
+        status: status.into(),
+        size: size.unwrap_or_else(|| "—".into()).into(),
+        psnr: psnr.unwrap_or_else(|| "—".into()).into(),
+        coverage: coverage(trial).into(),
+        timing: timing.into(),
+        rank: rank.into(),
+        ranked: row.rank.is_ok(),
+        label: label.into(),
+    }
+}
+
+/// The plot of the ranked trials with a finite PSNR: size against PSNR of
+/// all planes. Returns the path, the caption and the selected point.
+fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, f32)>) {
+    let points: Vec<(usize, u64, f64)> = rows
+        .iter()
+        .filter_map(|row| match row.rank {
+            Ok(Ranked {
+                bytes,
+                psnr: Psnr::Decibels(db),
+            }) => Some((row.index, bytes, db)),
+            _ => None,
+        })
+        .collect();
+    let infinite = rows
+        .iter()
+        .filter(|row| {
+            matches!(
+                row.rank,
+                Ok(Ranked {
+                    psnr: Psnr::Infinite,
+                    ..
+                })
+            )
+        })
+        .count();
+    if points.len() < 2 {
+        return (String::new(), String::new(), None);
+    }
+    let (low, high) = points
+        .iter()
+        .fold((u64::MAX, 0), |(l, h), p| (l.min(p.1), h.max(p.1)));
+    let (bottom, top) = points
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), p| {
+            (l.min(p.2), h.max(p.2))
+        });
+    // Display precision only.
+    #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
+    let place = |bytes: u64, db: f64| -> (f32, f32) {
+        let share = |v: f64, lo: f64, hi: f64| if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
+        let x = share(bytes as f64, low as f64, high as f64) as f32;
+        let y = share(db, bottom, top) as f32;
+        (
+            PLOT_MARGIN + x * (PLOT.0 - 2.0 * PLOT_MARGIN),
+            PLOT.1 - PLOT_MARGIN - y * (PLOT.1 - 2.0 * PLOT_MARGIN),
+        )
+    };
+    let mut commands = String::new();
+    let mut marker = None;
+    for &(index, bytes, db) in &points {
+        let (x, y) = place(bytes, db);
+        let _ = write!(
+            commands,
+            "M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} L {:.1} {:.1} ",
+            x - 4.0,
+            y,
+            x + 4.0,
+            y,
+            x,
+            y - 4.0,
+            x,
+            y + 4.0
+        );
+        if selected == Some(index) {
+            marker = Some((x / PLOT.0, y / PLOT.1));
+        }
+    }
+    let mut caption = format!(
+        "Size against PSNR of all planes for {} ranked trials. Each cross is one trial. Size from {} at the left to {} at the right. PSNR from {:.2} dB at the bottom to {:.2} dB at the top. The plot draws no curve between the trials.",
+        points.len(),
+        present::bytes(low),
+        present::bytes(high),
+        bottom,
+        top
+    );
+    if infinite > 0 {
+        let _ = write!(
+            caption,
+            " {infinite} ranked trials have no error and are not drawn."
+        );
+    }
+    (commands.trim_end().to_owned(), caption, marker)
+}
+
+fn plan_lines(session: &Session) -> (Vec<String>, bool, String) {
+    match session.experiment_plan() {
+        Err(why) => (vec![why], true, "Queue Trials".into()),
+        Ok(plan) => {
+            let count = plan.jobs.len();
+            let distinct = |value: fn(&studio_domain::job::JobSpec) -> u8| {
+                plan.jobs
+                    .iter()
+                    .map(value)
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len()
+            };
+            let counted = |n: usize, one: &str| {
+                if n == 1 {
+                    format!("1 {one}")
+                } else {
+                    format!("{n} {one}s")
+                }
+            };
+            let mut lines = vec![format!(
+                "{}: {} with {} each.",
+                counted(count, "trial"),
+                counted(
+                    distinct(|job| job.settings.base.preset.get()),
+                    "speed preset"
+                ),
+                counted(distinct(|job| job.settings.base.crf.get()), "rate factor"),
+            )];
+            let names: Vec<String> = plan
+                .jobs
+                .iter()
+                .filter_map(|job| job.destination.to_path_buf().ok())
+                .map(|path| present::file_name(&path))
+                .collect();
+            lines.push(format!(
+                "Outputs, next to the source: {}.",
+                names.join(", ")
+            ));
+            lines.push(match plan.estimate {
+                Some(bytes) => format!(
+                    "Storage: at most about {} for all outputs. Basis: each output at most the size of the uncompressed source pictures. Real outputs are usually much smaller.",
+                    present::bytes(bytes)
+                ),
+                None => "Storage: Studio cannot estimate it, because the check of the source did not count its frames.".into(),
+            });
+            if plan.omits {
+                lines.push("The outputs are video only. Queue to leave the other tracks and chapters of the source out.".into());
+            }
+            if plan.jobs.iter().any(|job| job.trace.is_some()) {
+                lines.push("Each trial also captures the decision trace that Encode asks for. Its time shows as trace time.".into());
+            }
+            if session.experiment().experiment().is_some() {
+                lines.push("Queue replaces the experiment in this panel. Its jobs and output files stay. Save the investigation first to keep its results.".into());
+            }
+            (
+                lines,
+                false,
+                if count == 1 {
+                    "Queue 1 Trial".into()
+                } else {
+                    format!("Queue {count} Trials")
+                },
+            )
+        }
+    }
+}
+
+fn summary(experiment: &Experiment, rows: &[Row], measuring: Option<usize>) -> String {
+    let count = |f: fn(&TrialOutcome) -> bool| {
+        experiment
+            .trials
+            .iter()
+            .filter(|t| t.outcome.as_ref().is_some_and(f))
+            .count()
+    };
+    let completed = count(|o| matches!(o, TrialOutcome::Completed { .. }));
+    let pending = experiment.trials.len() - count(|_| true);
+    let ranked = rows.iter().filter(|r| r.rank.is_ok()).count();
+    let mut text = format!(
+        "{} trials: {completed} completed, {} ended without an output, {pending} wait or run. {ranked} ranked.",
+        experiment.trials.len(),
+        experiment.trials.len() - completed - pending,
+    );
+    if let Some(trial) = measuring {
+        let _ = write!(text, " Studio measures trial {}.", trial + 1);
+    }
+    text
+}
+
+/// The source of a new experiment in words.
+fn source_text(state: &AppState) -> String {
+    state.experiment_source().map_or_else(
+        |_| "Source: none. Select a checked source in Encode.".to_owned(),
+        |(item, facts)| {
+            let frames = facts.frame_count.map_or_else(
+                || "frame count not known".to_owned(),
+                |n| format!("{n} frames"),
+            );
+            format!(
+                "Source: {}, {} × {}, {}-bit, {frames}.",
+                present::file_name(item.source()),
+                facts.width,
+                facts.height,
+                facts.bit_depth,
+            )
+        },
+    )
+}
+
+/// The output name and the full timing of the selected trial.
+fn detail_text(experiment: &Experiment, selected: Option<usize>) -> String {
+    let Some((at, trial)) = selected.and_then(|at| Some((at, experiment.trials.get(at)?))) else {
+        return String::new();
+    };
+    let name = trial
+        .job
+        .destination
+        .to_path_buf()
+        .map_or_default(|path| present::file_name(&path));
+    let timing = match &trial.outcome {
+        Some(TrialOutcome::Completed {
+            wall_us, timing, ..
+        }) => format!(" Time: {}.", timing_text(*wall_us, timing.as_ref())),
+        _ => String::new(),
+    };
+    format!("Trial {}: {name}.{timing}", at + 1)
+}
+
+/// Empties the results of the panel.
+fn clear(global: &Panel<'_>) {
+    global.set_summary(SharedString::new());
+    global.set_policy(model(Vec::new()));
+    global.set_rows(model(Vec::new()));
+    global.set_selected(-1);
+    global.set_can_stop(false);
+    global.set_can_continue(false);
+    global.set_can_open(false);
+    global.set_can_clone(false);
+    global.set_plot_commands(SharedString::new());
+    global.set_plot_caption(SharedString::new());
+    global.set_detail(SharedString::new());
+}
+
+/// Pushes the whole panel.
+pub fn render_experiment(window: &AppWindow, session: &Session) {
+    let lab = session.experiment();
+    let state = session.state();
+    let global = window.global::<Panel>();
+    global.set_shown(lab.shown());
+    let (crfs, presets) = lab.typed();
+    if global.get_crfs() != crfs {
+        global.set_crfs(crfs.into());
+    }
+    if global.get_presets() != presets {
+        global.set_presets(presets.into());
+    }
+    global.set_source(source_text(state).into());
+    // The preview checks the destinations on disk: only while the panel shows it.
+    let (plan, problem, queue_text) = if lab.shown() {
+        plan_lines(session)
+    } else {
+        (Vec::new(), true, "Queue Trials".into())
+    };
+    global.set_plan(model(plan.into_iter().map(SharedString::from).collect()));
+    global.set_plan_problem(problem);
+    global.set_can_queue(!problem && !state.running());
+    global.set_queue_text(queue_text.into());
+    let (notice, notice_problem) = lab.notice().unwrap_or(("", false));
+    global.set_notice(notice.into());
+    global.set_notice_problem(notice_problem);
+    global.set_sort(match lab.sort() {
+        Sort::Trial => 0,
+        Sort::Size => 1,
+        Sort::Psnr => 2,
+    });
+    let Some(experiment) = lab.experiment() else {
+        clear(&global);
+        return;
+    };
+    let rows = experiment.rows(lab.sort());
+    let measuring = lab.measuring();
+    global.set_summary(summary(experiment, &rows, measuring).into());
+    let codec = &experiment.codec.codec_revision;
+    global.set_policy(model(vec![
+        "Ranked trials have a complete measurement of every picture against the same source, with the same metric version, picture format, alignment, film grain policy and codec. PSNR compares code values of all planes, as Compare measures them.".into(),
+        "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
+        format!("Codec {}. Engine option schema {}.", codec.get(..12).unwrap_or(codec), experiment.codec.schema).into(),
+        experiment.estimate.map_or_else(
+            || "Storage estimate when queued: not known.".to_owned(),
+            |bytes| format!("Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial.", present::bytes(bytes)),
+        ).into(),
+    ]));
+    let selected = lab.selected();
+    global.set_rows(model(
+        rows.iter()
+            .map(|row| row_of(experiment, row, state, measuring))
+            .collect(),
+    ));
+    global.set_selected(
+        selected
+            .and_then(|s| rows.iter().position(|r| r.index == s))
+            .and_then(|at| i32::try_from(at).ok())
+            .unwrap_or(-1),
+    );
+    global.set_detail(detail_text(experiment, selected).into());
+    let pending = !experiment.pending().is_empty();
+    global.set_can_stop(pending || measuring.is_some());
+    global.set_can_continue(
+        session.experiment_waits() && !state.running() && state.related_refusal().is_none(),
+    );
+    let output = session.trial_output();
+    global.set_can_open(output.is_ok());
+    global.set_open_reason(output.err().unwrap_or_default().into());
+    let job = session.trial_job();
+    global.set_can_clone(job.is_ok());
+    global.set_clone_reason(job.err().unwrap_or_default().into());
+    let (commands, caption, marker) = plot(&rows, selected);
+    global.set_plot_width(PLOT.0);
+    global.set_plot_height(PLOT.1);
+    global.set_plot_commands(commands.into());
+    global.set_plot_caption(caption.into());
+    let (x, y) = marker.unwrap_or((-1.0, -1.0));
+    global.set_plot_x(x);
+    global.set_plot_y(y);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(index: usize, bytes: u64, db: f64) -> Row {
+        Row {
+            index,
+            rank: Ok(Ranked {
+                bytes,
+                psnr: Psnr::Decibels(db),
+            }),
+        }
+    }
+
+    #[test]
+    fn the_plot_draws_only_ranked_trials_with_a_finite_psnr() {
+        let rows = vec![
+            row(0, 1000, 30.0),
+            row(1, 3000, 40.0),
+            Row {
+                index: 2,
+                rank: Err("not measured".into()),
+            },
+            Row {
+                index: 3,
+                rank: Ok(Ranked {
+                    bytes: 9000,
+                    psnr: Psnr::Infinite,
+                }),
+            },
+        ];
+        let (commands, caption, marker) = plot(&rows, Some(1));
+        // Two crosses of two strokes each.
+        assert_eq!(commands.matches('M').count(), 4);
+        assert!(caption.contains("2 ranked trials"), "{caption}");
+        assert!(
+            caption.contains("1 ranked trials have no error"),
+            "{caption}"
+        );
+        // The largest and best trial is at the top right.
+        let (x, y) = marker.unwrap_or_default();
+        assert!(x > 0.9 && y < 0.1, "{x} {y}");
+        // One point is not a plot.
+        assert_eq!(plot(&rows[..1], None).0, "");
+    }
+
+    #[test]
+    fn timings_say_what_they_measure_and_never_invent_a_value() {
+        assert_eq!(timing_text(None, None), "Not measured");
+        let timing = JobTiming {
+            source_us: 250_000,
+            encoder_us: 1_500_000,
+            verifying_us: 120_000,
+            trace_us: 0,
+        };
+        assert_eq!(
+            timing_text(Some(2_000_000), Some(&timing)),
+            "encoder 1.50 s, source reading 0.25 s, verification 0.12 s, wall 2.00 s"
+        );
+        assert_eq!(
+            timing_cell(Some(2_000_000), Some(&timing)),
+            "encoder 1.50 s · wall 2.00 s"
+        );
+    }
+}

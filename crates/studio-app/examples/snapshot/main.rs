@@ -261,6 +261,7 @@ impl Driver {
 
 fn report(destination: &str, long: bool) -> JobReport {
     JobReport {
+        timing: None,
         trace: None,
         pass_digest: None,
         destination: WirePath::Utf8(destination.into()),

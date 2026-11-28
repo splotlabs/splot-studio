@@ -437,6 +437,27 @@ pub struct JobReport {
     /// The decision trace of a job that asked for one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trace: Option<TraceOutcome>,
+    /// How long the parts of an encode took. Absent for a first pass and
+    /// for a report of an older engine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timing: Option<JobTiming>,
+}
+
+/// The time that the job thread of the engine spent in each part of an
+/// encode, from a monotonic clock, in microseconds. One run on one
+/// computer: other work on the computer changes the values. The encoder can
+/// work on its own threads, so the parts do not add up to the wall time.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JobTiming {
+    /// Reading and converting source frames while the job encodes.
+    pub source_us: u64,
+    /// Encoder calls and packet writes, the flush included.
+    pub encoder_us: u64,
+    /// The verification checks of the finished temporary file.
+    pub verifying_us: u64,
+    /// Writing the decision trace file. Zero without a trace.
+    pub trace_us: u64,
 }
 
 /// Why a probe or job did not succeed.
