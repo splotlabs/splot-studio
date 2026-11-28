@@ -227,6 +227,7 @@ impl Rig {
             // The picture area reports its size when the window first lays it out.
             studio_app::render_compare(&self.window, self.session.compare());
             studio_app::render_compare_pictures(&self.window, self.session.compare_pictures());
+            studio_app::render_compare_actions(&self.window, &self.session);
             self.frame();
             if done(&self.session)
                 && self.inputs.borrow().is_empty()
@@ -808,6 +809,17 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::DownArrow),
         [PictureInput::Mode(1)]
     );
+    // Further back: the actions of side B and its Choose File. Side A is the
+    // source. Its actions are disabled, so the focus passes them.
+    rig.inputs.borrow_mut().clear();
+    assert_eq!(rig.back(Key::Return), [Input::Reencode(Side::B)]);
+    assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
+    assert!(rig.sent().is_empty());
+    let a = rig.global().get_a_actions();
+    assert!(!a.can_analyze && !a.can_reuse && !a.reason.is_empty());
     rig.inputs.borrow_mut().clear();
     rig.inputs
         .borrow_mut()

@@ -42,7 +42,7 @@ export { ReferenceLinkRow, ReferenceSlotRow, References } from "references.slint
 export { Analysis, AnalysisState, ByteCell, ByteLine, ByteRegion, EvidenceRow, Legend, NavRow, NavStep, Property } from "analyze.slint";
 
 // Which workspace the shell shows.
-export { CompareSetting, CompareSide, CompareState, Comparison } from "compare.slint";
+export { CompareActions, CompareSetting, CompareSide, CompareState, Comparison } from "compare.slint";
 export { MetricFrame, MetricValue, QualityMetrics } from "metrics.slint";
 export { CompareArrangement, ComparePictures } from "compare-pictures.slint";
 import { DecisionTraces, TraceResult, TraceSetup } from "trace.slint";
@@ -97,7 +97,7 @@ export struct Fact {
 // One job of the Jobs list. `state` says it
 // in words; the tone only repeats it. The bar shows only when the share is
 // known (`progress-known`); an operation without progress shows none.
-export enum JobAction { clone-settings, reencode, final-pass }
+export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
 
 export struct JobRow {
     kind: string,
@@ -114,6 +114,8 @@ export struct JobRow {
     can-clone-settings: bool,
     can-reencode: bool,
     can-encode-with-pass: bool,
+    // A completed encode: its verified result opens in Analyze and Compare.
+    can-open-result: bool,
     // Kind, name, state and detail for screen readers.
     accessible: string,
 }
@@ -521,6 +523,27 @@ component JobList inherits VerticalLayout {
             }
         }
 
+        if job.can-open-result: HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-4;
+
+            LinkButton {
+                min-height: 0;
+                text: "Open in Analyze";
+                quiet: true;
+                description: "Inspect the converted file of " + job.name + " in Analyze";
+                clicked => { root.action(i, JobAction.analyze); }
+            }
+
+            LinkButton {
+                min-height: 0;
+                text: "Compare with Source";
+                quiet: true;
+                description: "Pair the converted file of " + job.name + " with the source that its job read";
+                clicked => { root.action(i, JobAction.compare); }
+            }
+        }
+
         if job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: HorizontalLayout {
             alignment: start;
             spacing: Tokens.space-4;
@@ -549,6 +572,41 @@ component JobList inherits VerticalLayout {
                 clicked => { root.action(i, JobAction.final-pass); }
             }
         }
+    }
+}
+
+// Clone Settings and Re-encode for the converted file that Encode shows.
+// While they cannot start, the links are disabled and `reason` says why.
+component ResultReuse inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <string> reason;
+    callback action(JobAction);
+
+    spacing: Tokens.space-1;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-4;
+
+        LinkButton {
+            text: "Clone Settings";
+            quiet: true;
+            enabled: root.enabled;
+            description: "Check the settings of this encode. Then copy them into the settings. The job stays as it is.";
+            clicked => { root.action(JobAction.clone-settings); }
+        }
+
+        LinkButton {
+            text: "Re-encode";
+            quiet: true;
+            enabled: root.enabled;
+            description: "Check a new encode with the settings of this encode. The old job and its file stay as they are.";
+            clicked => { root.action(JobAction.reencode); }
+        }
+    }
+
+    if !root.enabled && root.reason != "": Caption {
+        text: root.reason;
     }
 }
 
@@ -959,6 +1017,8 @@ export component AppWindow inherits Window {
     in property <[JobRow]> jobs;
     in property <bool> job-can-generate-pass;
     in property <bool> job-actions-enabled;
+    // Why the job actions are disabled, when they are.
+    in property <string> job-actions-reason;
     in property <string> job-related-title;
     in property <string> job-related-detail;
     in property <bool> job-related-ready;
@@ -1188,6 +1248,8 @@ export component AppWindow inherits Window {
     callback validation-pick-context();
     callback validation-clear-context();
     callback job-action(int, JobAction);
+    // Clone Settings or Re-encode for the converted file that Encode shows.
+    callback result-action(JobAction);
     callback job-generate-pass();
     callback job-related-approve();
     callback job-related-decline();
@@ -2093,6 +2155,14 @@ export component AppWindow inherits Window {
                                         }
                                     }
 
+                                    if root.can-analyze-result: ResultReuse {
+                                        enabled: root.job-actions-enabled;
+                                        reason: root.job-actions-reason;
+                                        action(kind) => {
+                                            root.result-action(kind);
+                                        }
+                                    }
+
                                     if root.reveal-error != "": Text {
                                         text: root.reveal-error;
                                         color: Tokens.error;
@@ -2396,6 +2466,14 @@ export component AppWindow inherits Window {
                                                 clicked => {
                                                     root.compare-result-requested();
                                                 }
+                                            }
+                                        }
+
+                                        if root.can-analyze-result && root.view-mode == ViewMode.list: ResultReuse {
+                                            enabled: root.job-actions-enabled;
+                                            reason: root.job-actions-reason;
+                                            action(kind) => {
+                                                root.result-action(kind);
                                             }
                                         }
                                     }

@@ -7,9 +7,10 @@
 use slint::{ComponentHandle, SharedString};
 
 use super::model;
-use crate::compare::Compare;
+use crate::compare::{Compare, SideActions};
 use crate::present::compare::{self as text, SideText, State};
-use crate::ui::{AppWindow, CompareSetting, CompareSide, CompareState, Comparison};
+use crate::session::Session;
+use crate::ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
 
 fn lines<T: AsRef<str>>(lines: &[T]) -> slint::ModelRc<SharedString> {
     model(lines.iter().map(|line| line.as_ref().into()).collect())
@@ -25,6 +26,38 @@ fn side(side: &SideText) -> CompareSide {
 
 fn int(value: u64) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+fn actions(actions: SideActions) -> CompareActions {
+    let mut reasons: Vec<String> = Vec::new();
+    for reason in [&actions.analyze, &actions.job]
+        .into_iter()
+        .filter_map(|action| action.as_ref().err())
+    {
+        if !reasons.contains(reason) {
+            reasons.push(reason.clone());
+        }
+    }
+    CompareActions {
+        analyze_text: match actions.analyze {
+            Ok(output) => format!("Open Output {output} in Analyze").into(),
+            Err(_) => "Open in Analyze".into(),
+        },
+        can_analyze: actions.analyze.is_ok(),
+        can_reuse: actions.job.is_ok(),
+        reason: reasons.join(" ").into(),
+    }
+}
+
+/// Pushes the actions of both sides. They depend on the comparison, its
+/// selected row and the Encode queue, so every change redraws them.
+///
+/// Public so UI tests can show a state.
+pub fn render_compare_actions(window: &AppWindow, session: &Session) {
+    use studio_domain::compare::Side;
+    let global = window.global::<Comparison>();
+    global.set_a_actions(actions(session.compare_actions(Side::A)));
+    global.set_b_actions(actions(session.compare_actions(Side::B)));
 }
 
 /// Pushes the whole Compare workspace.

@@ -48,8 +48,16 @@ impl Session {
         if self.shut_down {
             return Outcome::nothing();
         }
+        let before = self.compare_pictures.position();
         let effects = self.compare_pictures.input(input);
-        self.run_compare_pictures(effects)
+        let mut outcome = self.run_compare_pictures(effects);
+        let position = self.compare_pictures.position();
+        if position != before {
+            // A step in the picture views selects the metric row of the pair.
+            self.metrics.follow(position);
+            outcome.compare = self.metrics.take_dirty();
+        }
+        outcome
     }
 
     /// Brings the picture area up to date with the pair and the workspace.

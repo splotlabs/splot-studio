@@ -55,7 +55,7 @@ struct ScanOutcome {
 pub struct Timeline {
     scan: Option<u64>,
     decode_selection: Option<LayerDecodeSelection>,
-    collecting: bool,
+    pub(super) collecting: bool,
     cancelling: bool,
     outcome: Option<ScanOutcome>,
     range: TimelineRange,
@@ -237,6 +237,8 @@ impl Analysis {
                 | Input::FindingStep(_)
         ) {
             self.cancel_timeline_location(at);
+            // The user chose another element than the output Compare asked for.
+            self.documents[at].output_target = None;
         }
     }
 

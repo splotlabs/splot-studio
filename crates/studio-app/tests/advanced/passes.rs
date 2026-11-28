@@ -114,6 +114,7 @@ fn choose_job(rig: &Rig, action: JobAction, title: &str) {
             JobAction::FinalPass => job.can_encode_with_pass,
             JobAction::Reencode => job.can_reencode,
             JobAction::CloneSettings => job.can_clone_settings && job.can_reencode,
+            JobAction::Analyze | JobAction::Compare => job.can_open_result,
         })
     };
     rig.until(title, || {
@@ -219,8 +220,12 @@ pub(super) fn workflow(rig: Rig, scratch: &Path) -> Result<(), Box<dyn Error>> {
     assert!(fs::read(replayed.destination.to_path_buf()?)? == final_bytes);
 
     choose_job(&rig, JobAction::CloneSettings, "Clone settings");
-    let saved = rig.saved("the cloned draft", |journal| journal.settings == requested);
-    assert_eq!(saved.items.len(), 4);
+    let saved = rig.saved("the cloned draft", |journal| {
+        journal.settings == requested && journal.items.len() == 5
+    });
+    // The source of the job waits for Convert as a new request.
+    assert!(matches!(saved.items[4].state, JournalState::Waiting));
+    assert_eq!(saved.items[4].source, final_job.source);
     assert_eq!(saved.items[1], first);
     assert_eq!(saved.items[2], final_pass);
     assert_eq!(saved.items[3], replay);

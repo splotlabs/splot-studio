@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The place of a selection, as a bookmark keeps it, and the way back to it.
+//! The place of a selection, as a bookmark keeps it, and the way back to
+//! it. Also the output picture that Compare asks Analyze to select.
 //!
 //! A place names a byte of a file by content, not by path: the SHA-256 of
 //! the whole file and the first byte of the selected element. A byte offset
@@ -9,11 +10,15 @@
 //! revisions. A block or transform selection is not kept. Its place is the
 //! element and the output picture that hold it.
 
+use std::path::PathBuf;
+
 use studio_domain::analysis::{Row, SourceDigest};
+use studio_domain::job::SourceFingerprint;
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::timeline::TimelineTarget;
 
-use super::document::whole_digest;
-use super::{Analysis, Document, Effect, Input, extent};
+use super::document::{same_file, whole_digest};
+use super::{Analysis, Document, Effect, Input, Origin, Phase, extent};
 
 /// The place of the selection of one document.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,5 +94,135 @@ impl Analysis {
             }
         }
         out
+    }
+}
+
+/// An output picture that Compare asked Analyze to select, with the file
+/// as Compare read it. Output ordinals have a meaning only for that file
+/// and its decoder operating point.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutputTarget {
+    /// The output ordinal.
+    pub output: u64,
+    /// The decoder operating point of the ordinal.
+    pub selection: LayerDecodeSelection,
+    /// The file as Compare read it.
+    pub fingerprint: SourceFingerprint,
+    /// SHA-256 of the whole file, when Compare hashed it.
+    pub digest: Option<SourceDigest>,
+    /// Studio started the timeline build for this target.
+    pub(super) building: bool,
+}
+
+impl OutputTarget {
+    /// Output `output` of the file that Compare read with this fingerprint
+    /// and digest, at this decoder operating point.
+    #[must_use]
+    pub const fn new(
+        output: u64,
+        selection: LayerDecodeSelection,
+        fingerprint: SourceFingerprint,
+        digest: Option<SourceDigest>,
+    ) -> Self {
+        Self {
+            output,
+            selection,
+            fingerprint,
+            digest,
+            building: false,
+        }
+    }
+}
+
+impl Analysis {
+    /// Shows the document of `path`, or opens it when no document reads
+    /// that file. Then selects output picture `target.output` once the read
+    /// ends: Studio builds the timeline of the document when it has none.
+    /// A read or a timeline that already exists is used again.
+    pub(crate) fn open_output(
+        &mut self,
+        path: PathBuf,
+        origin: Origin,
+        target: OutputTarget,
+    ) -> Vec<Effect> {
+        let mut out = Vec::new();
+        self.dirty = true;
+        let usable = |doc: &Document| {
+            doc.path == path && !matches!(doc.phase, Phase::Failed { .. } | Phase::Missing)
+        };
+        match self.documents.iter().position(usable) {
+            Some(at) => {
+                self.cancel_timeline_location(self.shown);
+                self.show_document(at, &mut out);
+            }
+            None => self.open(path.clone(), origin, &mut out),
+        }
+        // `open` refuses a document over the limit and says so.
+        if let Some(at) = self.documents.iter().position(usable) {
+            self.documents[at].output_target = Some(target);
+            self.advance_output(at, &mut out);
+        }
+        out
+    }
+
+    /// Takes the next step to the output picture that document `at` waits
+    /// for: none while its read runs, the timeline build, then the selection.
+    pub(super) fn advance_output(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let Some(doc) = self.documents.get_mut(at) else {
+            return;
+        };
+        let Some(target) = doc.output_target.clone() else {
+            return;
+        };
+        let output = target.output;
+        let summary = match &doc.phase {
+            Phase::Open(summary) => summary,
+            Phase::Unread | Phase::Opening | Phase::Cancelling => return,
+            // The document says why it has no facts.
+            _ => {
+                doc.output_target = None;
+                return;
+            }
+        };
+        let same = match (&target.digest, whole_digest(summary)) {
+            (Some(then), Some(now)) => then == now,
+            _ => same_file(target.fingerprint, summary.fingerprint),
+        };
+        let problem = if !same {
+            Some(format!(
+                "The file changed after Compare read it. Studio did not select output {output}."
+            ))
+        } else if doc.layer_decode_selection() != target.selection {
+            Some(format!(
+                "This document decodes other layers than Compare. Studio did not select \
+                 output {output}."
+            ))
+        } else if target.building
+            && !doc.timeline.collecting
+            && !doc.timeline.has_verified_index(target.selection)
+        {
+            Some(format!(
+                "The timeline is not complete. Studio did not select output {output}."
+            ))
+        } else {
+            None
+        };
+        if let Some(problem) = problem {
+            doc.output_target = None;
+            doc.notice = Some(problem);
+            self.dirty = true;
+            return;
+        }
+        if doc.timeline.has_verified_index(target.selection) {
+            doc.output_target = None;
+            let select = Input::TimelineSelect(TimelineTarget::Output { index: output });
+            self.timeline_input(at, &select, out);
+        } else if !doc.timeline.collecting {
+            if let Some(target) = &mut doc.output_target {
+                target.building = true;
+            }
+            self.timeline_input(at, &Input::TimelineBuild, out);
+        }
+        self.dirty = true;
     }
 }

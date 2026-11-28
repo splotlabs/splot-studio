@@ -267,6 +267,7 @@ impl Controller {
         render_compare(window, session.compare());
         render_metrics(window, session.compare(), session.metrics());
         render_compare_pictures(window, session.compare_pictures());
+        crate::render_compare_actions(window, &session);
         crate::render_investigation(window, &session);
         render_trace(window, session.state(), session.trace());
         render_jobs(window, &session.jobs());
@@ -343,16 +344,41 @@ impl Controller {
                 let Ok(index) = usize::try_from(index) else {
                     return;
                 };
+                with(&ctl, |ctl| {
+                    let mut session = ctl.session.borrow_mut();
+                    let now = Instant::now();
+                    let outcome = match action {
+                        JobAction::Analyze => session.job_result(index, Workspace::Analyze, now),
+                        JobAction::Compare => session.job_result(index, Workspace::Compare, now),
+                        JobAction::CloneSettings => {
+                            session.prepare_job_action(index, RelatedAction::CloneSettings, now)
+                        }
+                        JobAction::Reencode => {
+                            session.prepare_job_action(index, RelatedAction::Reencode, now)
+                        }
+                        JobAction::FinalPass => {
+                            session.prepare_job_action(index, RelatedAction::FinalPass, now)
+                        }
+                    };
+                    drop(session);
+                    ctl.handle(outcome);
+                });
+            }
+        });
+        window.on_result_action({
+            let ctl = Rc::downgrade(self);
+            move |action| {
                 let action = match action {
                     JobAction::CloneSettings => RelatedAction::CloneSettings,
                     JobAction::Reencode => RelatedAction::Reencode,
-                    JobAction::FinalPass => RelatedAction::FinalPass,
+                    // The result panel has its own Analyze and Compare buttons.
+                    JobAction::FinalPass | JobAction::Analyze | JobAction::Compare => return,
                 };
                 with(&ctl, |ctl| {
-                    let outcome =
-                        ctl.session
-                            .borrow_mut()
-                            .prepare_job_action(index, action, Instant::now());
+                    let outcome = ctl
+                        .session
+                        .borrow_mut()
+                        .prepare_result_action(action, Instant::now());
                     ctl.handle(outcome);
                 });
             }

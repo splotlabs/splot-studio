@@ -22,6 +22,15 @@ export struct CompareSide {
     exact: [string],
 }
 
+// What Compare offers for one side. `reason` says why a disabled action
+// is unavailable.
+export struct CompareActions {
+    analyze-text: string,
+    can-analyze: bool,
+    can-reuse: bool,
+    reason: string,
+}
+
 // One option that the two encode jobs did not set alike.
 export struct CompareSetting {
     key: string,
@@ -38,6 +47,8 @@ export global Comparison {
     in property <string> notice;
     in property <CompareSide> a;
     in property <CompareSide> b;
+    in property <CompareActions> a-actions;
+    in property <CompareActions> b-actions;
 
     in property <string> verdict;
     in property <bool> verdict-problem;
@@ -63,13 +74,23 @@ export global Comparison {
     callback edit-offset(int);
     callback set-grain(bool);
     callback close();
+    // Side 0 is A, side 1 is B.
+    callback analyze(int);
+    callback clone-settings(int);
+    callback reencode(int);
 }
 
 component SideCard inherits Rectangle {
     in property <string> title;
     in property <CompareSide> side;
     in property <bool> busy;
+    // A pair exists: the card offers the actions of its side.
+    in property <bool> paired;
+    in property <CompareActions> actions;
     callback pick();
+    callback analyze();
+    callback clone-settings();
+    callback reencode();
 
     border-radius: Tokens.radius-medium;
     background: Tokens.track;
@@ -116,6 +137,53 @@ component SideCard inherits Rectangle {
         for value in root.side.exact: Caption {
             text: value;
             wrap: char-wrap;
+        }
+
+        if root.paired: HorizontalLayout {
+            alignment: start;
+
+            LinkButton {
+                min-height: 0;
+                quiet: true;
+                text: root.actions.analyze-text;
+                enabled: root.actions.can-analyze;
+                description: "Show this stream in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
+                clicked => {
+                    root.analyze();
+                }
+            }
+        }
+
+        if root.paired: HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-4;
+
+            LinkButton {
+                min-height: 0;
+                quiet: true;
+                text: "Clone Settings";
+                enabled: root.actions.can-reuse;
+                description: "Check the settings of the encode job of this file. Then copy them into the settings of Encode. The job stays as it is.";
+                clicked => {
+                    root.clone-settings();
+                }
+            }
+
+            LinkButton {
+                min-height: 0;
+                quiet: true;
+                text: "Re-encode";
+                enabled: root.actions.can-reuse;
+                description: "Check a new encode with the settings of the encode job of this file. The old job and its file stay as they are.";
+                clicked => {
+                    root.reencode();
+                }
+            }
+        }
+
+        if root.paired && root.actions.reason != "": Caption {
+            text: root.actions.reason;
+            wrap: word-wrap;
         }
     }
 }
@@ -190,9 +258,20 @@ export component CompareView inherits VerticalLayout {
             title: "Side A";
             side: Comparison.a;
             busy: root.busy;
+            paired: Comparison.state != CompareState.empty;
+            actions: Comparison.a-actions;
             width: root.side-width;
             pick => {
                 Comparison.pick(0);
+            }
+            analyze => {
+                Comparison.analyze(0);
+            }
+            clone-settings => {
+                Comparison.clone-settings(0);
+            }
+            reencode => {
+                Comparison.reencode(0);
             }
         }
 
@@ -200,9 +279,20 @@ export component CompareView inherits VerticalLayout {
             title: "Side B";
             side: Comparison.b;
             busy: root.busy;
+            paired: Comparison.state != CompareState.empty;
+            actions: Comparison.b-actions;
             width: root.side-width;
             pick => {
                 Comparison.pick(1);
+            }
+            analyze => {
+                Comparison.analyze(1);
+            }
+            clone-settings => {
+                Comparison.clone-settings(1);
+            }
+            reencode => {
+                Comparison.reencode(1);
             }
         }
     }
