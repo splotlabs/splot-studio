@@ -1246,6 +1246,65 @@ fn a_dead_workers_trace_temporary_file_is_cleaned_up_with_its_output() {
 }
 
 #[test]
+fn an_announced_temporary_file_takes_the_slot_that_its_name_gives() {
+    let (output, trace) = (
+        abs("/m/.a.ivf.Xy12Z9.partial"),
+        abs("/m/.a.ivf.splot-trace.Q1.partial"),
+    );
+    let foreign = if cfg!(windows) {
+        WirePath::Unix(vec![0xff])
+    } else {
+        WirePath::Windows(vec![0xD800])
+    };
+    let wire = |path: &PathBuf| WirePath::from_path(path);
+    let announced = |trace_job: bool, announcements: Vec<WirePath>| {
+        let mut app = App::new();
+        if trace_job {
+            app.apply(Intent::TraceEdited(Some(TraceRequest::default())));
+        }
+        app.add(&["/m/a.y4m"], ready);
+        let (id, _) = convert(&mut app);
+        for partial in announcements {
+            app.event(id, Event::Working { partial });
+        }
+        let attempt = app.state.items()[0].attempt();
+        attempt.map(|a| (a.partial.clone(), a.trace_partial.clone()))
+    };
+    // A path that cannot name a file here, then one of another file and one
+    // in another folder: none takes a slot. The real ones still do.
+    let unknown = vec![
+        foreign.clone(),
+        wire(&abs("/m/.b.ivf.Xy12Z9.partial")),
+        wire(&abs("/elsewhere/.a.ivf.Xy12Z9.partial")),
+    ];
+    let mut first_undecodable = unknown.clone();
+    first_undecodable.extend([wire(&output), wire(&trace)]);
+    assert_eq!(
+        announced(true, first_undecodable),
+        Some((Some(output.clone()), Some(trace.clone())))
+    );
+    assert_eq!(announced(true, unknown), Some((None, None)));
+    // The trace temporary file first.
+    assert_eq!(
+        announced(true, vec![wire(&trace), wire(&output)]),
+        Some((Some(output.clone()), Some(trace.clone())))
+    );
+    // A job without a trace has no trace temporary file.
+    assert_eq!(
+        announced(false, vec![wire(&trace), wire(&output)]),
+        Some((Some(output.clone()), None))
+    );
+    // A second announcement of a kind does not replace the first.
+    assert_eq!(
+        announced(
+            true,
+            vec![wire(&output), wire(&abs("/m/.a.ivf.Other1.partial"))]
+        ),
+        Some((Some(output), None))
+    );
+}
+
+#[test]
 fn shutdown_records_the_converting_file_as_interrupted_with_its_partial() {
     let mut app = App::new();
     app.add(&["/m/a.y4m", "/m/b.y4m"], ready);
