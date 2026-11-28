@@ -119,7 +119,10 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "fast_decode":true,
         "multi_frame_header":true,
         "disable_loopfilters_across_tiles":true,
-        "profile":"0"
+        "profile":"0",
+        "level":16,
+        "tier":"high",
+        "single_picture":true
     }))
 }
 

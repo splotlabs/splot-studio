@@ -85,6 +85,9 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
         "resize_denominator" => Class::named(OUTPUT, "Output resize", false),
         "multi_frame_header" => Class::named(OUTPUT, "Multi-frame header", true),
         "profile" => Class::named(OUTPUT, "Sequence profile", true),
+        "level" => Class::named(OUTPUT, "Sequence level", true),
+        "tier" => Class::named(OUTPUT, "Sequence tier", true),
+        "single_picture" => Class::named(OUTPUT, "Single picture", true),
         "key_frame_metadata" => Class::named(OUTPUT, "Keyframe metadata payloads", true),
         "frame_metadata" => Class::named(OUTPUT, "Per-frame metadata", true),
         "width" => Class::named(SOURCE, "Source width", false),
@@ -102,18 +105,18 @@ pub(crate) fn classification(descriptor: &OptionDescriptor) -> Option<Classifica
 const PRESET_GROUPS: &[(&str, &[&str])] = &[
     ("partition", &[
         "breakout_area", "ext_four_way_margin", "ext_partitions", "ext_three_way_margin",
-        "extended_sdp", "leaf_reuse", "max_block_log2", "min_block_log2", "none_breakout",
-        "partition_early_exit", "pd0_leaf_bits", "pd_window", "ref_intra_margin",
+        "extended_sdp", "leaf_reuse", "max_block_log2", "max_pb_aspect_ratio", "min_block_log2",
+        "none_breakout", "partition_early_exit", "pd0_leaf_bits", "pd_window", "ref_intra_margin",
         "ref_intra_refresh", "sb256_min_height", "sdp", "sdp_chroma_search",
     ]),
     ("intra", &[
         "cfl_filter", "cfl_zero_alpha", "dip", "dip_trials", "intra_modes", "mhccp", "mrl_trials",
     ]),
     ("transform", &[
-        "cctx", "cctx_candidates", "full_trials", "inter_ddt", "inter_ist", "inter_ist_rd",
-        "inter_tx_split", "intra_ist_rd", "ist_sets", "parity_hiding", "rdoq", "rdoq_every_type",
-        "tcq", "tcq_search_trellis", "tcq_type_trellis", "tx_partition_search", "tx_type_depth",
-        "tx_type_model_keep",
+        "cctx", "cctx_candidates", "chroma_dct_only", "full_trials", "inter_ddt", "inter_ist",
+        "inter_ist_rd", "inter_tx_split", "intra_ist_rd", "ist_sets", "parity_hiding", "rdoq",
+        "rdoq_every_type", "reduced_tx_part_set", "reduced_tx_set", "tcq", "tcq_search_trellis",
+        "tcq_type_trellis", "tx_partition_search", "tx_type_depth", "tx_type_model_keep",
     ]),
     ("inter", &[
         "bawp", "bawp_search", "cdf_avg_across_tiles", "cdf_carry", "cdf_update_tile",
@@ -132,10 +135,11 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "tip_output", "tip_output_search", "tip_refinemv", "warp", "warp_interintra",
     ]),
     ("filters", &[
-        "ccso_bo_band_log2", "ccso_candidates", "ccso_reuse", "cdef_damping_search",
-        "cdef_on_skip", "cdef_pairs", "cdef_strengths", "deblock_luma_split",
-        "deblock_offset_bits", "df_sub_pu", "gdf_candidates", "loop_filter_search",
-        "lr_chroma_unit_sizes", "lr_unit_sizes", "wiener_ns", "wiener_ns_chroma",
+        "ccso_bo_band_log2", "ccso_candidates", "ccso_reuse", "ccso_unit_sb",
+        "cdef_damping_search", "cdef_on_skip", "cdef_on_skip_mode", "cdef_pairs",
+        "cdef_strengths", "deblock_luma_split", "deblock_offset_bits", "df_sub_pu",
+        "gdf_candidates", "gdf_unit_sb", "loop_filter_search", "lr_chroma_unit_sizes",
+        "lr_tools_disable", "lr_unit_sizes", "wiener_ns", "wiener_ns_chroma",
         "wiener_ns_classes",
     ]),
     ("screen_content", &[
@@ -144,7 +148,8 @@ const PRESET_GROUPS: &[(&str, &[&str])] = &[
         "screen_detect",
     ]),
     ("lossless", &[
-        "lossless_dpcm", "lossless_inter_tx",
+        "lossless_dpcm", "lossless_fsc", "lossless_inter_tx", "lossless_intrabc",
+        "lossless_palette",
     ]),
     ("gop", &[
         "bitrate_mini_gop_size", "delta_q_res", "key_qindex_boost", "lookahead_frames",
