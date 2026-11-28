@@ -26,6 +26,12 @@ impl Controller {
                 ctl.compare(|session| session.compare_input(input, Instant::now()));
             });
         });
+        let weak = Rc::downgrade(self);
+        crate::bind_compare_pictures(window, move |input| {
+            with(&weak, |ctl| {
+                ctl.compare(|session| session.compare_pictures_input(input));
+            });
+        });
     }
 
     /// Asks for one AV2 file of the comparison.

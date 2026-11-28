@@ -1,0 +1,727 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The picture area of the Compare workspace: one row of the alignment as
+// side A or side B, side by side, as a wipe, or as exact differences. One
+// toolbar, the pictures, one transport row and the sample inspector. Rust
+// owns every picture, value and string. Nothing here decodes, aligns or
+// subtracts. Nothing here animates.
+
+import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
+import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
+import { Tokens } from "tokens.slint";
+
+export enum CompareArrangement { one, two, wipe }
+
+export global ComparePictures {
+    // The comparison is read: the area is shown.
+    in property <bool> available;
+    in property <StageState> state;
+    // Why there is no picture, or what the engine does for the selected row.
+    in property <string> message;
+    in property <CompareArrangement> arrangement;
+    in property <image> first;
+    in property <image> second;
+    in property <bool> has-first;
+    in property <bool> has-second;
+    in property <string> first-label;
+    in property <string> second-label;
+    // Physical pixels per sample. Zero is Fit.
+    in property <int> magnification;
+
+    in property <[string]> mode-labels;
+    in-out property <int> mode-index;
+    in property <bool> single;
+    in property <bool> showing-b;
+    in property <bool> difference;
+    in property <[string]> surface-labels;
+    in-out property <int> surface-index;
+    in property <[string]> zoom-labels;
+    in-out property <int> zoom-index;
+    // Both sides have one geometry: zoom, pan, wipe and samples work.
+    in property <bool> shared;
+    in-out property <bool> signed;
+    in property <[string]> gain-labels;
+    in-out property <int> gain-index;
+    // From 0 (all of side B) to 1 (all of side A).
+    in property <float> wipe;
+
+    in property <int> row;
+    in property <int> rows;
+    in property <string> row-text;
+    in property <string> row-status;
+    in property <bool> row-unmatched;
+    in property <[string]> notes;
+
+    in property <string> sample-x;
+    in property <string> sample-y;
+    in property <[string]> sample-lines;
+    in property <bool> sample-problem;
+    in property <string> sample-copy;
+    in property <bool> marker;
+    in property <float> marker-x;
+    in property <float> marker-y;
+    in property <string> spoken;
+
+    callback choose-mode(int);
+    callback show-side(int);
+    callback hold(bool);
+    callback choose-surface(int);
+    callback choose-zoom(int);
+    callback pan(length, length);
+    // Thousandths of the picture width.
+    callback set-wipe(int);
+    callback set-signed(bool);
+    callback choose-gain(int);
+    callback step(int);
+    callback seek(int);
+    // The area and the gap between two pictures, in physical pixels.
+    callback resized(int, int, int);
+    callback pick(int, int, int, int);
+    callback read-sample(string, string);
+    callback move-sample(int, int);
+    callback clear-sample();
+}
+
+// One picture in its own frame: scaled to fit, or at whole pixels per
+// sample. A picture is never stretched. Fit never smooths an enlargement.
+component Pane inherits Rectangle {
+    in property <image> picture;
+    in property <bool> has-picture;
+    in property <string> label;
+    in property <int> magnification;
+    in property <bool> marker;
+    in property <float> marker-x;
+    in property <float> marker-y;
+    property <float> fit-scale: min(root.width / 1phx / max(1, root.picture.width),
+        root.height / 1phx / max(1, root.picture.height));
+    property <float> paint-scale: root.magnification == 0 ? root.fit-scale : root.magnification;
+    out property <length> paint-width: max(1, round(root.picture.width * root.paint-scale)) * 1phx;
+    out property <length> paint-height: max(1, round(root.picture.height * root.paint-scale)) * 1phx;
+    out property <length> paint-x: floor((root.width - root.paint-width) / 2 / 1phx) * 1phx;
+    out property <length> paint-y: floor((root.height - root.paint-height) / 2 / 1phx) * 1phx;
+
+    background: Tokens.stage;
+    clip: true;
+
+    if root.has-picture: Image {
+        x: root.paint-x;
+        y: root.paint-y;
+        width: root.paint-width;
+        height: root.paint-height;
+        source: root.picture;
+        image-fit: fill;
+        image-rendering: root.magnification == 0 && root.fit-scale < 1 ? smooth : ImageRendering.pixelated;
+        accessible-role: none;
+    }
+
+    if !root.has-picture: Text {
+        x: Tokens.space-4;
+        width: parent.width - 2 * Tokens.space-4;
+        height: parent.height;
+        text: root.label;
+        color: Tokens.on-stage-secondary;
+        font-size: Tokens.type-caption * 1rem;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+
+    // The selected sample: a ring that both a light and a dark picture show.
+    if root.has-picture && root.marker: Rectangle {
+        x: root.paint-x + root.paint-width * root.marker-x - self.width / 2;
+        y: root.paint-y + root.paint-height * root.marker-y - self.height / 2;
+        width: 13px;
+        height: 13px;
+        border-radius: self.width / 2;
+        border-width: 2px;
+        border-color: white;
+
+        Rectangle {
+            x: 2px;
+            y: 2px;
+            width: parent.width - 4px;
+            height: parent.height - 4px;
+            border-radius: self.width / 2;
+            border-width: 1px;
+            border-color: black;
+        }
+    }
+
+    if root.has-picture && root.label != "": Badge {
+        x: Tokens.space-2;
+        y: Tokens.space-2;
+        limit: parent.width - 2 * Tokens.space-2;
+        text: root.label;
+    }
+}
+
+// The pictures and the keys that drive them. Left and Right step one row,
+// Page Up and Page Down ten rows, Home and End go to the ends. W, A, S and D
+// pan a zoomed view. I, J, K and L move the sample. In the single view,
+// Space changes the side and holding O shows the other side. In the wipe
+// view, the square brackets move the line.
+component PictureArea inherits KeyboardFocus {
+    property <length> gap: Tokens.space-1;
+    property <bool> two: ComparePictures.arrangement == CompareArrangement.two;
+    property <bool> wiping: ComparePictures.arrangement == CompareArrangement.wipe;
+    property <bool> shown: ComparePictures.state == StageState.picture;
+    property <length> pane-width: root.two ? floor((root.width - root.gap) / 2 / 1phx) * 1phx : root.width;
+    property <bool> zoomed: ComparePictures.shared && ComparePictures.magnification > 0;
+    property <bool> can-sample: root.shown && ComparePictures.shared;
+    // The line of the wipe, in whole physical pixels from the left edge.
+    property <length> split: round((left.paint-x + left.paint-width * ComparePictures.wipe) / 1phx) * 1phx;
+    property <length> drag-x;
+    property <length> drag-y;
+    property <bool> dragged;
+    // O is down: its release lets go, whatever Rust says meanwhile.
+    property <bool> key-held;
+
+    function report-size() {
+        ComparePictures.resized(round(root.width / 1phx), round(root.height / 1phx), round(root.gap / 1phx));
+    }
+
+    init => {
+        root.report-size();
+    }
+    changed width => {
+        root.report-size();
+    }
+    changed height => {
+        root.report-size();
+    }
+
+    accessible-role: image;
+    accessible-label: ComparePictures.spoken;
+    accessible-description: "Left and Right step one row. Page Up and Page Down step ten rows. Home and End go to the first and the last row."
+        + (ComparePictures.single ? " Space shows the other side. Hold O to see the other side for a moment." : "")
+        + (root.wiping ? " The square bracket keys move the wipe line." : "")
+        + (root.zoomed ? " Press W, A, S or D to pan." : "")
+        + (root.can-sample ? " Click a sample, or press I, J, K or L to move the sample." : "");
+    // A screen reader cannot hold a key: its action changes the side.
+    accessible-action-default => {
+        if ComparePictures.single {
+            ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
+        }
+    }
+
+    key-pressed(event) => {
+        if (event.text == "o" || event.text == "O") && (ComparePictures.single || root.key-held) {
+            root.keyboard-used();
+            if !root.key-held {
+                root.key-held = true;
+                ComparePictures.hold(true);
+            }
+            return accept;
+        }
+        if event.text == " " && ComparePictures.single {
+            root.keyboard-used();
+            ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
+            return accept;
+        }
+        if root.wiping && (event.text == "[" || event.text == "]") {
+            root.keyboard-used();
+            ComparePictures.set-wipe(round(ComparePictures.wipe * 1000) + (event.text == "[" ? -10 : 10));
+            return accept;
+        }
+        if root.zoomed && (event.text == "a" || event.text == "A" || event.text == "d" || event.text == "D") {
+            root.keyboard-used();
+            ComparePictures.pan(event.text == "a" || event.text == "A" ? -32px : 32px, 0px);
+            return accept;
+        }
+        if root.zoomed && (event.text == "w" || event.text == "W" || event.text == "s" || event.text == "S") {
+            root.keyboard-used();
+            ComparePictures.pan(0px, event.text == "w" || event.text == "W" ? -32px : 32px);
+            return accept;
+        }
+        if root.can-sample && (event.text == "j" || event.text == "J" || event.text == "l" || event.text == "L") {
+            root.keyboard-used();
+            ComparePictures.move-sample(event.text == "j" || event.text == "J" ? -1 : 1, 0);
+            return accept;
+        }
+        if root.can-sample && (event.text == "i" || event.text == "I" || event.text == "k" || event.text == "K") {
+            root.keyboard-used();
+            ComparePictures.move-sample(0, event.text == "i" || event.text == "I" ? -1 : 1);
+            return accept;
+        }
+        if ComparePictures.rows < 1 {
+            return reject;
+        }
+        if event.text == Key.LeftArrow || event.text == Key.RightArrow {
+            root.keyboard-used();
+            ComparePictures.step(event.text == Key.LeftArrow ? -1 : 1);
+            return accept;
+        }
+        if event.text == Key.PageUp || event.text == Key.PageDown {
+            root.keyboard-used();
+            ComparePictures.step(event.text == Key.PageUp ? -10 : 10);
+            return accept;
+        }
+        if event.text == Key.Home || event.text == Key.End {
+            root.keyboard-used();
+            ComparePictures.seek(event.text == Key.Home ? 0 : ComparePictures.rows - 1);
+            return accept;
+        }
+        reject
+    }
+    key-released(event) => {
+        if (event.text == "o" || event.text == "O") && root.key-held {
+            root.key-held = false;
+            ComparePictures.hold(false);
+            return accept;
+        }
+        reject
+    }
+    focus-lost => {
+        if root.key-held {
+            root.key-held = false;
+            ComparePictures.hold(false);
+        }
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium + 2px;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium + 2px;
+        background: root.shown ? Tokens.stage : Tokens.track;
+        border-width: root.shown ? 0px : 1px;
+        border-color: Tokens.border;
+        clip: true;
+
+        left := Pane {
+            x: 0;
+            width: root.pane-width;
+            height: parent.height;
+            visible: root.shown;
+            picture: ComparePictures.first;
+            has-picture: ComparePictures.has-first;
+            label: ComparePictures.first-label;
+            magnification: ComparePictures.magnification;
+            marker: ComparePictures.marker;
+            marker-x: ComparePictures.marker-x;
+            marker-y: ComparePictures.marker-y;
+        }
+
+        if root.shown && root.two: Pane {
+            x: root.pane-width + root.gap;
+            width: root.pane-width;
+            height: parent.height;
+            picture: ComparePictures.second;
+            has-picture: ComparePictures.has-second;
+            label: ComparePictures.second-label;
+            magnification: ComparePictures.magnification;
+            marker: ComparePictures.marker;
+            marker-x: ComparePictures.marker-x;
+            marker-y: ComparePictures.marker-y;
+        }
+
+        // Side B covers side A right of the line. Both pictures have one
+        // paint rectangle, so the line cuts them at the same sample.
+        if root.shown && root.wiping: Rectangle {
+            x: root.split;
+            width: max(0px, parent.width - root.split);
+            height: parent.height;
+            clip: true;
+
+            Pane {
+                x: -root.split;
+                width: root.width;
+                height: parent.height;
+                picture: ComparePictures.second;
+                has-picture: ComparePictures.has-second;
+                label: "";
+                magnification: ComparePictures.magnification;
+                marker: ComparePictures.marker;
+                marker-x: ComparePictures.marker-x;
+                marker-y: ComparePictures.marker-y;
+            }
+        }
+
+        if root.shown && root.wiping: Badge {
+            x: parent.width - self.width - Tokens.space-2;
+            y: Tokens.space-2;
+            limit: parent.width / 2 - 2 * Tokens.space-2;
+            text: ComparePictures.second-label;
+        }
+
+        if root.shown && root.wiping: Rectangle {
+            x: root.split - 1px;
+            width: 2px;
+            height: parent.height;
+            background: white;
+            border-width: 1px;
+            border-color: black;
+        }
+
+        if !root.shown: Text {
+            x: Tokens.space-6;
+            width: parent.width - 2 * Tokens.space-6;
+            height: parent.height;
+            text: ComparePictures.message;
+            color: Tokens.text;
+            font-size: Tokens.type-caption * 1rem;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+
+        // The engine decodes the selected row. The pictures on screen keep
+        // their own labels until it answers.
+        if root.shown && ComparePictures.message != "": Badge {
+            limit: parent.width - 2 * Tokens.space-2;
+            x: parent.width - self.width - Tokens.space-2;
+            y: parent.height - self.height - Tokens.space-2;
+            text: ComparePictures.message;
+        }
+    }
+
+    touch := TouchArea {
+        changed pressed => {
+            if self.pressed {
+                root.focus();
+                root.drag-x = self.mouse-x;
+                root.drag-y = self.mouse-y;
+                root.dragged = false;
+            }
+        }
+        moved => {
+            if root.zoomed && self.pressed {
+                let dx = root.drag-x - self.mouse-x;
+                let dy = root.drag-y - self.mouse-y;
+                let threshold = max(3px, ComparePictures.magnification * 1phx);
+                if abs(dx) >= threshold || abs(dy) >= threshold {
+                    ComparePictures.pan(dx, dy);
+                    root.drag-x = self.mouse-x;
+                    root.drag-y = self.mouse-y;
+                    root.dragged = true;
+                }
+            }
+        }
+        clicked => {
+            if root.can-sample && !root.dragged {
+                // Both panes have one paint rectangle. The click is taken
+                // in the pane it is in.
+                let pane-x = root.two && self.mouse-x >= root.pane-width + root.gap ? root.pane-width + root.gap : 0px;
+                ComparePictures.pick(floor((self.mouse-x - pane-x - left.paint-x) / 1phx),
+                    floor((self.mouse-y - left.paint-y) / 1phx),
+                    round(left.paint-width / 1phx),
+                    round(left.paint-height / 1phx));
+            }
+        }
+        scroll-event(event) => {
+            if root.zoomed {
+                ComparePictures.pan(-event.delta-x, -event.delta-y);
+                return accept;
+            }
+            reject
+        }
+    }
+
+    // The handle of the wipe line. A drag moves the line.
+    if root.shown && root.wiping: TouchArea {
+        x: root.split - 10px;
+        width: 20px;
+        height: parent.height;
+        mouse-cursor: col-resize;
+        moved => {
+            if self.pressed {
+                ComparePictures.set-wipe(round(1000 * (self.x + self.mouse-x - left.paint-x) / max(1px, left.paint-width)));
+            }
+        }
+    }
+}
+
+// Shows the other side while the pointer holds it down. The keyboard holds
+// O on the picture instead, so this is no Tab stop.
+component HoldChip inherits Rectangle {
+    in property <string> text;
+    callback hold(bool);
+
+    height: 30px;
+    min-width: hold-text.preferred-width + 2 * Tokens.space-2;
+    horizontal-stretch: 0;
+    border-radius: Tokens.radius-medium;
+    background: touch.pressed ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+    border-width: 1px;
+    border-color: touch.pressed ? Tokens.accent : Tokens.border;
+    accessible-role: none;
+
+    hold-text := Text {
+        text: root.text;
+        color: touch.pressed ? Tokens.accent : Tokens.text-secondary;
+        font-size: Tokens.type-caption * 1rem;
+        font-weight: Tokens.weight-semibold;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        changed pressed => {
+            root.hold(self.pressed);
+        }
+    }
+}
+
+export component ComparePicturesPanel inherits VerticalLayout {
+    // The window copies `text` to the clipboard.
+    callback copy(string);
+
+    spacing: Tokens.space-2;
+
+    // One toolbar: what to show, then the controls of that view.
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-2;
+
+        ComboBox {
+            width: 132px;
+            model: ComparePictures.mode-labels;
+            current-index <=> ComparePictures.mode-index;
+            accessible-label: "View";
+            selected => {
+                ComparePictures.choose-mode(self.current-index);
+            }
+        }
+
+        ComboBox {
+            width: 140px;
+            model: ComparePictures.surface-labels;
+            current-index <=> ComparePictures.surface-index;
+            accessible-label: "Surface";
+            selected => {
+                ComparePictures.choose-surface(self.current-index);
+            }
+        }
+
+        ComboBox {
+            width: 84px;
+            model: ComparePictures.zoom-labels;
+            current-index <=> ComparePictures.zoom-index;
+            enabled: ComparePictures.shared;
+            accessible-label: "Zoom";
+            accessible-description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
+            selected => {
+                ComparePictures.choose-zoom(self.current-index);
+            }
+        }
+
+        if ComparePictures.single: ToggleChip {
+            text: "A";
+            label: "Show side A";
+            description: "Space on the picture changes the side";
+            checked: !ComparePictures.showing-b;
+            toggled => {
+                ComparePictures.show-side(0);
+            }
+        }
+
+        if ComparePictures.single: ToggleChip {
+            text: "B";
+            label: "Show side B";
+            description: "Space on the picture changes the side";
+            checked: ComparePictures.showing-b;
+            toggled => {
+                ComparePictures.show-side(1);
+            }
+        }
+
+        if ComparePictures.single: HoldChip {
+            text: "Hold for Other Side";
+            hold(down) => {
+                ComparePictures.hold(down);
+            }
+        }
+
+        if ComparePictures.difference: CheckBox {
+            text: "Signed";
+            accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
+            checked <=> ComparePictures.signed;
+            toggled => {
+                ComparePictures.set-signed(self.checked);
+            }
+        }
+
+        if ComparePictures.difference: ComboBox {
+            width: 76px;
+            model: ComparePictures.gain-labels;
+            current-index <=> ComparePictures.gain-index;
+            accessible-label: "Display amplification of the differences";
+            accessible-description: "Changes the picture only. Sample values and differences stay exact.";
+            selected => {
+                ComparePictures.choose-gain(self.current-index);
+            }
+        }
+    }
+
+    PictureArea {
+        height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading ? root.width * 9 / 16 : 4 * Tokens.space-6;
+    }
+
+    if ComparePictures.arrangement == CompareArrangement.wipe && ComparePictures.state == StageState.picture: HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        Caption {
+            text: "Wipe";
+            vertical-alignment: center;
+        }
+
+        Scrubber {
+            label: "Wipe position";
+            count: 1001;
+            step: 10;
+            value: round(ComparePictures.wipe * 1000);
+            value-text: round(ComparePictures.wipe * 100) + " percent of the width shows side A";
+            seek(position) => {
+                ComparePictures.set-wipe(position);
+            }
+        }
+    }
+
+    // One transport for both sides: it selects a row of the alignment.
+    if ComparePictures.rows > 0: HorizontalLayout {
+        spacing: Tokens.space-1;
+
+        IconButton {
+            label: "Previous row";
+            description: "Left arrow on the picture";
+            enabled: ComparePictures.row > 0;
+            tab-stop: false;
+            icon: "M 3 3 L 4.8 3 L 4.8 13 L 3 13 Z M 13 3 L 13 13 L 6.2 8 Z";
+            clicked => {
+                ComparePictures.step(-1);
+            }
+        }
+
+        IconButton {
+            label: "Next row";
+            description: "Right arrow on the picture";
+            enabled: ComparePictures.row < ComparePictures.rows - 1;
+            tab-stop: false;
+            icon: "M 11.2 3 L 13 3 L 13 13 L 11.2 13 Z M 3 3 L 9.8 8 L 3 13 Z";
+            clicked => {
+                ComparePictures.step(1);
+            }
+        }
+
+        if ComparePictures.rows > 1: Scrubber {
+            label: "Row";
+            count: ComparePictures.rows;
+            value: ComparePictures.row;
+            value-text: ComparePictures.row-text;
+            seek(row) => {
+                ComparePictures.seek(row);
+            }
+        }
+
+        if ComparePictures.rows <= 1: Rectangle {
+            horizontal-stretch: 1;
+        }
+
+        Text {
+            horizontal-stretch: 0;
+            min-width: self.preferred-width;
+            text: ComparePictures.row-text;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    if ComparePictures.row-status != "": Text {
+        text: ComparePictures.row-status;
+        color: ComparePictures.row-unmatched ? Tokens.warning : Tokens.text;
+        font-size: Tokens.type-caption * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+
+    for note in ComparePictures.notes: Caption {
+        text: note;
+        wrap: word-wrap;
+    }
+
+    // The inspector of the selected sample.
+    if ComparePictures.shared && ComparePictures.rows > 0: VerticalLayout {
+        spacing: Tokens.space-1;
+
+        SectionTitle {
+            text: "Sample";
+        }
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+
+            x-field := LineEdit {
+                width: 84px;
+                placeholder-text: "X";
+                text: ComparePictures.sample-x;
+                input-type: number;
+                accessible-label: "Sample X in the selected plane";
+                accepted => {
+                    ComparePictures.read-sample(x-field.text, y-field.text);
+                }
+            }
+
+            y-field := LineEdit {
+                width: 84px;
+                placeholder-text: "Y";
+                text: ComparePictures.sample-y;
+                input-type: number;
+                accessible-label: "Sample Y in the selected plane";
+                accepted => {
+                    ComparePictures.read-sample(x-field.text, y-field.text);
+                }
+            }
+
+            LinkButton {
+                text: "Read Sample";
+                description: "Read the exact values of both sides at this coordinate";
+                clicked => {
+                    ComparePictures.read-sample(x-field.text, y-field.text);
+                }
+            }
+
+            if ComparePictures.sample-copy != "": LinkButton {
+                text: "Copy Values";
+                description: "Copy the coordinate and the exact values as text";
+                clicked => {
+                    root.copy(ComparePictures.sample-copy);
+                }
+            }
+
+            if ComparePictures.sample-lines.length > 0: LinkButton {
+                quiet: true;
+                text: "Clear";
+                description: "Remove the sample";
+                clicked => {
+                    ComparePictures.clear-sample();
+                }
+            }
+        }
+
+        for line in ComparePictures.sample-lines: Text {
+            text: line;
+            color: ComparePictures.sample-problem ? Tokens.error : Tokens.text;
+            font-size: Tokens.type-body * 1rem;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+    }
+}

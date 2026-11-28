@@ -44,6 +44,7 @@ use crate::workspace::Workspace;
 mod advanced;
 mod batch;
 mod compare;
+mod compare_pictures;
 mod export;
 mod preflight;
 mod related;
@@ -74,6 +75,8 @@ pub enum Route {
     Batch(u64),
     /// The process that reads a comparison, by spawn number.
     Compare(u64),
+    /// The preview process of a comparison, by spawn number.
+    ComparePictures(u64),
     /// The export worker for this job ID.
     Export(u64),
     /// The confirmed journal write for this export job.
@@ -131,6 +134,8 @@ pub struct Outcome {
     pub advanced: bool,
     /// The Compare workspace changed.
     pub compare: bool,
+    /// The picture area of the Compare workspace changed.
+    pub pictures: bool,
 }
 
 impl Outcome {
@@ -146,6 +151,7 @@ impl Outcome {
             analysis: false,
             advanced: false,
             compare: false,
+            pictures: false,
         }
     }
 
@@ -159,6 +165,7 @@ impl Outcome {
         self.analysis |= other.analysis;
         self.advanced |= other.advanced;
         self.compare |= other.compare;
+        self.pictures |= other.pictures;
     }
 }
 
@@ -195,6 +202,10 @@ pub struct Session {
     compare_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<studio_domain::compare::Side>,
+    compare_pictures: crate::compare::pictures::Pictures,
+    /// The preview process of the comparison, with its spawn number.
+    compare_previewer: Option<(u64, Worker)>,
+    compare_previewers_started: u64,
     /// The inspect process, started on first need, with its spawn number.
     inspector: Option<(u64, Worker)>,
     inspectors_started: u64,
@@ -263,6 +274,9 @@ impl Session {
             compare_worker: None,
             compare_workers_started: 0,
             compare_dialog: None,
+            compare_pictures: crate::compare::pictures::Pictures::default(),
+            compare_previewer: None,
+            compare_previewers_started: 0,
             inspector: None,
             inspectors_started: 0,
             inspect_data_dir,
@@ -444,6 +458,7 @@ impl Session {
             self.read_if_shown();
             outcome.analysis |= self.analysis.take_dirty();
             outcome.compare |= self.compare.take_dirty();
+            outcome.pictures |= self.sync_compare_pictures();
         }
         if outcome.changed == Changed::Phase || self.state.workspace() != workspace {
             self.sync_preview();
@@ -899,6 +914,7 @@ impl Session {
             Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
+            Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
         }
@@ -1275,6 +1291,7 @@ impl Session {
             self.inspector.take().map(|(_, w)| w),
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
+            self.compare_previewer.take().map(|(_, w)| w),
             self.take_export_worker(),
         ];
         for worker in workers.into_iter().flatten() {

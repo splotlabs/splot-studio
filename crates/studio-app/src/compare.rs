@@ -24,6 +24,8 @@ use studio_domain::compare::{
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Event;
 
+pub mod pictures;
+
 /// The comparison the journal records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedComparison {

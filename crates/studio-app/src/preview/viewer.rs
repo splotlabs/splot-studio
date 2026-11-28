@@ -536,6 +536,20 @@ fn position_from_paint(
     width: i32,
     height: i32,
 ) -> Option<(u32, u32)> {
+    let frame = (header.frame_width, header.frame_height);
+    position_in_view(header.view, frame, x, y, width, height)
+}
+
+/// The sample of a `frame` (width, height) that `view` paints at (`x`, `y`)
+/// of a rectangle of `width` x `height` physical pixels.
+pub(crate) fn position_in_view(
+    view: PictureView,
+    frame: (u32, u32),
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) -> Option<(u32, u32)> {
     let x = u32::try_from(x).ok()?;
     let y = u32::try_from(y).ok()?;
     let width = u32::try_from(width).ok()?;
@@ -546,11 +560,8 @@ fn position_from_paint(
     let scale = |at: u32, from: u32, to: u32| {
         u32::try_from(u64::from(at) * u64::from(to) / u64::from(from)).ok()
     };
-    let position = match header.view {
-        PictureView::Fit => (
-            scale(x, width, header.frame_width)?,
-            scale(y, height, header.frame_height)?,
-        ),
+    let position = match view {
+        PictureView::Fit => (scale(x, width, frame.0)?, scale(y, height, frame.1)?),
         PictureView::Native { x: left, y: top } => (left.checked_add(x)?, top.checked_add(y)?),
         PictureView::Zoom {
             x: left,
@@ -561,5 +572,5 @@ fn position_from_paint(
             (left.checked_add(x / factor)?, top.checked_add(y / factor)?)
         }
     };
-    (position.0 < header.frame_width && position.1 < header.frame_height).then_some(position)
+    (position.0 < frame.0 && position.1 < frame.1).then_some(position)
 }

@@ -1,0 +1,477 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! What the picture area of Compare shows, as plain values and strings.
+
+use slint::{Rgb8Pixel, SharedPixelBuffer};
+use studio_domain::compare::{PairContent, Position, Side};
+use studio_domain::preview::{PictureSurface, PictureView, SamplePlane};
+
+use super::{GAINS, Mode, Pictures, SampleState, WIPE_STEPS};
+use crate::preview::ZOOMS;
+
+/// How the pictures are arranged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Arrangement {
+    /// One picture.
+    #[default]
+    One,
+    /// Two pictures next to each other.
+    Two,
+    /// Two pictures on one place, divided by the wipe line.
+    Wipe,
+}
+
+/// What the picture area is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stage {
+    /// The comparison has no picture to show, and `message` says why.
+    #[default]
+    Unavailable,
+    /// The engine makes the pictures of the row.
+    Loading,
+    /// The pictures of the row are on screen.
+    Picture,
+}
+
+/// One picture and its label.
+#[derive(Debug, Clone, Default)]
+pub struct Pane {
+    /// The pixels. `None` when the side has no picture in the row.
+    pub pixels: Option<SharedPixelBuffer<Rgb8Pixel>>,
+    /// What the picture is, for the badge and for screen readers.
+    pub label: String,
+}
+
+/// The picture area of the Compare workspace as display values.
+#[derive(Debug, Clone, Default)]
+pub struct PicturesView {
+    /// The comparison is read. The area is hidden otherwise.
+    pub available: bool,
+    /// What the area is doing.
+    pub stage: Stage,
+    /// Why there is no picture, or what the engine is doing.
+    pub message: String,
+    /// How the pictures are arranged.
+    pub arrangement: Arrangement,
+    /// The first picture, and the second one of an arrangement of two.
+    pub panes: [Pane; 2],
+    /// Physical pixels per sample of the pictures on screen. Zero is Fit.
+    pub magnification: i32,
+    /// The modes the pair allows, and the selected one.
+    pub modes: Vec<&'static str>,
+    /// The index of the selected mode.
+    pub mode: usize,
+    /// The selected mode shows one side at a time.
+    pub single: bool,
+    /// The single view shows side B.
+    pub showing_b: bool,
+    /// The selected mode shows differences.
+    pub difference: bool,
+    /// The surfaces the mode allows, and the selected one.
+    pub surfaces: Vec<&'static str>,
+    /// The index of the selected surface.
+    pub surface: usize,
+    /// The zoom levels.
+    pub zooms: Vec<String>,
+    /// The index of the selected zoom.
+    pub zoom: usize,
+    /// Both sides have one geometry, so zoom, pan and samples are available.
+    pub shared: bool,
+    /// The differences are shown signed.
+    pub signed: bool,
+    /// The display amplifications.
+    pub gains: Vec<String>,
+    /// The index of the selected amplification.
+    pub gain: usize,
+    /// The wipe position, from 0 (all of side B) to 1 (all of side A).
+    pub wipe: f32,
+    /// The index of the selected row.
+    pub row: u64,
+    /// The number of rows.
+    pub rows: u64,
+    /// "Row 3 of 10".
+    pub row_text: String,
+    /// Which outputs the row holds and whether they match.
+    pub row_status: String,
+    /// The row has a picture of one side only.
+    pub row_unmatched: bool,
+    /// What the user must know about framing, comparability and the display.
+    pub notes: Vec<String>,
+    /// The typed sample coordinate.
+    pub sample_x: String,
+    /// The typed sample coordinate.
+    pub sample_y: String,
+    /// The exact values, one statement per line.
+    pub sample_lines: Vec<String>,
+    /// The sample lines report a problem.
+    pub sample_problem: bool,
+    /// The exact values as text to copy. Empty until they are read.
+    pub sample_copy: String,
+    /// The centre of the sample in the painted picture, each from 0 to 1.
+    pub marker: Option<(f32, f32)>,
+    /// One sentence for screen readers: what is on screen.
+    pub spoken: String,
+}
+
+const fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Single => "A or B",
+        Mode::SideBySide => "Side by Side",
+        Mode::Wipe => "Wipe",
+        Mode::Difference => "Difference",
+    }
+}
+
+const fn surface_label(surface: PictureSurface) -> &'static str {
+    match surface {
+        PictureSurface::Rgb => "Picture (RGB)",
+        PictureSurface::Y => "Y plane",
+        PictureSurface::U => "U plane",
+        PictureSurface::V => "V plane",
+    }
+}
+
+const fn plane_label(plane: SamplePlane) -> &'static str {
+    match plane {
+        SamplePlane::Y => "Y luma",
+        SamplePlane::U => "U chroma",
+        SamplePlane::V => "V chroma",
+    }
+}
+
+fn side_label(side: Side, ordinal: Option<u64>) -> String {
+    match ordinal {
+        Some(ordinal) => format!("Side {side} · output {ordinal}"),
+        None => format!("Side {side} has no picture in this row"),
+    }
+}
+
+fn row_status(position: Position) -> String {
+    match (position.a, position.b) {
+        (Some(a), Some(b)) => format!("Output {a} of side A matches output {b} of side B."),
+        (Some(a), None) => {
+            format!("Only side A has a picture in this row: output {a}. Side B has no match.")
+        }
+        (None, Some(b)) => {
+            format!("Only side B has a picture in this row: output {b}. Side A has no match.")
+        }
+        (None, None) => String::new(),
+    }
+}
+
+/// The fraction of the painted picture where sample `at` has its centre.
+fn fraction(at: u32, origin: u32, visible: u32) -> Option<f32> {
+    let offset = at.checked_sub(origin).filter(|offset| *offset < visible)?;
+    // Picture sizes are far below 2^24, so the values are exact as `f32`.
+    #[allow(clippy::cast_precision_loss)]
+    Some((offset as f32 + 0.5) / visible as f32)
+}
+
+impl Pictures {
+    fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let Some(plan) = &self.plan else {
+            return notes;
+        };
+        if plan.common().is_none() {
+            notes.push(
+                "The sides do not have one picture size and one chroma layout. Studio scales \
+                 each picture to fit. A place on one picture is not the same place on the other \
+                 picture. Wipe, zoom, sample values and differences are not available."
+                    .into(),
+            );
+        } else if !plan.exact {
+            notes.push(
+                "The sample values of the two sides cannot be compared. Sample comparison gives \
+                 the reason. The pictures show each side as it is. Studio computes no difference."
+                    .into(),
+            );
+        }
+        if self.mode == Mode::Difference {
+            let gain = self.display.gain;
+            notes.push(format!(
+                "{} The display multiplies the differences by {gain}. Sample values are not \
+                 multiplied.",
+                if self.display.signed {
+                    "Grey is zero. A lighter pixel means side A is larger. A darker pixel means \
+                     side B is larger."
+                } else {
+                    "Black is zero. A lighter pixel means a larger absolute difference."
+                }
+            ));
+        }
+        if self.zoom == 0 || self.shared_size().is_none() {
+            notes
+                .push("Fit scales the picture for display. Zoom 1:1 or more shows samples.".into());
+        }
+        notes
+    }
+
+    fn sample_lines(&self) -> (Vec<String>, bool) {
+        let Some(plan) = &self.plan else {
+            return (Vec::new(), false);
+        };
+        let Some(sample) = &self.sample else {
+            return (Vec::new(), false);
+        };
+        let point = sample.point;
+        let heading = format!("{} ({}, {})", plane_label(point.plane), point.x, point.y);
+        match &sample.state {
+            SampleState::Failed(message) => (vec![message.clone()], true),
+            SampleState::Wanted | SampleState::Sent(_) => {
+                (vec![heading, "Studio reads the values.".into()], false)
+            }
+            SampleState::Read(values) => {
+                let mut lines = vec![heading];
+                let depth = |side: usize| {
+                    plan.domains[side].map_or_else(String::new, |domain| {
+                        format!(" ({} bits)", domain.bit_depth)
+                    })
+                };
+                for (side, value, ordinal, index) in [
+                    (Side::A, values.a, values.position.a, 0),
+                    (Side::B, values.b, values.position.b, 1),
+                ] {
+                    lines.push(match (value, ordinal) {
+                        (Some(value), Some(ordinal)) => {
+                            format!("{side} = {value}{}, output {ordinal}", depth(index))
+                        }
+                        _ => format!("{side}: no picture in this row"),
+                    });
+                }
+                lines.push(match values.difference {
+                    Some(difference) => format!("A − B = {difference:+}"),
+                    None if !values.position.is_matched() => {
+                        "No difference: the row has one side.".into()
+                    }
+                    None => "No difference: the sample values cannot be compared.".into(),
+                });
+                (lines, false)
+            }
+        }
+    }
+
+    fn marker(&self) -> Option<(f32, f32)> {
+        let point = self.sample.as_ref()?.point;
+        let shown = self.shown.as_ref()?;
+        let (view, frame, size) = shown.geometry()?;
+        if point.plane != super::plane(shown.key.surface) {
+            return None;
+        }
+        let (origin, visible) = match view {
+            PictureView::Fit => ((0, 0), frame),
+            PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => {
+                ((x, y), (u32::from(size.0), u32::from(size.1)))
+            }
+        };
+        Some((
+            fraction(point.x, origin.0, visible.0)?,
+            fraction(point.y, origin.1, visible.1)?,
+        ))
+    }
+
+    /// The pictures on screen in their arrangement. The labels name the
+    /// outputs of these pictures, also while the next row is decoded.
+    fn panes(&self) -> (Arrangement, [Pane; 2]) {
+        let Some(shown) = &self.shown else {
+            return (Arrangement::One, Default::default());
+        };
+        let pictures = &shown.pictures;
+        let position = shown.key.position;
+        let side = |side: Side| {
+            let (picture, ordinal) = match side {
+                Side::A => (&pictures.a, shown.key.position.a),
+                Side::B => (&pictures.b, shown.key.position.b),
+            };
+            Pane {
+                pixels: picture.as_ref().map(|picture| picture.pixels.clone()),
+                label: side_label(side, ordinal),
+            }
+        };
+        if let (PairContent::Difference { display }, Some(difference)) =
+            (shown.key.content, &pictures.difference)
+        {
+            let label = format!(
+                "A − B · {} · {} · ×{}",
+                plane_label(difference.header.plane),
+                if display.signed { "signed" } else { "absolute" },
+                display.gain
+            );
+            let pane = Pane {
+                pixels: Some(difference.pixels.clone()),
+                label,
+            };
+            return (Arrangement::One, [pane, Pane::default()]);
+        }
+        match self.mode {
+            Mode::SideBySide => (Arrangement::Two, [side(Side::A), side(Side::B)]),
+            // A wipe needs two pictures. A row with one side shows that side.
+            Mode::Wipe if position.is_matched() => {
+                (Arrangement::Wipe, [side(Side::A), side(Side::B)])
+            }
+            Mode::Wipe => {
+                let present = if position.a.is_some() {
+                    Side::A
+                } else {
+                    Side::B
+                };
+                (Arrangement::One, [side(present), Pane::default()])
+            }
+            Mode::Single | Mode::Difference => (
+                Arrangement::One,
+                [side(self.single_side()), Pane::default()],
+            ),
+        }
+    }
+}
+
+/// What the picture area shows.
+#[must_use]
+pub fn view(pictures: &Pictures) -> PicturesView {
+    let Some(plan) = &pictures.plan else {
+        return PicturesView::default();
+    };
+    let modes = pictures.modes();
+    let surfaces = pictures.surfaces();
+    let position = pictures.position();
+    let (sample_lines, sample_problem) = pictures.sample_lines();
+    let mut view = PicturesView {
+        available: true,
+        mode: modes
+            .iter()
+            .position(|mode| *mode == pictures.mode)
+            .unwrap_or(0),
+        modes: modes.into_iter().map(mode_label).collect(),
+        single: pictures.mode == Mode::Single,
+        showing_b: pictures.single_side() == Side::B,
+        difference: pictures.mode == Mode::Difference,
+        surface: surfaces
+            .iter()
+            .position(|surface| *surface == pictures.surface)
+            .unwrap_or(0),
+        surfaces: surfaces.into_iter().map(surface_label).collect(),
+        zooms: ZOOMS
+            .iter()
+            .map(|zoom| match zoom {
+                0 => "Fit".to_owned(),
+                1 => "1:1".to_owned(),
+                factor => format!("{factor}:1"),
+            })
+            .collect(),
+        zoom: ZOOMS
+            .iter()
+            .position(|zoom| *zoom == pictures.zoom)
+            .unwrap_or(0),
+        shared: pictures.shared_size().is_some(),
+        signed: pictures.display.signed,
+        gains: GAINS.iter().map(|gain| format!("×{gain}")).collect(),
+        gain: GAINS
+            .iter()
+            .position(|gain| *gain == pictures.display.gain)
+            .unwrap_or(0),
+        wipe: f32::from(pictures.wipe) / f32::from(WIPE_STEPS),
+        row: pictures.row,
+        rows: plan.rows(),
+        notes: pictures.notes(),
+        sample_lines,
+        sample_problem,
+        marker: pictures.marker(),
+        ..PicturesView::default()
+    };
+    if let Some(sample) = &pictures.sample {
+        view.sample_x = sample.point.x.to_string();
+        view.sample_y = sample.point.y.to_string();
+        if matches!(sample.state, SampleState::Read(_)) {
+            view.sample_copy = view.sample_lines.join("\n");
+        }
+    }
+    if let Some(position) = position {
+        view.row_text = format!("Row {} of {}", pictures.row + 1, view.rows);
+        view.row_status = row_status(position);
+        view.row_unmatched = !position.is_matched();
+    }
+    let want = pictures.want();
+    let failure = want
+        .as_ref()
+        .and_then(|key| pictures.failed.as_ref().filter(|(failed, _)| failed == key))
+        .map(|(_, message)| message.as_str());
+    let blocked = [
+        pictures.broken.clone(),
+        plan.changed.then(|| {
+            "A file changed after Studio read it. Close this comparison and pair the files again."
+                .to_owned()
+        }),
+        plan.targets.as_ref().err().cloned(),
+        plan.mapping
+            .as_ref()
+            .err()
+            .map(|refusal| format!("{refusal} Studio shows no picture without an alignment.")),
+        (plan.rows() == 0 && plan.mapping.is_ok())
+            .then(|| "The two sides have no pictures.".to_owned()),
+        pictures.row_gap().map(str::to_owned),
+        failure.map(|message| format!("Studio cannot show this row. {message}")),
+    ]
+    .into_iter()
+    .flatten()
+    .next();
+    // The pictures of the row before stay while the engine decodes the
+    // selected row, so stepping does not flicker. They keep their own labels.
+    let (current, usable) = match (&want, &pictures.shown) {
+        (Some(key), Some(shown)) => (
+            shown.key == *key,
+            shown.key.epoch == key.epoch
+                && shown.key.surface == key.surface
+                && std::mem::discriminant(&shown.key.content)
+                    == std::mem::discriminant(&key.content),
+        ),
+        _ => (false, false),
+    };
+    let waiting = || {
+        if pictures.progress.is_empty() {
+            "Studio decodes the pictures of this row.".to_owned()
+        } else {
+            pictures.progress.clone()
+        }
+    };
+    if let Some(message) = blocked {
+        view.message = message;
+    } else if usable {
+        view.stage = Stage::Picture;
+        if !current {
+            view.message = waiting();
+        }
+        (view.arrangement, view.panes) = pictures.panes();
+        view.magnification = pictures
+            .shown
+            .as_ref()
+            .and_then(super::Shown::geometry)
+            .map_or(0, |(view, ..)| match view {
+                PictureView::Fit => 0,
+                PictureView::Native { .. } => 1,
+                PictureView::Zoom { factor, .. } => i32::from(factor),
+            });
+    } else {
+        view.stage = Stage::Loading;
+        view.message = waiting();
+    }
+    view.spoken = match view.stage {
+        Stage::Picture => {
+            let labels: Vec<&str> = view
+                .panes
+                .iter()
+                .map(|pane| pane.label.as_str())
+                .filter(|label| !label.is_empty())
+                .collect();
+            format!(
+                "{}. {}. {} {}",
+                view.row_text,
+                labels.join(". "),
+                view.row_status,
+                view.message
+            )
+        }
+        _ => view.message.clone(),
+    };
+    view
+}

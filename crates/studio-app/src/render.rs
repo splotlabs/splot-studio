@@ -11,6 +11,7 @@ mod block_overlay;
 pub(crate) mod blocks;
 mod coefficients;
 mod compare;
+mod compare_pictures;
 pub(crate) mod entropy;
 mod evidence;
 pub(crate) mod layers;
@@ -41,6 +42,7 @@ use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
 pub use compare::render_compare;
+pub use compare_pictures::render_compare_pictures;
 
 /// How many files the confirmation names before "and N more files".
 const SHEET_FILES: usize = 5;

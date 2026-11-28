@@ -28,7 +28,8 @@ use crate::activity::{self, Changed};
 use crate::engine::{Delivery, EngineStatus};
 use crate::preview::{Dirty, Input};
 use crate::render::{
-    render, render_analysis, render_compare, render_counters, render_jobs, render_preview,
+    render, render_analysis, render_compare, render_compare_pictures, render_counters, render_jobs,
+    render_preview,
 };
 use crate::session::{Outcome, Post, Route, Session, UiEffect};
 use crate::state::{Intent, RelatedAction};
@@ -251,6 +252,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        render_compare_pictures(window, session.compare_pictures());
         render_jobs(window, &session.jobs());
         let all = Dirty {
             picture: true,
@@ -594,6 +596,9 @@ impl Controller {
         }
         if outcome.compare {
             render_compare(&window, session.compare());
+        }
+        if outcome.pictures {
+            render_compare_pictures(&window, session.compare_pictures());
         }
         if outcome.analysis || outcome.preview.any() {
             crate::render::block_motion::render_reference(
