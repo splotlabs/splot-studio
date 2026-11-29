@@ -37,6 +37,7 @@ fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
                 film_grain: false,
             }),
             clock: Clock::constant(Rational { num: 25, den: 1 }),
+            operating_points: Vec::new(),
         }),
     }
 }

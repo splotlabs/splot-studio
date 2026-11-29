@@ -14,11 +14,12 @@
 use std::io::{self, BufReader, Read};
 use std::time::Instant;
 
-use splot_core::stream_reader::TemporalUnitReader;
+use splot_core::annexb::AnnexBObuCursor;
+use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader};
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
-    Clock, ClockBuilder, ClockFault, DescribeInput, SampleDomain, SideFacts,
+    Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
 };
 use studio_domain::job::{FailureCode, Rational, SourceFacts, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -28,6 +29,7 @@ use studio_domain::protocol::Event;
 use super::PROGRESS_INTERVAL;
 use super::document::{Checked, HashReader, Refusal};
 use super::identity::multiple_temporal_units;
+use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
@@ -107,6 +109,7 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
             film_grain: false,
         }),
         clock: Clock::constant(facts.frame_rate),
+        operating_points: Vec::new(),
     }
 }
 
@@ -168,6 +171,7 @@ fn describe_stream(
         outputs: Some(pass.outputs),
         domain: pass.domain.filter(|_| !pass.varies),
         clock: pass.clock.map_or(Clock::Absent, ClockBuilder::finish),
+        operating_points: pass.operating_points,
     })
 }
 
@@ -205,6 +209,8 @@ struct Pass {
     varies: bool,
     /// Present for a container that carries timestamps.
     clock: Option<ClockBuilder>,
+    /// The declared operating points, whatever the selection decodes.
+    operating_points: Vec<LayerDecodeSelection>,
 }
 
 impl Pass {
@@ -245,6 +251,7 @@ impl Pass {
                     .map_err(|e| decode_failed(&e))?;
                 break;
             };
+            self.declare(&unit, cancelled);
             let pts = unit.pts;
             let shared = pts.is_some() && multiple_temporal_units(&unit, cancelled);
             // The unit token is its timestamp: a picture names the unit
@@ -275,6 +282,24 @@ impl Pass {
                 .map_err(|e| decode_failed(&e))?;
         }
         Ok(self)
+    }
+
+    /// Keeps the operating points that the OBUs of `unit` declare. The
+    /// decoder reports a unit that does not parse.
+    fn declare(&mut self, unit: &TemporalUnit<'_>, cancelled: &dyn Fn() -> bool) {
+        let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
+        while !cancelled() {
+            let Ok(Some(obu)) = cursor.next_obu() else {
+                break;
+            };
+            for point in declared_points(&obu) {
+                if self.operating_points.len() < MAX_OPERATING_POINTS
+                    && !self.operating_points.contains(&point)
+                {
+                    self.operating_points.push(point);
+                }
+            }
+        }
     }
 
     fn receive(
@@ -613,6 +638,48 @@ mod tests {
             "../../tests/preview/fixtures/syn-2seq-crop-intra-64x64.obu"
         ))?;
         assert_eq!((cropped.outputs, cropped.domain), (Some(2), None));
+        Ok(())
+    }
+
+    /// The AVM stream of extended layers 3 and 7 declares global and local
+    /// operating points. The list is the same whatever the selection
+    /// decodes. The default selection decodes both layers, whose formats
+    /// differ. Global set 0, point 1 gives the six 64 x 64 pictures of
+    /// extended layer 3 that the fixture README verifies with AVM.
+    #[test]
+    fn declared_operating_points_are_listed_for_each_selection() -> TestResult {
+        use studio_domain::layers::LayerScope;
+
+        let (_directory, path) = fixture(include_bytes!(
+            "../../tests/preview/fixtures/syn-msdo-ops-random-access.obu"
+        ))?;
+        let wire = WirePath::from_path(&path);
+        let read = |selection| {
+            describe_stream(&wire, selection, &|| false, &mut |_, _| {}).map_err(|e| e.message)
+        };
+        let point = |scope, set, point| LayerDecodeSelection::OperatingPoint { scope, set, point };
+        let declared = [
+            point(LayerScope::Global, 0, 0),
+            point(LayerScope::Global, 0, 1),
+            point(LayerScope::Global, 1, 0),
+            point(LayerScope::Extended { id: 3 }, 2, 0),
+        ];
+        let both = read(LayerDecodeSelection::Default)?;
+        assert_eq!(both.operating_points, declared);
+        assert_eq!((both.outputs, both.domain), (Some(12), None));
+
+        let layer = read(declared[1])?;
+        assert_eq!(layer.operating_points, declared);
+        assert_eq!(layer.outputs, Some(6));
+        let domain = layer.domain.ok_or("one format")?;
+        assert_eq!((domain.width, domain.height), (64, 64));
+        assert_eq!(layer.digest, both.digest, "the same file");
+
+        // A single-layer stream declares none.
+        let single = stream(include_bytes!(
+            "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
+        ))?;
+        assert_eq!(single.operating_points, []);
         Ok(())
     }
 
