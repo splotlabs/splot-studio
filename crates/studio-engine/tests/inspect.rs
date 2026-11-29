@@ -657,8 +657,20 @@ fn progressive_open_serves_pages_before_its_terminal_reply() -> TestResult {
             if summary.outcome == ScanOutcome::Scanning && summary.elements > 0 &&
                 summary.digest.as_ref().is_some_and(|digest| digest.bytes < summary.fingerprint.len)
     ));
-    let response = inspect.next()?;
-    assert_eq!(response.request_id, page);
+    // The scan continues until the engine reads the page request, so more
+    // progress of the open can come before the page.
+    let response = loop {
+        let response = inspect.next()?;
+        if response.request_id != open
+            || !matches!(
+                response.body,
+                Event::AnalysisOpenProgress { document: 1, .. }
+            )
+        {
+            break response;
+        }
+    };
+    assert_eq!(response.request_id, page, "{response:?}");
     assert!(matches!(
         response.body,
         Event::AnalysisPage { document: 1, total, rows, .. }
