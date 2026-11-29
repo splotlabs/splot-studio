@@ -618,6 +618,60 @@ fn variable_frame_rate_is_refused_before_any_output() -> TestResult {
     Ok(())
 }
 
+/// MPEG-1 video in MPEG-TS, where `ffprobe`'s `r_frame_rate` is the field
+/// rate (twice the frame rate): read and encoded at the frame rate. A frame
+/// missing from the same kind of file is still variable frame rate. In AVI
+/// the frames after the first have no timestamp, so the rate cannot be
+/// proven and the file stays refused.
+#[test]
+fn mpeg1_is_read_at_its_frame_rate_and_vfr_stays_refused() -> TestResult {
+    let refusal = |src: &Path| -> Fallible<String> {
+        let dst = src.with_extension("ivf");
+        let (_, end) = run_job(spec(src, &dst, OutputKind::Ivf), |_, _| {});
+        let (code, message) = failure(&end).ok_or(format!("{end:?}"))?;
+        assert_eq!(code, FailureCode::UnsupportedSource, "{message}");
+        Ok(message)
+    };
+    let mpeg1 = ["-c:v", "mpeg1video"];
+    for (rate, num, den) in [
+        ("25:1", 25, 1),
+        ("24:1", 24, 1),
+        ("30000:1001", 30000, 1001),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let clip = Clip {
+            rate,
+            ..Clip::new(32, 16, "420", 6)
+        };
+        let ts = dir.path().join("in.ts");
+        make(&clip, dir.path(), &mpeg1, &ts)?;
+        let facts = source::probe(&ts, None).map_err(|e| e.to_string())?;
+        assert_eq!(facts.frame_rate, Rational { num, den }, "{rate}");
+        encode_ok(&ts, 0, OutputKind::Ivf, 6)?;
+
+        let gap = dir.path().join("gap.ts");
+        // The raw input's time base is one frame, so the steps are exact.
+        let setpts = "setpts='if(gte(N,3),N+1,N)'";
+        let args = [
+            "-vf",
+            setpts,
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "mpeg1video",
+        ];
+        make(&clip, dir.path(), &args, &gap)?;
+        let message = refusal(&gap)?;
+        assert!(message.contains("variable frame rate"), "{rate}: {message}");
+
+        let avi = dir.path().join("in.avi");
+        make(&clip, dir.path(), &mpeg1, &avi)?;
+        let message = refusal(&avi)?;
+        assert!(message.contains("has no timestamp"), "{rate}: {message}");
+    }
+    Ok(())
+}
+
 /// The video starts two seconds in: disclosed, and encoded from zero.
 #[test]
 fn a_start_offset_is_disclosed() -> TestResult {
