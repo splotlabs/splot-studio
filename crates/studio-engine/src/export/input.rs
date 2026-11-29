@@ -49,7 +49,9 @@ impl<'a> Source<'a> {
         if !named.is_file() {
             return Err(invalid("Select a regular AV2 file."));
         }
-        let file = File::open(&path).map_err(|_| changed())?;
+        let file = crate::source::read_options()
+            .open(&path)
+            .map_err(|_| changed())?;
         let actual = file.metadata().map_err(|_| changed())?;
         if !actual.is_file()
             || studio_domain::job::SourceFingerprint::of(&actual) != declared.fingerprint

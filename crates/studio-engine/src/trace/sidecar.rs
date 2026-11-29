@@ -193,7 +193,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
         }
     };
     regular(fs::metadata(path)?)?;
-    let file = File::open(path)?;
+    let file = crate::source::read_options().open(path)?;
     regular(file.metadata()?)?;
     Ok(file)
 }

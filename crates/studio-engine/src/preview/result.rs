@@ -120,7 +120,7 @@ impl ResultPictures {
         let opened = if document.is_some() {
             source::open_verified(&path)
         } else {
-            File::open(&path)
+            source::read_options().open(&path)
         };
         let file = opened.map_err(open_error)?;
         let metadata = file.metadata().map_err(inspect_error)?;
