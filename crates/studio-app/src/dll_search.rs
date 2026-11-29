@@ -28,6 +28,8 @@ pub fn restrict() -> io::Result<()> {
 mod sys {
     use std::io;
 
+    // The same signature as the Windows call, which can fail.
+    #[allow(clippy::unnecessary_wraps)]
     pub(super) fn restrict() -> io::Result<()> {
         Ok(())
     }

@@ -266,6 +266,12 @@ fn fail(message: &dyn std::fmt::Display, status: u8) -> ExitCode {
 /// library forbids `unsafe`, so this call is in the executable. The linker
 /// option `/DEPENDENTLOADFLAG:0x800` (see `build.rs`) does the same for the
 /// DLLs that the executable imports when it starts.
+// The owner approved this call in splotlabs/splot-studio#29 (2026-11-29).
+#[allow(unsafe_code)]
+#[deny(
+    clippy::undocumented_unsafe_blocks,
+    clippy::multiple_unsafe_ops_per_block
+)]
 mod dll_search {
     use std::io;
 
@@ -273,6 +279,7 @@ mod dll_search {
     /// that is loaded without a full path or without search flags. It does
     /// nothing on other systems.
     #[cfg(not(windows))]
+    // The same signature as the Windows call, which can fail.
     #[allow(clippy::unnecessary_wraps)]
     pub fn restrict() -> io::Result<()> {
         Ok(())
@@ -280,13 +287,7 @@ mod dll_search {
 
     /// Makes `System32` the only folder that Windows searches for a DLL
     /// that is loaded without a full path or without search flags.
-    // The owner approved this call in splotlabs/splot-studio#29 (2026-11-29).
     #[cfg(windows)]
-    #[allow(unsafe_code)]
-    #[deny(
-        clippy::undocumented_unsafe_blocks,
-        clippy::multiple_unsafe_ops_per_block
-    )]
     pub fn restrict() -> io::Result<()> {
         use windows_sys::Win32::System::LibraryLoader::{
             LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
