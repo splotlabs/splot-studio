@@ -8,11 +8,12 @@
 //! queries and one job thread runs the single job. One writer thread
 //! owns the output stream so frames never interleave. A peer that stops
 //! reading can block command replies. The job can still replace the progress
-//! slot or append a stage or terminal event. With `Start.live`, the
-//! [`crate::live`] thread decodes
-//! the packets the job has written and replaces a one-picture slot, which
-//! the writer empties only when no event is waiting; the job hands it
-//! packets without ever waiting, and the thread ends with the job.
+//! slot or append a stage or terminal event. For an encode job, the
+//! [`crate::live`] thread decodes the packets the job has written while
+//! `Start.live` or a later `LivePictures` asks for pictures, and replaces a
+//! one-picture slot, which the writer empties only when no event is
+//! waiting; the job hands it packets without ever waiting, and the thread
+//! ends with the job.
 //!
 //! The job writes nothing to a temporary file that it announced with
 //! `Working` before `TempRecorded` names that file: the reader ends the
@@ -97,9 +98,10 @@ pub enum SessionError {
 ///
 /// Every frame gets one reply, echoing its `request_id` (0 when the frame
 /// carries none), except `Start`, which is answered by its job's events, all
-/// with the `Start`'s `request_id`. One job per session; a second `Start` and
-/// a `Cancel` without a running job are refused with
-/// [`ErrorCode::WrongState`].
+/// with the `Start`'s `request_id`, and the job commands that are accepted
+/// without a reply (`ConfirmPolicy`, `TempRecorded`, `LivePictures`). One
+/// job per session; a second `Start` and a `Cancel` without a running job
+/// are refused with [`ErrorCode::WrongState`].
 ///
 /// A cancelled job that does not stop within [`CANCEL_GRACE`] (normally it
 /// stops well before) is abandoned:
@@ -203,6 +205,9 @@ fn serve<'scope>(
                 start(scope, outbox, id, spec, live, true, &mut job);
             }
             Command::ConfirmPolicy => outbox.confirm(id),
+            Command::LivePictures { generation, size } => {
+                outbox.change_live(id, live::Request { generation, size });
+            }
             Command::ExportPrepare { export } => {
                 export::start(scope, outbox, id, *export, &mut job);
             }
@@ -450,10 +455,8 @@ fn spawn_job<'scope>(
     checked: bool,
 ) -> std::io::Result<ScopedJoinHandle<'scope, ()>> {
     outbox.begin_job(id, checked);
-    if spec.purpose == JobPurpose::Encode
-        && let Some(size) = live
-    {
-        start_live(scope, outbox, id, size);
+    if spec.purpose == JobPurpose::Encode {
+        start_live(scope, outbox, id, live);
     }
     thread::Builder::new()
         .name("studio-job".to_owned())
@@ -474,13 +477,14 @@ fn spawn_job<'scope>(
         })
 }
 
-/// Starts the live decoder for the job. Without it the job runs as it
-/// would without `live`, and the app is told why there are no pictures.
+/// Starts the live decoder for the job, with `live` as generation 0. It
+/// decodes nothing until a request asks for pictures. Without it the job
+/// runs as it would without pictures, and the app is told why.
 fn start_live<'scope>(
     scope: &'scope Scope<'scope, '_>,
     outbox: &'scope Outbox,
     id: u64,
-    size: PictureBox,
+    live: Option<PictureBox>,
 ) {
     let unavailable = |code, message: String| {
         outbox.job_event(
@@ -492,20 +496,19 @@ fn start_live<'scope>(
             },
         );
     };
-    if !size.is_valid() {
-        return unavailable(
-            PictureFailure::InvalidRequest,
-            format!(
-                "the live picture box {}x{} is outside 1x1 to {MAX_PICTURE_WIDTH}x{MAX_PICTURE_HEIGHT}",
-                size.width, size.height
-            ),
-        );
+    let mut size = live;
+    if let Some(error) = live.and_then(invalid_box) {
+        unavailable(PictureFailure::InvalidRequest, error);
+        size = None;
     }
-    let (feed, units) = live::Feed::new();
+    let (feed, units) = live::Feed::new(live::Request {
+        generation: 0,
+        size,
+    });
     let spawned = thread::Builder::new()
         .name("studio-live".to_owned())
         .spawn_scoped(scope, move || {
-            live::run(&units, size, &|header, pixels| {
+            live::run(&units, &|header, pixels| {
                 outbox.live_picture(header, pixels);
             });
         });
@@ -516,6 +519,15 @@ fn start_live<'scope>(
             format!("cannot start the live picture thread: {error}"),
         ),
     }
+}
+
+fn invalid_box(size: PictureBox) -> Option<String> {
+    (!size.is_valid()).then(|| {
+        format!(
+            "the live picture box {}x{} is outside 1x1 to {MAX_PICTURE_WIDTH}x{MAX_PICTURE_HEIGHT}",
+            size.width, size.height
+        )
+    })
 }
 
 fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
@@ -553,8 +565,8 @@ struct Outbox {
     changed: Condvar,
     /// Set by `Cancel`, the end of input, or a failed output.
     cancel: AtomicBool,
-    /// The job's packets go here while live pictures are wanted. Dropped
-    /// when the job ends, which ends the live thread.
+    /// The packets of an encode job go here. Dropped when the job ends,
+    /// which ends the live thread.
     live: Mutex<Option<live::Feed>>,
 }
 
@@ -650,11 +662,68 @@ impl Outbox {
     }
 
     /// Offers a live picture. Never waits; replaces one not yet written.
+    /// Drops a picture made for a request that was replaced: the request
+    /// changes under the same lock.
     fn live_picture(&self, header: PictureHeader, pixels: Vec<u8>) {
         let mut state = self.lock();
-        if state.job == JobState::Running && !state.broken {
+        let current = self.feed().as_ref().map(|feed| feed.request().generation);
+        if state.job == JobState::Running && !state.broken && current == Some(header.generation) {
             state.picture = Some((header, pixels));
         }
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Changes the live pictures of the job of `request_id` from its next
+    /// unit on. Ignores a request for a job that has ended or stops, as it
+    /// can cross the end, and for a job that makes no live pictures, as
+    /// `Start` ignores `live` there. Refuses a request without such a job,
+    /// and reports an invalid one, which changes nothing.
+    fn change_live(&self, request_id: u64, request: live::Request) {
+        let mut state = self.lock();
+        if state.job_id == request_id
+            && (state.job == JobState::Ended || self.cancel.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        if state.job != JobState::Running || state.job_id != request_id {
+            drop(state);
+            self.reply(
+                request_id,
+                refusal(ErrorCode::WrongState, "No job runs with this request ID."),
+            );
+            return;
+        }
+        let mut guard = self.feed();
+        let Some(feed) = guard.as_mut() else {
+            return;
+        };
+        let last = feed.request().generation;
+        let invalid = if request.generation <= last {
+            Some(format!(
+                "the live picture generation {} is not after {last}",
+                request.generation
+            ))
+        } else {
+            request.size.and_then(invalid_box)
+        };
+        if let Some(message) = invalid {
+            drop(guard);
+            drop(state);
+            // A reply: it waits while the peer is far behind.
+            self.reply(
+                request_id,
+                Event::PictureUnavailable {
+                    generation: request.generation,
+                    code: PictureFailure::InvalidRequest,
+                    message,
+                },
+            );
+            return;
+        }
+        feed.change(request);
+        state.picture = None;
+        drop(guard);
         drop(state);
         self.changed.notify_all();
     }

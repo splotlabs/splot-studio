@@ -473,6 +473,83 @@ fn a_live_picture_for_a_job_that_ended_is_dropped() {
     assert!(preview.view().badge.starts_with("AV2 result"));
 }
 
+/// Live pictures stop while the window is minimized or the stage shows
+/// something else, start again when it shows the job, and follow the stage
+/// size. A picture made for an older request is never shown.
+#[test]
+fn live_pictures_follow_the_window_and_stale_ones_are_dropped() {
+    let live_request = |effect: Option<Effect>| match effect {
+        Some(Effect {
+            request_id: 7,
+            command: Command::LivePictures { generation, size },
+        }) => (generation, size),
+        other => unreachable!("not a live request for job 7: {other:?}"),
+    };
+    let (mut preview, _) = shown(live_subject(1, 7, "a.y4m"));
+    assert_eq!(preview.start_live(7), Some(STAGE));
+    assert_eq!(preview.live_change(), None);
+    let live =
+        |generation, frame, w, h| picture(header(generation, PictureOrigin::Live, frame, w, h));
+    preview.live(7, live(0, 10, 832, 468));
+    assert_eq!(preview.view().picture.map(|p| p.header.frame), Some(10));
+
+    preview.input(Input::Visible(false));
+    assert_eq!(live_request(preview.live_change()), (1, None));
+    assert_eq!(preview.live_change(), None);
+    // Already on its way when pictures stopped.
+    preview.live(7, live(0, 11, 832, 468));
+    assert_eq!(preview.view().picture.map(|p| p.header.frame), Some(10));
+
+    preview.input(Input::Visible(true));
+    assert_eq!(live_request(preview.live_change()), (2, Some(STAGE)));
+    let smaller = PictureBox {
+        width: 416,
+        height: 234,
+    };
+    preview.input(Input::Resized {
+        stage: smaller,
+        thumb: THUMB,
+    });
+    assert_eq!(live_request(preview.live_change()), (3, Some(smaller)));
+    // A picture of the stage size before the resize is stale.
+    preview.live(7, live(2, 12, 832, 468));
+    assert_eq!(preview.view().picture.map(|p| p.header.frame), Some(10));
+    preview.live(7, live(3, 13, 416, 234));
+    let shown = preview
+        .view()
+        .picture
+        .map(|p| (p.header.frame, p.header.width));
+    assert_eq!(shown, Some((13, 416)));
+
+    // Another file on the stage, then the job's again.
+    preview.sync(stage(source_subject(2, "b.y4m")));
+    assert_eq!(live_request(preview.live_change()), (4, None));
+    preview.sync(stage(live_subject(1, 7, "a.y4m")));
+    assert_eq!(live_request(preview.live_change()), (5, Some(smaller)));
+    // The job ended: pictures stop once, then nothing is asked.
+    preview.sync(stage(result_subject(1, "a.y4m")));
+    assert_eq!(live_request(preview.live_change()), (6, None));
+    assert_eq!(preview.live_change(), None);
+}
+
+/// A job that starts while the stage does not show it asks for no
+/// pictures until it is shown.
+#[test]
+fn a_job_started_out_of_view_asks_for_no_live_pictures() {
+    let (mut preview, _) = shown(source_subject(2, "b.y4m"));
+    assert_eq!(preview.start_live(7), None);
+    assert_eq!(preview.live_change(), None);
+    preview.sync(stage(live_subject(1, 7, "a.y4m")));
+    let change = preview.live_change().map(|effect| effect.command);
+    assert_eq!(
+        change,
+        Some(Command::LivePictures {
+            generation: 1,
+            size: Some(STAGE)
+        })
+    );
+}
+
 #[test]
 fn comparing_a_live_frame_reads_the_source_frame_of_the_same_index() {
     let (mut preview, _) = shown(live_subject(1, 7, "a.y4m"));
