@@ -42,7 +42,7 @@ fn facts(path: &Path) -> Result<(String, SideFacts), Box<dyn Error>> {
         path: WirePath::from_path(path),
         selection: LayerDecodeSelection::Default,
     };
-    match describe(&input, &|| false) {
+    match describe(&input, &|| false, &mut |_, _| {}) {
         Event::CompareDescribed {
             codec_revision,
             facts,

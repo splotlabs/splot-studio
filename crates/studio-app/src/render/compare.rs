@@ -21,6 +21,9 @@ fn side(side: &SideText) -> CompareSide {
         name: side.name.as_str().into(),
         lines: lines(&side.lines),
         exact: lines(&side.exact),
+        points: lines(&side.points),
+        can_choose_point: side.can_choose_point,
+        point_reason: side.point_reason.as_str().into(),
     }
 }
 
@@ -75,8 +78,11 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     global.set_message(view.message.into());
     global.set_notice(view.notice.into());
     global.set_notice_problem(view.notice_problem);
+    global.set_progress(view.progress.into());
     global.set_a(side(&view.a));
     global.set_b(side(&view.b));
+    global.set_a_point(int(view.a.point as u64));
+    global.set_b_point(int(view.b.point as u64));
     global.set_verdict(view.verdict.into());
     global.set_verdict_problem(view.verdict_problem);
     global.set_verdict_details(lines(&view.verdict_details));

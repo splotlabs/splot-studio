@@ -11,21 +11,25 @@
 //! the time of the picture. Coded frames that present no picture add
 //! nothing. The pass keeps counters only.
 
-use std::io::{BufReader, Read};
+use std::io::{self, BufReader, Read};
+use std::time::Instant;
 
-use splot_core::stream_reader::TemporalUnitReader;
+use splot_core::annexb::AnnexBObuCursor;
+use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader};
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
-    Clock, ClockBuilder, ClockFault, DescribeInput, SampleDomain, SideFacts,
+    Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
 };
 use studio_domain::job::{FailureCode, Rational, SourceFacts, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::Event;
 
+use super::PROGRESS_INTERVAL;
 use super::document::{Checked, HashReader, Refusal};
 use super::identity::multiple_temporal_units;
+use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
@@ -34,11 +38,18 @@ use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
 
-/// Answers one describe request.
-pub(super) fn describe(input: &DescribeInput, cancelled: &dyn Fn() -> bool) -> Event {
+/// Answers one describe request. `progress` receives the bytes read of a
+/// stream and its size, at most once per [`PROGRESS_INTERVAL`].
+pub(super) fn describe(
+    input: &DescribeInput,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Event {
     let facts = match input {
         DescribeInput::Source { source } => describe_source(source),
-        DescribeInput::Stream { path, selection } => describe_stream(path, *selection, cancelled),
+        DescribeInput::Stream { path, selection } => {
+            describe_stream(path, *selection, cancelled, progress)
+        }
     };
     match facts {
         Ok(facts) => Event::CompareDescribed {
@@ -98,6 +109,7 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
             film_grain: false,
         }),
         clock: Clock::constant(facts.frame_rate),
+        operating_points: Vec::new(),
     }
 }
 
@@ -105,6 +117,7 @@ fn describe_stream(
     path: &WirePath,
     selection: LayerDecodeSelection,
     cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     let io = |what: &str, error: std::io::Error| {
         Refusal::new(AnalysisFailure::Io, format!("{what}. {error}"))
@@ -123,7 +136,13 @@ fn describe_stream(
         ));
     }
     let fingerprint = SourceFingerprint::of(&metadata);
-    let mut hashed = HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
+    let mut hashed = HashReader::new(Reported {
+        inner: Checked::new((&mut file).take(fingerprint.len), cancelled),
+        read: 0,
+        total: fingerprint.len,
+        sent: Instant::now(),
+        progress,
+    });
     let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, cancelled);
     if cancelled() {
         return Err(cancelled_read());
@@ -152,7 +171,30 @@ fn describe_stream(
         outputs: Some(pass.outputs),
         domain: pass.domain.filter(|_| !pass.varies),
         clock: pass.clock.map_or(Clock::Absent, ClockBuilder::finish),
+        operating_points: pass.operating_points,
     })
+}
+
+/// Sends the bytes read so far, at most once per [`PROGRESS_INTERVAL`].
+struct Reported<'a, R> {
+    inner: R,
+    read: u64,
+    total: u64,
+    /// When the last progress was sent, or the read started.
+    sent: Instant,
+    progress: &'a mut dyn FnMut(u64, u64),
+}
+
+impl<R: Read> Read for Reported<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(buffer)?;
+        self.read += count as u64;
+        if self.sent.elapsed() >= PROGRESS_INTERVAL {
+            (self.progress)(self.read, self.total);
+            self.sent = Instant::now();
+        }
+        Ok(count)
+    }
 }
 
 fn cancelled_read() -> Refusal {
@@ -167,6 +209,8 @@ struct Pass {
     varies: bool,
     /// Present for a container that carries timestamps.
     clock: Option<ClockBuilder>,
+    /// The declared operating points, whatever the selection decodes.
+    operating_points: Vec<LayerDecodeSelection>,
 }
 
 impl Pass {
@@ -207,6 +251,7 @@ impl Pass {
                     .map_err(|e| decode_failed(&e))?;
                 break;
             };
+            self.declare(&unit, cancelled);
             let pts = unit.pts;
             let shared = pts.is_some() && multiple_temporal_units(&unit, cancelled);
             // The unit token is its timestamp: a picture names the unit
@@ -237,6 +282,24 @@ impl Pass {
                 .map_err(|e| decode_failed(&e))?;
         }
         Ok(self)
+    }
+
+    /// Keeps the operating points that the OBUs of `unit` declare. The
+    /// decoder reports a unit that does not parse.
+    fn declare(&mut self, unit: &TemporalUnit<'_>, cancelled: &dyn Fn() -> bool) {
+        let mut cursor = AnnexBObuCursor::new(unit.bytes, unit.offset);
+        while !cancelled() {
+            let Ok(Some(obu)) = cursor.next_obu() else {
+                break;
+            };
+            for point in declared_points(&obu) {
+                if self.operating_points.len() < MAX_OPERATING_POINTS
+                    && !self.operating_points.contains(&point)
+                {
+                    self.operating_points.push(point);
+                }
+            }
+        }
     }
 
     fn receive(
@@ -308,6 +371,7 @@ mod tests {
             &WirePath::from_path(&path),
             LayerDecodeSelection::Default,
             &|| false,
+            &mut |_, _| {},
         )
         .map_err(|refusal| refusal.message.into())
     }
@@ -357,8 +421,13 @@ mod tests {
         assert_eq!(index.summary().coded, 6);
         assert!(!coded_of_outputs.is_sorted(), "{coded_of_outputs:?}");
 
-        let facts = describe_stream(&wire, LayerDecodeSelection::Default, &|| false)
-            .map_err(|e| e.message)?;
+        let facts = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| false,
+            &mut |_, _| {},
+        )
+        .map_err(|e| e.message)?;
         // The AVM reference holds one 64 x 64 I420 picture per output.
         let outputs = (reference.len() / (64 * 64 * 3 / 2)) as u64;
         assert_eq!(outputs, coded_of_outputs.len() as u64);
@@ -572,17 +641,69 @@ mod tests {
         Ok(())
     }
 
+    /// The AVM stream of extended layers 3 and 7 declares global and local
+    /// operating points. The list is the same whatever the selection
+    /// decodes. The default selection decodes both layers, whose formats
+    /// differ. Global set 0, point 1 gives the six 64 x 64 pictures of
+    /// extended layer 3 that the fixture README verifies with AVM.
+    #[test]
+    fn declared_operating_points_are_listed_for_each_selection() -> TestResult {
+        use studio_domain::layers::LayerScope;
+
+        let (_directory, path) = fixture(include_bytes!(
+            "../../tests/preview/fixtures/syn-msdo-ops-random-access.obu"
+        ))?;
+        let wire = WirePath::from_path(&path);
+        let read = |selection| {
+            describe_stream(&wire, selection, &|| false, &mut |_, _| {}).map_err(|e| e.message)
+        };
+        let point = |scope, set, point| LayerDecodeSelection::OperatingPoint { scope, set, point };
+        let declared = [
+            point(LayerScope::Global, 0, 0),
+            point(LayerScope::Global, 0, 1),
+            point(LayerScope::Global, 1, 0),
+            point(LayerScope::Extended { id: 3 }, 2, 0),
+        ];
+        let both = read(LayerDecodeSelection::Default)?;
+        assert_eq!(both.operating_points, declared);
+        assert_eq!((both.outputs, both.domain), (Some(12), None));
+
+        let layer = read(declared[1])?;
+        assert_eq!(layer.operating_points, declared);
+        assert_eq!(layer.outputs, Some(6));
+        let domain = layer.domain.ok_or("one format")?;
+        assert_eq!((domain.width, domain.height), (64, 64));
+        assert_eq!(layer.digest, both.digest, "the same file");
+
+        // A single-layer stream declares none.
+        let single = stream(include_bytes!(
+            "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
+        ))?;
+        assert_eq!(single.operating_points, []);
+        Ok(())
+    }
+
     #[test]
     fn truncation_cancellation_and_other_files_are_refused() -> TestResult {
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
         let (_directory, path) = fixture(&bytes[..bytes.len() - 7])?;
         let wire = WirePath::from_path(&path);
-        let truncated = describe_stream(&wire, LayerDecodeSelection::Default, &|| false);
+        let truncated = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| false,
+            &mut |_, _| {},
+        );
         assert_eq!(
             truncated.err().map(|refusal| refusal.code),
             Some(AnalysisFailure::Unsupported)
         );
-        let stopped = describe_stream(&wire, LayerDecodeSelection::Default, &|| true);
+        let stopped = describe_stream(
+            &wire,
+            LayerDecodeSelection::Default,
+            &|| true,
+            &mut |_, _| {},
+        );
         assert_eq!(
             stopped.err().map(|refusal| refusal.code),
             Some(AnalysisFailure::Cancelled)
@@ -592,6 +713,7 @@ mod tests {
             &WirePath::from_path(&text),
             LayerDecodeSelection::Default,
             &|| false,
+            &mut |_, _| {},
         );
         assert!(refused.is_err());
         let missing = describe(
@@ -600,6 +722,7 @@ mod tests {
                 selection: LayerDecodeSelection::Default,
             },
             &|| false,
+            &mut |_, _| {},
         );
         assert!(matches!(
             missing,

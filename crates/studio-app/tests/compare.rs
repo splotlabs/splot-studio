@@ -1236,7 +1236,150 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(!rig.area().get_available());
     assert!(!rig.session.comparing_pictures());
     assert_eq!(rig.session.compare_position(), None);
+
+    // A long stream: Compare and Jobs say how much of it is read, and
+    // Close Comparison stops the read.
+    let long = scratch.media("long.obu");
+    fs::write(&long, LONG_UNIT.repeat(LONG_COPIES)).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.picks.extend([long, foreign]);
+    rig.inputs
+        .borrow_mut()
+        .extend([Input::Pick(Side::A), Input::Pick(Side::B)]);
+    rig.settle("the progress of the read", ANSWER_TIMEOUT, |s| {
+        s.compare().progress().is_some()
+    });
+    assert_eq!(rig.global().get_state(), CompareState::Reading);
+    let progress = rig.global().get_progress().to_string();
+    assert!(
+        progress.starts_with("Side A: ") && progress.ends_with(" read."),
+        "{progress}"
+    );
+    let line = rig
+        .session
+        .jobs()
+        .iter()
+        .find(|job| matches!(job.work, Work::Compare(_)))
+        .map(present::jobs::line);
+    assert!(
+        line.as_ref()
+            .is_some_and(|line| line.detail.ends_with(&progress)
+                && line.fraction.is_some_and(|share| share < 1.0)),
+        "{line:?}"
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-reading-dark-2x.ppm",
+    );
+    rig.inputs.borrow_mut().push(Input::Close);
+    rig.settle("the stopped read", ANSWER_TIMEOUT, |s| !s.comparing());
+    assert_eq!(rig.global().get_state(), CompareState::Empty);
+    assert_eq!(rig.global().get_progress(), "");
+
+    operating_points(&mut rig, &scratch);
 }
+
+/// The AVM stream of extended layers 3 and 7 (the fixture of the Analyze
+/// layer tests) on both sides. Its default decodes both layers, whose
+/// formats differ. The declared operating points are offered on each side;
+/// global set 0, point 1 gives one layer, and the pair can be compared.
+fn operating_points(rig: &mut Rig, scratch: &Scratch) {
+    for name in ["layers-a.obu", "layers-b.obu"] {
+        let path = scratch.media(name);
+        fs::write(&path, LAYERED).unwrap_or_else(|e| unreachable!("{e}"));
+        rig.picks.push_back(path);
+    }
+    rig.inputs
+        .borrow_mut()
+        .extend([Input::Pick(Side::A), Input::Pick(Side::B)]);
+    rig.compared("the layered pair");
+    let declared = [
+        "Stream default",
+        "Global scope · Set 0, point 0",
+        "Global scope · Set 0, point 1",
+        "Global scope · Set 1, point 0",
+        "Extended layer 3 · Set 2, point 0",
+    ];
+    for side in [rig.global().get_a(), rig.global().get_b()] {
+        let points: Vec<_> = side.points.iter().collect();
+        assert_eq!(points, declared);
+        assert!(side.can_choose_point);
+    }
+    assert_eq!(
+        (rig.global().get_a_point(), rig.global().get_b_point()),
+        (0, 0)
+    );
+    assert!(matches!(
+        rig.session().compatibility(),
+        Compatibility::Refused { .. }
+    ));
+    let before = rig.session().identity();
+
+    // Keyboard only: Tab reaches the operating point of side A, then Choose
+    // File of side B, then the operating point of side B. Down selects the
+    // next point. The inputs are not sent to the session.
+    let mut answers = Vec::new();
+    for _ in 0..24 {
+        rig.press(Key::Tab);
+        rig.press(Key::DownArrow);
+        answers.push(rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>());
+    }
+    let at = answers
+        .iter()
+        .position(|answer| *answer == [Input::OperatingPoint(Side::A, 1)])
+        .unwrap_or_else(|| unreachable!("{answers:?}"));
+    assert_eq!(answers.get(at + 1), Some(&Vec::new()), "Choose File");
+    assert_eq!(
+        answers.get(at + 2),
+        Some(&vec![Input::OperatingPoint(Side::B, 1)])
+    );
+    // The window shows the selection of the session again.
+    rig.settle("the unchanged pair", ANSWER_TIMEOUT, |_| true);
+    assert_eq!(
+        (rig.global().get_a_point(), rig.global().get_b_point()),
+        (0, 0)
+    );
+
+    for side in [Side::A, Side::B] {
+        rig.inputs.borrow_mut().push(Input::OperatingPoint(side, 2));
+        rig.compared("the selected operating point");
+    }
+    let session = rig.session().clone();
+    let selected = studio_domain::layers::LayerDecodeSelection::OperatingPoint {
+        scope: studio_domain::layers::LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    assert_eq!(session.setup.b.selection, selected);
+    assert_eq!((session.outputs(Side::A), session.outputs(Side::B)), (6, 6));
+    assert!(
+        matches!(session.compatibility(), Compatibility::Exact { .. }),
+        "{:?}",
+        session.compatibility()
+    );
+    assert_ne!(session.identity(), before);
+    assert_eq!(
+        (rig.global().get_a_point(), rig.global().get_b_point()),
+        (2, 2)
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-operating-point-light.ppm",
+    );
+    rig.inputs.borrow_mut().push(Input::Close);
+    rig.settle("the closed layered pair", ANSWER_TIMEOUT, |_| true);
+}
+
+/// The AVM fixture with global and local operating points.
+const LAYERED: &[u8] =
+    include_bytes!("../../studio-engine/tests/preview/fixtures/syn-msdo-ops-random-access.obu");
+
+/// One Annex B stream of two intra pictures. Copies of it follow each other
+/// as one valid stream, which takes several seconds to decode.
+const LONG_UNIT: &[u8] =
+    include_bytes!("../../studio-engine/tests/preview/fixtures/syn-2seq-crop-intra-64x64.obu");
+const LONG_COPIES: usize = 200_000;
 
 /// A real validation finding in Analyze, the way back from it, and back to
 /// Compare: the comparison keeps its pair and its row, and nothing is read

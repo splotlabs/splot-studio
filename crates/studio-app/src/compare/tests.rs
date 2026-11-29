@@ -66,6 +66,7 @@ fn facts(len: u64, outputs: u64, sha: &str) -> Event {
                 film_grain: false,
             }),
             clock: Clock::constant(RATE),
+            operating_points: Vec::new(),
         }),
     }
 }
@@ -464,5 +465,188 @@ fn a_lost_engine_fails_the_read_once() {
     assert_eq!(
         failure(&orphan),
         "Side B has no recorded encode job. Studio cannot identify its source."
+    );
+}
+
+/// The engine reads the sides one after the other. The progress is that of
+/// the stream under way. A side that is read, a stale request and a pair
+/// that is ready show none. A check shows the progress of its read.
+#[test]
+fn the_progress_is_that_of_the_stream_under_way() {
+    let progress = |read, total| Event::CompareProgress { read, total };
+    let under_way = |side, read, total| Some(ReadProgress { side, read, total });
+    let mut compare = Compare::default();
+    let stale = requests(&compare.pair_encode(stream("other.ivf", Some(job(5, 700)))));
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    assert_eq!(compare.progress(), None);
+    assert_eq!(compare.event(stale[1], progress(1, 2)), []);
+    assert_eq!(compare.progress(), None);
+    // The source is probed and sends no progress.
+    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert!(compare.take_dirty());
+    assert_eq!(compare.event(b, progress(100, 700)), []);
+    assert!(compare.take_dirty(), "the workspace shows each progress");
+    assert_eq!(compare.progress(), under_way(Side::B, 100, 700));
+    assert_eq!(compare.event(b, progress(400, 700)), []);
+    assert_eq!(compare.progress(), under_way(Side::B, 400, 700));
+    // Jobs and the workspace say it in words. The Jobs bar has the share.
+    let text = "Side B: 400 bytes of 700 bytes read.";
+    assert_eq!(crate::present::compare::view(&compare).progress, text);
+    let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+    assert_eq!(
+        line.as_ref()
+            .map(|line| (line.detail.as_str(), line.fraction)),
+        Some((
+            "Studio reads both files. It decodes each stream once. Side B: 400 bytes of 700 bytes read.",
+            Some(400.0 / 700.0)
+        ))
+    );
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert_eq!(crate::present::compare::view(&compare).progress, "");
+    assert_eq!(compare.progress(), None);
+
+    // The check reads both files again while the pair stays shown.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    assert!(compare.checking());
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, progress(350, 700));
+    assert_eq!(compare.progress(), under_way(Side::B, 350, 700));
+    let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+    assert_eq!(
+        line.map(|line| line.detail),
+        Some(
+            "Reading both files again to check them. Side B: 350 bytes of 700 bytes read."
+                .to_owned()
+        )
+    );
+    compare.event(b, facts(700, 5, "bb"));
+    assert_eq!(compare.progress(), None);
+}
+
+/// The facts of a stream that declares `points`.
+fn layered(len: u64, outputs: u64, sha: &str, points: &[LayerDecodeSelection]) -> Event {
+    let Event::CompareDescribed {
+        codec_revision,
+        mut facts,
+    } = facts(len, outputs, sha)
+    else {
+        unreachable!()
+    };
+    facts.operating_points = points.to_vec();
+    Event::CompareDescribed {
+        codec_revision,
+        facts,
+    }
+}
+
+/// Another operating point reads only its side again. The other side keeps
+/// its facts. The identity of the new session names the selection, so the
+/// results of the old one do not apply. A point that the stream does not
+/// declare, the selection in use and the source change nothing.
+#[test]
+fn another_operating_point_reads_its_side_again() {
+    use studio_domain::layers::LayerScope;
+
+    let point = |set, point| LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set,
+        point,
+    };
+    let declared = [point(0, 0), point(0, 1)];
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("one.obu", None));
+    let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
+    // Nothing is read yet: there is no list to choose from.
+    assert_eq!(compare.select(Side::B, declared[1]), []);
+    compare.event(a, layered(500, 12, "aa", &declared));
+    compare.event(b, layered(600, 12, "bb", &declared));
+    let before = ready(&compare).clone();
+
+    let view = crate::present::compare::view(&compare);
+    assert_eq!(
+        view.b.points,
+        [
+            "Stream default",
+            "Global scope · Set 0, point 0",
+            "Global scope · Set 0, point 1"
+        ]
+    );
+    assert_eq!((view.b.point, view.b.can_choose_point), (0, true));
+    assert_eq!(view.b.point_reason, "");
+    assert_eq!(
+        crate::present::compare::point_at(&compare, Side::B, 2),
+        Some(declared[1])
+    );
+
+    assert_eq!(compare.select(Side::B, LayerDecodeSelection::Default), []);
+    assert_eq!(compare.select(Side::B, point(5, 0)), [], "not declared");
+    let effects = compare.select(Side::B, declared[1]);
+    let sent = match effects.as_slice() {
+        [Effect::Read(sent)] => sent.clone(),
+        other => unreachable!("{other:?}"),
+    };
+    assert!(matches!(
+        sent.as_slice(),
+        [(_, DescribeInput::Stream { selection, .. })] if *selection == declared[1]
+    ));
+    assert_eq!(compare.reading_again(), Some(Side::B));
+    assert_eq!(
+        crate::present::compare::view(&compare).message,
+        "Studio reads side B again at the selected operating point."
+    );
+    assert!(
+        crate::present::compare::view(&compare)
+            .b
+            .lines
+            .contains(&"Operating point: Global scope · Set 0, point 1".to_owned())
+    );
+    // The answer for side B completes the session.
+    assert_eq!(
+        compare.event(sent[0].0, layered(600, 6, "bb", &declared)),
+        [Effect::Stop]
+    );
+    let after = ready(&compare);
+    assert_eq!(after.setup.b.selection, declared[1]);
+    assert_eq!(after.a, before.a);
+    assert_eq!(after.outputs(Side::B), 6);
+    assert_ne!(after.identity(), before.identity());
+    assert_eq!(compare.notice(), None, "not a changed file");
+    let view = crate::present::compare::view(&compare);
+    assert_eq!(view.b.point, 2);
+    assert!(
+        view.summary
+            .contains("  Operating point: Global scope · Set 0, point 1\n"),
+        "{}",
+        view.summary
+    );
+    assert_eq!(
+        compare.saved().map(|saved| saved.setup.b.selection),
+        Some(declared[1])
+    );
+
+    // One declared point: the control is shown but disabled, with a reason.
+    // No declared point: no control.
+    compare.pick(Side::A, stream("one.obu", None));
+    let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
+    compare.event(a, layered(500, 12, "aa", &declared[..1]));
+    compare.event(b, layered(600, 12, "bb", &[]));
+    let view = crate::present::compare::view(&compare);
+    assert_eq!(view.a.points.len(), 2);
+    assert!(!view.a.can_choose_point);
+    assert_eq!(
+        view.a.point_reason,
+        "The stream declares one operating point. The default decodes it too."
+    );
+    assert!(view.b.points.is_empty() && view.b.point_reason.is_empty());
+    assert_eq!(compare.select(Side::A, declared[1]), []);
+
+    // The source of an encode has no operating point.
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, layered(700, 5, "bb", &declared));
+    assert_eq!(compare.select(Side::A, declared[1]), []);
+    assert_eq!(
+        crate::present::compare::view(&compare).a.points,
+        [] as [String; 0]
     );
 }

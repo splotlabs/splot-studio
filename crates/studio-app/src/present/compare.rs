@@ -10,13 +10,16 @@ use std::fmt::Write as _;
 use studio_domain::compare::{
     AlignmentBasis, Clock, ClockFault, ComparisonSession, ComparisonSetup, Compatibility,
     ConfigCell, ConfigComparison, ConfigDifference, ConfigPair, DomainMismatch, DomainProperty,
-    EncodeProvenance, Mapping, Reference, SampleDomain, Segment, Side, SideFacts, StreamInput,
+    EncodeProvenance, MAX_OPERATING_POINTS, Mapping, Reference, SampleDomain, Segment, Side,
+    SideFacts, StreamInput,
 };
 use studio_domain::job::{Rational, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 
-use super::{chroma, file_name, frame_rate};
-use crate::compare::{Compare, Status};
+use super::{bytes, chroma, file_name, frame_rate};
+use crate::analysis::layers::selection_name;
+use crate::compare::{Compare, ReadProgress, Status};
 
 /// The most alignment segments listed.
 const SEGMENT_LINES: usize = 6;
@@ -43,6 +46,16 @@ pub struct SideText {
     pub lines: Vec<String>,
     /// Values that must stay exact: the digest and the path.
     pub exact: Vec<String>,
+    /// The decoder selections that the side offers: the stream default,
+    /// then the operating points that the read stream declares. Empty when
+    /// the stream declares none.
+    pub points: Vec<String>,
+    /// The selected operating point, as an index into `points`.
+    pub point: usize,
+    /// Another operating point can be chosen.
+    pub can_choose_point: bool,
+    /// Why no other operating point can be chosen, when `points` is shown.
+    pub point_reason: String,
 }
 
 /// One option that the two encode jobs did not set alike.
@@ -69,6 +82,8 @@ pub struct View {
     pub message: String,
     /// A change that did not stop the comparison.
     pub notice: String,
+    /// How far the engine has read the side it reads now, while it reads.
+    pub progress: String,
     /// The notice is a problem, not the result of a check.
     pub notice_problem: bool,
     /// Side A.
@@ -248,6 +263,17 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
     } else {
         "AV2 stream".to_owned()
     }];
+    // A stream that declares no operating point offers no choice.
+    let offered = facts
+        .map(|(facts, _)| choices(input, facts))
+        .filter(|choices| choices.len() > 1);
+    // The control shows the selection, when there is one.
+    if input.selection != LayerDecodeSelection::Default && offered.is_none() {
+        lines.push(format!(
+            "Operating point: {}",
+            selection_name(input.selection)
+        ));
+    }
     let mut exact = Vec::new();
     if let Some((facts, outputs)) = facts {
         lines.extend(domain_lines(facts.domain.as_ref()));
@@ -269,11 +295,55 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
         settings_origin,
     ));
     exact.push(path_text(&input.path));
-    SideText {
+    let mut side = SideText {
         name: name_text(&input.path),
         lines,
         exact,
+        ..SideText::default()
+    };
+    if let (Some(choices), Some((facts, _))) = (offered, facts) {
+        side.point = choices
+            .iter()
+            .position(|choice| *choice == input.selection)
+            .unwrap_or(0);
+        side.points = choices.into_iter().map(selection_name).collect();
+        side.can_choose_point = facts.operating_points.len() > 1;
+        if !side.can_choose_point {
+            "The stream declares one operating point. The default decodes it too."
+                .clone_into(&mut side.point_reason);
+        } else if facts.operating_points.len() == MAX_OPERATING_POINTS {
+            side.point_reason =
+                format!("Studio lists the first {MAX_OPERATING_POINTS} operating points.");
+        }
     }
+    side
+}
+
+/// The decoder selections that `input` can use: the default, then the
+/// operating points that its stream declares. A selection that the stream
+/// no longer declares stays in the list, so the list shows what was read.
+fn choices(input: &StreamInput, facts: &SideFacts) -> Vec<LayerDecodeSelection> {
+    let mut choices = vec![LayerDecodeSelection::Default];
+    choices.extend(&facts.operating_points);
+    if !choices.contains(&input.selection) {
+        choices.push(input.selection);
+    }
+    choices
+}
+
+/// The decoder selection at `index` of the list the workspace shows for
+/// the stream of `side`.
+#[must_use]
+pub fn point_at(compare: &Compare, side: Side, index: usize) -> Option<LayerDecodeSelection> {
+    let Status::Ready(session) = compare.status() else {
+        return None;
+    };
+    let input = match (side, &session.setup.a) {
+        (Side::B, _) => &session.setup.b,
+        (Side::A, Reference::Stream(input)) => input,
+        (Side::A, Reference::EncodeSource) => return None,
+    };
+    choices(input, session.facts(side)).get(index).copied()
 }
 
 fn settings_origin(encode: &EncodeProvenance) -> String {
@@ -320,6 +390,7 @@ fn source_side(encode: Option<&EncodeProvenance>, facts: Option<(&SideFacts, u64
         name: name_text(&encode.source.path),
         lines,
         exact: vec![path_text(&encode.source.path)],
+        ..SideText::default()
     }
 }
 
@@ -647,6 +718,9 @@ pub(crate) fn summary(view: &View) -> String {
         for line in side.lines.iter().chain(&side.exact) {
             let _ = writeln!(text, "  {line}");
         }
+        if let Some(point) = side.points.get(side.point) {
+            let _ = writeln!(text, "  Operating point: {point}");
+        }
     }
     let _ = writeln!(text, "Sample comparison: {}", view.verdict);
     for line in &view.verdict_details {
@@ -682,7 +756,8 @@ pub(crate) fn summary(view: &View) -> String {
 
 /// The name and the detail of the comparison read in Jobs.
 #[must_use]
-pub fn job(status: Status<'_>) -> (String, String) {
+pub fn job(compare: &Compare) -> (String, String) {
+    let status = compare.status();
     let Some(setup) = status.setup() else {
         return (String::new(), String::new());
     };
@@ -701,9 +776,27 @@ pub fn job(status: Status<'_>) -> (String, String) {
             pictures(session.outputs(Side::B))
         ),
         Status::Failed { message, .. } => message.to_owned(),
-        _ => "Reading both files. Each stream is decoded once.".to_owned(),
+        _ => reading_text(compare),
     };
     (format!("{a} and {}", name_text(&setup.b.path)), detail)
+}
+
+fn reading_text(compare: &Compare) -> String {
+    compare.reading_again().map_or_else(
+        || "Studio reads both files. It decodes each stream once.".to_owned(),
+        |side| format!("Studio reads side {side} again at the selected operating point."),
+    )
+}
+
+/// How far the engine has read the stream of the side it reads now.
+#[must_use]
+pub fn progress(progress: ReadProgress) -> String {
+    format!(
+        "Side {}: {} of {} read.",
+        progress.side,
+        bytes(progress.read),
+        bytes(progress.total)
+    )
 }
 
 #[cfg(test)]
@@ -717,6 +810,7 @@ pub fn view(compare: &Compare) -> View {
         message: String::new(),
         notice: compare.notice().unwrap_or_default().to_owned(),
         notice_problem: compare.notice_is_problem(),
+        progress: compare.progress().map_or_default(progress),
         a: SideText::default(),
         b: SideText::default(),
         verdict: String::new(),
@@ -747,7 +841,7 @@ pub fn view(compare: &Compare) -> View {
         Status::Reading(setup) => {
             view.state = State::Reading;
             (view.a, view.b) = sides(setup, None);
-            "Studio reads both files. It decodes each stream once.".clone_into(&mut view.message);
+            view.message = reading_text(compare);
         }
         Status::Failed { setup, message } => {
             view.state = State::Failed;
