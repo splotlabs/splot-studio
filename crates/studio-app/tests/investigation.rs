@@ -280,9 +280,9 @@ impl Rig {
         );
         let saved = investigation::save(path, snapshot, None).map_err(|e| e.to_string());
         self.session
-            .investigation_saved(saved.clone().map(|()| held));
+            .investigation_saved(saved.clone().map(|_| held));
         self.render();
-        saved
+        saved.map(drop)
     }
 
     /// Opens as the Open action does, without its dialog and thread.

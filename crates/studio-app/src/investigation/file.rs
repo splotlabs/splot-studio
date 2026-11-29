@@ -32,7 +32,7 @@
 //! its identity.
 
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Component, Path, PathBuf, Prefix};
 
@@ -198,7 +198,8 @@ pub struct Loaded {
 /// system means nothing in a file that another system can open.
 ///
 /// This needs a file system that can publish a new hard link in the folder.
-/// With `staging`, the journal records its temporary file first.
+/// With `staging`, the journal records its temporary file first. The result
+/// says when that record failed.
 ///
 /// # Errors
 /// When the investigation is over a limit or the file cannot be created.
@@ -207,7 +208,7 @@ pub fn save(
     path: &Path,
     snapshot: Snapshot,
     staging: Option<&crate::journal::Staging>,
-) -> Result<(), FileError> {
+) -> Result<crate::publish::Saved, FileError> {
     let path = std::path::absolute(path)?;
     let root = path.parent().unwrap_or(Path::new(""));
     let Snapshot {
@@ -245,8 +246,7 @@ pub fn save(
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(FileError::Size);
     }
-    new_file(&path, &bytes, staging)?;
-    Ok(())
+    Ok(new_file(&path, &bytes, staging)?)
 }
 
 /// Reads the investigation file at `path`. Nothing is written and no media
@@ -260,7 +260,7 @@ pub fn load(path: &Path) -> Result<Loaded, FileError> {
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(regular());
     }
-    let file = File::open(path)?;
+    let file = crate::open::read_options().open(path)?;
     if !file.metadata()?.is_file() {
         return Err(regular());
     }

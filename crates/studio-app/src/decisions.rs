@@ -51,7 +51,7 @@ pub fn export(
     staging: Option<&crate::journal::Staging>,
 ) -> (String, bool) {
     match crate::publish::new_file(path, explanation.as_bytes(), staging) {
-        Ok(()) => ("Studio saved the explanation.".into(), false),
+        Ok(saved) => (saved.say("Studio saved the explanation."), false),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
             "A file already uses this name. Choose a new name.".into(),
             true,

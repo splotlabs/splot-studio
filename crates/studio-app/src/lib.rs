@@ -45,6 +45,7 @@ pub mod investigation;
 pub mod jobs;
 pub mod journal;
 pub mod metrics;
+mod open;
 pub mod portable_preset;
 pub mod present;
 pub mod preview;

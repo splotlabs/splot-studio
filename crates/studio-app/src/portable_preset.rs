@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, File};
+use std::fs;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -114,7 +114,8 @@ struct PresetFile {
 ///
 /// Source-specific overrides stay in the request that supplied them. This operation
 /// requires a filesystem that can publish a new hard link in the destination folder.
-/// With `staging`, the journal records its temporary file first.
+/// With `staging`, the journal records its temporary file first. The result
+/// says when that record failed.
 ///
 /// # Errors
 /// Returns an error when the settings are invalid or the file cannot be created.
@@ -125,7 +126,7 @@ pub fn export(
     request: &OptionRequest,
     descriptors: &[OptionDescriptor],
     staging: Option<&Staging>,
-) -> Result<(), PresetError> {
+) -> Result<crate::publish::Saved, PresetError> {
     check_identity(identity)?;
     let values = request
         .values
@@ -145,8 +146,7 @@ pub fn export(
     if bytes.len() > LIMIT {
         return Err(PresetError::Size);
     }
-    crate::publish::new_file(path, &bytes, staging)?;
-    Ok(())
+    Ok(crate::publish::new_file(path, &bytes, staging)?)
 }
 
 /// Reads a portable preset and calculates its changes without modifying the current request.
@@ -162,7 +162,7 @@ pub fn preview_import(
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(io::Error::other("Select a regular file.").into());
     }
-    let file = File::open(path)?;
+    let file = crate::open::read_options().open(path)?;
     if !file.metadata()?.is_file() {
         return Err(io::Error::other("Select a regular file.").into());
     }

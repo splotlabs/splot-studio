@@ -4,7 +4,7 @@
 //! Native file dialogs for validation jobs and report export.
 
 use std::cell::{Cell, RefCell};
-use std::fs::{self, File};
+use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -319,7 +319,7 @@ fn read_context(path: &Path) -> Result<Vec<u8>, String> {
     if metadata.len() > cap {
         return Err(too_large());
     }
-    let file = File::open(path).map_err(io)?;
+    let file = crate::open::read_options().open(path).map_err(io)?;
     if !file.metadata().map_err(io)?.is_file() {
         return Err("Choose a regular file for the context.".into());
     }
