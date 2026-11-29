@@ -138,6 +138,47 @@ jobs:
           else powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'; fi
           cargo xtask engine-identity
 
+      # The engine tests make their media with a development FFmpeg, which has
+      # the encoders the bundled build lacks (the same installs as ci.yml).
+      - name: Install development FFmpeg for test fixtures (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Install development FFmpeg for test fixtures (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+
+      - name: Install development FFmpeg for test fixtures (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $exe = Get-ChildItem (Join-Path $env:ChocolateyInstall "lib\ffmpeg") -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          if (-not $exe) { throw "ffmpeg.exe not found under the Chocolatey package" }
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
+
+      # The engine reads every test medium through the bundled pair, copied
+      # beside the test executables and the engine, where it looks first. The
+      # tests' reference decodes use the same pair. The skipped tests require
+      # the development route with nothing bundled.
+      - name: Engine tests with the bundled FFmpeg
+        shell: bash
+        run: |
+          cargo test -p studio-engine --tests --locked --no-run --message-format=json |
+            jq -r 'select(.executable != null) | .executable' |
+            while IFS= read -r exe; do
+              dir=$(dirname "${exe//\\//}")/ffmpeg
+              mkdir -p "$dir"
+              cp native/ffmpeg/out/${{ matrix.name }}/ff{mpeg,probe}* "$dir/"
+              echo "bundled pair beside $exe"
+            done
+          target/debug/splot-studio-engine --version
+          cargo test -p studio-engine --tests --locked --no-fail-fast -- \
+            --skip the_system_tool_is_found_through_the_opt_in \
+            --skip hello_reports_the_media_tool \
+            --skip without_a_tool_only_y4m_is_read \
+            --skip without_ffmpeg_media_needs_the_tool
+
       # actions/upload-artifact v7.0.2
       - name: Keep the archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

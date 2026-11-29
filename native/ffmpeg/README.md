@@ -78,7 +78,7 @@ SIMD at run time; no `-march` is set, so x86-64 builds need only the x86-64
 baseline. Linux uses FFmpeg's `--toolchain=hardened` (fortify, stack protector,
 PIE, full RELRO).
 
-The version reads `8.0.3-splot-studio` (`--extra-version`), so the bundled
+The version reads `9.1-splot-studio` (`--extra-version`), so the bundled
 build is distinguishable from a system FFmpeg of the same release.
 
 ## Linking
@@ -99,7 +99,7 @@ executable needs anything outside:
   `/usr/lib/libSystem.B.dylib` only).
 
 It also starts both with an empty environment (no `PATH`) and requires both to
-report `ffmpeg|ffprobe version 8.0.3-splot-studio`.
+report `ffmpeg|ffprobe version 9.1-splot-studio`.
 
 ## Where the engine looks
 

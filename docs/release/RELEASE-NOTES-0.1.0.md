@@ -18,8 +18,8 @@ no network connection.
 - **Input:** Y4M, and MP4/MOV, Matroska/WebM, MPEG-TS and AVI decoded by the bundled
   FFmpeg (video decoders: H.264, HEVC, VP8, VP9, AV1 through dav1d, MPEG-2, MPEG-4
   Part 2, ProRes, DNxHD, MJPEG, FFV1 and raw video, as configured in
-  `native/ffmpeg/README.md`; only H.264, VP9, FFV1, ProRes and raw video are covered
-  by tests, and those with a development FFmpeg, not the bundled build).
+  `native/ffmpeg/README.md`; tests cover each of these decoders with the bundled build
+  on all three platforms, DNxHD as DNxHR HQX 10-bit).
 - **Accepted video:** progressive, constant frame rate, SDR, limited range, square
   pixels, no rotation; 8-bit and 10-bit planar 4:2:0, 4:2:2, 4:4:4 and gray (plus
   `nv12`/`p010le`, repacked without changing a value). Every frame is checked before
@@ -114,11 +114,11 @@ There is no installer, no updater and no background service.
 - Slint is used under the Slint Royalty-free License 2.0; its attribution is the
   "About Slint" panel in Splot Studio's About screen.
 - The Inter font embedded by Slint: SIL Open Font License 1.1.
-- **FFmpeg** (`ffmpeg`, `ffprobe`) is FFmpeg 8.0.3, LGPL 2.1 or later, with dav1d 1.5.5
+- **FFmpeg** (`ffmpeg`, `ffprobe`) is FFmpeg 9.1, LGPL 2.1 or later, with dav1d 1.5.5
   (BSD 2-clause), built from the unmodified upstream release archives by
   `native/ffmpeg/build.sh` in the Splot Studio source repository. The package carries
   its `MANIFEST.json` (source URLs and SHA-256, configure line, toolchain) and its
-  licences under `ffmpeg/`. FFmpeg source: <https://ffmpeg.org/releases/ffmpeg-8.0.3.tar.xz>;
+  licences under `ffmpeg/`. FFmpeg source: <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>;
   dav1d source: <https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz>.
   The tools are separate programs and can be replaced by rebuilding them
   (`ffmpeg/licenses/SOURCE.md`).
