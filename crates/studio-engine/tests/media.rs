@@ -756,9 +756,9 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
 /// the failure lists each failed case.
 ///
 /// The reference is not a second `FFmpeg` build: decoders differ between
-/// versions. `FFmpeg` before a598cc994e (in 9.1, not in 8.0 or 9.0) decodes
-/// `DNxHR` HQX 10-bit (CID 1271) with the wrong weight tables, so the bundled
-/// `FFmpeg` must contain that commit (#215).
+/// versions. An `FFmpeg` without a598cc994e (9.1 has it; 8.0.3 and 9.0.2 do
+/// not) decodes `DNxHR` HQX 10-bit (CID 1271) with the wrong weight tables,
+/// so the bundled `FFmpeg` must contain that commit (#215).
 #[test]
 fn every_named_decoder_is_read() -> TestResult {
     let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
