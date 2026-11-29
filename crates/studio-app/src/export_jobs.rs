@@ -348,10 +348,7 @@ impl ExportJob {
             if let PartialFate::Kept { path, reason } =
                 remove_export_partial(file, &partial, &destination, disk)
             {
-                let detail = format!(
-                    "Studio kept the temporary file at {}. {reason}",
-                    path.display()
-                );
+                let detail = crate::present::kept_temporary("file", &path, &reason);
                 kept.push((file.clone(), detail));
             }
         }
@@ -395,7 +392,7 @@ fn remove_export_partial(
     if identified_output(file, partial).is_none() {
         return PartialFate::Kept {
             path: partial.to_path_buf(),
-            reason: "Studio could not confirm the identity of the file or its folder.".to_owned(),
+            reason: "Studio could not confirm the identity of the file or its folder".to_owned(),
         };
     }
     recovery::remove_partial_on(partial, destination, disk)
@@ -882,9 +879,12 @@ mod tests {
         assert_eq!(fs::read(&samples_partial)?, b"a different file");
         assert_eq!(fs::read(&moved)?, b"raw temp");
         assert_eq!(fs::read(&layout)?, b"layout temp");
-        assert!(job.cleanup.iter().any(
-            |line| line.contains("out.raw") && line.contains("could not confirm the identity")
-        ));
+        let kept = format!(
+            "Studio kept the temporary file at {} because Studio could not confirm the identity \
+             of the file or its folder.",
+            samples_partial.display()
+        );
+        assert!(job.cleanup.contains(&kept), "{:?}", job.cleanup);
         Ok(())
     }
 }
