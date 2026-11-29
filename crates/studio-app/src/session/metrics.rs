@@ -10,6 +10,7 @@ use std::path::Path;
 use studio_domain::compare::Position;
 use studio_domain::protocol::{Command, Event};
 
+use super::files::Notice;
 use super::{Delivery, Outcome, Role, Route, Session, UiEffect, ending_text};
 use crate::compare::Status;
 use crate::metrics::{Effect, Input, Metrics};
@@ -191,12 +192,287 @@ impl Session {
     }
 
     /// Removes the temporary file of a report that the engine did not
-    /// finish, on another thread. The section shows no text about a kept
-    /// file: a report exports only an ended measurement, and the end of a
-    /// measurement keeps its own text.
+    /// finish, on another thread. If Studio keeps the file, the notice of
+    /// the section says so.
     fn cleanup_metrics_partial(&mut self) {
         if let Some(partial) = self.metrics.take_partial() {
-            self.clean_report_partial(partial, None);
+            let notice = Notice::Metrics(self.metrics.notice().map(str::to_owned));
+            self.clean_report_partial(partial, Some(notice));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::{Duration, Instant};
+
+    use studio_domain::compare::metrics::{MetricEnd, MetricReportFormat};
+    use studio_domain::job::WirePath;
+    use studio_domain::protocol::{Command, Event};
+
+    use super::{Effect, Input, Session};
+    use crate::engine::Delivery;
+    use crate::metrics::tests::{compared, measured, row};
+    use crate::queue::PartialFate;
+    use crate::session::{Outcome, Route};
+    use crate::state::AppState;
+    use crate::testing::Scratch;
+    use crate::{compare, journal, recovery};
+
+    type Answers = Receiver<(Route, Delivery)>;
+
+    /// The report destination and a folder at the path of its temporary
+    /// file. The cleanup rule keeps a folder.
+    fn kept_folder(scratch: &Scratch) -> Result<(PathBuf, PathBuf), Box<dyn Error>> {
+        let folder = scratch.path(".report.json.123456.partial");
+        fs::create_dir(&folder)?;
+        Ok((scratch.path("report.json"), folder))
+    }
+
+    /// A session with `engine` whose comparison is read and whose ended
+    /// measurement exports a report to `destination`. The engine announced
+    /// `partial` as the temporary file of the report.
+    fn exporting(
+        engine: Result<PathBuf, String>,
+        journal: Option<journal::Writer>,
+        destination: &Path,
+        partial: &Path,
+    ) -> (Session, Answers) {
+        let (sent, answers) = mpsc::channel();
+        let mut session = Session::new(
+            AppState::default(),
+            engine,
+            Arc::new(move |route, delivery| {
+                let _ = sent.send((route, delivery));
+            }),
+            journal,
+        );
+        session.compare = compared((4, 8), (4, 8));
+        session.metrics = measured(
+            &session.compare,
+            &[row(0, [1, 0, 0])],
+            Some(MetricEnd::Cancelled),
+        );
+        let _ = session.metrics.ask_export(MetricReportFormat::Json);
+        let effects = session.metrics.export(Some(destination));
+        let [Effect::Send(request, command)] = effects.as_slice() else {
+            unreachable!("{effects:?}");
+        };
+        let Command::CompareMetricsExport { measurement, .. } = &**command else {
+            unreachable!("{command:?}");
+        };
+        let prepared = Event::CompareMetricsExportPrepared {
+            measurement: *measurement,
+            partial: WirePath::from_path(partial),
+        };
+        let _ = session.metrics.event(*request, prepared);
+        assert_eq!(session.metrics.partial(), Some((partial, destination)));
+        (session, answers)
+    }
+
+    /// Delivers what arrives until the cleanup of the temporary report
+    /// answers, and returns the outcome of that answer.
+    fn cleaned(session: &mut Session, answers: &Answers) -> Result<Outcome, Box<dyn Error>> {
+        loop {
+            let (route, delivery) = answers.recv_timeout(Duration::from_secs(30))?;
+            let report = matches!(route, Route::ReportCleaned(_));
+            let outcome = session.deliver(route, delivery, Instant::now());
+            if report {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    fn kept(folder: &Path) -> String {
+        format!(
+            "Studio kept the temporary report at {} because it is a folder.",
+            folder.display()
+        )
+    }
+
+    /// The inspect process ends during the export. `sh inspect` cannot
+    /// open a script named "inspect" and exits, as a broken engine.
+    #[cfg(unix)]
+    #[test]
+    fn a_kept_report_is_shown_when_the_engine_ends() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-kept-ended");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let (mut session, answers) = exporting(Ok("/bin/sh".into()), None, &destination, &folder);
+        let worker = session.spawn_as(super::Role::Inspect, Route::Metrics(0))?;
+        session.metrics_worker = Some((0, worker));
+        session.metrics_workers_started = 1;
+        assert!(cleaned(&mut session, &answers)?.compare);
+        assert!(!session.measuring());
+        assert_eq!(session.metrics.notice(), Some(kept(&folder).as_str()));
+        assert_eq!(session.engine_staged(), []);
+        assert!(folder.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_report_is_shown_when_a_new_measurement_starts() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-kept-measure");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let (mut session, answers) = exporting(
+            Err("No engine in this test.".into()),
+            None,
+            &destination,
+            &folder,
+        );
+        let _ = session.metrics_input(Input::Measure);
+        assert!(
+            session
+                .metrics
+                .measurement()
+                .is_some_and(|m| m.end().is_none())
+        );
+        assert!(cleaned(&mut session, &answers)?.compare);
+        assert_eq!(session.metrics.notice(), Some(kept(&folder).as_str()));
+        assert!(folder.is_dir());
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_report_completes_the_notice_when_the_comparison_changes() -> Result<(), Box<dyn Error>>
+    {
+        let scratch = Scratch::new("metrics-report-kept-changed");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let (mut session, answers) = exporting(
+            Err("No engine in this test.".into()),
+            None,
+            &destination,
+            &folder,
+        );
+        let _ = session.compare_input(compare::Input::Grain(false), Instant::now());
+        let changed = "The comparison changed. The earlier measurement does not apply. \
+                       Measure again.";
+        assert_eq!(session.metrics.notice(), Some(changed));
+        assert!(cleaned(&mut session, &answers)?.compare);
+        assert_eq!(
+            session.metrics.notice(),
+            Some(format!("{changed} {}", kept(&folder)).as_str())
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_kept_report_is_shown_when_the_comparison_closes() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-kept-closed");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let (mut session, answers) = exporting(
+            Err("No engine in this test.".into()),
+            None,
+            &destination,
+            &folder,
+        );
+        let _ = session.compare_input(compare::Input::Close, Instant::now());
+        assert_eq!(session.metrics.measurement(), None);
+        assert!(cleaned(&mut session, &answers)?.compare);
+        assert_eq!(session.metrics.notice(), Some(kept(&folder).as_str()));
+        Ok(())
+    }
+
+    /// The answer comes after the notice changed: the later notice stays.
+    #[test]
+    fn a_late_kept_report_leaves_a_later_notice() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-kept-late");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let (mut session, answers) = exporting(
+            Err("No engine in this test.".into()),
+            None,
+            &destination,
+            &folder,
+        );
+        let _ = session.compare_input(compare::Input::Close, Instant::now());
+        session.metrics.report_kept("A later notice.".into());
+        assert!(!cleaned(&mut session, &answers)?.compare);
+        assert_eq!(session.metrics.notice(), Some("A later notice."));
+        Ok(())
+    }
+
+    /// Shutdown cleans up on its own thread after the window closed. The
+    /// journal keeps the kept file, and the next start reports it.
+    #[test]
+    fn a_report_kept_at_shutdown_is_reported_at_the_next_start() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-kept-shutdown");
+        let (destination, folder) = kept_folder(&scratch)?;
+        let data = scratch.path("data");
+        fs::create_dir(&data)?;
+        let journal_path = data.join(journal::FILE_NAME);
+        let writer = journal::Writer::spawn(journal_path.clone(), |_| {})?;
+        let (mut session, _answers) = exporting(
+            Err("No engine in this test.".into()),
+            Some(writer),
+            &destination,
+            &folder,
+        );
+        session.shutdown();
+        drop(session);
+        let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
+            return Err("the journal does not load".into());
+        };
+        assert_eq!(
+            saved.staged,
+            [journal::StagedFile {
+                partial: WirePath::from_path(&folder),
+                destination: WirePath::from_path(&destination),
+            }]
+        );
+        let recovered = recovery::recover(saved, &recovery::RealDisk);
+        assert_eq!(
+            recovered.kept_staged,
+            [PartialFate::Kept {
+                path: folder.clone(),
+                reason: "it is a folder".into(),
+            }]
+        );
+        assert!(folder.is_dir());
+        Ok(())
+    }
+
+    /// The normal case: Studio removes the temporary report and says
+    /// nothing about it, also at shutdown.
+    #[test]
+    fn a_removed_report_shows_nothing() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("metrics-report-removed");
+        let destination = scratch.path("report.json");
+        let partial = scratch.path(".report.json.abcdef.partial");
+        fs::write(&partial, b"incomplete report")?;
+        let (mut session, answers) = exporting(
+            Err("No engine in this test.".into()),
+            None,
+            &destination,
+            &partial,
+        );
+        let _ = session.compare_input(compare::Input::Close, Instant::now());
+        assert!(!cleaned(&mut session, &answers)?.compare);
+        assert_eq!(session.metrics.notice(), None);
+        assert!(!partial.exists());
+        assert_eq!(session.engine_staged(), []);
+
+        fs::write(&partial, b"incomplete report")?;
+        let data = scratch.path("data");
+        fs::create_dir(&data)?;
+        let journal_path = data.join(journal::FILE_NAME);
+        let writer = journal::Writer::spawn(journal_path.clone(), |_| {})?;
+        let (mut session, _answers) = exporting(
+            Err("No engine in this test.".into()),
+            Some(writer),
+            &destination,
+            &partial,
+        );
+        session.shutdown();
+        drop(session);
+        let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
+            return Err("the journal does not load".into());
+        };
+        assert_eq!(saved.staged, []);
+        assert!(!partial.exists());
+        Ok(())
     }
 }

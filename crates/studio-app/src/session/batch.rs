@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use studio_domain::validation::{ReportFormat, ValidationSettings};
 
+use super::files::Notice;
 use super::{Changed, Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
 use crate::batch::{Effect, Report};
 use crate::jobs::Work;
@@ -107,8 +108,8 @@ impl Session {
                 let partial = self.batch.take_partial();
                 self.batch.interrupted(&ending_text(&ending));
                 if let Some(partial) = partial {
-                    let notice = self.batch.notice.clone();
-                    self.clean_report_partial(partial, notice);
+                    let notice = Notice::Validation(self.batch.notice.clone());
+                    self.clean_report_partial(partial, Some(notice));
                 }
                 None
             }
