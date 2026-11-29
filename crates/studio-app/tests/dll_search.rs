@@ -4,12 +4,13 @@
 //! Windows only (#29): the app and the engine load no DLL from the folder
 //! of the executable or from the working directory.
 //!
-//! Each test copies a real executable into a new folder, puts copies of
-//! System32 DLLs there under their own names, starts the copy with that
-//! folder as its working directory and lists the full path of each module
-//! in the running process with PowerShell. The planted DLLs are real
-//! copies, so a process that loads one still runs, and the module list is
-//! the evidence.
+//! Each test starts a copy of a real executable in a new folder and lists
+//! the full path of each module of the running process with PowerShell.
+//! Then it puts a copy of each of those modules that came from System32
+//! next to a second copy of the executable, starts that one with the same
+//! folder as its working directory, and lists its modules again. None may
+//! come from that folder. The planted DLLs are real copies, so a process
+//! that loads one still runs, and the module list is the evidence.
 //!
 //! The engine is looked up next to the app binary Cargo builds for this test
 //! (`target/<profile>/splot-studio-engine`); build it first with
@@ -28,38 +29,36 @@ use studio_domain::protocol::{
     BuildIdentity, Command as Request, Envelope, Event, read_event, write_message,
 };
 
-/// DLLs that the executables load by name and that are not Known DLLs, so
-/// the standard search order looks in the folder of the executable first.
-const PLANTED: [&str; 3] = ["bcryptprimitives.dll", "opengl32.dll", "uxtheme.dll"];
-
 /// The longest wait for the main window of the app.
 const WINDOW_TIMEOUT_SECS: u32 = 120;
 
-struct Scratch(PathBuf);
+/// A new folder with a copy of an executable. It is the working directory
+/// of the copy when the copy runs.
+struct Scratch {
+    dir: PathBuf,
+    exe: PathBuf,
+}
 
 impl Scratch {
-    /// A new folder with a copy of `exe` and of each System32 DLL in
-    /// [`PLANTED`]. Returns the folder and the copy of `exe`.
-    fn planted(name: &str, exe: &Path) -> (Self, PathBuf) {
+    fn new(name: &str, exe: &Path) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "studio-app-dll-search-{}-{name}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap_or_else(|e| unreachable!("{}: {e}", dir.display()));
-        let scratch = Self(dir);
-        let copy = scratch.0.join(exe.file_name().unwrap_or_default());
+        let copy = dir.join(exe.file_name().unwrap_or_default());
         copy_file(exe, &copy);
-        for dll in PLANTED {
-            copy_file(&system32().join(dll), &scratch.0.join(dll));
+        Self {
+            dir: canonical(&dir),
+            exe: canonical(&copy),
         }
-        (scratch, copy)
     }
 }
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
+        let _ = fs::remove_dir_all(&self.dir);
     }
 }
 
@@ -123,46 +122,17 @@ fn modules(child: &mut Child, window: bool) -> Vec<PathBuf> {
     modules
 }
 
-fn is_named(module: &Path, dll: &str) -> bool {
-    module
-        .file_name()
-        .is_some_and(|name| name.eq_ignore_ascii_case(dll))
-}
-
-/// No module except `exe` comes from `folder`, and each of `loaded` comes
-/// from System32.
-fn assert_system_only(folder: &Path, exe: &Path, modules: &[PathBuf], loaded: &[&str]) {
-    let (folder, exe, system) = (canonical(folder), canonical(exe), system32());
-    for module in modules {
-        assert!(
-            *module == exe || module.parent() != Some(folder.as_path()),
-            "{} loaded the planted {}",
-            exe.display(),
-            module.display()
-        );
-    }
-    for dll in loaded {
-        assert!(
-            modules
-                .iter()
-                .any(|m| m.parent() == Some(system.as_path()) && is_named(m, dll)),
-            "{} did not load {dll} from System32; it loaded {modules:#?}",
-            exe.display()
-        );
-    }
-}
-
-#[test]
-fn engine_loads_no_dll_from_its_folder_or_working_directory() {
-    let (scratch, exe) = Scratch::planted("engine", &engine());
-    let mut child = Command::new(&exe)
+/// Starts the engine worker of `scratch`, waits for its answer to `Hello`
+/// and returns its modules.
+fn engine_modules(scratch: &Scratch) -> Vec<PathBuf> {
+    let mut child = Command::new(&scratch.exe)
         .arg("worker")
-        .current_dir(&scratch.0)
+        .current_dir(&scratch.dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()
-        .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", exe.display()));
+        .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", scratch.exe.display()));
     let (Some(mut stdin), Some(mut stdout)) = (child.stdin.take(), child.stdout.take()) else {
         unreachable!("no pipes to the engine")
     };
@@ -187,23 +157,69 @@ fn engine_loads_no_dll_from_its_folder_or_working_directory() {
         status.as_ref().is_ok_and(std::process::ExitStatus::success),
         "{status:?}"
     );
-    assert_system_only(&scratch.0, &exe, &modules, &["bcryptprimitives.dll"]);
+    modules
 }
 
-#[test]
-fn app_loads_no_dll_from_its_folder_or_working_directory() {
-    let (scratch, exe) = Scratch::planted("app", Path::new(env!("CARGO_BIN_EXE_splot-studio")));
-    let mut child = Command::new(&exe)
-        .current_dir(&scratch.0)
-        .env(DATA_DIR_VAR, scratch.0.join("data"))
+/// Starts the app of `scratch` with its own data folder, waits for its
+/// main window and returns its modules.
+fn app_modules(scratch: &Scratch) -> Vec<PathBuf> {
+    let mut child = Command::new(&scratch.exe)
+        .current_dir(&scratch.dir)
+        .env(DATA_DIR_VAR, scratch.dir.join("data"))
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::inherit())
         .spawn()
-        .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", exe.display()));
+        .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", scratch.exe.display()));
     // The window is shown after the renderer has loaded OpenGL.
     let modules = modules(&mut child, true);
     let _ = child.kill();
     let _ = child.wait();
-    assert_system_only(&scratch.0, &exe, &modules, &PLANTED);
+    modules
+}
+
+/// Plants a copy of each System32 module that `exe` loads next to a copy
+/// of `exe`, and checks that the copy loads none of them.
+fn assert_loads_no_planted_dll(name: &str, exe: &Path, start: fn(&Scratch) -> Vec<PathBuf>) {
+    let system = system32();
+    let clean = Scratch::new(&format!("{name}-clean"), exe);
+    let from_system: Vec<PathBuf> = start(&clean)
+        .into_iter()
+        .filter(|module| module.parent() == Some(system.as_path()))
+        .collect();
+    drop(clean);
+    assert!(
+        !from_system.is_empty(),
+        "{name} loaded nothing from System32"
+    );
+    let planted = Scratch::new(&format!("{name}-planted"), exe);
+    for module in &from_system {
+        copy_file(
+            module,
+            &planted.dir.join(module.file_name().unwrap_or_default()),
+        );
+    }
+    let taken: Vec<PathBuf> = start(&planted)
+        .into_iter()
+        .filter(|module| *module != planted.exe && module.parent() == Some(planted.dir.as_path()))
+        .collect();
+    assert!(
+        taken.is_empty(),
+        "{name} loaded planted DLLs {taken:#?}; planted {} copies of {from_system:#?}",
+        from_system.len()
+    );
+}
+
+#[test]
+fn engine_loads_no_dll_from_its_folder_or_working_directory() {
+    assert_loads_no_planted_dll("engine", &engine(), engine_modules);
+}
+
+#[test]
+fn app_loads_no_dll_from_its_folder_or_working_directory() {
+    assert_loads_no_planted_dll(
+        "app",
+        Path::new(env!("CARGO_BIN_EXE_splot-studio")),
+        app_modules,
+    );
 }
