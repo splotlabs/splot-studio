@@ -694,8 +694,8 @@ impl Outbox {
             );
             return;
         }
-        let mut feed = self.feed();
-        let Some(feed) = feed.as_mut() else {
+        let mut guard = self.feed();
+        let Some(feed) = guard.as_mut() else {
             return;
         };
         let last = feed.request().generation;
@@ -708,19 +708,22 @@ impl Outbox {
             request.size.and_then(invalid_box)
         };
         if let Some(message) = invalid {
-            state.flush_progress();
-            state.push(Envelope::new(
+            drop(guard);
+            drop(state);
+            // A reply: it waits while the peer is far behind.
+            self.reply(
                 request_id,
                 Event::PictureUnavailable {
                     generation: request.generation,
                     code: PictureFailure::InvalidRequest,
                     message,
                 },
-            ));
-        } else {
-            feed.change(request);
-            state.picture = None;
+            );
+            return;
         }
+        feed.change(request);
+        state.picture = None;
+        drop(guard);
         drop(state);
         self.changed.notify_all();
     }
