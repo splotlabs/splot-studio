@@ -27,6 +27,7 @@ use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
     PairingRefusal, Position, Reference, Side, SideFacts, StreamInput,
 };
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Event;
 
@@ -81,6 +82,9 @@ pub enum Input {
     Offset(i64),
     /// Apply film grain, or compare the pictures before grain.
     Grain(bool),
+    /// The decoder operating point of the stream of a side, by its index in
+    /// the list the workspace shows.
+    OperatingPoint(Side, usize),
     /// Close the comparison, or stop its read.
     Close,
     /// Open in Analyze: the stream of this side at the selected row.
@@ -123,6 +127,8 @@ struct Reading {
     /// The bytes read of each stream and its size, as the engine last sent them.
     progress: [Option<(u64, u64)>; 2],
     codec_revision: Option<String>,
+    /// The one side that a change of its operating point reads again.
+    again: Option<Side>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -319,6 +325,16 @@ impl Compare {
             })
     }
 
+    /// The side that a change of its operating point reads again, while it
+    /// is read. The other side keeps its facts.
+    #[must_use]
+    pub fn reading_again(&self) -> Option<Side> {
+        match &self.pair {
+            Some(Pair::Reading(reading)) => reading.again,
+            _ => None,
+        }
+    }
+
     /// Whether both files of the shown pair are read again.
     #[must_use]
     pub const fn checking(&self) -> bool {
@@ -372,6 +388,7 @@ impl Compare {
                 facts: [None, None],
                 progress: [None, None],
                 codec_revision: None,
+                again: None,
             }),
             session,
         });
@@ -438,6 +455,7 @@ impl Compare {
                     facts: [None, None],
                     progress: [None, None],
                     codec_revision: None,
+                    again: None,
                 })));
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
             }
@@ -449,6 +467,52 @@ impl Compare {
                 vec![Effect::Stop]
             }
         }
+    }
+
+    /// Decodes the stream of `side` at another operating point. Only that
+    /// side is read again; the other keeps the facts it was read with. The
+    /// evidence identity contains the selection, so results of the old
+    /// selection do not apply to the new session. Only a read pair can
+    /// change, because its facts name the operating points of the stream.
+    pub(crate) fn select(&mut self, side: Side, selection: LayerDecodeSelection) -> Vec<Effect> {
+        let Some(Pair::Ready(session)) = &self.pair else {
+            return Vec::new();
+        };
+        let mut setup = session.setup.clone();
+        let input = match (side, &mut setup.a) {
+            (Side::B, _) => &mut setup.b,
+            (Side::A, Reference::Stream(input)) => input,
+            (Side::A, Reference::EncodeSource) => return Vec::new(),
+        };
+        let declared = selection == LayerDecodeSelection::Default
+            || session.facts(side).operating_points.contains(&selection);
+        if input.selection == selection || !declared {
+            return Vec::new();
+        }
+        input.selection = selection;
+        let Ok(describe) = setup.describe(side) else {
+            return Vec::new();
+        };
+        let at = usize::from(side == Side::B);
+        let mut facts = [Some(session.a.clone()), Some(session.b.clone())];
+        facts[at] = None;
+        // Two ids, as for any read. The side that is not read again sends none.
+        let requests = [self.next_request + 1, self.next_request + 2];
+        self.next_request += 2;
+        let reading = Reading {
+            setup,
+            requests,
+            facts,
+            progress: [None, None],
+            codec_revision: Some(session.codec_revision.clone()),
+            again: Some(side),
+        };
+        self.pair = Some(Pair::Reading(Box::new(reading)));
+        self.expected = None;
+        self.notice = None;
+        self.notice_is_check = false;
+        self.dirty = true;
+        vec![Effect::Read(vec![(requests[at], describe)])]
     }
 
     /// Changes the alignment policy of the pair.
