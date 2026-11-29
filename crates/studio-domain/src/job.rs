@@ -534,9 +534,43 @@ pub struct Failure {
     pub message: String,
 }
 
+/// The most bytes of a destination file name that the name of its
+/// temporary file holds. The full temporary name then stays far below the
+/// 255-byte name limit of common file systems.
+pub const PARTIAL_NAME_BYTES: usize = 128;
+
+/// The start of the name of a temporary file beside the destination file
+/// named `name`: a dot, `name` and a dot. A name longer than
+/// [`PARTIAL_NAME_BYTES`] is cut to that length on a character boundary. A
+/// random alphanumeric part and `.partial` complete the temporary name.
+#[must_use]
+pub fn partial_prefix(name: &std::ffi::OsStr) -> std::ffi::OsString {
+    let mut prefix = std::ffi::OsString::from(".");
+    if name.len() <= PARTIAL_NAME_BYTES {
+        prefix.push(name);
+    } else {
+        // Only the temporary name changes, so a lossy cut is safe.
+        let name = name.to_string_lossy();
+        prefix.push(&name[..name.floor_char_boundary(PARTIAL_NAME_BYTES)]);
+    }
+    prefix.push(".");
+    prefix
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_destination_name_is_cut_on_a_character_boundary() {
+        let short = std::ffi::OsStr::new("clip.ivf");
+        assert_eq!(partial_prefix(short), ".clip.ivf.");
+        // 127 ASCII bytes, then a two-byte character that does not fit.
+        let long = format!("{}ż{}", "a".repeat(127), "b".repeat(121));
+        assert_eq!(long.len(), 250);
+        let prefix = partial_prefix(std::ffi::OsStr::new(&long));
+        assert_eq!(prefix, format!(".{}.", "a".repeat(127)).as_str());
+    }
 
     #[test]
     fn unicode_paths_round_trip_as_text() {

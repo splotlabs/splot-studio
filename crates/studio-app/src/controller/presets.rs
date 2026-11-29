@@ -80,7 +80,7 @@ struct FileInput {
 
 enum FileResult {
     Cancelled,
-    Saved,
+    Saved(crate::publish::Saved),
     Unchanged,
     Import {
         request: OptionRequest,
@@ -97,9 +97,10 @@ impl FileInput {
             staging,
         } = self;
         if !import {
-            portable_preset::export(path, &identity, &request, &catalog, staging.as_ref())
-                .map_err(|error| error.to_string())?;
-            return Ok(FileResult::Saved);
+            let saved =
+                portable_preset::export(path, &identity, &request, &catalog, staging.as_ref())
+                    .map_err(|error| error.to_string())?;
+            return Ok(FileResult::Saved(saved));
         }
         let preview = portable_preset::preview_import(path, &identity, &request, &catalog)
             .map_err(|error| error.to_string())?;
@@ -244,7 +245,9 @@ impl Controller {
         if valid && self.preset_files.revision.get() == ticket.revision {
             match result {
                 Ok(FileResult::Cancelled) => {}
-                Ok(FileResult::Saved) => preset_status(&window, "Preset saved.", false),
+                Ok(FileResult::Saved(saved)) => {
+                    preset_status(&window, &saved.say("Preset saved."), false);
+                }
                 Ok(FileResult::Unchanged) => {
                     preset_status(&window, "The preset matches the current settings.", false);
                 }

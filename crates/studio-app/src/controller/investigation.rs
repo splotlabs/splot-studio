@@ -20,7 +20,7 @@ use super::{Controller, current, with};
 use crate::experiment::Experiment;
 use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record, Snapshot};
 use crate::journal::Staging;
-use crate::publish::new_file;
+use crate::publish::{Saved, new_file};
 use crate::session::{Outcome, Session};
 use crate::ui::{AppWindow, Investigation};
 
@@ -51,9 +51,9 @@ enum Job {
 #[derive(Debug)]
 enum Done {
     Failed(String),
-    Saved(Result<(Record, Option<Experiment>), String>),
+    Saved(Result<(Record, Option<Experiment>, Saved), String>),
     Opened(Result<Box<Loaded>, String>),
-    Reported(Result<(), String>),
+    Reported(Result<Saved, String>),
 }
 
 /// Does the file work of `job`. It runs on a file task thread.
@@ -61,12 +61,12 @@ fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
         Job::Save(path, snapshot, staging) => {
-            let held = (
+            let (record, experiment) = (
                 snapshot.view.investigation.clone(),
                 snapshot.view.experiment.clone(),
             );
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
-            Done::Saved(saved.map(|()| held).map_err(text))
+            Done::Saved(saved.map(|saved| (record, experiment, saved)).map_err(text))
         }
         Job::Open(path) => Done::Opened(investigation::load(&path).map(Box::new).map_err(text)),
         Job::Report(path, report, staging) => {
@@ -341,7 +341,12 @@ impl Controller {
                 Done::Failed(error) | Done::Opened(Err(error)) | Done::Reported(Err(error)) => {
                     session.investigation_said(error, true);
                 }
-                Done::Saved(saved) => session.investigation_saved(saved),
+                Done::Saved(Err(error)) => session.investigation_saved(Err(error)),
+                Done::Saved(Ok((record, experiment, saved))) => {
+                    session.investigation_saved(Ok((record, experiment)));
+                    // The same notice, with the caution about the journal when there is one.
+                    session.investigation_said(saved.say("Studio saved the investigation."), false);
+                }
                 // The user agreed to replace the record as it was then.
                 Done::Opened(Ok(_)) if started.record != *session.investigation().record() => {
                     session.investigation_said(
@@ -354,8 +359,8 @@ impl Controller {
                 Done::Opened(Ok(loaded)) => {
                     return session.investigation_opened(*loaded, Instant::now());
                 }
-                Done::Reported(Ok(())) => {
-                    session.investigation_said("Studio saved the report.".into(), false);
+                Done::Reported(Ok(saved)) => {
+                    session.investigation_said(saved.say("Studio saved the report."), false);
                 }
             }
             Outcome::nothing()

@@ -20,7 +20,7 @@ use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use studio_domain::job::{JobSpec, SourceFingerprint, WirePath};
+use studio_domain::job::{JobSpec, SourceFingerprint, WirePath, partial_prefix};
 use studio_domain::options::OptionRequest;
 use studio_domain::trace::sidecar_path;
 
@@ -87,7 +87,9 @@ impl Disk for RealDisk {
 }
 
 /// Why `partial` is not a temporary file that Studio made for `destination`,
-/// or `Ok` when its path is one: same folder, `.<name>.<random>.partial`.
+/// or `Ok` when its path is one: same folder,
+/// `<partial_prefix(name)><random>.partial`, or the older form with the
+/// full name, `.<name>.<random>.partial`, that an older journal can name.
 ///
 /// # Errors
 /// The reason, for the user.
@@ -109,15 +111,19 @@ pub fn check_partial_path(partial: &Path, destination: &Path) -> Result<(), Stri
     let (Some(name), Some(target)) = (partial.file_name(), destination.file_name()) else {
         return Err("its name is not the engine's temporary file name".to_owned());
     };
-    let random = name
-        .as_encoded_bytes()
-        .strip_prefix(b".")
-        .and_then(|n| n.strip_prefix(target.as_encoded_bytes()))
-        .and_then(|n| n.strip_prefix(b"."))
-        .and_then(|n| n.strip_suffix(b".partial"));
-    match random {
-        Some(r) if !r.is_empty() && r.iter().all(u8::is_ascii_alphanumeric) => Ok(()),
-        _ => Err("its name is not the engine's temporary file name".to_owned()),
+    let mut full = std::ffi::OsString::from(".");
+    full.push(target);
+    full.push(".");
+    let matches = |prefix: &std::ffi::OsStr| {
+        name.as_encoded_bytes()
+            .strip_prefix(prefix.as_encoded_bytes())
+            .and_then(|n| n.strip_suffix(b".partial"))
+            .is_some_and(|r| !r.is_empty() && r.iter().all(u8::is_ascii_alphanumeric))
+    };
+    if matches(&partial_prefix(target)) || matches(&full) {
+        Ok(())
+    } else {
+        Err("its name is not the engine's temporary file name".to_owned())
     }
 }
 
