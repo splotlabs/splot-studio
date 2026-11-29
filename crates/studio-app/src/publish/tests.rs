@@ -144,23 +144,51 @@ fn a_recorded_temporary_file_that_was_never_created_is_gone() {
     assert_eq!(scratch.entries(), Vec::<String>::new());
 }
 
+const TAKEN_NAME: &str = "SPLOT_STUDIO_TEST_TAKEN_NAME";
+
 /// A file that already has the temporary name is not Studio's: the writer
 /// keeps it, forgets its record and takes a new name.
 #[test]
 fn a_taken_temporary_name_is_kept_and_its_record_forgotten() -> TestResult {
+    // Alone in a child process, no other test moves the name counter.
+    if std::env::var_os(TAKEN_NAME).is_none() {
+        let child = Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "publish::tests::a_taken_temporary_name_is_kept_and_its_record_forgotten",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(TAKEN_NAME, "1")
+            .output()?;
+        assert!(
+            child.status.success(),
+            "{}",
+            String::from_utf8_lossy(&child.stderr)
+        );
+        return Ok(());
+    }
     let scratch = Scratch::new("publish-taken-name");
     let writer = writer(&scratch.0)?;
     let staging = writer.staging();
     let next = NEXT_FILE.load(Ordering::Relaxed);
-    let taken: Vec<PathBuf> = (next..next + 8)
-        .map(|k| scratch.path(&format!(".report.txt.{}n{k}.partial", std::process::id())))
-        .collect();
+    let name = |k: u64| scratch.path(&format!(".report.txt.{}n{k}.partial", std::process::id()));
+    let taken: Vec<PathBuf> = (next..next + 8).map(name).collect();
     for file in &taken {
         fs::write(file, b"not Studio's")?;
     }
-    new_file(&scratch.path("report.txt"), b"statistics", Some(&staging))?;
+    let stage = Stage::create(&scratch.path("report.txt"), Some(&staging))?;
+    assert_eq!(stage.partial, name(next + 8));
+    let recorded = staged_on_disk(&scratch.0).unwrap_or_default();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|file| &file.partial)
+            .collect::<Vec<_>>(),
+        [&WirePath::from_path(&stage.partial)]
+    );
+    drop(stage);
     writer.flush();
-    assert_eq!(fs::read(scratch.path("report.txt"))?, b"statistics");
     for file in &taken {
         assert_eq!(fs::read(file)?, b"not Studio's");
     }
