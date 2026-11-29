@@ -394,6 +394,18 @@ fn completed(item: &JournalItem) -> (&JobSpec, &JobReport) {
     }
 }
 
+/// Whether `state` is not a lost job whose temporary file waits for its
+/// cleanup, which runs on another thread after the loss.
+fn cleaned(state: Option<&JournalState>) -> bool {
+    !matches!(
+        state,
+        Some(JournalState::Lost {
+            partial: journal::JournalPartial::Pending { .. },
+            ..
+        })
+    )
+}
+
 fn ended(state: Option<&JournalState>) -> bool {
     matches!(
         state,
@@ -976,8 +988,9 @@ fn worker_loss(rig: &Rig) {
             .status();
         assert!(killed.is_ok_and(|s| s.success()), "could not kill {pid}");
     }
-    rig.until("the lost job", JOB_TIMEOUT, |rig| {
-        ended(rig.encode_state(lost).as_ref())
+    rig.until("the lost job and its cleanup", JOB_TIMEOUT, |rig| {
+        let state = rig.encode_state(lost);
+        ended(state.as_ref()) && cleaned(state.as_ref())
     });
     let after = rig.journal().unwrap_or_else(|| unreachable!());
     assert!(
@@ -1306,6 +1319,10 @@ fn experiment_failures(rig: &Rig, source: &Path) {
             "{:?}",
             lost.trials[0].outcome
         );
+        // Before the folder refuses writes below.
+        rig.until("the cleanup of the lost trial", JOB_TIMEOUT, |rig| {
+            cleaned(item_state(rig, lost.trials[0].item).as_ref())
+        });
         assert!(
             rig.panel()
                 .get_rows()
