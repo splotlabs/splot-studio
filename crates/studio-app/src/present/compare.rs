@@ -326,16 +326,21 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
             .position(|choice| *choice == input.selection)
             .unwrap_or(0);
         side.points = choices.into_iter().map(selection_name).collect();
-        side.can_choose_point = facts.operating_points.len() > 1;
-        // A saved selection that the stream no longer declares also shows the list.
-        if facts.operating_points.is_empty() {
-            "The stream declares no operating point.".clone_into(&mut side.point_reason);
+        // A saved selection that the stream does not declare also shows the
+        // list, so that the stream default can always be chosen again.
+        let undeclared = input.selection != LayerDecodeSelection::Default
+            && !facts.operating_points.contains(&input.selection);
+        side.can_choose_point = facts.operating_points.len() > 1 || undeclared;
+        if facts.operating_points.len() == MAX_OPERATING_POINTS {
+            side.point_reason =
+                format!("Studio lists the first {MAX_OPERATING_POINTS} operating points.");
+        } else if undeclared {
+            "The stream does not declare the selected operating point. Choose Stream default \
+             to decode the stream."
+                .clone_into(&mut side.point_reason);
         } else if !side.can_choose_point {
             "The stream declares one operating point. The default decodes it too."
                 .clone_into(&mut side.point_reason);
-        } else if facts.operating_points.len() == MAX_OPERATING_POINTS {
-            side.point_reason =
-                format!("Studio lists the first {MAX_OPERATING_POINTS} operating points.");
         }
     }
     side

@@ -67,7 +67,8 @@ codec is young.
   its encode job at each operating point: Studio checks its picture count only at the stream
   default, and the frame order of the job aligns its pictures only when the count is that of
   the job. **Compare with Source** on the shown result checks the pair at its operating
-  point. While Studio checks or reads the files, you cannot choose an operating point. After the read, Studio
+  point. While Studio checks or reads the files, you cannot choose an operating point. A saved
+  operating point that the stream does not declare can always go back to the stream default. After the read, Studio
   shows whether sample values can be compared without a conversion, how the pictures of
   the two sides align, and which recorded encoder settings differ. Studio does not crop,
   scale, change bit depth or convert colour. Pictures align by the frame order of the

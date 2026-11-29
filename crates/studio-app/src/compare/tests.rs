@@ -791,34 +791,63 @@ fn compare_with_source_keeps_the_operating_point_and_a_check_locks_it() {
     assert!(view.b.can_choose_point && view.b.point_reason.is_empty());
 }
 
-/// A saved selection that the stream no longer declares shows the list.
-/// With no declared point, the reason does not claim one.
+/// A saved selection that the stream does not declare shows the list, with
+/// a reason, and the stream default can always be chosen again: with no
+/// declared point and with one.
 #[test]
-fn a_stream_without_operating_points_says_so() {
+fn a_saved_point_that_the_stream_does_not_declare_can_go_back_to_the_default() {
     let points = fixture_points();
-    let mut compare = Compare::default();
-    compare.pick(Side::A, stream("one.obu", None));
-    let [a, b] = requests(&compare.pick(
-        Side::B,
-        StreamInput {
-            selection: points[1],
-            ..stream("two.obu", None)
-        },
-    ));
-    compare.event(a, layered(500, 12, "aa", &points[..1]));
-    compare.event(b, layered(600, 12, "bb", &[]));
-    let view = crate::present::compare::view(&compare);
-    assert_eq!(
-        view.b.points,
-        ["Stream default", "Global scope · Set 0, point 1"]
-    );
-    assert!(!view.b.can_choose_point);
-    assert_eq!(
-        view.b.point_reason,
-        "The stream declares no operating point."
-    );
-    assert_eq!(
-        view.a.point_reason,
-        "The stream declares one operating point. The default decodes it too."
-    );
+    let saved = |name| StreamInput {
+        selection: points[1],
+        ..stream(name, None)
+    };
+    let reason = "The stream does not declare the selected operating point. Choose Stream \
+                  default to decode the stream.";
+    for declared in [&[][..], &points[..1]] {
+        let mut compare = Compare::default();
+        compare.pick(Side::A, stream("one.obu", None));
+        let [a, b] = requests(&compare.pick(Side::B, saved("two.obu")));
+        compare.event(a, layered(500, 12, "aa", &points[..1]));
+        compare.event(b, layered(600, 12, "bb", declared));
+        let view = crate::present::compare::view(&compare);
+        let mut shown = vec!["Stream default".to_owned()];
+        shown.extend(
+            declared
+                .iter()
+                .map(|point| crate::analysis::layers::selection_name(*point)),
+        );
+        shown.push("Global scope · Set 0, point 1".to_owned());
+        assert_eq!(view.b.points, shown);
+        assert_eq!(view.b.point, shown.len() - 1, "the saved point");
+        assert!(view.b.can_choose_point);
+        assert_eq!(view.b.point_reason, reason);
+        // Side A uses the default: its one point gives no choice.
+        assert!(!view.a.can_choose_point);
+        assert_eq!(
+            view.a.point_reason,
+            "The stream declares one operating point. The default decodes it too."
+        );
+
+        assert_eq!(
+            crate::present::compare::point_at(&compare, Side::B, 0),
+            Some(LayerDecodeSelection::Default)
+        );
+        let sent = match compare
+            .select(Side::B, LayerDecodeSelection::Default)
+            .as_slice()
+        {
+            [Effect::Read(sent)] => sent[0].0,
+            other => unreachable!("{other:?}"),
+        };
+        compare.event(sent, layered(600, 12, "bb", declared));
+        assert_eq!(
+            ready(&compare).setup.b.selection,
+            LayerDecodeSelection::Default
+        );
+        let view = crate::present::compare::view(&compare);
+        // No declared point: no list. One: the list without a choice.
+        let left = if declared.is_empty() { 0 } else { 2 };
+        assert_eq!(view.b.points.len(), left);
+        assert!(!view.b.can_choose_point);
+    }
 }
