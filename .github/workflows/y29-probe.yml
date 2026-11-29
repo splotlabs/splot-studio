@@ -58,6 +58,7 @@ jobs:
             & $dumpbin /nologo /dependents $exe
             & $dumpbin /nologo /loadconfig $exe | Select-String -Pattern 'Dependent|Size'
           }
+          & $dumpbin /nologo /dependents C:\Windows\System32\opengl32.dll
           $key = 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs'
           $item = Get-Item $key
           $known = $item.GetValueNames() | ForEach-Object { "$($item.GetValue($_))".ToLower() }
