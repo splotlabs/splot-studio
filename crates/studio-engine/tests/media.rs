@@ -752,7 +752,8 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
 /// Each decoder the release names that no other test covers: the codec
 /// `ffprobe` reports, the planes reaching the encoder equal to the `ffmpeg`
 /// on `PATH` decoding the same file, and a verified encode. With the bundled
-/// `FFmpeg` beside the engine, that comparison is between two builds.
+/// `FFmpeg` beside the engine, that comparison is between two builds. Every
+/// case runs; the failure lists each failed case.
 #[test]
 fn every_named_decoder_is_read() -> TestResult {
     let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
@@ -774,36 +775,78 @@ fn every_named_decoder_is_read() -> TestResult {
         ("mjpeg", "in.avi", &mjpeg, "420"),
         ("mjpeg", "in.mkv", &mjpeg, "422"),
     ];
+    let mut failed = Vec::new();
     for (codec, name, args, colorspace) in cases {
-        let what = format!("{codec} {colorspace} in {name}");
-        let dir = tempfile::tempdir()?;
-        let src = dir.path().join(name);
-        // DNxHR has a 256x120 minimum.
-        let (width, height) = if codec == "dnxhd" {
-            (256, 128)
-        } else {
-            (64, 64)
-        };
-        let clip = Clip {
-            rate: "25:1",
-            ..Clip::new(width, height, colorspace, 3)
-        };
-        make(&clip, dir.path(), args, &src)?;
-        let facts = source::probe(&src, None).map_err(|e| format!("{what}: {e}"))?;
-        assert_eq!(facts.video_tracks[0].codec, codec, "{what}");
-        assert_eq!(u32::from(facts.bit_depth), clip.depth(), "{what}");
-        let reference = split_raw(&clip, &raw_decode(&src, 0, clip.pix_fmt())?);
-        let frames = frames_of(&src, None)?;
-        assert_eq!(frames.len(), clip.frames, "{what}");
-        for (i, frame) in frames.iter().enumerate() {
-            assert_eq!(
-                frame.as_slice(),
-                reference[i].as_slice(),
-                "{what} frame {i}"
-            );
+        if let Err(e) = read_named_decoder(codec, name, args, colorspace) {
+            failed.push(format!("{codec} {colorspace} in {name}: {e}"));
         }
-        encode_ok(&src, 0, OutputKind::Ivf, 3).map_err(|e| format!("{what}: {e}"))?;
     }
+    // An assertion, not an error: its message keeps one line per case.
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases failed:\n{}",
+        failed.len(),
+        cases.len(),
+        failed.join("\n")
+    );
+    Ok(())
+}
+
+/// One case of `every_named_decoder_is_read`.
+fn read_named_decoder(
+    codec: &str,
+    name: &str,
+    args: &[&str],
+    colorspace: &'static str,
+) -> Fallible<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join(name);
+    // DNxHR has a 256x120 minimum.
+    let (width, height) = if codec == "dnxhd" {
+        (256, 128)
+    } else {
+        (64, 64)
+    };
+    let clip = Clip {
+        rate: "25:1",
+        ..Clip::new(width, height, colorspace, 3)
+    };
+    make(&clip, dir.path(), args, &src)?;
+    let facts = source::probe(&src, None)?;
+    let reported = facts.video_tracks.first().map(|track| track.codec.as_str());
+    if reported != Some(codec) {
+        return Err(format!("probe reports codec {reported:?}").into());
+    }
+    if u32::from(facts.bit_depth) != clip.depth() {
+        return Err(format!("probe reports bit depth {}", facts.bit_depth).into());
+    }
+    let reference = split_raw(&clip, &raw_decode(&src, 0, clip.pix_fmt())?);
+    let frames = frames_of(&src, None)?;
+    if frames.len() != clip.frames || reference.len() != clip.frames {
+        return Err(format!(
+            "{} frames read, {} in the reference",
+            frames.len(),
+            reference.len()
+        )
+        .into());
+    }
+    let mut differences = Vec::new();
+    for (i, (frame, expected)) in frames.iter().zip(&reference).enumerate() {
+        for (plane, (got, want)) in frame.iter().zip(expected).enumerate() {
+            let differ = got.iter().zip(want).filter(|(a, b)| a != b).count();
+            if differ > 0 || got.len() != want.len() {
+                differences.push(format!(
+                    "frame {i} plane {plane}: {differ} of {} samples differ ({} read)",
+                    want.len(),
+                    got.len()
+                ));
+            }
+        }
+    }
+    if !differences.is_empty() {
+        return Err(differences.join("; ").into());
+    }
+    encode_ok(&src, 0, OutputKind::Ivf, 3)?;
     Ok(())
 }
 
