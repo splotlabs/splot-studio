@@ -312,6 +312,21 @@ impl Rig {
         self.sent()
     }
 
+    /// Runs the animations of the window, a smooth scroll among them, to
+    /// their end.
+    fn animate(&self) {
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        loop {
+            slint::platform::update_timers_and_animations();
+            self.frame();
+            if !self.window.window().has_active_animations() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the animations did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn pointer(&self, x: f32, y: f32, down: Option<bool>) {
         let position = LogicalPosition::new(x, y);
         let window = self.window.window();
@@ -887,21 +902,31 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     rig.pictured("the wipe", &[mode("Wipe"), PictureInput::Wipe(250)]);
     let right = 700.0_f32;
     rig.sent();
-    let (inside, left, span) = (15_u16..60)
+    let (top, pick, inside, left, span) = (15_u16..60)
         .map(|step| f32::from(step) * 10.0)
         .find_map(|y| {
             rig.pointer(right, y, Some(true));
             rig.pointer(right, y, Some(false));
-            rig.sent().iter().find_map(|input| match input {
+            rig.sent().into_iter().find_map(|input| match input {
                 PictureInput::Pick { x, width, .. } => {
-                    let x = f32::from(u16::try_from(*x).ok()?);
-                    Some((y + 20.0, right - x, f32::from(u16::try_from(*width).ok()?)))
+                    let x = f32::from(u16::try_from(x).ok()?);
+                    let span = f32::from(u16::try_from(width).ok()?);
+                    Some((y, input, y + 20.0, right - x, span))
                 }
                 _ => None,
             })
         })
         .unwrap_or_else(|| unreachable!("no click reached the picture area"));
     rig.inputs.borrow_mut().clear();
+    // That click focused the picture area near its top edge, with the rest of
+    // it below the window. The page did not move: a click at the same place
+    // picks the same sample (#219). The keys of the picture work.
+    rig.animate();
+    rig.pointer(right, top, Some(true));
+    rig.pointer(right, top, Some(false));
+    assert_eq!(rig.sent(), [pick]);
+    rig.press("]");
+    assert_eq!(rig.sent(), [PictureInput::Wipe(260)]);
     // Fit paints the 64 x 36 picture at a whole number of pixels per sample.
     assert!(span >= 640.0 && span % 64.0 == 0.0, "{span}");
     // The wipe line is at a quarter of the width. A drag moves it.
