@@ -8,12 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::{AppState, Dialog, Effect};
 use crate::queue::{Item, ItemId, ItemState, Transition};
-use crate::recovery::Disk;
-use crate::source::{ProbeFailure, ProbeRequest, TrackPicker, default_destination, numbered};
+use crate::source::{ProbeFailure, ProbeRequest, TrackPicker, default_destination};
 use studio_domain::job::SourceFacts;
-
-/// How far numbered alternatives go: `clip (2).ivf` … `clip (999).ivf`.
-const MAX_NUMBERED: u32 = 999;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RetryKind {
@@ -25,7 +21,7 @@ pub(super) enum RetryKind {
 impl AppState {
     /// Adds files to the end of the list. A file already waiting (or about
     /// to) is not added twice.
-    pub(super) fn add(&mut self, paths: Vec<PathBuf>, disk: &dyn Disk) {
+    pub(super) fn add(&mut self, paths: Vec<PathBuf>) {
         for path in paths {
             let duplicate = self.items.iter().any(|i| {
                 i.source == path && matches!(i.state, ItemState::Probing | ItemState::Waiting)
@@ -36,18 +32,33 @@ impl AppState {
             let id = self.next_id;
             self.next_id += 1;
             let wanted = default_destination(&path, self.draft_settings().base.output);
-            let destination = self.unique(wanted, id, Some(disk));
+            let destination = self.name(id, wanted);
             self.items.push(Item::new(id, path, destination));
         }
     }
 
+    /// The Open dialog closed with `paths`; empty means it was cancelled.
+    pub(super) fn pick_finished(&mut self, paths: Vec<PathBuf>) {
+        let replace = self.dialog == Some(Dialog::Replace);
+        if matches!(self.dialog, Some(Dialog::Add | Dialog::Replace)) {
+            self.dialog = None;
+        }
+        if !paths.is_empty() {
+            if replace {
+                self.replace(paths);
+            } else {
+                self.add(paths);
+            }
+        }
+    }
+
     /// Replaces the one file (Change…) unless it is converting.
-    pub(super) fn replace(&mut self, paths: Vec<PathBuf>, disk: &dyn Disk) {
+    pub(super) fn replace(&mut self, paths: Vec<PathBuf>) {
         if let [only] = self.items.as_slice()
             && !only.state.is_active()
         {
             self.remove(only.id);
-            self.add(paths, disk);
+            self.add(paths);
         }
     }
 
@@ -60,32 +71,13 @@ impl AppState {
             return;
         }
         self.items.remove(index);
+        self.checks.remove(id);
         if self.probing.is_some_and(|(_, item)| item == id) {
             self.probing = None;
         }
         if self.selected == Some(id) {
             self.selected = None;
         }
-    }
-
-    /// `wanted`, or the first numbered alternative that no other item uses
-    /// and, when `disk` is given, where nothing exists yet. If all are
-    /// taken, `wanted` itself (and the engine will refuse it).
-    pub(super) fn unique(&self, wanted: PathBuf, id: ItemId, disk: Option<&dyn Disk>) -> PathBuf {
-        let free = |path: &Path| {
-            !self
-                .items
-                .iter()
-                .any(|i| i.id != id && i.destination.path == path)
-                && !disk.is_some_and(|d| d.exists(path))
-        };
-        if free(&wanted) {
-            return wanted;
-        }
-        (2..=MAX_NUMBERED)
-            .map(|n| numbered(&wanted, n))
-            .find(|p| free(p))
-            .unwrap_or(wanted)
     }
 
     /// The next probe to send, if none is in flight: files are read one at
@@ -148,28 +140,23 @@ impl AppState {
 
     /// Reads `id` again for `stream`: a waiting or unreadable file directly,
     /// an ended one as a retry.
-    fn reprobe(&mut self, id: ItemId, stream: Option<u32>, disk: &dyn Disk) {
+    fn reprobe(&mut self, id: ItemId, stream: Option<u32>) {
         let Some(item) = self.item_mut(id) else {
             return;
         };
         if item.state.can_retry() {
-            self.retry(id, stream, RetryKind::NewRequest, disk);
+            self.retry(id, stream, RetryKind::NewRequest);
         } else if item.transition(Transition::Reprobe).is_ok() {
             item.stream = stream;
             item.probe_request = None;
         }
     }
 
-    /// Reads an ended file again and selects an available destination.
+    /// Reads an ended file again; the next check selects an available
+    /// destination.
     /// Replay keeps the previous request and policy. A new request uses
     /// the editor. A refresh only updates the source facts.
-    pub(super) fn retry(
-        &mut self,
-        id: ItemId,
-        stream: Option<u32>,
-        kind: RetryKind,
-        disk: &dyn Disk,
-    ) -> bool {
+    pub(super) fn retry(&mut self, id: ItemId, stream: Option<u32>, kind: RetryKind) -> bool {
         let Some(item) = self.item_mut(id) else {
             return false;
         };
@@ -195,7 +182,7 @@ impl AppState {
             .as_ref()
             .and_then(|submission| submission.job.destination.to_path_buf().ok())
             .unwrap_or_else(|| item.destination.path.clone());
-        let path = self.unique(wanted, id, Some(disk));
+        let path = self.name(id, wanted);
         if let Some(item) = self.item_mut(id) {
             item.destination.path = path;
             item.destination.exists = false;
@@ -215,7 +202,7 @@ impl AppState {
 
     /// Re-reads the selected file for the chosen track, unless it is the
     /// current one.
-    pub(super) fn select_track(&mut self, index: i32, disk: &dyn Disk) {
+    pub(super) fn select_track(&mut self, index: i32) {
         let Some(item) = self.selected().filter(|i| Self::editable(i)) else {
             return;
         };
@@ -231,7 +218,7 @@ impl AppState {
             .map(|t| t.stream)
             .filter(|&s| Some(s) != current);
         if let Some(stream) = stream {
-            self.reprobe(id, Some(stream), disk);
+            self.reprobe(id, Some(stream));
         }
     }
 
@@ -253,11 +240,12 @@ impl AppState {
 
     /// The user chose `path` for `id`. It never collides with another
     /// file's destination; an existing file there is reported, not replaced.
-    pub(super) fn choose_destination(&mut self, id: ItemId, path: PathBuf) {
+    pub(super) fn choose_destination(&mut self, id: ItemId, path: &Path) {
         if !self.item(id).is_some_and(Self::editable) {
             return;
         }
-        let path = self.unique(path, id, None);
+        let path = self.unique(path, id);
+        self.keep_name(id);
         if let Some(item) = self.item_mut(id) {
             item.destination.path = path;
             item.destination.chosen = true;
@@ -266,7 +254,7 @@ impl AppState {
     }
 
     /// Default destinations keep following the output kind's extension.
-    pub(super) fn follow_output_kind(&mut self, disk: &dyn Disk) {
+    pub(super) fn follow_output_kind(&mut self) {
         let ids: Vec<ItemId> = self
             .items
             .iter()
@@ -278,7 +266,7 @@ impl AppState {
                 continue;
             };
             let wanted = default_destination(&item.source, self.draft_settings().base.output);
-            let path = self.unique(wanted, id, Some(disk));
+            let path = self.name(id, wanted);
             if let Some(item) = self.item_mut(id) {
                 item.destination.path = path;
                 item.destination.exists = false;

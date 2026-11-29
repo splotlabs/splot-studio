@@ -11,7 +11,6 @@ use studio_domain::settings::{Crf, OutputKind, SpeedPreset};
 use studio_domain::trace::TraceRequest;
 
 use crate::queue::{Attempt, ItemState};
-use crate::recovery::Disk;
 use crate::simple::{Priority, Quality};
 
 use super::{AppState, Intent, Mode, SettingsView};
@@ -175,38 +174,38 @@ impl AppState {
         (request != self.settings).then_some(request)
     }
 
-    pub(super) fn edit_options(&mut self, intent: Intent, disk: &dyn Disk) {
+    pub(super) fn edit_options(&mut self, intent: Intent) {
         if !self.options_editable() {
             return;
         }
         match intent {
             Intent::UndoOptions => {
                 if let Some(request) = self.option_history.undo.pop_back() {
-                    let previous = self.switch_options(request, disk);
+                    let previous = self.switch_options(request);
                     self.option_history.redo.push(previous);
                 }
             }
             Intent::RedoOptions => {
                 if let Some(request) = self.option_history.redo.pop() {
-                    let previous = self.switch_options(request, disk);
+                    let previous = self.switch_options(request);
                     self.option_history.push_undo(previous);
                 }
             }
             intent => {
                 if let Some(request) = self.proposed_options(&intent) {
                     self.option_history.redo.clear();
-                    let previous = self.switch_options(request, disk);
+                    let previous = self.switch_options(request);
                     self.option_history.push_undo(previous);
                 }
             }
         }
     }
 
-    fn switch_options(&mut self, request: OptionRequest, disk: &dyn Disk) -> OptionRequest {
+    fn switch_options(&mut self, request: OptionRequest) -> OptionRequest {
         let previous = mem::replace(&mut self.settings, request);
         self.option_history.generation = self.option_history.generation.wrapping_add(1);
         if previous.base.output != self.settings.base.output {
-            self.follow_output_kind(disk);
+            self.follow_output_kind();
         }
         if previous.values != self.settings.values {
             if self.run.is_none() {

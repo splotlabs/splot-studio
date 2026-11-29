@@ -12,7 +12,6 @@ use studio_domain::trace::TraceRequest;
 
 use super::AppState;
 use crate::queue::{Item, ItemId, ItemState, Submission, Transition};
-use crate::recovery::Disk;
 
 /// An action on the items of an experiment.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,17 +66,18 @@ impl AppState {
         self.trace
     }
 
-    /// Where a trial output that wants `wanted` goes: `wanted`, or the
-    /// first numbered name that no item and no file uses.
+    /// Where a trial output that wants `wanted` goes for now: `wanted`, or
+    /// the first numbered name that no item uses. When the trial is queued,
+    /// a check chooses the name that no file uses either.
     #[must_use]
-    pub fn trial_destination(&self, wanted: &Path, disk: &dyn Disk) -> PathBuf {
-        self.unique(wanted.to_path_buf(), 0, Some(disk))
+    pub fn trial_destination(&self, wanted: &Path) -> PathBuf {
+        self.unique(wanted, 0)
     }
 
     /// Applies an action on the items of an experiment.
-    pub(super) fn trials(&mut self, trials: Trials, disk: &dyn Disk) {
+    pub(super) fn trials(&mut self, trials: Trials) {
         match trials {
-            Trials::Queue(jobs) => self.queue_trials(jobs, disk),
+            Trials::Queue(jobs) => self.queue_trials(jobs),
             Trials::Run(ids) => self.run_trials(&ids),
             Trials::Drop(ids) => self.drop_trials(&ids),
         }
@@ -86,7 +86,7 @@ impl AppState {
     /// Adds one item for each job, with the facts of the selected source,
     /// and runs them. A job keeps its settings. Its destination becomes a
     /// name that no item and no file uses.
-    fn queue_trials(&mut self, jobs: Vec<JobSpec>, disk: &dyn Disk) {
+    fn queue_trials(&mut self, jobs: Vec<JobSpec>) {
         let Ok((source, facts)) = self.experiment_source() else {
             return;
         };
@@ -101,7 +101,7 @@ impl AppState {
             }
             let id = self.next_id;
             self.next_id += 1;
-            let destination = self.unique(wanted, id, Some(disk));
+            let destination = self.name(id, wanted);
             job.destination = WirePath::from_path(&destination);
             let mut item = Item::new(id, path.clone(), destination);
             item.stream = Some(job.video_stream);
@@ -123,7 +123,7 @@ impl AppState {
         if self.run.is_some() || self.related_refusal().is_some() || ids.is_empty() {
             return;
         }
-        self.begin_run();
+        self.begin_run(self.checks.sent());
         let others = self
             .items
             .iter()

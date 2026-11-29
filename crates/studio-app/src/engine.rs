@@ -264,6 +264,8 @@ pub enum Delivery {
     /// The bytes that the user can write in a folder, or why Studio could
     /// not read them.
     FreeSpace(Result<u64, String>),
+    /// What a destination check found.
+    Destinations(Vec<crate::state::Checked>),
 }
 
 /// The catalog and validation result for one Advanced generation.
@@ -597,7 +599,8 @@ impl EngineStatus {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
-            | Delivery::FreeSpace(_) => Self::Failed("The engine did not answer Hello.".into()),
+            | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_) => Self::Failed("The engine did not answer Hello.".into()),
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }

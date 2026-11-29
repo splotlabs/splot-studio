@@ -8,8 +8,8 @@
 //! validates them, moves items only through the [`crate::queue`] table and
 //! returns the [`Effect`]s the caller must perform. The window is then
 //! re-synchronised from [`AppState`], so a rejected value snaps back. Nothing
-//! here starts processes or writes files; the disk is only looked at
-//! through [`Disk`] (does a destination exist).
+//! here starts processes, writes files or reads the disk: destinations are
+//! checked on another thread ([`Effect::CheckDestinations`]).
 //!
 //! Settings are global and apply to every waiting item; an item takes an
 //! immutable [`JobSpec`] snapshot when it starts. One item runs at a time.
@@ -19,12 +19,14 @@
 //! [`Confirmation`], recorded per item as an [`Acknowledgement`] that holds
 //! only while the file, stream and settings it was given for are unchanged.
 
+mod destinations;
 mod experiment;
 mod files;
 mod options;
 mod related;
 mod run;
 
+pub use destinations::{Checked, DestinationCheck, Query};
 pub use experiment::Trials;
 pub use related::{RelatedAction, RelatedPreview, RelatedResolution};
 #[cfg(test)]
@@ -37,14 +39,14 @@ use std::time::Instant;
 use studio_domain::compare::{EncodeProvenance, StreamInput};
 use studio_domain::job::{Failure, FailureCode, JobSpec, Omissions, SourceFacts};
 use studio_domain::options::{EffectiveOption, OptionRequest, OptionValue};
-use studio_domain::protocol::Capabilities;
+use studio_domain::protocol::{Capabilities, Event};
 use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
 use studio_domain::trace::{TraceAssociation, TraceOutcome, TraceRequest};
 
 use crate::activity::{self, Changed};
 use crate::analysis::ResultOf;
 use crate::queue::{Acknowledgement, Item, ItemId, ItemState, PartialFate};
-use crate::recovery::{Disk, Recovered, RestoredView};
+use crate::recovery::{Recovered, RestoredView};
 use crate::source::{ProbeFailure, ProbeRequest, TrackPicker};
 use crate::workspace::Workspace;
 
@@ -241,6 +243,13 @@ pub enum Intent {
     WorkerIdle,
     /// Queue, run or remove the trial items of an experiment.
     Trials(Trials),
+    /// A destination check answered.
+    DestinationsChecked {
+        /// The check, as returned in [`Effect::CheckDestinations`].
+        id: u64,
+        /// What it found, or why it could not run.
+        result: Result<Vec<Checked>, String>,
+    },
 }
 
 /// What the caller must do for an [`AppState::apply`].
@@ -299,6 +308,14 @@ pub enum Effect {
     },
     /// Show this converted file in the file manager.
     Reveal(PathBuf),
+    /// Run `check` on another thread, then send
+    /// [`Intent::DestinationsChecked`]; any older check is obsolete.
+    CheckDestinations {
+        /// Echoed in [`Intent::DestinationsChecked`].
+        id: u64,
+        /// What to look at.
+        check: DestinationCheck,
+    },
 }
 
 /// The result of one [`AppState::apply`].
@@ -487,6 +504,7 @@ pub struct AppState {
     /// them.
     restored_view: RestoredView,
     restored_exports: crate::export_jobs::ExportJobs,
+    checks: destinations::Checks,
 }
 
 impl Default for AppState {
@@ -525,6 +543,7 @@ impl AppState {
             workspace: Workspace::Encode,
             restored_view: RestoredView::default(),
             restored_exports: crate::export_jobs::ExportJobs::default(),
+            checks: destinations::Checks::default(),
         };
         if let Some(recovered) = startup.recovered {
             let interrupted = recovered
@@ -563,32 +582,43 @@ impl AppState {
         std::mem::take(&mut self.restored_exports)
     }
 
-    /// Applies one intent at time `now`, judging destinations on `disk`.
-    /// Out-of-range values, stale answers and edits of a converting file
-    /// leave the state unchanged.
-    pub fn apply(&mut self, intent: Intent, now: Instant, disk: &dyn Disk) -> Update {
-        self.apply_with_worker(intent, now, disk, true)
+    /// Applies one intent at time `now`. Out-of-range values, stale answers
+    /// and edits of a converting file leave the state unchanged.
+    pub fn apply(&mut self, intent: Intent, now: Instant) -> Update {
+        self.apply_with_worker(intent, now, true)
     }
 
     pub(crate) fn apply_with_worker(
         &mut self,
         intent: Intent,
         now: Instant,
-        disk: &dyn Disk,
         worker_available: bool,
     ) -> Update {
         let mut update = Update {
             effects: Vec::new(),
             changed: Changed::Phase,
         };
-        self.apply_inner(intent, now, disk, &mut update);
+        // Destinations are checked again after each intent, but not for
+        // progress counters, preflight answers or the answer of a check.
+        let quiet = matches!(
+            intent,
+            Intent::Job {
+                input: activity::Input::Event(Event::Progress { .. }),
+                ..
+            } | Intent::QueuedPolicy { .. }
+                | Intent::DestinationsChecked { .. }
+        );
+        if !quiet {
+            self.checks.refresh = true;
+        }
+        self.apply_inner(intent, now, &mut update);
         if update.changed == Changed::Phase {
             self.settle(now, &mut update, worker_available);
         }
         update
     }
 
-    fn apply_inner(&mut self, intent: Intent, now: Instant, disk: &dyn Disk, update: &mut Update) {
+    fn apply_inner(&mut self, intent: Intent, now: Instant, update: &mut Update) {
         // The confirmation is modal: nothing new is opened behind it.
         let modal = self.confirmation.is_some();
         match intent {
@@ -608,27 +638,15 @@ impl AppState {
                     update.effects.push(Effect::ShowOpenDialog);
                 }
             }
-            Intent::PickFinished(paths) => {
-                let replace = self.dialog == Some(Dialog::Replace);
-                if matches!(self.dialog, Some(Dialog::Add | Dialog::Replace)) {
-                    self.dialog = None;
-                }
-                if !paths.is_empty() {
-                    if replace {
-                        self.replace(paths, disk);
-                    } else {
-                        self.add(paths, disk);
-                    }
-                }
-            }
-            Intent::FilesOpened(paths) => self.add(paths, disk),
+            Intent::PickFinished(paths) => self.pick_finished(paths),
+            Intent::FilesOpened(paths) => self.add(paths),
             Intent::ProbeAnswered { id, result } => self.probe_answered(id, result),
             Intent::RowSelected(index) => {
                 if let Some(item) = self.at(index) {
                     self.selected = Some(item.id);
                 }
             }
-            Intent::RowAction(index) => self.row_action(index, now, disk, update),
+            Intent::RowAction(index) => self.row_action(index, now, update),
             Intent::RemoveRequested(index) => {
                 if let Some(id) = self.at(index).map(|i| i.id) {
                     self.remove(id);
@@ -645,7 +663,7 @@ impl AppState {
                     self.remove(id);
                 }
             }
-            Intent::VideoTrackSelected(index) => self.select_track(index, disk),
+            Intent::VideoTrackSelected(index) => self.select_track(index),
             Intent::ChooseDestinationRequested => {
                 if let Some(effect) = self.save_dialog() {
                     update.effects.push(effect);
@@ -660,7 +678,7 @@ impl AppState {
             | Intent::OptionEdited { .. }
             | Intent::ReplaceOptions(_)
             | Intent::UndoOptions
-            | Intent::RedoOptions => self.edit_options(intent, disk),
+            | Intent::RedoOptions => self.edit_options(intent),
             Intent::TraceEdited(request) => self.edit_trace(request),
             Intent::ResetRequested => {
                 if self.items.len() == 1 && !self.items[0].state.is_active() {
@@ -669,18 +687,18 @@ impl AppState {
             }
             Intent::WorkspaceRequested(workspace) => self.workspace = workspace,
             Intent::EngineAnswered(answer) => self.engine = Some(answer),
-            Intent::ConvertRequested if self.related.is_none() => self.convert(disk),
+            Intent::ConvertRequested if self.related.is_none() => self.request_convert(),
             Intent::ConvertRequested | Intent::WorkerIdle => {}
             Intent::PrepareRelated { item, action } => {
                 update.effects.extend(self.prepare_related(item, action));
             }
             Intent::RelatedPrepared { request, result } => self.related_prepared(request, result),
-            Intent::RelatedApproved => self.approve_related(disk),
+            Intent::RelatedApproved => self.approve_related(),
             Intent::RelatedDeclined => self.decline_related(),
             Intent::OmissionsConfirmed => self.confirm(),
             Intent::OmissionsDeclined => self.decline(),
             Intent::CancelRequested => self.cancel(now, update),
-            Intent::Job { id, input } => self.job_input(id, input, now, disk, update),
+            Intent::Job { id, input } => self.job_input(id, input, now, update),
             Intent::JobPolicy { id, values } => self.record_policy(id, values),
             Intent::QueuedPolicy { item, result } => self.queued_policy(item, result),
             Intent::PartialCleaned {
@@ -689,7 +707,12 @@ impl AppState {
                 fate,
             } => self.partial_cleaned(item, &partial, fate),
             Intent::JournalSaved(result) => self.save_error = result.err(),
-            Intent::Trials(trials) => self.trials(trials, disk),
+            Intent::Trials(trials) => self.trials(trials),
+            Intent::DestinationsChecked { id, result } => {
+                if !self.destinations_checked(id, result) {
+                    update.changed = Changed::Nothing;
+                }
+            }
         }
     }
 
@@ -697,7 +720,7 @@ impl AppState {
         if let Some(Dialog::Save(id)) = self.dialog {
             self.dialog = None;
             if let Some(path) = path {
-                self.choose_destination(id, path);
+                self.choose_destination(id, &path);
             }
         }
     }
@@ -733,28 +756,18 @@ impl AppState {
         if let Some(effect) = self.next_probe() {
             update.effects.push(effect);
         }
-        self.advance(now, update, worker_available);
+        let held = self.advance(now, update, worker_available);
         if !self.items.iter().any(|i| i.state == ItemState::Waiting) {
             self.paused = false;
         }
         if self.items.is_empty() {
             self.restored = None;
         }
-    }
-
-    /// Records whether something exists at each destination now. The
-    /// engine refuses to replace a file either way; this only says so
-    /// earlier. Converting and converted files are not looked at.
-    pub fn refresh_destinations(&mut self, disk: &dyn Disk) {
-        for item in &mut self.items {
-            if !item.state.is_active() && item.state != ItemState::Completed {
-                item.destination.exists = disk.exists(&item.destination.path);
-            }
-        }
-        if let Some(confirmation) = &self.confirmation
-            && !self.still_confirms(confirmation)
-        {
-            self.confirmation = None;
+        self.send_check(update);
+        // While the run cannot start a file, even this check is too early
+        // for its next start.
+        if held {
+            self.checks.start_after(self.checks.sent());
         }
     }
 
@@ -1157,6 +1170,15 @@ impl AppState {
                 return blocker("This engine build cannot convert.", Severity::Problem);
             }
             _ => {}
+        }
+        if self.checks.convert_waits() {
+            return blocker("Checking destinations…", Severity::Info);
+        }
+        if let Some(why) = self.checks.failure() {
+            return blocker(
+                &format!("Studio could not check the output files. {why}"),
+                Severity::Problem,
+            );
         }
         let supported = self
             .capabilities()
