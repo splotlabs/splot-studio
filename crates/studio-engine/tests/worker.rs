@@ -594,6 +594,64 @@ fn probe_answers_facts_or_failure() -> TestResult {
     Ok(())
 }
 
+/// Opening a FIFO waits for a writer. The probe refuses it first, so the
+/// reader thread answers at once and reads the next command.
+#[cfg(unix)]
+#[test]
+fn a_fifo_probe_is_refused_without_waiting() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let fifo = dir.path().join("pipe.y4m");
+    assert!(Process::new("mkfifo").arg(&fifo).status()?.success());
+    let mut live = Live::spawn()?;
+    live.send(
+        1,
+        Command::Probe {
+            source: WirePath::from_path(&fifo),
+            video_stream: None,
+        },
+    )?;
+    live.send(2, hello())?;
+    drop(live.stdin.take());
+    let mut stdout = live.stdout;
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let replies: Result<Vec<_>, String> = (0..2)
+            .map(|_| match read_message::<Event>(&mut stdout) {
+                Ok(Some(event)) => Ok(event),
+                Ok(None) => Err("the worker closed stdout".to_owned()),
+                Err(error) => Err(error.to_string()),
+            })
+            .collect();
+        let _ = tx.send(replies);
+    });
+    let Ok(replies) = rx.recv_timeout(Duration::from_secs(10)) else {
+        live.child.kill()?;
+        return Err("the probe of a FIFO did not answer".into());
+    };
+    let got = replies?;
+    assert!(
+        matches!(
+            &got[0],
+            Envelope { request_id: 1, body: Event::Failed { failure }, .. }
+                if failure.code == FailureCode::InvalidSource
+        ),
+        "{got:?}"
+    );
+    assert!(
+        matches!(
+            &got[1],
+            Envelope {
+                request_id: 2,
+                body: Event::Hello { .. },
+                ..
+            }
+        ),
+        "{got:?}"
+    );
+    assert!(live.child.wait()?.success());
+    Ok(())
+}
+
 fn complete_policy(event: &Event) -> bool {
     matches!(
         event,
