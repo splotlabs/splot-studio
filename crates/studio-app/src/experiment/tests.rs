@@ -72,6 +72,7 @@ fn report(job: &JobSpec, bytes: u64) -> JobReport {
         pass_digest: None,
         frames: 4,
         bytes,
+        published: None,
         checks: Vec::new(),
         disclosures: Vec::new(),
         trace: None,

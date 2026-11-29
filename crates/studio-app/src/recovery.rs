@@ -693,6 +693,7 @@ mod tests {
                     destination: WirePath::from_path(&destination_path()),
                     frames: 3,
                     bytes: 99,
+                    published: None,
                     checks: Vec::new(),
                     disclosures: Vec::new(),
                 },
@@ -1029,6 +1030,7 @@ mod tests {
                         item: 1,
                         source: foreign.clone(),
                         bytes: 9,
+                        file: None,
                     },
                 ),
                 document(
@@ -1037,6 +1039,7 @@ mod tests {
                         item: 1,
                         source: WirePath::from_path(&abs("/in/clip.y4m")),
                         bytes: 9,
+                        file: None,
                     },
                 ),
             ],

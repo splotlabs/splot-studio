@@ -150,6 +150,7 @@ fn snapshot(media: &Path) -> Snapshot {
                         item: 7,
                         source: WirePath::from_path(&media.join("b.y4m")),
                         bytes: 82,
+                        file: None,
                     },
                 ),
             ],
@@ -300,6 +301,7 @@ fn a_document_open_twice_is_saved_once_and_stays_shown() -> TestResult {
             item: 1,
             source: WirePath::from_path(&dir.path("a.y4m")),
             bytes: 82,
+            file: None,
         },
     );
     snapshot.view.documents.insert(1, twin);
@@ -401,7 +403,7 @@ fn files_of_another_version_or_over_a_limit_are_refused_whole() -> TestResult {
         parse_value(&value, &dir.0)
     };
 
-    for version in [0, VERSION + 1, 8, u32::MAX] {
+    for version in [0, VERSION + 1, u32::MAX] {
         let result = edit(&|v| v["version"] = json!(version));
         assert!(
             matches!(result, Err(FileError::Version(found)) if found == version),
@@ -1075,6 +1077,48 @@ fn decision_block() -> studio_domain::blocks::BlockId {
         unreachable!("the decision bookmark has a block");
     };
     block
+}
+
+/// Format 8 keeps the published file of an encode job. An older format
+/// cannot hold one, and its digest must be a SHA-256 value.
+#[test]
+fn the_published_file_of_a_trial_needs_format_8() -> TestResult {
+    let dir = Scratch::new("investigation-published");
+    let media = dir.path("media");
+    let mut snapshot = snapshot(&media);
+    snapshot.view.experiment = Some(crate::experiment::tests::sample(&media));
+    let path = dir.path("work.json");
+    save(&path, snapshot)?;
+    let mut value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let file = json!({
+        "fingerprint": {"len": 90, "modified": [1_795_000_000, 0]},
+        "file_id": {"device": 1, "inode": 2, "created": null},
+        "digest": {"sha256": "ab".repeat(32), "bytes": 90},
+    });
+    value["view"]["experiment"]["trials"][0]["outcome"]["result"]["encode"]["file"] = file;
+
+    let loaded = parse_value(&value, &dir.0)?;
+    let trial = &loaded.view.experiment.ok_or("the experiment")?.trials[0];
+    let job = trial
+        .result()
+        .and_then(|result| result.encode.as_deref())
+        .ok_or("the encode job")?;
+    assert_eq!(job.file.as_ref().map(|file| file.digest.bytes), Some(90));
+
+    let mut old = value.clone();
+    old["version"] = json!(7);
+    assert!(matches!(
+        parse_value(&old, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    let mut malformed = value;
+    malformed["view"]["experiment"]["trials"][0]["outcome"]["result"]["encode"]["file"]["digest"]
+        ["sha256"] = json!("AB");
+    assert!(matches!(
+        parse_value(&malformed, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    Ok(())
 }
 
 #[test]

@@ -11,6 +11,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+use crate::analysis::{ExpectedFile, SourceDigest};
+use crate::export::ExportTempIdentity;
 use crate::options::OptionRequest;
 use crate::protocol::OptionsIdentity;
 use crate::trace::{TraceOutcome, TraceRequest};
@@ -185,6 +187,31 @@ impl SourceFingerprint {
         Self {
             len: metadata.len(),
             modified,
+        }
+    }
+}
+
+/// What the engine read of a file that a job published, after it published
+/// it. Each handoff of the result to Analyze or Compare checks the file
+/// again against it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PublishedFile {
+    /// The size and the modification time.
+    pub fingerprint: SourceFingerprint,
+    /// The native identity of the file. `None` where the platform has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<ExportTempIdentity>,
+    /// SHA-256 of all bytes of the verified file.
+    pub digest: SourceDigest,
+}
+
+impl PublishedFile {
+    /// What an analysis open of the result must find at its path.
+    #[must_use]
+    pub const fn expected(&self) -> ExpectedFile {
+        ExpectedFile::Published {
+            fingerprint: self.fingerprint,
+            file_id: self.file_id,
         }
     }
 }
@@ -430,6 +457,11 @@ pub struct JobReport {
     pub frames: u64,
     /// Size of the published file in bytes.
     pub bytes: u64,
+    /// The published file as the engine read it after publication. Absent
+    /// for a first pass and in a report of an older engine: then only
+    /// [`Self::bytes`] identifies the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published: Option<Box<PublishedFile>>,
     /// Every check, including those that did not run.
     pub checks: Vec<Check>,
     /// Disclosures that applied to this job.

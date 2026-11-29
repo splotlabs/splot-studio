@@ -69,6 +69,7 @@ fn encode(
         },
         frames: 5,
         bytes,
+        file: None,
     }
 }
 
@@ -159,7 +160,7 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
     assert!(
         view.b
             .lines
-            .contains(&"The size and the picture count match the encode job.".to_owned())
+            .contains(&"The size and the picture count match the encode job. The job recorded only the size of its file.".to_owned())
     );
     assert_eq!(
         view.b.exact,

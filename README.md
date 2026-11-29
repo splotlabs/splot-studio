@@ -57,8 +57,9 @@ codec is young.
   you read it again or locate it.
 - The Compare workspace pairs two inputs. On a converted file, **Compare with Source**
   pairs the result with the source that its job read. Studio checks the size and
-  modification time of the source, and the size and picture count of the result. It does
-  not hash the source. You can also choose two AV2 files. Studio decodes each stream once.
+  modification time of the source, and the SHA-256 and picture count of the result. It
+  does not hash the source. For a conversion of an older version of Studio, which
+  recorded only the size of its file, Studio checks the size and says so. You can also choose two AV2 files. Studio decodes each stream once.
   Compare and Jobs show how much of the stream Studio has read, and **Close Comparison**
   or Cancel in Jobs stops the read. When a stream declares more than one decoder operating
   point, its side offers them. Another operating point reads that side again. Measurements
@@ -122,7 +123,12 @@ codec is young.
   side changed. Cancel of the check in Jobs stops only the check. The pair keeps its row
   and measurement, and Compare says that Studio did not check the files again.
 - **Open in Analyze** in Jobs uses the open document of the file, also a document that
-  you opened as a file.
+  you opened as a file, when Studio read all of that file and its content is the
+  result's. Open in Analyze shows a file as the converted result only when it is the
+  file that the conversion wrote: the engine checks its size, modification time and file
+  identity before it reads the file, and Studio checks its SHA-256 after the read. A file
+  that was changed or replaced, also by a file of the same size, is refused with the
+  reason.
 - In Advanced, with **Expert** on, **Capture encoder decisions** asks the next
   conversions for a decision trace. It is off by default. You select the frames, an
   optional region, the kinds of events and two limits. The encoder then records what its

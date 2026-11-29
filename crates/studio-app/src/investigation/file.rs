@@ -5,7 +5,8 @@
 //! view record ([`JournalView`]: the documents and their views, the
 //! comparison, the notes, the bookmarks and the last quality measurement)
 //! and where it was saved. Format 3 adds the measurement. Format 7 adds
-//! the experiment. A file of an older format opens without them.
+//! the experiment. Format 8 adds the published file of an encode job. A
+//! file of an older format opens without them.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -38,12 +39,12 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
-use studio_domain::compare::{DescribeInput, Reference, StreamInput};
+use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
 use studio_domain::job::WirePath;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
-use crate::experiment::{Experiment, TrialOutcome};
+use crate::experiment::{Experiment, Trial, TrialOutcome};
 use crate::journal::{JournalOrigin, JournalView};
 use crate::metrics::SavedMetrics;
 use crate::portable_preset::publish;
@@ -56,8 +57,10 @@ use crate::recovery::{self, RestoredView};
 /// timeline layout of Analyze, and the decoder block of a stream bookmark.
 /// Format 6 adds the surface and the zoom of each document view, and the
 /// picture view of the comparison.
-/// Format 7 adds the experiment with its trials and results.
-pub const VERSION: u32 = 7;
+/// Format 7 adds the experiment with its trials and results. Format 8 adds
+/// the published file of an encode job: its size, modification time,
+/// native identity and digest.
+pub const VERSION: u32 = 8;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -403,7 +406,31 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     if version < 7 && file.view.experiment.is_some() {
         return Err(FileError::Limit("an experiment in a format that has none"));
     }
+    if version < 8 && encode_jobs(&file.view).any(|job| job.file.is_some()) {
+        return Err(FileError::Limit(
+            "a published file in a format that has none",
+        ));
+    }
     Ok(())
+}
+
+/// The encode jobs of the compared streams and of the experiment trials.
+fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
+    let compared = view.comparison.iter().flat_map(|saved| {
+        let a = match &saved.setup.a {
+            Reference::Stream(a) => Some(a),
+            Reference::EncodeSource => None,
+        };
+        a.into_iter().chain([&saved.setup.b])
+    });
+    let trials = view
+        .experiment
+        .iter()
+        .flat_map(|experiment| &experiment.trials)
+        .filter_map(Trial::result);
+    compared
+        .chain(trials)
+        .filter_map(|stream| stream.encode.as_deref())
 }
 
 fn check(file: &InvestigationFile) -> Result<(), FileError> {
@@ -443,6 +470,7 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         .documents
         .iter()
         .filter_map(|doc| doc.read.as_ref()?.digest.as_ref())
+        .chain(encode_jobs(view).filter_map(|job| Some(&job.file.as_ref()?.digest)))
         .all(digest)
     {
         return Err(malformed());

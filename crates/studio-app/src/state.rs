@@ -85,6 +85,7 @@ fn result_of(item: &Item) -> Option<ResultOf> {
         source: item.source().to_path_buf(),
         output: item.destination().path.clone(),
         bytes: report.bytes,
+        file: report.published.as_deref().cloned(),
     })
 }
 

@@ -273,9 +273,17 @@ fn check_absent(destination: &Path) -> Result<(), Stop> {
 /// [`FailureCode::DestinationExists`] when the destination appeared, or
 /// [`FailureCode::Output`]. The temporary file is removed in both cases.
 pub fn publish(temp: NamedTempFile, destination: &Path) -> Result<u64, Stop> {
-    let publication = publish_recorded(temp, destination)?;
+    publish_file(temp, destination).map(|(bytes, _)| bytes)
+}
+
+/// As [`publish`], and also returns the published file.
+///
+/// # Errors
+/// As [`publish`].
+pub(crate) fn publish_file(temp: NamedTempFile, destination: &Path) -> Result<(u64, File), Stop> {
+    let (publication, file) = publish_with_sync(temp, destination, sync_folder)?;
     publication.sync?;
-    Ok(publication.bytes)
+    Ok((publication.bytes, file))
 }
 
 /// The file exists at its final path. A sync error does not remove it.
@@ -289,24 +297,37 @@ pub(crate) fn publish_recorded(
     temp: NamedTempFile,
     destination: &Path,
 ) -> Result<Publication, Stop> {
+    publish_with_sync(temp, destination, sync_folder).map(|(publication, _)| publication)
+}
+
+/// Syncs the folder of a published file. Other systems have no folder sync.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")
+)]
+fn sync_folder(destination: &Path) -> io::Result<()> {
     #[cfg(unix)]
-    let sync = sync_parent;
+    {
+        sync_parent(destination)
+    }
     #[cfg(not(unix))]
-    let sync = |_: &Path| Ok(());
-    publish_with_sync(temp, destination, sync)
+    {
+        let _ = destination;
+        Ok(())
+    }
 }
 
 fn publish_with_sync(
     temp: NamedTempFile,
     destination: &Path,
     sync: impl FnOnce(&Path) -> io::Result<()>,
-) -> Result<Publication, Stop> {
+) -> Result<(Publication, File), Stop> {
     let bytes = temp
         .as_file()
         .metadata()
         .map_err(|e| output(format!("Cannot read the temporary file size. {e}")))?
         .len();
-    let _file = temp.persist_noclobber(destination).map_err(|e| {
+    let file = temp.persist_noclobber(destination).map_err(|e| {
         if e.error.kind() == io::ErrorKind::AlreadyExists {
             exists()
         } else {
@@ -318,7 +339,7 @@ fn publish_with_sync(
             "The file was published, but its folder sync failed. {e}"
         ))
     });
-    Ok(Publication { bytes, sync })
+    Ok((Publication { bytes, sync }, file))
 }
 
 #[cfg(unix)]
@@ -536,7 +557,7 @@ mod publication_tests {
         let mut temp = tempfile::NamedTempFile::new_in(dir.path())?;
         temp.write_all(b"verified samples")?;
         temp.as_file().sync_all()?;
-        let publication = publish_with_sync(temp, &destination, |_| {
+        let (publication, _) = publish_with_sync(temp, &destination, |_| {
             Err(io::Error::other("injected folder sync failure"))
         })
         .map_err(|stop| io::Error::other(format!("{stop:?}")))?;

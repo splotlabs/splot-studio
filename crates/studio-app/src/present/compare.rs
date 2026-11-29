@@ -286,8 +286,15 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
             lines.push(format!("{} bytes", digest.bytes));
             exact.push(format!("SHA-256 {}", digest.sha256));
         }
-        if input.encode.is_some() {
-            lines.push("The size and the picture count match the encode job.".into());
+        match input.encode.as_deref().map(|job| job.file.is_some()) {
+            Some(true) => lines
+                .push("The content (SHA-256) and the picture count match the encode job.".into()),
+            Some(false) => lines.push(
+                "The size and the picture count match the encode job. The job recorded only \
+                 the size of its file."
+                    .into(),
+            ),
+            None => {}
         }
     }
     lines.push(input.encode.as_deref().map_or_else(

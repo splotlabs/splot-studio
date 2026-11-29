@@ -44,6 +44,7 @@ fn encode(frames: u64, bytes: u64) -> EncodeProvenance {
         effective: Vec::new(),
         frames,
         bytes,
+        file: None,
     }
 }
 
@@ -193,6 +194,55 @@ fn a_replaced_source_or_result_is_refused() {
     assert_eq!(
         ComparisonSession::resolve(orphan, "r".into(), a, b),
         Err(PairingRefusal::NoEncode)
+    );
+}
+
+/// A job that recorded its file is checked by the content: another file of
+/// the same size and picture count is not the file it published. A job of
+/// an older engine is checked by the size only.
+#[test]
+fn a_recorded_result_is_its_content_not_its_size() {
+    use crate::job::PublishedFile;
+
+    let published = facts(700, 10, Clock::Absent);
+    let recorded = EncodeProvenance {
+        file: Some(PublishedFile {
+            fingerprint: published.fingerprint,
+            file_id: None,
+            digest: published.digest.clone().unwrap_or_else(|| unreachable!()),
+        }),
+        ..encode(10, 700)
+    };
+    let same_size = SideFacts {
+        digest: Some(SourceDigest {
+            sha256: "cd".repeat(32),
+            bytes: 700,
+        }),
+        ..published.clone()
+    };
+    let touched = SideFacts {
+        fingerprint: SourceFingerprint {
+            modified: Some((1, 0)),
+            ..published.fingerprint
+        },
+        ..published.clone()
+    };
+    assert!(recorded.published(&published));
+    assert!(recorded.published(&touched), "the same content");
+    assert!(!recorded.published(&same_size));
+    assert!(!recorded.published(&SideFacts {
+        digest: None,
+        ..published.clone()
+    }));
+    assert!(!recorded.published(&facts(700, 9, Clock::Absent)));
+    // An older job cannot tell the same size apart.
+    assert!(encode(10, 700).published(&same_size));
+
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream("out.ivf", Some(recorded)));
+    let (_, a, _) = encode_pair(10);
+    assert_eq!(
+        ComparisonSession::resolve(setup, "r".into(), a, same_size).map(drop),
+        Err(PairingRefusal::ResultChanged(Side::B))
     );
 }
 
@@ -758,6 +808,7 @@ fn a_first_pass_job_publishes_no_stream() {
         pass_digest: None,
         frames: 10,
         bytes: 700,
+        published: None,
         checks: Vec::new(),
         disclosures: Vec::new(),
     };

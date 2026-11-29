@@ -524,6 +524,7 @@ fn a_result_opens_in_the_document_of_its_file_whatever_its_origin() {
         source: PathBuf::from("/media/clip.y4m"),
         output: PathBuf::from("/media/clip.obu"),
         bytes: 999,
+        file: None,
     };
     let effects = analysis.input(Input::OpenResult(result.clone()));
     assert_eq!(effects, []);

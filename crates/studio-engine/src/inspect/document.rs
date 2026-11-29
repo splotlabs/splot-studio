@@ -102,10 +102,17 @@ fn named_metadata(path: &Path) -> Result<std::fs::Metadata, Refusal> {
     })
 }
 
-/// Refuses the opened file `found` when it is not the `expected` file.
-fn check_expected(expected: Option<ExpectedFile>, found: SourceFingerprint) -> Result<(), Refusal> {
+/// Refuses the opened file `found`, with the identity `id` and `metadata`,
+/// when it is not the `expected` file.
+fn check_expected(
+    expected: Option<ExpectedFile>,
+    found: SourceFingerprint,
+    id: &FileId,
+    metadata: &std::fs::Metadata,
+) -> Result<(), Refusal> {
+    let found_id = id.export_identity(metadata.created().ok());
     match expected {
-        Some(expected) if !expected.admits(found) => Err(Refusal {
+        Some(expected) if !expected.admits(found, found_id) => Err(Refusal {
             found: Some(found),
             ..Refusal::new(
                 AnalysisFailure::SourceChanged,
@@ -214,7 +221,7 @@ impl Document {
                 "The source changed during open.",
             ));
         }
-        check_expected(expected, fingerprint)?;
+        check_expected(expected, fingerprint, &id, &metadata)?;
         if cancelled() {
             return Err(super::cancelled_open());
         }

@@ -462,6 +462,7 @@ mod tests {
             destination: WirePath::Utf8("/out/clip.ivf".into()),
             frames: 90,
             bytes: 12_345,
+            published: None,
             checks: vec![Check {
                 kind: CheckKind::AvmDecode,
                 outcome: CheckOutcome::NotRun {

@@ -979,9 +979,17 @@ impl Analysis {
         if let Some(at) = self.document_of(&path) {
             let doc = &mut self.documents[at];
             if doc.origin == Origin::File && matches!(origin, Origin::Result(_)) {
-                doc.origin = origin;
-                if let Some(summary) = doc.summary() {
-                    doc.caution = result_caution(&doc.origin, summary);
+                if proven(&origin, doc.summary()) {
+                    doc.origin = origin;
+                    if let Some(summary) = doc.summary() {
+                        doc.caution = result_caution(&doc.origin, summary);
+                    }
+                } else {
+                    doc.notice = Some(format!(
+                        "Studio did not read all of {} in this document, so it cannot show it as \
+                         the converted result. Close the document, then open the result again.",
+                        crate::present::file_name(&path)
+                    ));
                 }
             }
             self.show_document(at, out);
@@ -1010,7 +1018,12 @@ impl Analysis {
         let (path, origin, restore) = (old.path.clone(), old.origin.clone(), old.restore.clone());
         let output_target = old.output_target.clone();
         let source = WirePath::from_path(&path);
-        let expected = restore.as_ref().map(Restore::expected);
+        let expected = match &origin {
+            Origin::Result(ResultOf {
+                file: Some(file), ..
+            }) => Some(file.expected()),
+            _ => restore.as_ref().map(Restore::expected),
+        };
         let mut doc = Document::new(path, origin, restore);
         doc.output_target = output_target;
         doc.id = id;
@@ -1257,13 +1270,23 @@ impl Analysis {
         });
     }
 
-    /// The engine found another file than the restored view expects, before
-    /// it scanned. It holds no read of the file.
+    /// The engine found another file than the document expects, before it
+    /// scanned. It holds no read of the file. A converted result is refused;
+    /// a restored view waits.
     fn changed(&mut self, at: usize, found: SourceFingerprint) {
         let doc = &mut self.documents[at];
-        if doc.in_engine() {
-            doc.pending_batch = None;
-            doc.phase = Phase::Changed { now: found };
+        if !doc.in_engine() {
+            return;
+        }
+        doc.pending_batch = None;
+        match &doc.origin {
+            Origin::Result(ResultOf {
+                file: Some(file), ..
+            }) => {
+                let message = not_the_result(&doc.path, Some((file.fingerprint, found)));
+                doc.fail(message, ReadEnd::Failure);
+            }
+            _ => doc.phase = Phase::Changed { now: found },
         }
     }
 
@@ -1276,6 +1299,20 @@ impl Analysis {
         let document = doc.id;
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
+        if let Origin::Result(ResultOf {
+            file: Some(file), ..
+        }) = &doc.origin
+            && whole_digest(&summary).is_some_and(|digest| *digest != file.digest)
+        {
+            // The engine found the size, time and file id of the result
+            // before the scan; the content is another.
+            let message = not_the_result(&doc.path, None);
+            doc.fail(message, ReadEnd::Failure);
+            self.send(document, Asked::Close, out, |document| {
+                Command::AnalysisClose { document }
+            });
+            return;
+        }
         if let Some(caution) = result_caution(&doc.origin, &summary) {
             doc.caution = Some(caution);
         }
@@ -1927,17 +1964,63 @@ impl Analysis {
     }
 }
 
-/// The caution for a converted result whose file has another size than
-/// the conversion wrote.
+/// The caution for a converted result of an older engine, which recorded
+/// only the size of its file.
 fn result_caution(origin: &Origin, summary: &DocumentSummary) -> Option<String> {
     match origin {
-        Origin::Result(result) if summary.fingerprint.len != result.bytes => Some(format!(
-            "This file is {} bytes now; the conversion wrote {} bytes. It may have \
-             changed since.",
-            summary.fingerprint.len, result.bytes
-        )),
+        Origin::Result(result @ ResultOf { file: None, .. }) => {
+            Some(if summary.fingerprint.len == result.bytes {
+                "The conversion of this file recorded only its size, so Studio checked only \
+                 the size."
+                    .to_owned()
+            } else {
+                format!(
+                    "This file is {} bytes now; the conversion wrote {} bytes. It may have \
+                     changed since. The conversion recorded only its size.",
+                    summary.fingerprint.len, result.bytes
+                )
+            })
+        }
         _ => None,
     }
+}
+
+/// Whether `summary`, a read without the expected file, is a read of the
+/// converted result of `origin`: only a read of the whole file with its
+/// digest can tell. A result of an older engine is checked by its size
+/// later.
+fn proven(origin: &Origin, summary: Option<&DocumentSummary>) -> bool {
+    match origin {
+        Origin::Result(ResultOf {
+            file: Some(file), ..
+        }) => summary
+            .and_then(whole_digest)
+            .is_some_and(|digest| *digest == file.digest),
+        _ => true,
+    }
+}
+
+/// Why the file at `path` is not shown as the converted result. `sizes`
+/// are the file the conversion wrote and the file found, when the engine
+/// refused it before the scan.
+fn not_the_result(path: &Path, sizes: Option<(SourceFingerprint, SourceFingerprint)>) -> String {
+    let why = match sizes {
+        Some((wrote, found)) if wrote.len != found.len => format!(
+            "It is {} bytes now; the conversion wrote {} bytes.",
+            found.len, wrote.len
+        ),
+        Some((wrote, found)) if wrote.modified != found.modified => {
+            "Its modification time is not the one after the conversion.".to_owned()
+        }
+        Some(_) => "Another file of the same size and modification time replaced it.".to_owned(),
+        None => "Its content is not the content that the conversion wrote.".to_owned(),
+    };
+    format!(
+        "{} is not the file that the conversion wrote. {why} Studio does not show it as the \
+         converted result. To read the file as it is now, close this document and open the \
+         file.",
+        crate::present::file_name(path)
+    )
 }
 
 /// A failure of a request on an open document.

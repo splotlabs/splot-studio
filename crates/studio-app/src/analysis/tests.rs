@@ -147,7 +147,7 @@ impl Engine {
             } => {
                 let summary = summary(self.rows.len() as u64);
                 match expected {
-                    Some(expected) if !expected.admits(summary.fingerprint) => {
+                    Some(expected) if !expected.admits(summary.fingerprint, None) => {
                         Event::AnalysisChanged {
                             document,
                             found: summary.fingerprint,
@@ -733,8 +733,9 @@ fn a_changed_source_fails_the_document_and_other_failures_are_notices() {
     ));
 }
 
-/// A converted file keeps the identity Encode handed over; a size that no
-/// longer matches the verified one is said, not hidden.
+/// A converted file of an older engine keeps the size that Encode handed
+/// over; a size that no longer matches the verified one is said, not
+/// hidden.
 #[test]
 fn an_encoded_result_keeps_its_identity() {
     let engine = Engine { rows: stream(40) };
@@ -744,11 +745,18 @@ fn an_encoded_result_keeps_its_identity() {
         source: PathBuf::from("/media/clip.y4m"),
         output: PathBuf::from("/media/clip.obu"),
         bytes: 360,
+        file: None,
     };
     let effects = analysis.input(Input::OpenResult(result.clone()));
     engine.settle(&mut analysis, effects);
     assert_eq!(*doc(&analysis).origin(), Origin::Result(result.clone()));
     assert!(doc(&analysis).notice().is_none());
+    // A job of an older engine recorded only the size, and Studio says so.
+    assert!(
+        doc(&analysis)
+            .caution()
+            .is_some_and(|n| n.contains("recorded only its size"))
+    );
     // Handing the same result over again shows it; it is not read twice.
     assert_eq!(analysis.input(Input::OpenResult(result.clone())).len(), 0);
     assert_eq!(analysis.documents().len(), 1);
@@ -756,6 +764,7 @@ fn an_encoded_result_keeps_its_identity() {
     let mut analysis = Analysis::new();
     let changed = ResultOf {
         bytes: 999,
+        file: None,
         ..result
     };
     let effects = analysis.input(Input::OpenResult(changed));
@@ -765,6 +774,159 @@ fn an_encoded_result_keeps_its_identity() {
             .caution()
             .is_some_and(|n| n.contains("360 bytes now") && n.contains("999"))
     );
+}
+
+/// A converted result whose job recorded its file, and a digest of its
+/// size made of `byte`.
+fn recorded_result() -> (
+    ResultOf,
+    impl Fn(&str) -> studio_domain::analysis::SourceDigest,
+) {
+    let fingerprint = summary(40).fingerprint;
+    let digest = move |byte: &str| studio_domain::analysis::SourceDigest {
+        sha256: byte.repeat(32),
+        bytes: fingerprint.len,
+    };
+    let file = studio_domain::job::PublishedFile {
+        fingerprint,
+        file_id: None,
+        digest: digest("ab"),
+    };
+    let result = ResultOf {
+        item: 7,
+        source: PathBuf::from("/media/clip.y4m"),
+        output: PathBuf::from("/media/clip.obu"),
+        bytes: fingerprint.len,
+        file: Some(file),
+    };
+    (result, digest)
+}
+
+/// A converted result that recorded its file opens only as that file: the
+/// open expects it, the engine refuses another file before the scan, and
+/// another content is refused after the scan.
+#[test]
+fn a_converted_result_opens_only_as_the_file_its_job_published() {
+    let engine = Engine { rows: stream(40) };
+    let (result, digest) = recorded_result();
+    let file = result.file.clone().unwrap_or_else(|| unreachable!());
+    let fingerprint = file.fingerprint;
+    let failed = |analysis: &Analysis, part: &str| {
+        matches!(
+            doc(analysis).phase(),
+            Phase::Failed { message, .. }
+                if message.contains("not the file that the conversion wrote")
+                    && message.contains(part)
+        )
+    };
+
+    // The file the job published opens, with no caution.
+    let mut analysis = Analysis::new();
+    let effects = analysis.input(Input::OpenResult(result.clone()));
+    assert!(
+        matches!(
+            commands(&effects)[..],
+            [Command::AnalysisOpenProgressive { expected: Some(expected), .. }]
+                if *expected == file.expected()
+        ),
+        "{effects:?}"
+    );
+    engine.settle(&mut analysis, effects);
+    assert!(doc(&analysis).summary().is_some());
+    assert_eq!(doc(&analysis).caution(), None);
+
+    // In its place: another file of the same size, a normal change, and
+    // nothing. The engine answers before it scans, and holds no read.
+    let later = SourceFingerprint {
+        modified: Some((1, 0)),
+        ..fingerprint
+    };
+    let shorter = SourceFingerprint {
+        len: 9,
+        ..fingerprint
+    };
+    for (found, part) in [
+        (fingerprint, "same size and modification time"),
+        (later, "modification time is not"),
+        (shorter, "It is 9 bytes now"),
+    ] {
+        let mut analysis = Analysis::new();
+        let effects = analysis.input(Input::OpenResult(result.clone()));
+        let next = analysis.event(
+            effects[0].request_id,
+            Event::AnalysisChanged { document: 1, found },
+        );
+        assert_eq!(next, []);
+        assert!(failed(&analysis, part), "{:?}", doc(&analysis).phase());
+        assert!(!analysis.needs_engine());
+    }
+    let mut analysis = Analysis::new();
+    let effects = analysis.input(Input::OpenResult(result.clone()));
+    analysis.event(
+        effects[0].request_id,
+        Event::AnalysisFailed {
+            document: 1,
+            code: AnalysisFailure::Missing,
+            message: "nothing is at the path".into(),
+        },
+    );
+    assert_eq!(*doc(&analysis).phase(), Phase::Missing);
+
+    // The same size, time and file id, but another content: the engine
+    // gives the read back.
+    let mut analysis = Analysis::new();
+    let effects = analysis.input(Input::OpenResult(result.clone()));
+    let next = analysis.event(
+        effects[0].request_id,
+        Event::AnalysisOpened {
+            document: 1,
+            summary: DocumentSummary {
+                digest: Some(Box::new(digest("cd"))),
+                ..summary(40)
+            },
+        },
+    );
+    assert!(
+        matches!(
+            commands(&next)[..],
+            [Command::AnalysisClose { document: 1 }]
+        ),
+        "{next:?}"
+    );
+    assert!(failed(&analysis, "content"));
+}
+
+/// A document of the file read as a file becomes the result only when its
+/// whole content is the result's.
+#[test]
+fn a_file_document_becomes_the_result_only_by_its_content() {
+    let engine = Engine { rows: stream(40) };
+    let (result, digest) = recorded_result();
+    for (read, becomes) in [
+        (Some(digest("ab")), true),
+        (Some(digest("cd")), false),
+        (None, false),
+    ] {
+        let mut analysis = Analysis::new();
+        let effects = analysis.input(Input::Open(vec![result.output.clone()]));
+        let next = analysis.event(
+            effects[0].request_id,
+            Event::AnalysisOpened {
+                document: 1,
+                summary: DocumentSummary {
+                    digest: read.map(Box::new),
+                    ..summary(40)
+                },
+            },
+        );
+        engine.settle(&mut analysis, next);
+        analysis.input(Input::OpenResult(result.clone()));
+        assert_eq!(
+            matches!(doc(&analysis).origin(), Origin::Result(_)),
+            becomes
+        );
+        assert_eq!(doc(&analysis).notice().is_some(), !becomes);
+    }
 }
 
 #[test]
@@ -1098,6 +1260,7 @@ fn notices_clear_at_the_next_input_and_cautions_stay() {
         source: PathBuf::from("/media/a.y4m"),
         output: PathBuf::from("/media/a.obu"),
         bytes: 5,
+        file: None,
     }));
     engine.settle(&mut analysis, effects);
     analysis.input(Input::Scroll(1));
@@ -1121,6 +1284,7 @@ fn a_caution_never_hides_a_refusal() {
         source: PathBuf::from("/media/a.y4m"),
         output: PathBuf::from("/media/a.obu"),
         bytes: 5,
+        file: None,
     }));
     engine.settle(&mut analysis, effects);
     for i in 0..3 {

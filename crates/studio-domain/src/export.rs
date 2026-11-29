@@ -207,7 +207,8 @@ pub enum ExportArtifactKind {
     Hashes,
 }
 
-/// A native file identity for safe recovery of a temporary output.
+/// A native file identity: for safe recovery of a temporary output, and
+/// for a result that a job published.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportTempIdentity {
     /// Unix device number or Windows volume serial number.
