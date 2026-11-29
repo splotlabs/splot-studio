@@ -177,6 +177,9 @@ fn render_notices(window: &AppWindow, state: &AppState) {
     if let Some(restored) = state.restored() {
         notices.push(notice(text::restored(restored), ToneText::Neutral));
     }
+    for fate in state.kept_staged() {
+        notices.push(notice(text::kept_staged(fate), ToneText::Warning));
+    }
     window.set_notices(model(notices));
 }
 

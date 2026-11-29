@@ -183,6 +183,22 @@ pub fn restored(restored: &Restored) -> String {
     text.trim().to_owned()
 }
 
+/// A temporary report file that startup recovery left alone, for the
+/// notice line.
+#[must_use]
+pub fn kept_staged(fate: &PartialFate) -> String {
+    match fate {
+        PartialFate::Kept { path, reason } if path.as_os_str().is_empty() => {
+            format!("Studio left a temporary report file alone: {reason}.")
+        }
+        PartialFate::Kept { path, reason } => format!(
+            "Studio left the temporary report file {} alone because {reason}.",
+            path.display()
+        ),
+        _ => String::new(),
+    }
+}
+
 /// What happened to the journal, for the notice line.
 #[must_use]
 pub fn journal_problem(problem: &JournalProblem) -> (String, Tone) {
@@ -458,6 +474,25 @@ mod tests {
         assert_eq!(primary(false, 4, true), "Continue");
         assert_eq!(primary(true, 1, true), "Continue");
         assert_eq!(primary(false, 0, false), "Convert");
+    }
+
+    #[test]
+    fn a_kept_temporary_report_file_is_named_with_its_reason() {
+        let kept = |path: &str| {
+            kept_staged(&PartialFate::Kept {
+                path: path.into(),
+                reason: "it is a symbolic link".into(),
+            })
+        };
+        assert_eq!(
+            kept("/out/.r.txt.a1.partial"),
+            "Studio left the temporary report file /out/.r.txt.a1.partial alone because it is a \
+             symbolic link."
+        );
+        assert_eq!(
+            kept(""),
+            "Studio left a temporary report file alone: it is a symbolic link."
+        );
     }
 
     #[test]

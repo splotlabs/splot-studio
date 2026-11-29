@@ -33,6 +33,8 @@
 //! modification time, native identity and digest. The encode job of a
 //! compared or experiment stream and a converted result in Analyze keep
 //! it. A report without it identifies its file by the size only.
+//! Version 18 adds the temporary files of report and export writers that
+//! were not removed yet.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -52,7 +54,8 @@
 //!
 //! Writes go through [`Writer`], a thread that writes the latest submitted
 //! journal (older unwritten ones are skipped), so a slow disk never holds up
-//! the window.
+//! the window. Report writers on other threads record their temporary files
+//! through [`Staging`]; the writer adds them to every journal it writes.
 
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
@@ -82,7 +85,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 17;
+pub const VERSION: u32 = 18;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -115,6 +118,21 @@ pub struct Journal {
     /// before version 14.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier_metrics: Vec<SavedMetrics>,
+    /// The temporary files of report and export writers that are not
+    /// removed yet. Absent before version 18.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub staged: Vec<StagedFile>,
+}
+
+/// A temporary file that a report or export writer created beside its
+/// destination, before it wrote to it. Recovery removes it only when it is
+/// still a regular file with the temporary name of `destination`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StagedFile {
+    /// The temporary file.
+    pub partial: WirePath,
+    /// The file it becomes.
+    pub destination: WirePath,
 }
 
 /// What the window showed: the workspace and the Analyze documents.
@@ -411,6 +429,7 @@ pub fn snapshot(
         view,
         exports: crate::export_jobs::ExportJobs::default(),
         earlier_metrics: Vec::new(),
+        staged: Vec::new(),
     }
 }
 
@@ -924,7 +943,7 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 type SaveNotice = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 struct ConfirmedWrite {
-    bytes: Vec<u8>,
+    journal: Journal,
     generation: u64,
     notify: SaveNotice,
 }
@@ -932,9 +951,21 @@ struct ConfirmedWrite {
 #[derive(Default)]
 struct Slot {
     /// The newest ordinary journal not yet written.
-    pending: Option<Vec<u8>>,
+    pending: Option<Journal>,
     /// A snapshot for which the session waits before it starts a job.
     confirmed: Option<ConfirmedWrite>,
+    /// The last journal taken for a write. A change of `staged` alone
+    /// writes it again.
+    latest: Option<Journal>,
+    /// The temporary files that report writers of this process recorded
+    /// with [`Staging::record`]. Every write adds them to its journal.
+    staged: Vec<StagedFile>,
+    /// How many changes of `staged` there were, and how many of those are
+    /// in a write that ended.
+    staged_changes: u64,
+    staged_settled: u64,
+    /// Why the last write failed; `None` when it worked.
+    failure: Option<String>,
     /// How many journals were submitted, and how many of those are settled
     /// (written, or skipped for a newer one).
     submitted: u64,
@@ -942,11 +973,28 @@ struct Slot {
     closed: bool,
 }
 
+impl Slot {
+    /// Whether a journal was submitted that a change of `staged` can be
+    /// written with.
+    const fn has_journal(&self) -> bool {
+        self.latest.is_some() || self.pending.is_some() || self.confirmed.is_some()
+    }
+
+    /// Whether only a change of `staged` waits for a write.
+    const fn staged_due(&self) -> bool {
+        self.staged_settled < self.staged_changes && self.latest.is_some()
+    }
+}
+
 type Shared = Arc<(Mutex<Slot>, Condvar)>;
 
 fn lock(shared: &Shared) -> MutexGuard<'_, Slot> {
     // A panic while holding the lock leaves at worst an unwritten journal.
     shared.0.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn wait<'a>(shared: &'a Shared, slot: MutexGuard<'a, Slot>) -> MutexGuard<'a, Slot> {
+    shared.1.wait(slot).unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Writes journals on its own thread. Only the newest submitted journal is
@@ -974,29 +1022,51 @@ impl Writer {
             .spawn(move || {
                 let mut last: Result<(), String> = Ok(());
                 loop {
-                    let (bytes, upto, notify) = {
+                    let (journal, upto, staged_upto, notify) = {
                         let mut slot = lock(&worker);
-                        while slot.pending.is_none() && slot.confirmed.is_none() && !slot.closed {
-                            slot = worker.1.wait(slot).unwrap_or_else(PoisonError::into_inner);
+                        while slot.pending.is_none()
+                            && slot.confirmed.is_none()
+                            && !slot.staged_due()
+                            && !slot.closed
+                        {
+                            slot = wait(&worker, slot);
                         }
-                        if let Some(confirmed) = slot.confirmed.take() {
+                        let (journal, upto, notify) = if let Some(confirmed) = slot.confirmed.take()
+                        {
                             (
-                                confirmed.bytes,
+                                confirmed.journal,
                                 confirmed.generation,
                                 Some(confirmed.notify),
                             )
-                        } else if let Some(bytes) = slot.pending.take() {
-                            (bytes, slot.submitted, None)
+                        } else if let Some(journal) = slot.pending.take() {
+                            (journal, slot.submitted, None)
+                        } else if let Some(journal) =
+                            slot.latest.clone().filter(|_| slot.staged_due())
+                        {
+                            (journal, slot.settled, None)
                         } else {
                             return;
-                        }
+                        };
+                        slot.latest = Some(journal.clone());
+                        let mut journal = journal;
+                        journal.staged.extend(slot.staged.iter().cloned());
+                        (journal, upto, slot.staged_changes, notify)
                     };
-                    let result = write_atomically(&path, &bytes).map_err(|e| e.to_string());
+                    let result = encode(&journal)
+                        .map_err(|e| e.to_string())
+                        .and_then(|bytes| {
+                            write_atomically(&path, &bytes).map_err(|e| e.to_string())
+                        });
                     if result != last {
                         report(result.clone());
                         last.clone_from(&result);
                     }
-                    lock(&worker).settled = upto;
+                    {
+                        let mut slot = lock(&worker);
+                        slot.settled = upto;
+                        slot.staged_settled = staged_upto;
+                        slot.failure = result.clone().err();
+                    }
                     worker.1.notify_all();
                     if let Some(notify) = notify {
                         notify(result);
@@ -1009,10 +1079,10 @@ impl Writer {
         })
     }
 
-    /// Queues `bytes` as the newest journal, replacing any unwritten one.
-    pub fn submit(&self, bytes: Vec<u8>) {
+    /// Queues `journal` as the newest journal, replacing any unwritten one.
+    pub fn submit(&self, journal: Journal) {
         let mut slot = lock(&self.shared);
-        slot.pending = Some(bytes);
+        slot.pending = Some(journal);
         slot.submitted += 1;
         drop(slot);
         self.shared.1.notify_all();
@@ -1025,7 +1095,7 @@ impl Writer {
     /// through `notify`.
     pub fn submit_confirmed(
         &self,
-        bytes: Vec<u8>,
+        journal: Journal,
         notify: impl FnOnce(Result<(), String>) + Send + 'static,
     ) {
         let mut slot = lock(&self.shared);
@@ -1037,7 +1107,7 @@ impl Writer {
         slot.submitted += 1;
         slot.pending = None;
         slot.confirmed = Some(ConfirmedWrite {
-            bytes,
+            journal,
             generation: slot.submitted,
             notify: Box::new(notify),
         });
@@ -1045,17 +1115,22 @@ impl Writer {
         self.shared.1.notify_all();
     }
 
-    /// Blocks until everything submitted so far is written (or failed).
+    /// Blocks until everything submitted so far is written (or failed),
+    /// the changes of the staged files included.
     pub fn flush(&self) {
         let mut slot = lock(&self.shared);
         let target = slot.submitted;
-        while slot.settled < target {
-            slot = self
-                .shared
-                .1
-                .wait(slot)
-                .unwrap_or_else(PoisonError::into_inner);
+        let staged = slot.staged_changes;
+        while slot.settled < target || slot.staged_settled < staged && slot.has_journal() {
+            slot = wait(&self.shared, slot);
         }
+    }
+
+    /// The handle that report writers on other threads record their
+    /// temporary files with.
+    #[must_use]
+    pub fn staging(&self) -> Staging {
+        Staging(Arc::clone(&self.shared))
     }
 }
 
@@ -1066,6 +1141,57 @@ impl Drop for Writer {
         self.shared.1.notify_all();
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
+        }
+    }
+}
+
+/// Records the temporary files of report writers in the journal that a
+/// [`Writer`] writes. It can be used on any thread.
+#[derive(Clone)]
+pub struct Staging(Shared);
+
+impl std::fmt::Debug for Staging {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Staging")
+    }
+}
+
+impl Staging {
+    /// Adds `file` to the journal and blocks until a journal that holds it
+    /// is written. Call [`Staging::forget`] for it in all cases, after its
+    /// file is removed.
+    ///
+    /// # Errors
+    /// When the writer stopped, no journal was submitted yet, or the write
+    /// failed.
+    pub fn record(&self, file: StagedFile) -> Result<(), String> {
+        let mut slot = lock(&self.0);
+        if slot.closed {
+            return Err("Studio is closing.".to_owned());
+        }
+        if !slot.has_journal() {
+            return Err("The journal was not saved yet.".to_owned());
+        }
+        slot.staged.push(file);
+        slot.staged_changes += 1;
+        let target = slot.staged_changes;
+        self.0.1.notify_all();
+        while slot.staged_settled < target {
+            slot = wait(&self.0, slot);
+        }
+        slot.failure.clone().map_or(Ok(()), Err)
+    }
+
+    /// Removes the record of the temporary file `partial`. The next journal
+    /// written does not hold it. It does not wait for that write.
+    pub fn forget(&self, partial: &WirePath) {
+        let mut slot = lock(&self.0);
+        let before = slot.staged.len();
+        slot.staged.retain(|file| &file.partial != partial);
+        if slot.staged.len() != before {
+            slot.staged_changes += 1;
+            drop(slot);
+            self.0.1.notify_all();
         }
     }
 }
@@ -1181,6 +1307,10 @@ mod tests {
                 &abs("/m/a.ivf"),
                 &abs("/m/2.ivf"),
             )],
+            staged: vec![StagedFile {
+                partial: WirePath::from_path(&abs("/m/.report.txt.a1.partial")),
+                destination: WirePath::from_path(&abs("/m/report.txt")),
+            }],
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 experiment: None,
@@ -1586,6 +1716,30 @@ mod tests {
     }
 
     #[test]
+    fn a_version_17_journal_has_no_staged_file() -> serde_json::Result<()> {
+        let dir = Scratch::new("version-17");
+        let path = dir.path(FILE_NAME);
+        let mut old = serde_json::to_value(journal())?;
+        old["version"] = 17.into();
+        let removed = old
+            .as_object_mut()
+            .and_then(|journal| journal.remove("staged"))
+            .is_some();
+        assert!(removed, "the fixture has no version 18 field");
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let expected = Journal {
+            staged: Vec::new(),
+            ..journal()
+        };
+        assert_eq!(load(&path), Loaded::Found(expected));
+        // Version 18 keeps them through a save and a load.
+        let bytes = encode(&journal())?;
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(journal()));
+        Ok(())
+    }
+
+    #[test]
     fn a_version_6_journal_gains_an_empty_investigation_and_no_digest() -> serde_json::Result<()> {
         let dir = Scratch::new("version-6");
         let path = dir.path(FILE_NAME);
@@ -1641,6 +1795,22 @@ mod tests {
         );
     }
 
+    /// A journal that its next item id tells apart.
+    fn numbered(next_id: ItemId) -> Journal {
+        Journal {
+            next_id,
+            ..journal()
+        }
+    }
+
+    /// The next item id of the journal at `path`.
+    fn written(path: &Path) -> Option<ItemId> {
+        match load(path) {
+            Loaded::Found(journal) => Some(journal.next_id),
+            _ => None,
+        }
+    }
+
     #[test]
     fn a_failed_write_leaves_the_old_journal_and_says_why() {
         let dir = Scratch::new("write-fails");
@@ -1657,7 +1827,7 @@ mod tests {
         let Ok(writer) = writer else {
             unreachable!("no writer thread")
         };
-        writer.submit(b"{}".to_vec());
+        writer.submit(journal());
         writer.flush();
         let reported = rx.recv_timeout(Duration::from_secs(10));
         assert!(
@@ -1665,7 +1835,7 @@ mod tests {
             "{reported:?}"
         );
         // The same failure again is not reported again.
-        writer.submit(b"{}".to_vec());
+        writer.submit(journal());
         writer.flush();
         assert!(rx.try_recv().is_err());
     }
@@ -1678,8 +1848,8 @@ mod tests {
         let writer = Writer::spawn(path.clone(), |_| {}).unwrap_or_else(|e| unreachable!("{e}"));
         let (tx, rx) = mpsc::channel();
         let failed = tx.clone();
-        writer.submit_confirmed(b"before".to_vec(), move |result| {
-            let _ = failed.send(result.map(|()| Vec::new()));
+        writer.submit_confirmed(numbered(1), move |result| {
+            let _ = failed.send(result.map(|()| None));
         });
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(10)),
@@ -1687,17 +1857,13 @@ mod tests {
         ));
         fs::create_dir(&folder).unwrap_or_else(|e| unreachable!("{e}"));
         let checked_path = path.clone();
-        writer.submit_confirmed(b"confirmed".to_vec(), move |result| {
-            let _ =
-                tx.send(result.and_then(|()| fs::read(checked_path).map_err(|e| e.to_string())));
+        writer.submit_confirmed(numbered(2), move |result| {
+            let _ = tx.send(result.map(|()| written(&checked_path)));
         });
-        writer.submit(b"after".to_vec());
-        assert_eq!(
-            rx.recv_timeout(Duration::from_secs(10)),
-            Ok(Ok(b"confirmed".to_vec()))
-        );
+        writer.submit(numbered(3));
+        assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(Some(2))));
         writer.flush();
-        assert_eq!(fs::read(&path).ok().as_deref(), Some(&b"after"[..]));
+        assert_eq!(written(&path), Some(3));
     }
 
     #[test]
@@ -1716,20 +1882,17 @@ mod tests {
             unreachable!("no writer thread")
         };
         // The folder does not exist yet: failing, then working once it does.
-        writer.submit(b"1".to_vec());
+        writer.submit(numbered(1));
         writer.flush();
         assert!(matches!(
             rx.recv_timeout(Duration::from_secs(10)),
             Ok(Err(_))
         ));
         assert!(fs::create_dir(&blocked).is_ok());
-        writer.submit(b"2".to_vec());
+        writer.submit(numbered(2));
         writer.flush();
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(())));
-        assert_eq!(
-            fs::read(blocked.join(FILE_NAME)).ok().as_deref(),
-            Some(&b"2"[..])
-        );
+        assert_eq!(written(&blocked.join(FILE_NAME)), Some(2));
         drop(writer);
 
         // Many quick submissions end with the last one on disk.
@@ -1740,10 +1903,52 @@ mod tests {
             unreachable!("no writer thread")
         };
         for n in 0..200 {
-            writer.submit(n.to_string().into_bytes());
+            writer.submit(numbered(n));
         }
         drop(writer);
-        assert_eq!(fs::read(&path).ok().as_deref(), Some(&b"199"[..]));
+        assert_eq!(written(&path), Some(199));
+    }
+
+    #[test]
+    fn a_staged_file_is_on_disk_when_its_record_returns_and_gone_after_forget() {
+        let dir = Scratch::new("staging");
+        let path = dir.path(FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {}).unwrap_or_else(|e| unreachable!("{e}"));
+        let staging = writer.staging();
+        let file = |name: &str| StagedFile {
+            partial: WirePath::from_path(&dir.path(&format!(".{name}.a1.partial"))),
+            destination: WirePath::from_path(&dir.path(name)),
+        };
+        // Nothing to write the record with: no journal of the queue yet.
+        assert!(staging.record(file("early.txt")).is_err());
+        staging.forget(&file("early.txt").partial);
+
+        let mut snapshot = numbered(4);
+        snapshot.staged = vec![file("engine.json")];
+        writer.submit(snapshot);
+        let thread = {
+            let staging = staging.clone();
+            let file = file("report.txt");
+            thread::spawn(move || staging.record(file))
+        };
+        assert_eq!(thread.join().ok(), Some(Ok(())));
+        let on_disk = |path: &Path| match load(path) {
+            Loaded::Found(journal) => Some((journal.next_id, journal.staged)),
+            _ => None,
+        };
+        // The record joins the journal of the session; the queue is kept.
+        assert_eq!(
+            on_disk(&path),
+            Some((4, vec![file("engine.json"), file("report.txt")]))
+        );
+        staging.forget(&file("report.txt").partial);
+        writer.flush();
+        assert_eq!(on_disk(&path), Some((4, vec![file("engine.json")])));
+        drop(writer);
+        assert_eq!(
+            staging.record(file("late.txt")),
+            Err("Studio is closing.".to_owned())
+        );
     }
 
     #[test]

@@ -271,6 +271,8 @@ pub struct Session {
     saved: Option<Vec<u8>>,
     /// The view record in them.
     saved_view: Option<JournalView>,
+    /// The temporary report files of the inspect processes in them.
+    saved_staged: Vec<journal::StagedFile>,
     shut_down: bool,
 }
 
@@ -352,6 +354,7 @@ impl Session {
             journal,
             saved: None,
             saved_view: None,
+            saved_staged: Vec::new(),
             shut_down: false,
         };
         session.compare_pictures.restore(comparison.as_ref());
@@ -1052,9 +1055,17 @@ impl Session {
             },
             Route::Preview(spawn) => self.deliver_preview(spawn, delivery),
             Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
-            Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
+            Route::Batch(spawn) => {
+                let outcome = self.deliver_batch(spawn, delivery, now);
+                self.persist_staged();
+                outcome
+            }
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
-            Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
+            Route::Metrics(spawn) => {
+                let outcome = self.deliver_metrics(spawn, delivery);
+                self.persist_staged();
+                outcome
+            }
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
@@ -1411,6 +1422,13 @@ impl Session {
         }
     }
 
+    /// How report writers on other threads record their temporary files in
+    /// the journal; `None` when this session saves no journal.
+    #[must_use]
+    pub fn staging(&self) -> Option<journal::Staging> {
+        self.journal.as_ref().map(Writer::staging)
+    }
+
     /// Submits the journal if it differs from the last one submitted.
     fn persist(&mut self) {
         let view = self.view();
@@ -1419,12 +1437,36 @@ impl Session {
         };
         let journal = self.journal_snapshot(view.clone());
         self.saved_view = Some(view);
+        self.saved_staged.clone_from(&journal.staged);
         let Ok(bytes) = journal::encode(&journal) else {
             return;
         };
         if self.saved.as_ref() != Some(&bytes) {
-            writer.submit(bytes.clone());
+            writer.submit(journal);
             self.saved = Some(bytes);
+        }
+    }
+
+    /// The temporary files that the inspect processes announced for the
+    /// reports they write now.
+    fn engine_staged(&self) -> Vec<journal::StagedFile> {
+        [self.batch.partial(), self.metrics.partial()]
+            .into_iter()
+            .flatten()
+            .map(|(partial, destination)| journal::StagedFile {
+                partial: WirePath::from_path(partial),
+                destination: WirePath::from_path(destination),
+            })
+            .collect()
+    }
+
+    /// Saves the journal when the announced temporary report files changed,
+    /// as the encode path saves its announced temporary files. The engine
+    /// does not wait for this save, so a stop of both processes right after
+    /// the announcement can leave the file without a record.
+    fn persist_staged(&mut self) {
+        if self.saved_staged != self.engine_staged() {
+            self.persist();
         }
     }
 
@@ -1437,6 +1479,7 @@ impl Session {
         );
         snapshot.exports = self.exports.clone();
         snapshot.earlier_metrics = self.metrics.earlier().to_vec();
+        snapshot.staged = self.engine_staged();
         snapshot
     }
 

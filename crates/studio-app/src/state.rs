@@ -476,6 +476,8 @@ pub struct AppState {
     dialog: Option<Dialog>,
     restored: Option<Restored>,
     journal_problem: Option<JournalProblem>,
+    /// The temporary report files that startup recovery left alone.
+    kept_staged: Vec<PartialFate>,
     save_error: Option<String>,
     next_request: u64,
     /// The workspace the window shows: view state, journalled with the
@@ -517,6 +519,7 @@ impl AppState {
             dialog: None,
             restored: None,
             journal_problem: startup.problem,
+            kept_staged: Vec::new(),
             save_error: None,
             next_request: 1,
             workspace: Workspace::Encode,
@@ -546,6 +549,7 @@ impl AppState {
             state.workspace = recovered.view.workspace;
             state.restored_view = recovered.view;
             state.restored_exports = recovered.exports;
+            state.kept_staged = recovered.kept_staged;
         }
         state
     }
@@ -1023,6 +1027,13 @@ impl AppState {
     #[must_use]
     pub const fn restored(&self) -> Option<&Restored> {
         self.restored.as_ref()
+    }
+
+    /// The temporary report files that startup recovery left alone, as
+    /// [`PartialFate::Kept`].
+    #[must_use]
+    pub fn kept_staged(&self) -> &[PartialFate] {
+        &self.kept_staged
     }
 
     /// What happened to the journal at startup.

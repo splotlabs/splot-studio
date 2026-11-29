@@ -29,7 +29,7 @@ fn snapshot() -> Box<Snapshot> {
 }
 
 fn save_error(path: PathBuf) -> String {
-    match work(Job::Save(path, snapshot())) {
+    match work(Job::Save(path, snapshot(), None)) {
         Done::Saved(Err(text)) => text,
         other => unreachable!("{other:?}"),
     }

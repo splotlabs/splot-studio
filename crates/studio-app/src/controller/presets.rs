@@ -11,6 +11,7 @@ use slint::ComponentHandle;
 use studio_domain::options::{OptionDescriptor, OptionRequest, OptionValue};
 use studio_domain::protocol::OptionsIdentity;
 
+use crate::journal::Staging;
 use crate::portable_preset::{self, PresetChange};
 use crate::ui::AppWindow;
 
@@ -74,6 +75,7 @@ struct FileInput {
     identity: OptionsIdentity,
     request: OptionRequest,
     catalog: Vec<OptionDescriptor>,
+    staging: Option<Staging>,
 }
 
 enum FileResult {
@@ -92,9 +94,10 @@ impl FileInput {
             identity,
             request,
             catalog,
+            staging,
         } = self;
         if !import {
-            portable_preset::export(path, &identity, &request, &catalog)
+            portable_preset::export(path, &identity, &request, &catalog, staging.as_ref())
                 .map_err(|error| error.to_string())?;
             return Ok(FileResult::Saved);
         }
@@ -188,6 +191,7 @@ impl Controller {
             identity,
             catalog: catalog.to_vec(),
             request: state.visible_option_request().clone(),
+            staging: session.staging(),
         })
     }
 

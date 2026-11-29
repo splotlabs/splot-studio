@@ -188,28 +188,27 @@ mod tests {
     use studio_domain::protocol::{Command, Event};
     use studio_domain::validation::{BatchOutcome, ReportFormat, ValidationSettings};
 
+    use std::path::Path;
+
     use super::{Effect, Session};
     use crate::state::AppState;
     use crate::testing::Scratch;
+    use crate::{journal, recovery};
 
-    #[test]
-    fn interrupted_export_recovers_only_the_announced_partial() -> Result<(), Box<dyn Error>> {
-        let scratch = Scratch::new("batch-export-recovery");
-        let destination = scratch.path("report.json");
-        let partial = scratch.path(".report.json.abcdef.partial");
-        let unrelated = scratch.path(".report.json.123456.partial");
-        fs::write(&partial, b"incomplete report")?;
-        fs::write(&unrelated, b"unrelated")?;
-        let mut session = Session::new(
-            AppState::default(),
-            Err("No engine in this test.".into()),
-            Arc::new(|_, _| {}),
-            None,
-        );
-        let Some(Effect::Send(check, Command::BatchCheckSettings { .. })) = session.batch.start(
-            vec![scratch.path("source.obu")],
-            ValidationSettings::default(),
-        ) else {
+    /// Starts a report export of a failed validation to `destination` and
+    /// gives it the engine's temporary file `partial`, after an event of
+    /// another request with `unrelated`.
+    fn prepared(
+        session: &mut Session,
+        destination: &Path,
+        partial: &Path,
+        unrelated: &Path,
+        source: &Path,
+    ) -> Result<(), Box<dyn Error>> {
+        let Some(Effect::Send(check, Command::BatchCheckSettings { .. })) = session
+            .batch
+            .start(vec![source.to_path_buf()], ValidationSettings::default())
+        else {
             return Err("expected settings check".into());
         };
         let Some(Effect::Send(validation, Command::BatchValidate { .. })) =
@@ -229,7 +228,7 @@ mod tests {
         let Some(Effect::Send(request, Command::BatchExport { .. })) =
             session
                 .batch
-                .export(validation, &destination, ReportFormat::Json)
+                .export(validation, destination, ReportFormat::Json)
         else {
             return Err("expected export".into());
         };
@@ -237,20 +236,104 @@ mod tests {
             request + 1,
             Event::BatchExportPrepared {
                 validation,
-                partial: WirePath::from_path(&unrelated),
+                partial: WirePath::from_path(unrelated),
             },
         );
         session.batch.event(
             request,
             Event::BatchExportPrepared {
                 validation,
-                partial: WirePath::from_path(&partial),
+                partial: WirePath::from_path(partial),
             },
         );
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_export_recovers_only_the_announced_partial() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("batch-export-recovery");
+        let destination = scratch.path("report.json");
+        let partial = scratch.path(".report.json.abcdef.partial");
+        let unrelated = scratch.path(".report.json.123456.partial");
+        fs::write(&partial, b"incomplete report")?;
+        fs::write(&unrelated, b"unrelated")?;
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        prepared(
+            &mut session,
+            &destination,
+            &partial,
+            &unrelated,
+            &scratch.path("source.obu"),
+        )?;
         assert_eq!(session.cleanup_batch_partial(), "");
         assert!(!partial.exists());
         assert_eq!(fs::read(&unrelated)?, b"unrelated");
         assert!(!destination.exists());
+        Ok(())
+    }
+
+    /// The app and its inspect process die together while the report is
+    /// written. The journal names the temporary file, and the next start
+    /// removes it and nothing else.
+    #[test]
+    fn the_journal_keeps_the_announced_partial_for_the_next_start() -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("batch-export-journal");
+        let data = scratch.path("data");
+        fs::create_dir(&data)?;
+        let journal_path = data.join(journal::FILE_NAME);
+        let destination = scratch.path("report.json");
+        let partial = scratch.path(".report.json.abcdef.partial");
+        let unrelated = scratch.path(".report.json.123456.partial");
+        let source = scratch.path("source.obu");
+        fs::write(&partial, b"incomplete report")?;
+        fs::write(&unrelated, b"unrelated")?;
+        fs::write(&source, b"source")?;
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            Some(journal::Writer::spawn(journal_path.clone(), |_| {})?),
+        );
+        prepared(&mut session, &destination, &partial, &unrelated, &source)?;
+        // What a delivery of the inspect process does after each event.
+        session.persist_staged();
+        let flush = |session: &Session| {
+            if let Some(writer) = &session.journal {
+                writer.flush();
+            }
+        };
+        flush(&session);
+        let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
+            return Err("the journal does not load".into());
+        };
+        assert_eq!(
+            saved.staged,
+            [journal::StagedFile {
+                partial: WirePath::from_path(&partial),
+                destination: WirePath::from_path(&destination),
+            }]
+        );
+        let mut recovered = recovery::recover(saved, &recovery::RealDisk);
+        recovery::clean_up(&mut recovered);
+        assert_eq!(recovered.kept_staged, []);
+        assert!(!partial.exists());
+        assert!(!destination.exists());
+        assert_eq!(fs::read(&unrelated)?, b"unrelated");
+        assert_eq!(fs::read(&source)?, b"source");
+
+        // An export that ends takes its record out of the journal.
+        let _ = session.cleanup_batch_partial();
+        session.persist_staged();
+        flush(&session);
+        let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
+            return Err("the journal does not load".into());
+        };
+        assert_eq!(saved.staged, []);
         Ok(())
     }
 }

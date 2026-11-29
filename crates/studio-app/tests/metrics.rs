@@ -735,7 +735,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         .cloned()
         .unwrap_or_else(|| unreachable!("an ended measurement is saved"));
     let file = scratch.report("work.splot-investigation.json");
-    investigation::save(&file, rig.session.investigation_snapshot())
+    investigation::save(&file, rig.session.investigation_snapshot(), None)
         .unwrap_or_else(|e| unreachable!("{e}"));
     let text = fs::read_to_string(&file).unwrap_or_else(|e| unreachable!("{e}"));
     let kept: serde_json::Value =

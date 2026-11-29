@@ -297,6 +297,8 @@ fn restored(path: PathBuf) -> AppState {
             next_id: 1,
             settings: INITIAL_SETTINGS.into(),
             cleanups: Vec::new(),
+            staged: Vec::new(),
+            kept_staged: Vec::new(),
             dropped: 0,
             view: RestoredView {
                 experiment: None,

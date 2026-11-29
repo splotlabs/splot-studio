@@ -47,7 +47,7 @@ use crate::compare::SavedComparison;
 use crate::experiment::{Experiment, Trial, TrialOutcome};
 use crate::journal::{JournalOrigin, JournalView};
 use crate::metrics::SavedMetrics;
-use crate::portable_preset::publish;
+use crate::publish::new_file;
 use crate::recovery::{self, RestoredView};
 
 /// The investigation file format this build writes. Format 2 adds the
@@ -198,11 +198,16 @@ pub struct Loaded {
 /// system means nothing in a file that another system can open.
 ///
 /// This needs a file system that can publish a new hard link in the folder.
+/// With `staging`, the journal records its temporary file first.
 ///
 /// # Errors
 /// When the investigation is over a limit or the file cannot be created.
 /// An existing file is never replaced.
-pub fn save(path: &Path, snapshot: Snapshot) -> Result<(), FileError> {
+pub fn save(
+    path: &Path,
+    snapshot: Snapshot,
+    staging: Option<&crate::journal::Staging>,
+) -> Result<(), FileError> {
     let path = std::path::absolute(path)?;
     let root = path.parent().unwrap_or(Path::new(""));
     let Snapshot {
@@ -240,7 +245,7 @@ pub fn save(path: &Path, snapshot: Snapshot) -> Result<(), FileError> {
     if bytes.len() as u64 > MAX_FILE_BYTES {
         return Err(FileError::Size);
     }
-    publish(&path, &bytes)?;
+    new_file(&path, &bytes, staging)?;
     Ok(())
 }
 

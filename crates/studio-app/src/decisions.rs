@@ -42,10 +42,15 @@ pub mod text;
 
 /// Writes `explanation` to a new file at `path`, off the Slint thread.
 /// Returns what the inspector says, and whether it is a problem. An existing
-/// file is never replaced.
+/// file is never replaced. With `staging`, the journal records its
+/// temporary file first.
 #[must_use]
-pub fn export(path: &std::path::Path, explanation: &str) -> (String, bool) {
-    match crate::portable_preset::publish(path, explanation.as_bytes()) {
+pub fn export(
+    path: &std::path::Path,
+    explanation: &str,
+    staging: Option<&crate::journal::Staging>,
+) -> (String, bool) {
+    match crate::publish::new_file(path, explanation.as_bytes(), staging) {
         Ok(()) => ("Studio saved the explanation.".into(), false),
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => (
             "A file already uses this name. Choose a new name.".into(),

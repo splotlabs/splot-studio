@@ -278,7 +278,7 @@ impl Rig {
             snapshot.view.investigation.clone(),
             snapshot.view.experiment.clone(),
         );
-        let saved = investigation::save(path, snapshot).map_err(|e| e.to_string());
+        let saved = investigation::save(path, snapshot, None).map_err(|e| e.to_string());
         self.session
             .investigation_saved(saved.clone().map(|()| held));
         self.render();

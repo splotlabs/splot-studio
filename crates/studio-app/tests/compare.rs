@@ -1026,7 +1026,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     rig.pictured("the tail again", &[PictureInput::Seek(6)]);
     assert_eq!(rig.session.compare_position(), Some(tail_row));
     let file = scratch.media("work.splot-investigation.json");
-    studio_app::investigation::save(&file, rig.session.investigation_snapshot())
+    studio_app::investigation::save(&file, rig.session.investigation_snapshot(), None)
         .unwrap_or_else(|e| unreachable!("{e}"));
     rig.pictured("the first row", &[PictureInput::Seek(0)]);
     let loaded = studio_app::investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
