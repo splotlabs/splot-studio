@@ -286,7 +286,7 @@ fn lossy_import_equals_ffmpegs_raw_decode() -> TestResult {
         let src = dir.path().join(name);
         let clip = Clip::new(32, 16, colorspace, 5);
         make(&clip, dir.path(), args, &src)?;
-        let raw = raw_decode(&src, 0, clip.pix_fmt())?;
+        let raw = raw_decode(&src, 0, &clip)?;
         let reference = split_raw(&clip, &raw);
         let frames = frames_of(&src, None)?;
         assert_eq!(frames.len(), reference.len(), "{name}");
@@ -750,10 +750,15 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
 }
 
 /// Each decoder the release names that no other test covers: the codec
-/// `ffprobe` reports, the planes reaching the encoder equal to the `ffmpeg`
-/// on `PATH` decoding the same file, and a verified encode. With the bundled
-/// `FFmpeg` beside the engine, that comparison is between two builds. Every
-/// case runs; the failure lists each failed case.
+/// `ffprobe` reports, the planes reaching the encoder equal to the decode of
+/// the same file by the `ffmpeg` the engine uses, and a verified encode. The
+/// fixtures come from the development `ffmpeg` on `PATH`. Every case runs;
+/// the failure lists each failed case.
+///
+/// The reference is not a second `FFmpeg` build: decoders differ between
+/// versions. `FFmpeg` before a598cc994e (in 9.1, not in 8.0 or 9.0) decodes
+/// DNxHR HQX 10-bit (CID 1271) with the wrong weight tables, so the bundled
+/// `FFmpeg` must contain that commit (#215).
 #[test]
 fn every_named_decoder_is_read() -> TestResult {
     let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
@@ -820,7 +825,7 @@ fn read_named_decoder(
     if u32::from(facts.bit_depth) != clip.depth() {
         return Err(format!("probe reports bit depth {}", facts.bit_depth).into());
     }
-    let reference = split_raw(&clip, &raw_decode(&src, 0, clip.pix_fmt())?);
+    let reference = split_raw(&clip, &raw_decode(&src, 0, &clip)?);
     let frames = frames_of(&src, None)?;
     if frames.len() != clip.frames || reference.len() != clip.frames {
         return Err(format!(

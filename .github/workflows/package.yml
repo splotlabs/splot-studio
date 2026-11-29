@@ -159,7 +159,8 @@ jobs:
 
       # The engine reads every test medium through the bundled pair, copied
       # beside the test executables and the engine, where it looks first. The
-      # skipped tests require the development route with nothing bundled.
+      # tests' reference decodes use the same pair. The skipped tests require
+      # the development route with nothing bundled.
       - name: Engine tests with the bundled FFmpeg
         shell: bash
         run: |

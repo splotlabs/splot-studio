@@ -243,20 +243,47 @@ pub fn make(
     made
 }
 
-/// `ffmpeg`'s own bit-exact raw planar decode of the selected stream, as
-/// the engine asks for it.
-pub fn raw_decode(source: &Path, stream: u32, pix_fmt: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let output = Command::new("ffmpeg")
+/// The bit-exact raw planar decode of the selected stream in `clip`'s
+/// format, by the `ffmpeg` the engine uses: bundled beside the test, or the
+/// one on `PATH` under Cargo's development opt-in. Studio owns that the
+/// planes reaching the encoder equal this decode; whether two `FFmpeg`
+/// versions decode alike is `FFmpeg`'s. The bundled build has no rawvideo
+/// muxer, so the decode comes as Y4M and the headers are removed here.
+pub fn raw_decode(source: &Path, stream: u32, clip: &Clip) -> Result<Vec<u8>, Box<dyn Error>> {
+    let tool = studio_engine::media::tool().map_err(|e| e.to_string())?;
+    let output = Command::new(&tool.ffmpeg)
         .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
         .args(["-flags:v", "+bitexact", "-i"])
         .arg(source)
-        .args(["-map", &format!("0:{stream}"), "-pix_fmt", pix_fmt])
-        .args(["-f", "rawvideo", "pipe:1"])
+        .args(["-map", &format!("0:{stream}"), "-pix_fmt", clip.pix_fmt()])
+        .args(["-c:v", "wrapped_avframe", "-strict", "-1"])
+        .args(["-f", "yuv4mpegpipe", "pipe:1"])
         .output()?;
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
     }
-    Ok(output.stdout)
+    let y4m = output.stdout;
+    let sample_bytes = if clip.depth() > 8 { 2 } else { 1 };
+    let frame_bytes: usize = clip.planes().iter().map(|&(w, h)| w * h * sample_bytes).sum();
+    let after_line = |from: usize| {
+        y4m[from..]
+            .iter()
+            .position(|&b| b == b'\n')
+            .map(|i| from + i + 1)
+            .ok_or("a Y4M header line has no end")
+    };
+    let mut raw = Vec::new();
+    let mut at = after_line(0)?;
+    while at < y4m.len() {
+        if !y4m[at..].starts_with(b"FRAME") {
+            return Err(format!("no Y4M frame header at byte {at}").into());
+        }
+        at = after_line(at)?;
+        let frame = y4m.get(at..at + frame_bytes).ok_or("a Y4M frame is truncated")?;
+        raw.extend_from_slice(frame);
+        at += frame_bytes;
+    }
+    Ok(raw)
 }
 
 /// The file's fingerprint now, or a placeholder for a missing file.
