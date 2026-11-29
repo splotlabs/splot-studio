@@ -117,7 +117,7 @@ impl EncodeProvenance {
             effective: policy.to_vec(),
             frames: report.frames,
             bytes: report.bytes,
-            file: report.published.clone(),
+            file: report.published.as_deref().cloned(),
         })
     }
 

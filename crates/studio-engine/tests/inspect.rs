@@ -1557,10 +1557,12 @@ fn only_the_file_a_job_published_opens_as_its_result() -> TestResult {
     };
     let published = report.published.ok_or("a published file")?;
     let bytes = fs::read(&encoded)?;
-    let sha256: String = Sha256::digest(&bytes)
+    let sha256 = Sha256::digest(&bytes)
         .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+        .fold(String::new(), |mut hex, byte| {
+            let _ = std::fmt::Write::write_fmt(&mut hex, format_args!("{byte:02x}"));
+            hex
+        });
     assert_eq!(published.fingerprint, common::fingerprint(&encoded));
     assert_eq!(published.digest.sha256, sha256);
     assert_eq!(published.digest.bytes, report.bytes);

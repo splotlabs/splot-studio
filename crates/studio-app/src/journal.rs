@@ -1845,8 +1845,16 @@ mod tests {
         old.items.push(done);
         let mut value = serde_json::to_value(&old)?;
         value["version"] = serde_json::json!(16);
-        assert!(value["items"][4]["state"]["report"].get("published").is_none());
-        assert!(value["view"]["documents"][1]["origin"].get("file").is_none());
+        assert!(
+            value["items"][4]["state"]["report"]
+                .get("published")
+                .is_none()
+        );
+        assert!(
+            value["view"]["documents"][1]["origin"]
+                .get("file")
+                .is_none()
+        );
         assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
         let Loaded::Found(migrated) = load(&path) else {
             unreachable!("{:?}", load(&path))
@@ -1873,7 +1881,7 @@ mod tests {
         };
         let mut new = migrated;
         if let JournalState::Completed { report, .. } = &mut new.items[4].state {
-            report.published = Some(file.clone());
+            report.published = Some(Box::new(file.clone()));
         }
         if let JournalOrigin::Result { file: kept, .. } = &mut new.view.documents[1].origin {
             *kept = Some(file.clone());

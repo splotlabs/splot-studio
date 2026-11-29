@@ -461,7 +461,7 @@ pub struct JobReport {
     /// for a first pass and in a report of an older engine: then only
     /// [`Self::bytes`] identifies the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub published: Option<PublishedFile>,
+    pub published: Option<Box<PublishedFile>>,
     /// Every check, including those that did not run.
     pub checks: Vec<Check>,
     /// Disclosures that applied to this job.

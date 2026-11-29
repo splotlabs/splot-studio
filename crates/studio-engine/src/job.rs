@@ -306,7 +306,7 @@ fn execute_encode(
         destination: job.destination.clone(),
         frames,
         bytes,
-        published: published_file(&file, destination, digest),
+        published: published_file(&file, destination, digest).map(Box::new),
         checks,
         disclosures: source.facts.disclosures,
         pass_digest,
@@ -365,8 +365,8 @@ fn start_trace(
 }
 
 /// Writes the trace file of the verified output, with its `output` digest
-/// and `frames` frames, to its temporary file. The inner error says why the job has no trace file. It
-/// does not stop the job.
+/// and `frames` frames, to its temporary file. The inner error says why the
+/// job has no trace file. It does not stop the job.
 fn write_trace(
     job: &JobSpec,
     ((request, effective), taken, temp): (

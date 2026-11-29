@@ -776,21 +776,18 @@ fn an_encoded_result_keeps_its_identity() {
     );
 }
 
-/// A converted result that recorded its file opens only as that file: the
-/// open expects it, the engine refuses another file before the scan, and
-/// another content is refused after the scan.
-#[test]
-fn a_converted_result_opens_only_as_the_file_its_job_published() {
-    use studio_domain::analysis::SourceDigest;
-    use studio_domain::job::PublishedFile;
-
-    let engine = Engine { rows: stream(40) };
+/// A converted result whose job recorded its file, and a digest of its
+/// size made of `byte`.
+fn recorded_result() -> (
+    ResultOf,
+    impl Fn(&str) -> studio_domain::analysis::SourceDigest,
+) {
     let fingerprint = summary(40).fingerprint;
-    let digest = |byte: &str| SourceDigest {
+    let digest = move |byte: &str| studio_domain::analysis::SourceDigest {
         sha256: byte.repeat(32),
         bytes: fingerprint.len,
     };
-    let file = PublishedFile {
+    let file = studio_domain::job::PublishedFile {
         fingerprint,
         file_id: None,
         digest: digest("ab"),
@@ -800,8 +797,20 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
         source: PathBuf::from("/media/clip.y4m"),
         output: PathBuf::from("/media/clip.obu"),
         bytes: fingerprint.len,
-        file: Some(file.clone()),
+        file: Some(file),
     };
+    (result, digest)
+}
+
+/// A converted result that recorded its file opens only as that file: the
+/// open expects it, the engine refuses another file before the scan, and
+/// another content is refused after the scan.
+#[test]
+fn a_converted_result_opens_only_as_the_file_its_job_published() {
+    let engine = Engine { rows: stream(40) };
+    let (result, digest) = recorded_result();
+    let file = result.file.clone().unwrap_or_else(|| unreachable!());
+    let fingerprint = file.fingerprint;
     let failed = |analysis: &Analysis, part: &str| {
         matches!(
             doc(analysis).phase(),
@@ -885,9 +894,14 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
         "{next:?}"
     );
     assert!(failed(&analysis, "content"));
+}
 
-    // A document of the file read as a file becomes the result only when
-    // its whole content is the result's.
+/// A document of the file read as a file becomes the result only when its
+/// whole content is the result's.
+#[test]
+fn a_file_document_becomes_the_result_only_by_its_content() {
+    let engine = Engine { rows: stream(40) };
+    let (result, digest) = recorded_result();
     for (read, becomes) in [
         (Some(digest("ab")), true),
         (Some(digest("cd")), false),
