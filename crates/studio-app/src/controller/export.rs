@@ -25,7 +25,12 @@ impl Controller {
         });
         export.on_cancel({
             let ctl = Rc::downgrade(self);
-            move || with(&ctl, |ctl| ctl.close_export_setup())
+            move || {
+                with(&ctl, |ctl| {
+                    ctl.session.borrow_mut().export_check_cancel();
+                    ctl.close_export_setup();
+                });
+            }
         });
         export.on_choose_destination({
             let ctl = Rc::downgrade(self);
@@ -96,6 +101,7 @@ impl Controller {
                 *self.export_draft.borrow_mut() = Some(draft);
                 export.set_notice("".into());
                 export.set_busy(false);
+                export.set_checking(false);
                 window.invoke_show_export_setup();
             }
             Err(error) => {
@@ -108,6 +114,7 @@ impl Controller {
     fn close_export_setup(&self) {
         self.export_draft.borrow_mut().take();
         if let Some(window) = self.window.upgrade() {
+            window.global::<DecodeExport>().set_checking(false);
             window.invoke_close_export_setup();
         }
     }
@@ -204,12 +211,31 @@ impl Controller {
             return;
         };
 
-        let outcome = self
-            .session
-            .borrow_mut()
-            .export_start(plan.requests(&path), Instant::now());
-        let notice = self.session.borrow().export_notice().map(str::to_owned);
+        let outcome = self.session.borrow_mut().export_start(plan.requests(&path));
+        if self.session.borrow().export_checking() {
+            // The form waits for the check. `end_export_check` goes on.
+            export.set_busy(true);
+            export.set_checking(true);
+        }
         self.handle(outcome);
+        if let Some(notice) = self.session.borrow().export_notice() {
+            export.set_notice(notice.into());
+        }
+    }
+
+    /// Goes on when the output folder check of the form answered: the form
+    /// shows why the export cannot start, or closes and shows Jobs.
+    pub(super) fn end_export_check(&self, window: &AppWindow) {
+        let export = window.global::<DecodeExport>();
+        let notice = {
+            let session = self.session.borrow();
+            if !export.get_checking() || session.export_checking() {
+                return;
+            }
+            session.export_notice().map(str::to_owned)
+        };
+        export.set_checking(false);
+        export.set_busy(false);
         if let Some(notice) = notice {
             export.set_notice(notice.into());
         } else {

@@ -113,6 +113,13 @@ pub enum Route {
     /// The removal of a temporary file that a lost Encode worker left, by
     /// item.
     PartialCleaned(crate::queue::ItemId),
+    /// The check of the output folders of an export, by check number.
+    ExportDestinations(u64),
+    /// The cleanup of what an ended export left, by cleanup number.
+    ExportCleaned(u64),
+    /// The removal of the temporary file of an unfinished report, by
+    /// cleanup number.
+    ReportCleaned(u64),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -247,6 +254,10 @@ pub struct Session {
     exports: crate::export_jobs::ExportJobs,
     export: Option<export::Active>,
     export_notice: Option<String>,
+    /// The export disk work that runs on other threads.
+    export_disk: export::DiskWork,
+    /// The temporary report files whose removal runs on other threads.
+    report_cleanups: files::ReportCleanups,
     batch_worker: Option<(u64, Worker)>,
     batch_workers_started: u64,
     compare: crate::compare::Compare,
@@ -347,6 +358,8 @@ impl Session {
             exports,
             export: None,
             export_notice: None,
+            export_disk: export::DiskWork::default(),
+            report_cleanups: files::ReportCleanups::default(),
             batch_worker: None,
             batch_workers_started: 0,
             compare: crate::compare::Compare::restored(comparison.clone()),
@@ -961,6 +974,8 @@ impl Session {
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1020,48 +1035,7 @@ impl Session {
                     nothing
                 }
             }
-            Route::Probe(id) => {
-                let result = match delivery {
-                    Delivery::Advanced(_)
-                    | Delivery::JournalSaved(_)
-                    | Delivery::Related(_)
-                    | Delivery::Fingerprint(_)
-                    | Delivery::FreeSpace(_)
-                    | Delivery::Destinations(_)
-                    | Delivery::PartialCleaned { .. }
-                    | Delivery::Pairs(_) => {
-                        return nothing;
-                    }
-                    Delivery::Event(e) if e.request_id != id => return nothing,
-                    Delivery::Pictures(slot) => {
-                        let _ = slot.take();
-                        return nothing;
-                    }
-                    Delivery::Event(e) => match e.body {
-                        Event::Probed { facts } => Ok(facts),
-                        Event::Failed { failure } => Err(ProbeFailure::from(failure)),
-                        Event::Error { message, .. } => Err(ProbeFailure::other(format!(
-                            "The engine refused: {message}"
-                        ))),
-                        _ => return nothing,
-                    },
-                    Delivery::Ended(ending) => {
-                        if self
-                            .probe
-                            .as_ref()
-                            .is_some_and(|(current, _)| *current == id)
-                        {
-                            self.probe = None;
-                        }
-                        Err(ProbeFailure::other(format!(
-                            "The engine stopped without answering ({}).",
-                            ending_text(&ending)
-                        )))
-                    }
-                };
-                // A probe that already answered ignores this one.
-                self.dispatch(Intent::ProbeAnswered { id, result }, now)
-            }
+            Route::Probe(id) => self.deliver_probe(id, delivery, now),
             Route::Job(id) => self.deliver_job(id, delivery, now),
             Route::Journal(id) => {
                 let Delivery::JournalSaved(result) = delivery else {
@@ -1108,7 +1082,56 @@ impl Session {
             Route::Destinations(id) => self.destinations_checked(id, delivery, now),
             Route::SourceSize(id) => self.source_size_read(id, &delivery, now),
             Route::PartialCleaned(item) => self.partial_cleaned(item, delivery, now),
+            Route::ExportDestinations(check) => self.export_checked(check, delivery, now),
+            Route::ExportCleaned(cleanup) => self.export_cleaned(cleanup, delivery, now),
+            Route::ReportCleaned(cleanup) => self.report_cleaned(cleanup, delivery),
         }
+    }
+
+    fn deliver_probe(&mut self, id: u64, delivery: Delivery, now: Instant) -> Outcome {
+        let nothing = Outcome::nothing();
+        let result = match delivery {
+            Delivery::Advanced(_)
+            | Delivery::JournalSaved(_)
+            | Delivery::Related(_)
+            | Delivery::Fingerprint(_)
+            | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_)
+            | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_)
+            | Delivery::Pairs(_) => {
+                return nothing;
+            }
+            Delivery::Event(e) if e.request_id != id => return nothing,
+            Delivery::Pictures(slot) => {
+                let _ = slot.take();
+                return nothing;
+            }
+            Delivery::Event(e) => match e.body {
+                Event::Probed { facts } => Ok(facts),
+                Event::Failed { failure } => Err(ProbeFailure::from(failure)),
+                Event::Error { message, .. } => Err(ProbeFailure::other(format!(
+                    "The engine refused: {message}"
+                ))),
+                _ => return nothing,
+            },
+            Delivery::Ended(ending) => {
+                if self
+                    .probe
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+                {
+                    self.probe = None;
+                }
+                Err(ProbeFailure::other(format!(
+                    "The engine stopped without answering ({}).",
+                    ending_text(&ending)
+                )))
+            }
+        };
+        // A probe that already answered ignores this one.
+        self.dispatch(Intent::ProbeAnswered { id, result }, now)
     }
 
     fn deliver_job(&mut self, id: u64, delivery: Delivery, now: Instant) -> Outcome {
@@ -1140,6 +1163,8 @@ impl Session {
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_) => {
                 return nothing;
             }
@@ -1211,6 +1236,8 @@ impl Session {
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1482,11 +1509,12 @@ impl Session {
     }
 
     /// The temporary files that the inspect processes announced for the
-    /// reports they write now.
+    /// reports they write now, and those whose removal runs.
     fn engine_staged(&self) -> Vec<journal::StagedFile> {
         [self.batch.partial(), self.metrics.partial()]
             .into_iter()
             .flatten()
+            .chain(self.report_cleanups.files())
             .map(|(partial, destination)| journal::StagedFile {
                 partial: WirePath::from_path(partial),
                 destination: WirePath::from_path(destination),
@@ -1520,6 +1548,10 @@ impl Session {
     /// and the journal written, then every worker is told to stop (a
     /// running job cancels and removes its temporary file) and killed if it
     /// has not exited within [`engine::EXIT_GRACE`]. Blocks until done.
+    ///
+    /// The temporary files that exports and reports left are removed here,
+    /// on this thread, also those whose cleanup thread did not answer yet.
+    /// The window calls this only after its event loop ended.
     pub fn shutdown(&mut self) {
         if self.shut_down {
             return;
@@ -1549,9 +1581,8 @@ impl Session {
         for worker in workers.into_iter().flatten() {
             worker.shutdown(engine::EXIT_GRACE);
         }
-        let _ = self.cleanup_batch_partial();
-        let _ = self.cleanup_metrics_partial();
-        self.exports.clean_up();
+        self.clean_reports_now();
+        self.exports.clean_up(&*self.disk);
         self.persist();
         if let Some(writer) = &self.journal {
             writer.flush();

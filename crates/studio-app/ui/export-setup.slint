@@ -41,6 +41,8 @@ export global DecodeExport {
     in property <string> frame-details;
     in property <bool> initial-grain: true;
     in property <bool> busy;
+    // The output folders are checked before the export starts.
+    in property <bool> checking;
     in property <string> notice;
     in property <int> selected-count;
 
@@ -271,7 +273,7 @@ export component ExportSetup inherits Rectangle {
                         }
 
                         Button {
-                            text: DecodeExport.selected-count > 1 ? "Choose Folder…" : "Choose Destination…";
+                            text: DecodeExport.checking ? "Checking destinations…" : DecodeExport.selected-count > 1 ? "Choose Folder…" : "Choose Destination…";
                             enabled: DecodeExport.selected-count > 0 && !DecodeExport.busy;
                             clicked => {
                                 DecodeExport.choose-destination({

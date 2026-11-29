@@ -273,6 +273,10 @@ pub enum Delivery {
         /// What became of it.
         fate: crate::queue::PartialFate,
     },
+    /// Why the output paths of an export cannot be used, or `Ok`.
+    ExportDestinations(Result<(), String>),
+    /// What the cleanup of an ended export did on the disk.
+    ExportCleaned(crate::export_jobs::ExportCleanup),
 }
 
 /// The catalog and validation result for one Advanced generation.
@@ -608,9 +612,9 @@ impl EngineStatus {
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
-            | Delivery::PartialCleaned { .. } => {
-                Self::Failed("The engine did not answer Hello.".into())
-            }
+            | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_) => Self::Failed("The engine did not answer Hello.".into()),
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }
