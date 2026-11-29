@@ -660,21 +660,43 @@ impl Compare {
             return Vec::new();
         };
         // The app attached the job of a picked file by its path. A file that
-        // the job did not publish keeps no settings.
+        // the job did not publish, or that Studio cannot check against the
+        // job, is an independent stream and keeps no settings.
         if let Reference::Stream(input) = &mut setup.a {
-            let dropped: Vec<&str> = [
-                (drop_other_job(input, &a), "A"),
-                (drop_other_job(&mut setup.b, &b), "B"),
-            ]
-            .into_iter()
-            .filter_map(|(dropped, side)| dropped.then_some(side))
-            .collect();
-            if !dropped.is_empty() {
-                self.notice = Some(format!(
-                    "The file of side {} is not the file that its encode job published. \
+            let mut changed = Vec::new();
+            let mut older = Vec::new();
+            for (side, input, facts) in [(Side::A, &mut *input, &a), (Side::B, &mut setup.b, &b)] {
+                match input.encode.as_deref() {
+                    Some(job) if !job.checkable(input.selection) => older.push(side),
+                    Some(job) if !job.published(input.selection, facts) => changed.push(side),
+                    _ => continue,
+                }
+                input.encode = None;
+            }
+            let sides = |sides: &[Side]| {
+                sides
+                    .iter()
+                    .map(|side| format!("side {side}"))
+                    .collect::<Vec<_>>()
+                    .join(" and ")
+            };
+            let mut notice = Vec::new();
+            if !changed.is_empty() {
+                notice.push(format!(
+                    "The file of {} is not the file that its encode job published. \
                      Studio does not use the settings of that job.",
-                    dropped.join(" and side ")
+                    sides(&changed)
                 ));
+            }
+            if !older.is_empty() {
+                notice.push(format!(
+                    "Studio cannot check the file of an older encode job at another operating \
+                     point. Studio does not use the settings of the job of {}.",
+                    sides(&older)
+                ));
+            }
+            if !notice.is_empty() {
+                self.notice = Some(notice.join(" "));
             }
             if setup.basis == AlignmentBasis::Provenance && setup.common_source().is_none() {
                 setup.basis = AlignmentBasis::Timestamps;
@@ -756,19 +778,6 @@ impl Compare {
         });
         vec![Effect::Stop]
     }
-}
-
-/// Removes a job that did not publish the file that was read. The app
-/// attached the job by the path alone.
-fn drop_other_job(input: &mut StreamInput, facts: &SideFacts) -> bool {
-    let other = input
-        .encode
-        .as_ref()
-        .is_some_and(|encode| !encode.published(input.selection, facts));
-    if other {
-        input.encode = None;
-    }
-    other
 }
 
 #[cfg(test)]

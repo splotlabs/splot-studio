@@ -66,7 +66,10 @@ codec is young.
   and the saved row of the old operating point do not apply to the new one. A result keeps
   its encode job at each operating point: Studio checks its picture count only at the stream
   default, and the frame order of the job aligns its pictures only when the count is that of
-  the job. **Compare with Source** on the shown result checks the pair at its operating
+  the job. A result of an older version of Studio keeps its job only at the stream default,
+  because only the size and that picture count identify its file. At another operating point
+  it is an independent stream with no settings, and its pair with the source cannot be made.
+  **Compare with Source** on the shown result checks the pair at its operating
   point. While Studio checks or reads the files, you cannot choose an operating point. A saved
   operating point that the stream does not declare can always go back to the stream default. After the read, Studio
   shows whether sample values can be compared without a conversion, how the pictures of

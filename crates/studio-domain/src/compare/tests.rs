@@ -252,6 +252,49 @@ fn a_recorded_result_is_its_content_not_its_size() {
     );
 }
 
+/// A job of an older engine is checked by the size and the picture count,
+/// which only the stream default must give. At another operating point the
+/// size alone cannot identify its file, so Studio cannot check it, even
+/// when the size and the count are the job's.
+#[test]
+fn an_older_job_is_checked_only_at_the_stream_default() {
+    use crate::layers::LayerScope;
+
+    let point = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    let older = encode(10, 700);
+    let same = facts(700, 10, Clock::Absent);
+    assert!(older.checkable(LayerDecodeSelection::Default));
+    assert!(older.published(LayerDecodeSelection::Default, &same));
+    assert!(!older.checkable(point));
+    assert!(!older.published(point, &same));
+
+    let (_, source, _) = encode_pair(10);
+    let at_point = StreamInput {
+        selection: point,
+        ..stream("out.ivf", Some(older))
+    };
+    let setup = ComparisonSetup::new(Reference::EncodeSource, at_point.clone());
+    assert_eq!(
+        ComparisonSession::resolve(setup, "r".into(), source, same.clone()).map(drop),
+        Err(PairingRefusal::OlderJob(Side::B))
+    );
+    assert_eq!(
+        PairingRefusal::OlderJob(Side::B).to_string(),
+        "Side B comes from an older encode job. Studio cannot check the file of an older \
+         encode job at another operating point."
+    );
+    let picked = ComparisonSetup::new(Reference::Stream(at_point), stream("two.ivf", None));
+    assert_eq!(
+        ComparisonSession::resolve(picked, "r".into(), same, facts(600, 10, Clock::Absent))
+            .map(drop),
+        Err(PairingRefusal::OlderJob(Side::A))
+    );
+}
+
 /// The verification of a job decoded the stream default, so only that
 /// selection must give the picture count of the job. Another operating point
 /// of the same content is the same published file. The frame order of the

@@ -732,6 +732,92 @@ fn another_operating_point_keeps_the_encode_job_of_a_result() {
     );
 }
 
+/// A job of an older engine recorded only the size of its file, so only the
+/// size and the picture count of the stream default identify the file. At
+/// the default, a picked pair keeps the job and says that only the size was
+/// checked. At another operating point, the side is an independent stream
+/// and Compare says why; a pair with the source, also a restored one,
+/// cannot be made.
+#[test]
+fn an_older_job_is_kept_only_at_the_stream_default() {
+    let points = fixture_points();
+    let older = || stream("clip.obu", Some(job(12, 700)));
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("layers-a.obu", None));
+    let [a, b] = requests(&compare.pick(Side::B, older()));
+    compare.event(a, layered(600, 12, "aa", &points));
+    compare.event(b, layered(700, 12, "bb", &points));
+    assert_eq!(
+        ready(&compare).setup.b.encode.as_deref(),
+        Some(&job(12, 700))
+    );
+    assert_eq!(compare.notice(), None);
+    let caution = "The size and the picture count match the encode job. The job recorded only \
+                   the size of its file.";
+    let view = crate::present::compare::view(&compare);
+    assert!(
+        view.b.lines.iter().any(|l| l == caution),
+        "{:?}",
+        view.b.lines
+    );
+
+    // The same size and the picture count of the job do not identify the
+    // file at another operating point either.
+    let sent = match compare.select(Side::B, points[1]).as_slice() {
+        [Effect::Read(sent)] => sent[0].0,
+        other => unreachable!("{other:?}"),
+    };
+    compare.event(sent, layered(700, 12, "bb", &points));
+    let session = ready(&compare);
+    assert_eq!(session.setup.b.selection, points[1]);
+    assert_eq!(session.setup.b.encode, None);
+    assert_eq!(
+        compare.notice(),
+        Some(
+            "Studio cannot check the file of an older encode job at another operating point. \
+             Studio does not use the settings of the job of side B."
+        )
+    );
+    let view = crate::present::compare::view(&compare);
+    assert!(
+        view.b
+            .lines
+            .iter()
+            .any(|l| l == "Settings: not recorded. Studio does not infer settings from a stream."),
+        "{:?}",
+        view.b.lines
+    );
+
+    let refusal = "Side B comes from an older encode job. Studio cannot check the file of an \
+                   older encode job at another operating point.";
+    let [a, b] = requests(&compare.pair_encode(older()));
+    compare.event(a, facts(9_000, 12, "aa"));
+    compare.event(b, layered(700, 12, "bb", &points));
+    let sent = match compare.select(Side::B, points[1]).as_slice() {
+        [Effect::Read(sent)] => sent[0].0,
+        other => unreachable!("{other:?}"),
+    };
+    compare.event(sent, layered(700, 12, "bb", &points));
+    assert_eq!(failure(&compare), refusal);
+
+    let mut restored = Compare::restored(Some(SavedComparison {
+        setup: ComparisonSetup::new(
+            Reference::EncodeSource,
+            StreamInput {
+                selection: points[1],
+                ..older()
+            },
+        ),
+        identity: None,
+        position: None,
+        view: pictures::SavedView::default(),
+    }));
+    let [a, b] = requests(&restored.read_saved());
+    restored.event(a, facts(9_000, 12, "aa"));
+    restored.event(b, layered(700, 12, "bb", &points));
+    assert_eq!(failure(&restored), refusal);
+}
+
 /// Compare with Source on the shown result at another operating point
 /// checks the pair at that point: the selection and the session stay. While
 /// the check runs, the operating point lists are disabled with a reason, and
