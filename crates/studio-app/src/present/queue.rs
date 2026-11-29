@@ -311,15 +311,21 @@ pub fn detail(item: &Item, verb: &str) -> String {
     let name = file_name(destination);
     match item.ending() {
         None => item.activity().map_or_default(super::detail),
-        Some(Ending::Completed(report)) => match item.activity() {
-            Some(activity) => super::detail(activity),
-            None => format!(
-                "{} frames{} · {}",
-                count(report.frames),
-                if is_first_pass(item) { " analyzed" } else { "" },
-                bytes_exact(report.bytes)
-            ),
-        },
+        Some(Ending::Completed(report)) => {
+            let mut text = match item.activity() {
+                Some(activity) => super::detail(activity),
+                None => format!(
+                    "{} frames{} · {}",
+                    count(report.frames),
+                    if is_first_pass(item) { " analyzed" } else { "" },
+                    bytes_exact(report.bytes)
+                ),
+            };
+            if let Some(why) = item.attempt().and_then(|a| a.unrecorded.as_deref()) {
+                push(&mut text, &super::unrecorded(why));
+            }
+            text
+        }
         Some(Ending::Cancelled) => {
             format!("Nothing was written to {name}. Press {verb} to start again.")
         }

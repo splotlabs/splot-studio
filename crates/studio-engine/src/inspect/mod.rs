@@ -470,7 +470,7 @@ struct Ledger {
 enum Record {
     /// The request ID and the file, until [`Command::TempRecorded`].
     Waiting(u64, WirePath),
-    /// Why the app could not record the file, if it could not.
+    /// Why the app refused the file, if it did.
     Answered(Option<String>),
 }
 
@@ -577,11 +577,7 @@ impl<W: Write> Shared<W> {
             }
             match ledger.record.take() {
                 Some(Record::Answered(None)) => return Ok(()),
-                Some(Record::Answered(Some(reason))) => {
-                    return Err(output::output(format!(
-                        "Studio could not record the temporary file. {reason}"
-                    )));
-                }
+                Some(Record::Answered(Some(reason))) => return Err(output::output(reason)),
                 waiting => ledger.record = waiting,
             }
             ledger = self

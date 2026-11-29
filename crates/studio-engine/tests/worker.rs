@@ -1003,16 +1003,19 @@ fn a_lost_app_while_waiting_for_the_record_leaves_no_file() -> TestResult {
     Ok(())
 }
 
-/// A failed record fails the job with its reason and removes the file.
+/// The app refuses the temporary file because it does not hold it: the job
+/// fails with that reason and removes the file.
 #[test]
-fn a_failed_record_fails_the_job_and_removes_the_temporary_file() -> TestResult {
+fn a_refused_temporary_file_fails_the_job_and_is_removed() -> TestResult {
+    // The refusal of an app session that does not know the announced path.
+    const UNKNOWN: &str = "Studio did not take the announced temporary file.";
     let dir = tempfile::tempdir()?;
     let (mut live, partial, src) = held_job(dir.path())?;
     live.send(
         1,
         Command::TempRecorded {
             partial: WirePath::from_path(&partial),
-            failure: Some("The disk is full.".into()),
+            failure: Some(UNKNOWN.into()),
         },
     )?;
     let rest = live.read_until(terminal)?;
@@ -1020,7 +1023,7 @@ fn a_failed_record_fails_the_job_and_removes_the_temporary_file() -> TestResult 
         matches!(
             rest.last().map(|e| &e.body),
             Some(Event::Failed { failure })
-                if failure.code == FailureCode::Output && failure.message.contains("The disk is full.")
+                if failure.code == FailureCode::Output && failure.message == UNKNOWN
         ),
         "{rest:?}"
     );

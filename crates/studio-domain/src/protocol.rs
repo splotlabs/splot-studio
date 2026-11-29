@@ -240,7 +240,9 @@ pub enum Command {
     /// [`Event::CompareMetricsExportPrepared`] with the request ID of that
     /// event. The engine writes no byte to the announced file before this
     /// answer. Send it when a journal that names the file is on disk, or at
-    /// once when the app saves no journal. The engine refuses an answer for
+    /// once when the app saves no journal. When the journal cannot be
+    /// written, send it without a failure too: a missing record is no
+    /// reason to stop the work. The engine refuses an answer for
     /// a file it does not wait for with [`ErrorCode::WrongState`] and keeps
     /// waiting. It ignores an answer for a job that has ended or stops, as
     /// an answer can cross a cancel, and sends no reply to an accepted
@@ -249,8 +251,10 @@ pub enum Command {
     TempRecorded {
         /// The announced temporary file.
         partial: WirePath,
-        /// Why the app could not record the file. The engine then removes
-        /// the file and ends the job or the export with this reason.
+        /// Why the engine must not use the file: the app does not hold it
+        /// (for example, an unknown path or a job that ended). The engine
+        /// then removes the file and ends the job or the export with this
+        /// reason.
         failure: Option<String>,
     },
     /// Asks the running job to stop. Use the export request ID to cancel an export.
