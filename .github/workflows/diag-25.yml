@@ -1,0 +1,107 @@
+name: z25-diag
+on:
+  push:
+    branches: [diag/25-dnxhd]
+permissions:
+  contents: read
+jobs:
+  diag:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - name: Keep LF line endings
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            make diffutils tar xz curl git
+            mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-nasm
+            mingw-w64-ucrt-x86_64-meson mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-pkgconf
+      - name: Build bundled FFmpeg
+        shell: msys2 {0}
+        run: native/ffmpeg/build.sh windows-x86_64
+      - name: Install Chocolatey FFmpeg
+        shell: pwsh
+        run: |
+          choco install ffmpeg -y --no-progress
+          $exe = Get-ChildItem (Join-Path $env:ChocolateyInstall "lib\ffmpeg") -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          Add-Content -Path $env:GITHUB_PATH -Value $exe.DirectoryName
+      - name: Compare DNxHR HQX decodes
+        shell: bash
+        run: |
+          set -u
+          powershell -NoProfile -Command '(Get-CimInstance Win32_Processor).Name'
+          B=native/ffmpeg/out/windows-x86_64
+          ls -la $B
+          ffmpeg -hide_banner -version | head -3
+          $B/ffmpeg.exe -hide_banner -version | head -3
+          mkdir -p w && cd w
+          python - <<'PY'
+          w, h, frames, depth = 256, 128, 3, 10
+          maxv = (1 << depth) - 1
+          planes = [(w, h), (w // 2, h), (w // 2, h)]
+          out = bytearray()
+          for f in range(frames):
+              for p, (pw, ph) in enumerate(planes):
+                  for i in range(pw * ph):
+                      x, y = i % pw, i // pw
+                      v = (x * 37 + y * 11 + f * 53 + p * 101) % (maxv + 1)
+                      out += v.to_bytes(2, "little")
+          open("raw.yuv", "wb").write(out)
+          PY
+          ffmpeg -hide_banner -loglevel error -y -f rawvideo -pix_fmt yuv422p10le -s 256x128 -framerate 25 -i raw.yuv -c:v dnxhd -profile:v dnxhr_hqx in.mov
+          ffmpeg -hide_banner -loglevel error -y -f rawvideo -pix_fmt yuv422p10le -s 256x128 -framerate 25 -i raw.yuv -c:v dnxhd -profile:v dnxhr_hqx -flags +bitexact in-bitexact.mov
+          ffprobe -hide_banner -v error -show_entries stream=codec_name,profile,pix_fmt,bits_per_raw_sample -of compact in.mov
+          ../$B/ffprobe.exe -hide_banner -v error -show_entries stream=codec_name,profile,pix_fmt,bits_per_raw_sample -of compact in.mov
+          dec() { # tool name file extra...
+            local t=$1 n=$2 f=$3; shift 3
+            "$t" -hide_banner -v error -nostdin -flags:v +bitexact "$@" -i "$f" -map 0:0 -fps_mode passthrough -noautoscale -strict -1 -f yuv4mpegpipe -y "$n.y4m"
+            "$t" -hide_banner -v error -nostdin -flags:v +bitexact "$@" -i "$f" -map 0:0 -f framemd5 -y "$n.framemd5"
+            echo "$n $(md5sum < "$n.y4m")"; grep -v '^#' "$n.framemd5"
+          }
+          for f in in.mov in-bitexact.mov; do
+            echo "== $f"
+            dec ../$B/ffmpeg.exe bundled $f
+            dec ../$B/ffmpeg.exe bundled-c $f -cpuflags 0
+            dec ffmpeg choco $f
+            dec ffmpeg choco-c $f -cpuflags 0
+            dec ../$B/ffmpeg.exe bundled-t1 $f -threads 1
+            dec ffmpeg choco-t1 $f -threads 1
+            for n in bundled-c choco choco-c bundled-t1 choco-t1; do
+              echo "bundled vs $n: $(cmp -l bundled.y4m $n.y4m | wc -l) differing bytes"
+            done
+            python - <<'PY'
+          import itertools
+          def frames(name):
+              data = open(name, "rb").read()
+              head, _, rest = data.partition(b"\n")
+              out = []
+              for chunk in rest.split(b"FRAME\n")[1:]:
+                  out.append(chunk)
+              return head, out
+          hb, b = frames("bundled.y4m")
+          hc, c = frames("choco.y4m")
+          print("headers", hb, hc)
+          w, h = 256, 128
+          sizes = [w * h, w // 2 * h, w // 2 * h]
+          for fi, (fb, fc) in enumerate(zip(b, c)):
+              off = 0
+              for pi, s in enumerate(sizes):
+                  pb = [int.from_bytes(fb[off + 2*i: off + 2*i + 2], "little") for i in range(s)]
+                  pc = [int.from_bytes(fc[off + 2*i: off + 2*i + 2], "little") for i in range(s)]
+                  off += 2 * s
+                  pw = w if pi == 0 else w // 2
+                  d = [(i % pw, i // pw, pb[i], pc[i]) for i in range(s) if pb[i] != pc[i]]
+                  if d:
+                      mx = max(abs(a - b2) for _, _, a, b2 in d)
+                      print(f"frame {fi} plane {pi}: {len(d)} differ, max |diff| {mx}, first {d[:8]}")
+                  else:
+                      print(f"frame {fi} plane {pi}: equal")
+          PY
+          done
