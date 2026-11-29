@@ -6,7 +6,6 @@
 
 use std::collections::VecDeque;
 use std::sync::Arc;
-use std::thread;
 use std::time::Instant;
 
 use super::{Outcome, Route, Session};
@@ -15,7 +14,8 @@ use crate::recovery::Disk;
 use crate::state::{DestinationCheck, Intent};
 
 impl Session {
-    /// Destination checks read `disk` instead of the real file system.
+    /// Destination checks, source size reads and temporary file cleanups
+    /// use `disk` instead of the real file system.
     #[must_use]
     pub fn with_disk(mut self, disk: Arc<dyn Disk + Send + Sync>) -> Self {
         self.disk = disk;
@@ -30,15 +30,9 @@ impl Session {
         check: DestinationCheck,
         pending: &mut VecDeque<Intent>,
     ) {
-        let post = Arc::clone(&self.post);
-        let disk = Arc::clone(&self.disk);
-        let spawned = thread::Builder::new()
-            .name("destination-check".into())
-            .spawn(move || {
-                post(
-                    Route::Destinations(id),
-                    Delivery::Destinations(check.run(&*disk)),
-                );
+        let spawned =
+            self.on_disk_thread("destination-check", Route::Destinations(id), move |disk| {
+                Delivery::Destinations(check.run(disk))
             });
         if let Err(error) = spawned {
             pending.push_back(Intent::DestinationsChecked {

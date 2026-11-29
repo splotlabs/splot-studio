@@ -150,7 +150,13 @@ pub fn plan_partial(partial: &Path, destination: &Path, disk: &dyn Disk) -> Part
 /// engine's name for a temporary file of `destination`.
 #[must_use]
 pub fn remove_partial(partial: &Path, destination: &Path) -> PartialFate {
-    match plan_partial(partial, destination, &RealDisk) {
+    remove_partial_on(partial, destination, &RealDisk)
+}
+
+/// [`remove_partial`], with what is at `partial` judged through `disk`.
+#[must_use]
+pub fn remove_partial_on(partial: &Path, destination: &Path, disk: &dyn Disk) -> PartialFate {
+    match plan_partial(partial, destination, disk) {
         PartialFate::Pending(path) => match fs::remove_file(&path) {
             Ok(()) => PartialFate::Removed(path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => PartialFate::Gone,
@@ -385,7 +391,7 @@ pub fn clean_up(recovered: &mut Recovered) {
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut());
         if let Some(ending) = ending {
-            ending.settle(&cleanup.partial, fate);
+            let _ = ending.settle(&cleanup.partial, fate);
         }
     }
 }

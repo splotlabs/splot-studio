@@ -27,9 +27,15 @@ use studio_app::journal::{self, Journal, JournalState, Loaded};
 use studio_app::queue::{Attempt, Cause, Ending, Interruption, ItemState, PartialFate};
 #[cfg(target_os = "linux")]
 use studio_app::recovery::check_partial_path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_app::recovery::{Disk, Kind, RealDisk};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_app::workspace::Workspace;
 use studio_app::{Opening, Prepared};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_domain::job::SourceFingerprint;
 use studio_domain::job::{FailureCode, Stage};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
@@ -214,6 +220,15 @@ impl Harness {
 
     fn state(&self) -> &AppState {
         self.session.state()
+    }
+
+    /// The session's disk work uses `disk`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_disk(self, disk: Arc<dyn Disk + Send + Sync>) -> Self {
+        Self {
+            session: self.session.with_disk(disk),
+            ..self
+        }
     }
 
     /// Delivers worker events until `done` holds.
@@ -628,6 +643,80 @@ fn a_killed_worker_is_lost_and_its_temporary_file_removed() {
     );
     assert_eq!(scratch.media_entries(), ["long.y4m"]);
     assert!(h.state().items()[0].state().can_retry());
+}
+
+/// The real disk, except that a question about a temporary file waits
+/// until the test lets it go on, as a network path that does not answer.
+/// A cleanup on the window thread would go on after the timeout, too late.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct HeldPartials(Mutex<Receiver<()>>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Disk for HeldPartials {
+    fn kind(&self, path: &Path) -> Kind {
+        if path.extension().is_some_and(|e| e == "partial") {
+            let _ = self
+                .0
+                .lock()
+                .map(|release| release.recv_timeout(ANSWER_TIMEOUT));
+        }
+        RealDisk.kind(path)
+    }
+
+    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+        RealDisk.fingerprint(path)
+    }
+}
+
+// Unix only: the worker is found through `/proc` or `lsof` and killed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn intents_keep_working_while_a_killed_workers_cleanup_waits() {
+    let scratch = Scratch::new("killed-held");
+    let source = scratch.media("long.y4m");
+    write_y4m(&source, 320, 180, 60);
+    let (release, held) = mpsc::channel();
+    let mut h = Harness::open(&scratch).with_disk(Arc::new(HeldPartials(Mutex::new(held))));
+    h.dispatch(Intent::PresetEdited(0));
+    h.add(&[source]);
+    h.dispatch(Intent::ConvertRequested);
+    h.pump_until("the temporary file", JOB_TIMEOUT, |s| {
+        s.items()[0].attempt().is_some_and(|a| a.partial.is_some())
+    });
+    let partial = partial_of(&h, 0).unwrap_or_default();
+    let pid = worker_holding(&partial).unwrap_or_else(|| unreachable!("no worker holds it"));
+    kill(pid);
+    h.pump_until("the worker ended", ANSWER_TIMEOUT, |s| {
+        s.items()[0].state() == ItemState::Lost
+    });
+    // The cleanup waits for the disk; the window goes on.
+    for intent in [
+        Intent::PresetEdited(10),
+        Intent::RowSelected(0),
+        Intent::WorkspaceRequested(Workspace::Analyze),
+        Intent::WorkspaceRequested(Workspace::Encode),
+    ] {
+        h.dispatch(intent);
+    }
+    assert_eq!(h.state().settings().preset.get(), 10);
+    assert!(matches!(
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((PartialFate::Pending(_), PartialFate::None))
+    ));
+    assert!(partial.is_file());
+
+    let _ = release.send(());
+    h.pump_until("the cleanup", ANSWER_TIMEOUT, |s| {
+        !matches!(
+            s.items()[0].ending().and_then(Ending::partials),
+            Some((PartialFate::Pending(_), _))
+        )
+    });
+    assert_eq!(
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((&PartialFate::Removed(partial), &PartialFate::None))
+    );
+    assert_eq!(scratch.media_entries(), ["long.y4m"]);
 }
 
 // Linux only: the worker is found (and killed) through `/proc`.
