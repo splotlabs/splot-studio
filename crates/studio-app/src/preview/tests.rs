@@ -11,8 +11,8 @@ use studio_domain::job::{
     SourceReader, Stage, WirePath,
 };
 use studio_domain::preview::{
-    ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, PictureHeader, SamplePlane,
-    SamplePoint, SampleRect,
+    ColorBasis, ColorMatrix, DocumentPictureInfo, MediaTime, OutputEvent, PictureHeader,
+    SamplePlane, SamplePoint, SampleRect,
 };
 use studio_domain::protocol::Event;
 
