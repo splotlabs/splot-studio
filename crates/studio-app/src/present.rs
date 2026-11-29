@@ -59,6 +59,22 @@ pub fn unrecorded(why: &str) -> String {
     )
 }
 
+/// The notice `before` of a section, completed with the text that Studio
+/// kept `path`, the temporary file of a report that did not end, for the
+/// reason `reason`.
+#[must_use]
+pub fn kept_report(before: Option<&str>, path: &Path, reason: &str) -> String {
+    let kept = format!(
+        "Studio kept the temporary report at {} because {}.",
+        path.display(),
+        reason.trim_end_matches('.')
+    );
+    match before {
+        Some(notice) => format!("{notice} {kept}"),
+        None => kept,
+    }
+}
+
 /// The caution for a job that runs although the journal could not save it
 /// before the start, for the reason `why`: the encoder policy of an encode,
 /// or the queue of a decoded export.

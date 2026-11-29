@@ -32,8 +32,19 @@ struct ReportCleanup {
     number: u64,
     partial: PathBuf,
     destination: PathBuf,
-    /// The validation notice that the text about a kept file completes.
-    notice: Option<String>,
+    /// The notice that the text about a kept file completes.
+    notice: Option<Notice>,
+}
+
+/// The notice of the section of a report, as it was when the cleanup
+/// started. The text about a kept file completes it only if it is the same
+/// when the answer comes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Notice {
+    /// The validation notice in Jobs.
+    Validation(Option<String>),
+    /// The notice of the metrics section in Compare.
+    Metrics(Option<String>),
 }
 
 impl ReportCleanups {
@@ -132,12 +143,12 @@ impl Session {
 
     /// Removes `partial`, the temporary file of an unfinished report at
     /// `destination`, if the cleanup rule allows it. The answer comes back on
-    /// [`Route::ReportCleaned`]. If Studio keeps the file and the validation
-    /// notice is still `notice`, the notice then says so.
+    /// [`Route::ReportCleaned`]. If Studio keeps the file and the notice of
+    /// the section is still `notice`, the notice then says so.
     pub(super) fn clean_report_partial(
         &mut self,
         (partial, destination): (PathBuf, PathBuf),
-        notice: Option<String>,
+        notice: Option<Notice>,
     ) {
         self.report_cleanups.made += 1;
         let number = self.report_cleanups.made;
@@ -180,16 +191,23 @@ impl Session {
         };
         let cleanup = pending.remove(at);
         self.persist_staged();
-        match (fate, cleanup.notice) {
-            (PartialFate::Kept { path, reason }, Some(notice))
-                if self.batch.notice.as_ref() == Some(&notice) =>
-            {
-                self.batch.notice = Some(format!(
-                    "{notice} Studio kept the temporary report at {}. {reason}",
-                    path.display()
-                ));
+        let (PartialFate::Kept { path, reason }, Some(notice)) = (fate, cleanup.notice) else {
+            return Outcome::nothing();
+        };
+        let kept =
+            |before: Option<String>| crate::present::kept_report(before.as_deref(), &path, &reason);
+        match notice {
+            Notice::Validation(before) if self.batch.notice == before => {
+                self.batch.notice = Some(kept(before));
                 Outcome {
                     changed: Changed::Phase,
+                    ..Outcome::nothing()
+                }
+            }
+            Notice::Metrics(before) if self.metrics.notice() == before.as_deref() => {
+                self.metrics.report_kept(kept(before));
+                Outcome {
+                    compare: self.metrics.take_dirty(),
                     ..Outcome::nothing()
                 }
             }
@@ -198,21 +216,31 @@ impl Session {
     }
 
     /// Removes on this thread the temporary report files that are still
-    /// recorded. Only shutdown does this.
+    /// recorded. Only shutdown does this. The journal keeps each file that
+    /// Studio keeps, so that the next start reports it.
     pub(super) fn clean_reports_now(&mut self) {
-        let files: Vec<_> = [self.batch.take_partial(), self.metrics.take_partial()]
+        let ended = [self.batch.take_partial(), self.metrics.take_partial()]
             .into_iter()
             .flatten()
-            .chain(
-                self.report_cleanups
-                    .pending
-                    .drain(..)
-                    .map(|cleanup| (cleanup.partial, cleanup.destination)),
-            )
+            .map(|(partial, destination)| ReportCleanup {
+                number: 0,
+                partial,
+                destination,
+                notice: None,
+            });
+        let mut files: Vec<_> = self
+            .report_cleanups
+            .pending
+            .drain(..)
+            .chain(ended)
             .collect();
-        for (partial, destination) in files {
-            let _ = recovery::remove_partial_on(&partial, &destination, &*self.disk);
-        }
+        files.retain(|file| {
+            matches!(
+                recovery::remove_partial_on(&file.partial, &file.destination, &*self.disk),
+                PartialFate::Kept { .. }
+            )
+        });
+        self.report_cleanups.pending = files;
     }
 }
 
@@ -232,6 +260,7 @@ mod tests {
     use crate::journal::StagedFile;
     use crate::queue::{ItemState, PartialFate};
     use crate::recovery::{Disk, Kind, RealDisk};
+    use crate::session::files::Notice;
     use crate::session::{Outcome, Route, Session};
     use crate::state::{AppState, Intent};
     use crate::testing::{Scratch, abs};
@@ -405,13 +434,14 @@ mod tests {
 
         // A kept file completes the notice of the stopped validation worker.
         let stopped = "The validation worker stopped. exit status: 9";
+        let notice = || Some(Notice::Validation(Some(stopped.to_owned())));
         session.batch.notice = Some(stopped.to_owned());
-        session.clean_report_partial((folder.clone(), destination.clone()), Some(stopped.into()));
+        session.clean_report_partial((folder.clone(), destination.clone()), notice());
         assert_eq!(answer(&mut session)?.changed, Changed::Phase);
         assert_eq!(
             session.batch.notice,
             Some(format!(
-                "{stopped} Studio kept the temporary report at {}. it is a folder",
+                "{stopped} Studio kept the temporary report at {} because it is a folder.",
                 folder.display()
             ))
         );
@@ -419,7 +449,7 @@ mod tests {
         // An answer after the notice changed, and a repeated answer, change
         // nothing.
         session.batch.notice = Some(stopped.to_owned());
-        session.clean_report_partial((folder.clone(), destination), Some(stopped.into()));
+        session.clean_report_partial((folder.clone(), destination), notice());
         session.batch.notice = Some("A later notice.".to_owned());
         assert_eq!(answer(&mut session)?.changed, Changed::Nothing);
         assert_eq!(session.batch.notice.as_deref(), Some("A later notice."));
