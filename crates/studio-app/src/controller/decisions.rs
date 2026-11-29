@@ -53,6 +53,7 @@ impl Controller {
         else {
             return;
         };
+        let staging = self.session.borrow().staging();
         let dialog = rfd::AsyncFileDialog::new()
             .set_parent(&window.window().window_handle())
             .set_title("Export Decision Explanation")
@@ -66,7 +67,7 @@ impl Controller {
             let worker = thread::Builder::new()
                 .name("studio-decision-export".into())
                 .spawn(move || {
-                    let done = crate::decisions::export(&path, &text);
+                    let done = crate::decisions::export(&path, &text, staging.as_ref());
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(ctl) = current() {
                             ctl.decision_exported(done);

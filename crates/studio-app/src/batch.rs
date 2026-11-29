@@ -254,6 +254,18 @@ impl Batch {
         None
     }
 
+    /// The temporary file of the report export that runs, with its
+    /// destination.
+    pub(crate) fn partial(&self) -> Option<(&Path, &Path)> {
+        match &self.report.as_ref()?.action {
+            Action::Export {
+                destination,
+                partial: Some(partial),
+            } => Some((partial, destination)),
+            _ => None,
+        }
+    }
+
     pub fn take_partial(&mut self) -> Option<(PathBuf, PathBuf)> {
         let Action::Export {
             destination,

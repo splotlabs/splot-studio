@@ -4,23 +4,29 @@
 //! Saves bounded Analyze reports selected by the user.
 
 use std::cell::RefCell;
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
-use std::path::Path;
+use std::io;
 use std::rc::{Rc, Weak};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread::{self, JoinHandle};
 
 use slint::ComponentHandle;
 
+use crate::journal::Staging;
 use crate::ui::{AppWindow, CoefficientView, TimelineUi};
 
-#[derive(Default)]
 pub(super) struct ReportWriters {
     tasks: RefCell<Vec<JoinHandle<()>>>,
+    /// Records the temporary file of each report in the journal.
+    staging: Option<Staging>,
 }
 
 impl ReportWriters {
+    pub(super) fn new(staging: Option<Staging>) -> Self {
+        Self {
+            tasks: RefCell::default(),
+            staging,
+        }
+    }
+
     pub(super) fn finish(&self) {
         for task in self.tasks.take() {
             let _ = task.join();
@@ -110,10 +116,12 @@ fn save_report(
         };
         let path = chosen.path().to_path_buf();
         let completion = weak.clone();
+        let staging = writers.staging.clone();
         let result = thread::Builder::new()
             .name("analysis-report".into())
             .spawn(move || {
-                let outcome = write_report(&path, snapshot.as_bytes());
+                let outcome =
+                    crate::publish::new_file(&path, snapshot.as_bytes(), staging.as_ref());
                 let _ = completion.upgrade_in_event_loop(move |window| {
                     finish(&window, save_status(outcome));
                 });
@@ -144,56 +152,5 @@ fn save_status(outcome: io::Result<()>) -> slint::SharedString {
             "Choose a new file name. The destination already exists.".into()
         }
         Err(error) => format!("Cannot save the report. {error}").into(),
-    }
-}
-
-fn write_report(path: &Path, contents: &[u8]) -> io::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let stage = path.with_file_name(format!(
-        ".splot-report-{}-{}.tmp",
-        std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&stage)?;
-    let written = file.write_all(contents).and_then(|()| file.sync_all());
-    drop(file);
-    // Publishing a hard link refuses every existing destination, including the source.
-    let published = written.and_then(|()| fs::hard_link(&stage, path));
-    let cleanup = fs::remove_file(&stage);
-    published.and(cleanup)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn report_save_refuses_to_replace_a_source() {
-        let folder =
-            std::env::temp_dir().join(format!("splot-timeline-save-{}", std::process::id()));
-        fs::create_dir(&folder).unwrap_or_else(|error| unreachable!("{error}"));
-        let source = folder.join("source.ivf");
-        fs::write(&source, b"source").unwrap_or_else(|error| unreachable!("{error}"));
-        let report = folder.join("report.txt");
-        let refusal = write_report(&source, b"statistics").err();
-        let actual_source = fs::read(&source);
-        let saved = write_report(&report, b"statistics");
-        let actual_report = fs::read(&report);
-        let kept_files = fs::read_dir(&folder).map(Iterator::count);
-        fs::remove_dir_all(folder).unwrap_or_else(|error| unreachable!("{error}"));
-        assert_eq!(
-            refusal.map(|error| error.kind()),
-            Some(io::ErrorKind::AlreadyExists)
-        );
-        assert_eq!(actual_source.ok().as_deref(), Some(b"source".as_slice()));
-        assert!(saved.is_ok());
-        assert_eq!(
-            actual_report.ok().as_deref(),
-            Some(b"statistics".as_slice())
-        );
-        assert_eq!(kept_files.ok(), Some(2));
     }
 }

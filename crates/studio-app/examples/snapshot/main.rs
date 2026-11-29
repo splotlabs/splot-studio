@@ -473,6 +473,7 @@ fn restored_scenario(now: Instant) -> AppState {
     let journal = Journal {
         exports: studio_app::export_jobs::ExportJobs::default(),
         earlier_metrics: Vec::new(),
+        staged: Vec::new(),
         view: studio_app::journal::JournalView::default(),
         version: studio_app::journal::VERSION,
         next_id: 4,

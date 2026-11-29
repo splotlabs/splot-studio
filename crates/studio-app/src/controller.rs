@@ -160,6 +160,7 @@ impl Controller {
     /// Wires every callback of `window` to `session`, draws it and starts
     /// the engine handshake. `files` are added as if picked.
     pub fn start(window: &AppWindow, session: Session, files: Vec<PathBuf>) -> Rc<Self> {
+        let report_writers = Rc::new(timeline::ReportWriters::new(session.staging()));
         let ctl = Rc::new(Self {
             window: window.as_weak(),
             session: RefCell::new(session),
@@ -170,7 +171,7 @@ impl Controller {
             advanced: RefCell::default(),
             advanced_settle: Timer::default(),
             preset_files: presets::PresetFiles::default(),
-            report_writers: Rc::default(),
+            report_writers,
             batch_files: batch::BatchFiles::default(),
             investigation_task: RefCell::default(),
             export_draft: RefCell::default(),

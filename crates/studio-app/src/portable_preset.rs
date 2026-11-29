@@ -5,10 +5,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::fs::{self, File};
+use std::io::{self, Read};
+use std::path::Path;
 
 use serde::de::{self, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -19,9 +18,10 @@ use studio_domain::options::{
 use studio_domain::protocol::{MAX_MESSAGE_BYTES, OptionsIdentity};
 use studio_domain::settings::{EncoderSettings, OutputKind};
 
+use crate::journal::Staging;
+
 const VERSION: u32 = 1;
 const LIMIT: usize = MAX_MESSAGE_BYTES as usize;
-static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
 /// An import or export failure.
 #[derive(Debug)]
@@ -114,6 +114,7 @@ struct PresetFile {
 ///
 /// Source-specific overrides stay in the request that supplied them. This operation
 /// requires a filesystem that can publish a new hard link in the destination folder.
+/// With `staging`, the journal records its temporary file first.
 ///
 /// # Errors
 /// Returns an error when the settings are invalid or the file cannot be created.
@@ -123,6 +124,7 @@ pub fn export(
     identity: &OptionsIdentity,
     request: &OptionRequest,
     descriptors: &[OptionDescriptor],
+    staging: Option<&Staging>,
 ) -> Result<(), PresetError> {
     check_identity(identity)?;
     let values = request
@@ -143,7 +145,7 @@ pub fn export(
     if bytes.len() > LIMIT {
         return Err(PresetError::Size);
     }
-    publish(path, &bytes)?;
+    crate::publish::new_file(path, &bytes, staging)?;
     Ok(())
 }
 
@@ -303,47 +305,6 @@ fn validate(
         check_value(key, &descriptor.shape, value)?;
     }
     Ok(())
-}
-
-/// Writes `bytes` to a new file at `path`. An existing file is never replaced.
-pub(crate) fn publish(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let folder = path
-        .parent()
-        .filter(|dir| !dir.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    for _ in 0..32 {
-        let index = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
-        let sibling = folder.join(format!(
-            ".splot-studio-{}-{index}.partial",
-            std::process::id()
-        ));
-        match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&sibling)
-        {
-            Ok(mut file) => {
-                let temporary = Temporary(sibling);
-                let written = file.write_all(bytes).and_then(|()| file.sync_all());
-                drop(file);
-                written?;
-                return fs::hard_link(&temporary.0, path);
-            }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Err(io::Error::other(
-        "Choose a folder where Studio can create a temporary file.",
-    ))
-}
-
-struct Temporary(PathBuf);
-
-impl Drop for Temporary {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
 }
 
 fn setting(key: &str, reason: impl Into<String>) -> PresetError {
@@ -532,6 +493,8 @@ impl<'de> Deserialize<'de> for UniqueJson {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
     use studio_domain::options::{OptionMember, OptionMode};
     use studio_domain::settings::{Crf, SpeedPreset};
 
@@ -664,6 +627,7 @@ mod tests {
     }
 
     fn temporary_folder() -> io::Result<PathBuf> {
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
         let index = NEXT_FILE.fetch_add(1, Ordering::Relaxed);
         let folder = std::env::temp_dir().join(format!(
             "splot-portable-test-{}-{index}",
@@ -723,7 +687,7 @@ mod tests {
             ),
         ]);
         let descriptors = described();
-        export(&path, &identity(), &request, &descriptors)?;
+        export(&path, &identity(), &request, &descriptors, None)?;
         let saved: PresetFile = serde_json::from_slice(&fs::read(&path)?)?;
         assert!(!saved.values.contains_key("crop"));
         assert!(!saved.values.contains_key("first_pass"));
@@ -855,7 +819,7 @@ mod tests {
         let target = folder.0.join("preset.json");
         fs::write(&target, b"keep this file")?;
         let request = OptionRequest::from(base());
-        let result = export(&target, &identity(), &request, &[]);
+        let result = export(&target, &identity(), &request, &[], None);
         assert!(
             matches!(result, Err(PresetError::File(error)) if error.kind() == io::ErrorKind::AlreadyExists)
         );
@@ -874,7 +838,7 @@ mod tests {
         std::os::unix::fs::symlink(&target, &link)?;
         let request = OptionRequest::from(base());
         assert!(preview_import(&link, &identity(), &request, &[]).is_err());
-        assert!(export(&link, &identity(), &request, &[]).is_err());
+        assert!(export(&link, &identity(), &request, &[], None).is_err());
         assert_eq!(fs::read(&target)?, b"keep this file");
         assert!(fs::symlink_metadata(&link)?.is_symlink());
         assert_eq!(fs::read_dir(&folder.0)?.count(), 2);

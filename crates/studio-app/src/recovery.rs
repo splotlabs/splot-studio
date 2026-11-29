@@ -11,9 +11,10 @@
 //! temporary files, exactly those paths are removed, and only when each is a
 //! regular file in the destination's folder named the way the engine names
 //! them (`.<destination name>.<random>.partial`, or the same name of the
-//! trace sidecar for a trace temporary file). Nothing is globbed or
-//! deleted recursively, and a symlink, a folder or a file named otherwise
-//! is left alone and reported.
+//! trace sidecar for a trace temporary file). The temporary files that
+//! report and export writers recorded in the journal follow the same rule.
+//! Nothing is globbed or deleted recursively, and a symlink, a folder or a
+//! file named otherwise is left alone and reported.
 
 use std::fs;
 use std::io;
@@ -25,7 +26,7 @@ use studio_domain::trace::sidecar_path;
 
 use crate::analysis::Saved;
 use crate::compare::SavedComparison;
-use crate::journal::{self, Journal, JournalItem, JournalState, JournalView};
+use crate::journal::{self, Journal, JournalItem, JournalState, JournalView, StagedFile};
 use crate::queue::{Attempt, Cause, Destination, Ending, Item, ItemId, ItemState, PartialFate};
 use crate::source::ProbeFailure;
 use crate::workspace::Workspace;
@@ -85,7 +86,7 @@ impl Disk for RealDisk {
     }
 }
 
-/// Why `partial` is not a temporary file the engine made for `destination`,
+/// Why `partial` is not a temporary file that Studio made for `destination`,
 /// or `Ok` when its path is one: same folder, `.<name>.<random>.partial`.
 ///
 /// # Errors
@@ -199,6 +200,12 @@ pub struct Recovered {
     pub settings: OptionRequest,
     /// Temporary files to remove now.
     pub cleanups: Vec<Cleanup>,
+    /// Temporary files of report and export writers to remove now, each
+    /// with the file it was for.
+    pub staged: Vec<(PathBuf, PathBuf)>,
+    /// The recorded temporary files of report and export writers that were
+    /// left alone, as [`PartialFate::Kept`].
+    pub kept_staged: Vec<PartialFate>,
     /// Items that could not be restored: a duplicate id, or a path written
     /// on another kind of system.
     pub dropped: usize,
@@ -311,21 +318,58 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
         .iter()
         .map(|i| i.id.saturating_add(1))
         .fold(journal.next_id.max(1), u64::max);
+    let mut kept_staged = Vec::new();
+    let staged = journal
+        .staged
+        .iter()
+        .filter_map(|file| match plan_staged(file, disk) {
+            (PartialFate::Pending(partial), destination) => Some((partial, destination)),
+            (kept @ PartialFate::Kept { .. }, _) => {
+                kept_staged.push(kept);
+                None
+            }
+            _ => None,
+        })
+        .collect();
     Recovered {
         items,
         next_id,
         settings: journal.settings,
         cleanups,
+        staged,
+        kept_staged,
         dropped,
         view,
         exports,
     }
 }
 
+/// What to do about the recorded temporary file of a report or export
+/// writer, with its destination.
+fn plan_staged(file: &StagedFile, disk: &dyn Disk) -> (PartialFate, PathBuf) {
+    match (file.partial.to_path_buf(), file.destination.to_path_buf()) {
+        (Ok(partial), Ok(destination)) => (plan_partial(&partial, &destination, disk), destination),
+        (partial, _) => (
+            PartialFate::Kept {
+                path: partial.unwrap_or_default(),
+                reason: "its path was written on another kind of system".to_owned(),
+            },
+            PathBuf::new(),
+        ),
+    }
+}
+
 /// Carries out `recovered`'s cleanups with [`remove_partial`] and records
-/// what became of each file in its item.
+/// what became of each file in its item. A staged file that stays is added
+/// to [`Recovered::kept_staged`].
 pub fn clean_up(recovered: &mut Recovered) {
     recovered.exports.clean_up();
+    for (partial, destination) in std::mem::take(&mut recovered.staged) {
+        let fate = remove_partial(&partial, &destination);
+        if matches!(fate, PartialFate::Kept { .. }) {
+            recovered.kept_staged.push(fate);
+        }
+    }
     for cleanup in std::mem::take(&mut recovered.cleanups) {
         let fate = remove_partial(&cleanup.partial, &cleanup.destination);
         let ending = recovered
@@ -577,6 +621,7 @@ mod tests {
     fn journal(state: JournalState) -> Journal {
         Journal {
             earlier_metrics: Vec::new(),
+            staged: Vec::new(),
             version: VERSION,
             next_id: 2,
             exports: crate::export_jobs::ExportJobs::default(),

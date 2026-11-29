@@ -167,7 +167,7 @@ fn snapshot(media: &Path) -> Snapshot {
 fn saved_json(dir: &Scratch) -> Result<Value, Box<dyn std::error::Error>> {
     let path = dir.path("valid.json");
     if !path.exists() {
-        save(&path, snapshot(&dir.path("media")))?;
+        save(&path, snapshot(&dir.path("media")), None)?;
     }
     Ok(serde_json::from_slice(&fs::read(path)?)?)
 }
@@ -214,7 +214,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
     let dir = Scratch::new("investigation-round-trip");
     let media = dir.path("media");
     let path = dir.path("work.json");
-    save(&path, snapshot(&media))?;
+    save(&path, snapshot(&media), None)?;
     // Only the file itself: the temporary file is gone.
     assert_eq!(dir.entries(), ["work.json"]);
 
@@ -307,7 +307,7 @@ fn a_document_open_twice_is_saved_once_and_stays_shown() -> TestResult {
     snapshot.view.documents.insert(1, twin);
     snapshot.view.shown_document = 2;
     let path = dir.path("work.json");
-    save(&path, snapshot)?;
+    save(&path, snapshot, None)?;
     let view = load(&path)?.view;
     assert_eq!(view.documents.len(), 2);
     assert_eq!(
@@ -322,7 +322,7 @@ fn save_never_replaces_a_file_and_leaves_no_temporary_file() -> TestResult {
     let dir = Scratch::new("investigation-no-clobber");
     let target = dir.path("work.json");
     fs::write(&target, b"keep this file")?;
-    let result = save(&target, snapshot(&dir.path("media")));
+    let result = save(&target, snapshot(&dir.path("media")), None);
     assert!(
         matches!(&result, Err(FileError::File(e)) if e.kind() == io::ErrorKind::AlreadyExists),
         "{result:?}"
@@ -335,7 +335,11 @@ fn save_never_replaces_a_file_and_leaves_no_temporary_file() -> TestResult {
     assert_eq!(dir.entries(), ["work.json"]);
 
     // A folder that does not exist: nothing is created.
-    let result = save(&dir.path("no-folder").join("work.json"), snapshot(&dir.0));
+    let result = save(
+        &dir.path("no-folder").join("work.json"),
+        snapshot(&dir.0),
+        None,
+    );
     assert!(matches!(result, Err(FileError::File(_))), "{result:?}");
     assert_eq!(dir.entries(), ["work.json"]);
     Ok(())
@@ -346,13 +350,13 @@ fn save_never_replaces_a_file_and_leaves_no_temporary_file() -> TestResult {
 fn investigation_files_are_not_read_or_written_through_a_link() -> TestResult {
     let dir = Scratch::new("investigation-links");
     let real = dir.path("real.json");
-    save(&real, snapshot(&dir.path("media")))?;
+    save(&real, snapshot(&dir.path("media")), None)?;
     let before = fs::read(&real)?;
     let link = dir.path("link.json");
     std::os::unix::fs::symlink(&real, &link)?;
     assert!(matches!(load(&link), Err(FileError::File(_))));
     assert!(matches!(
-        save(&link, snapshot(&dir.path("media"))),
+        save(&link, snapshot(&dir.path("media")), None),
         Err(FileError::File(_))
     ));
     assert_eq!(fs::read(&real)?, before);
@@ -639,7 +643,7 @@ fn a_moved_folder_relocates_only_the_files_under_it() -> TestResult {
         .chain([document(&outside.join("c.ivf"), JournalOrigin::File)])
         .collect();
     snapshot.view.shown_document = 0;
-    save(&old.join("work.json"), snapshot)?;
+    save(&old.join("work.json"), snapshot, None)?;
     // The folder moved: only a.ivf and b.ivf came with it.
     fs::copy(old.join("work.json"), new.join("work.json"))?;
     fs::write(new.join("media").join("a.ivf"), b"a")?;
@@ -999,7 +1003,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
     let mut snapshot = snapshot(&dir.path("media"));
     snapshot.view.investigation.bookmarks.push(decision_mark());
     let file = dir.path("work.json");
-    save(&file, snapshot)?;
+    save(&file, snapshot, None)?;
     let loaded = load(&file)?;
     let mark = &loaded.view.investigation.bookmarks[1];
     assert_eq!(*mark, decision_mark());
@@ -1088,7 +1092,7 @@ fn the_published_file_of_a_trial_needs_format_8() -> TestResult {
     let mut snapshot = snapshot(&media);
     snapshot.view.experiment = Some(crate::experiment::tests::sample(&media));
     let path = dir.path("work.json");
-    save(&path, snapshot)?;
+    save(&path, snapshot, None)?;
     let mut value: Value = serde_json::from_slice(&fs::read(&path)?)?;
     let file = json!({
         "fingerprint": {"len": 90, "modified": [1_795_000_000, 0]},
@@ -1132,7 +1136,7 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     let mut snapshot = snapshot(&media);
     snapshot.view.experiment = Some(experiment.clone());
     let path = dir.path("work.json");
-    save(&path, snapshot)?;
+    save(&path, snapshot, None)?;
 
     // The results come back. A queue item of the saving system does not.
     let loaded = load(&path)?;
@@ -1549,7 +1553,7 @@ fn a_block_bookmark_keeps_its_block_and_its_decoder_revision() -> TestResult {
     }
     snapshot.view.investigation.bookmarks.push(mark.clone());
     let file = dir.path("work.json");
-    save(&file, snapshot)?;
+    save(&file, snapshot, None)?;
     let loaded = load(&file)?;
     assert_eq!(loaded.view.investigation.bookmarks[1], mark);
     let text = report(

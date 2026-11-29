@@ -11,7 +11,6 @@ use studio_domain::protocol::{Command, ErrorCode, Event};
 
 use super::{Changed, Delivery, Intent, Outcome, Route, Session, UiEffect, Worker, ending_text};
 use crate::export_jobs::{ExportFrameSource, ExportSource, Phase};
-use crate::journal;
 
 #[derive(Clone, Copy)]
 enum Save {
@@ -209,13 +208,12 @@ impl Session {
             .journal
             .as_ref()
             .ok_or_else(|| "Studio cannot save the export queue.".to_owned())?;
-        let bytes = journal::encode(&self.journal_snapshot(self.view()))
-            .map_err(|error| error.to_string())?;
+        let journal = self.journal_snapshot(self.view());
         if let Some(active) = self.export.as_mut() {
             active.save = Some(save);
         }
         let post = Arc::clone(&self.post);
-        writer.submit_confirmed(bytes, move |result| {
+        writer.submit_confirmed(journal, move |result| {
             post(Route::ExportSaved(id), Delivery::JournalSaved(result));
         });
         Ok(())

@@ -19,7 +19,8 @@ use slint::ComponentHandle;
 use super::{Controller, current, with};
 use crate::experiment::Experiment;
 use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record, Snapshot};
-use crate::portable_preset::publish;
+use crate::journal::Staging;
+use crate::publish::new_file;
 use crate::session::{Outcome, Session};
 use crate::ui::{AppWindow, Investigation};
 
@@ -42,9 +43,9 @@ impl Task {
 
 /// The file work of one task, with the values taken on the Slint thread.
 enum Job {
-    Save(PathBuf, Box<Snapshot>),
+    Save(PathBuf, Box<Snapshot>, Option<Staging>),
     Open(PathBuf),
-    Report(PathBuf, String),
+    Report(PathBuf, String, Option<Staging>),
 }
 
 #[derive(Debug)]
@@ -59,17 +60,17 @@ enum Done {
 fn work(job: Job) -> Done {
     let text = |error: FileError| error.to_string();
     match job {
-        Job::Save(path, snapshot) => {
+        Job::Save(path, snapshot, staging) => {
             let held = (
                 snapshot.view.investigation.clone(),
                 snapshot.view.experiment.clone(),
             );
-            let saved = investigation::save(&path, *snapshot);
+            let saved = investigation::save(&path, *snapshot, staging.as_ref());
             Done::Saved(saved.map(|()| held).map_err(text))
         }
         Job::Open(path) => Done::Opened(investigation::load(&path).map(Box::new).map_err(text)),
-        Job::Report(path, report) => {
-            let published = publish(&path, report.as_bytes());
+        Job::Report(path, report, staging) => {
+            let published = new_file(&path, report.as_bytes(), staging.as_ref());
             Done::Reported(published.map_err(|error| text(error.into())))
         }
     }
@@ -290,9 +291,13 @@ impl Controller {
         let session = self.session.borrow();
         let record = session.investigation().record().clone();
         let job = match task {
-            Task::Save => Job::Save(path, Box::new(session.investigation_snapshot())),
+            Task::Save => Job::Save(
+                path,
+                Box::new(session.investigation_snapshot()),
+                session.staging(),
+            ),
             Task::Open => Job::Open(path),
-            Task::Report => Job::Report(path, session.investigation_report()),
+            Task::Report => Job::Report(path, session.investigation_report(), session.staging()),
         };
         drop(session);
         let Some((id, left)) = self.investigation_task.borrow_mut().start(record) else {

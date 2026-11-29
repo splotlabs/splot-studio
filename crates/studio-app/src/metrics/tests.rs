@@ -360,6 +360,11 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
     // Only the answer to the export names its temporary file.
     metrics.event(request + 1, prepared("/reports/.other.partial"));
     metrics.event(*request, prepared("/reports/.metrics.json.abc.partial"));
+    // The session journals it until the export ends.
+    assert_eq!(
+        metrics.partial(),
+        Some((Path::new("/reports/.metrics.json.abc.partial"), destination))
+    );
     let exported = Event::CompareMetricsExported {
         measurement: id,
         bytes: 321,
@@ -370,6 +375,7 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
         Some("The report was exported: metrics.json, 321 bytes.")
     );
     assert!(metrics.can_export());
+    assert_eq!(metrics.partial(), None);
     assert_eq!(metrics.take_partial(), None);
 
     // A refusal is shown. The engine ending mid-export leaves the file to remove.

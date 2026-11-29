@@ -577,6 +577,12 @@ impl Metrics {
         )]
     }
 
+    /// The temporary file of the export that runs, with its destination.
+    pub(crate) fn partial(&self) -> Option<(&Path, &Path)> {
+        let export = self.export.as_ref()?;
+        Some((export.partial.as_deref()?, &export.destination))
+    }
+
     /// Ends the export. Returns the temporary file of an export that did
     /// not end, with its destination.
     pub(crate) fn take_partial(&mut self) -> Option<(PathBuf, PathBuf)> {

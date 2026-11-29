@@ -9,7 +9,6 @@ use studio_domain::protocol::{BuildIdentity, Command, Event};
 
 use crate::activity;
 use crate::engine::Delivery;
-use crate::journal;
 use crate::state::Intent;
 
 use super::{HELLO_ID, Outcome, Route, Session};
@@ -296,13 +295,9 @@ impl Session {
             return self.start_prepared(id, now);
         };
         let journal = self.journal_snapshot(self.view());
-        let bytes = match journal::encode(&journal) {
-            Ok(bytes) => bytes,
-            Err(error) => return self.journal_failed(id, &error.to_string(), now),
-        };
         let post = Arc::clone(&self.post);
         self.encode_save = Some(id);
-        writer.submit_confirmed(bytes, move |result| {
+        writer.submit_confirmed(journal, move |result| {
             post(Route::Journal(id), Delivery::JournalSaved(result));
         });
         Outcome::nothing()

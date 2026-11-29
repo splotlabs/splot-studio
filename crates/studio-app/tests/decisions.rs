@@ -761,7 +761,7 @@ fn copy_and_export(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>
     assert_eq!(*clipboard.borrow(), explanation, "Ctrl+C in a list");
 
     let target = scratch.media("explanation.txt");
-    let said = studio_app::decisions::export(&target, &explanation);
+    let said = studio_app::decisions::export(&target, &explanation, None);
     assert_eq!(said, ("Studio saved the explanation.".to_owned(), false));
     assert_eq!(fs::read_to_string(&target).ok(), Some(explanation.clone()));
     rig.session.decisions_said(said);
@@ -770,7 +770,7 @@ fn copy_and_export(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>
     assert!(!rig.global().get_notice_problem());
 
     // An existing file is never replaced.
-    let again = studio_app::decisions::export(&target, "another text");
+    let again = studio_app::decisions::export(&target, "another text", None);
     assert_eq!(
         again,
         (
@@ -785,7 +785,7 @@ fn copy_and_export(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<String>
 
     // A destination that cannot be created says why and leaves nothing.
     let missing = scratch.media("missing").join("explanation.txt");
-    let failed = studio_app::decisions::export(&missing, &explanation);
+    let failed = studio_app::decisions::export(&missing, &explanation, None);
     assert!(
         failed.1 && failed.0.starts_with("Cannot create the file."),
         "{failed:?}"

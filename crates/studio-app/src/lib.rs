@@ -48,6 +48,7 @@ pub mod metrics;
 pub mod portable_preset;
 pub mod present;
 pub mod preview;
+mod publish;
 pub mod queue;
 pub mod recovery;
 pub mod render;
