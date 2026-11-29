@@ -74,6 +74,17 @@ pub(super) fn controls(rig: &mut Rig, scratch: &Scratch) {
     );
     assert!(rig.selected().is_some());
     assert!(rig.global().get_selected_offset().parse::<u64>().is_ok());
+    // A click on the first bucket, with the top of the graph above the
+    // window, focuses the graph and does not scroll the page (#222). Its
+    // keys work.
+    let clicked = rig.click_cut_control(true, 20, Key::LeftArrow);
+    assert!(
+        matches!(
+            clicked.as_slice(),
+            [Input::TimelineSelect(_), Input::TimelineStep(-1)]
+        ),
+        "{clicked:?}"
+    );
     for (scheme, scale, file_name) in [
         (
             ColorScheme::Light,

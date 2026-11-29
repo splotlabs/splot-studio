@@ -32,3 +32,49 @@ export component KeyboardFocus inherits FocusScope {
         self.from-keyboard = true;
     }
 }
+
+// A KeyboardFocus that a press focuses without a move of the page. Slint
+// scrolls each ScrollView around an element that gets the focus until all
+// of the element shows (`publish_focus_item` in i-slint-core 1.19.0). Thus
+// the child `point` holds the focus: after a press it is a zero-size point
+// at the press position, after Tab it is the whole control. The keys go
+// from `point` to this scope, which never takes the focus itself.
+export component PressFocus inherits FocusScope {
+    out property <bool> ring: point.ring;
+    // The press position, in the coordinates of this control.
+    property <length> press-x;
+    property <length> press-y;
+    property <bool> pressed;
+    // The focus went from the control.
+    callback focus-ended();
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    // Focuses the control at the press position `x`, `y` in window
+    // coordinates. A position outside the control, such as a row that the
+    // list scrolled away, goes to the nearest edge of the control.
+    public function focus-at(x: length, y: length) {
+        self.press-x = max(0px, min(self.width, x - self.absolute-position.x));
+        self.press-y = max(0px, min(self.height, y - self.absolute-position.y));
+        self.pressed = true;
+        point.focus();
+    }
+
+    public function keyboard-used() {
+        point.keyboard-used();
+    }
+
+    point := KeyboardFocus {
+        x: root.pressed ? root.press-x : 0;
+        y: root.pressed ? root.press-y : 0;
+        width: root.pressed ? 0 : root.width;
+        height: root.pressed ? 0 : root.height;
+        enabled: root.enabled;
+        // A press between the control's touch areas would focus all of it.
+        focus-on-click: false;
+        focus-lost => {
+            root.pressed = false;
+            root.focus-ended();
+        }
+    }
+}
