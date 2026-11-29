@@ -388,7 +388,9 @@ impl Experiment {
 
     /// Records the outcome of each trial whose item ended. Returns whether
     /// anything changed. An outcome is recorded once: a later retry of the
-    /// item is not part of the experiment.
+    /// item is not part of the experiment. Until then, a trial keeps the
+    /// destination of its item: a destination check can give it the next
+    /// free name after it was queued.
     pub fn follow(&mut self, items: &[Item], now: Instant) -> bool {
         let mut changed = false;
         for trial in self.trials.iter_mut().filter(|t| t.outcome.is_none()) {
@@ -402,7 +404,17 @@ impl Experiment {
                 Some(None) => Some(TrialOutcome::NotRun {
                     message: "The job left the list before it ran.".into(),
                 }),
-                Some(Some(item)) => item.ending().map(|ending| outcome_of(item, ending, now)),
+                Some(Some(item)) => {
+                    let job = item
+                        .submission()
+                        .map(|s| &s.job)
+                        .or_else(|| item.attempt().map(|a| &a.job));
+                    if let Some(job) = job.filter(|j| j.destination != trial.job.destination) {
+                        trial.job.destination = job.destination.clone();
+                        changed = true;
+                    }
+                    item.ending().map(|ending| outcome_of(item, ending, now))
+                }
             };
             if outcome.is_some() {
                 trial.outcome = outcome;

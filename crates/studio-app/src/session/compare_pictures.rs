@@ -133,7 +133,8 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
-            | Delivery::FreeSpace(_) => Vec::new(),
+            | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_) => Vec::new(),
         };
         let mut outcome = self.run_compare_pictures(effects);
         if self.compare_pictures.changed() {

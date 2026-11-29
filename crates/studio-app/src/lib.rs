@@ -293,7 +293,6 @@ pub fn build_with_engine(
                             "no thread to save it with ({e})"
                         ))),
                         std::time::Instant::now(),
-                        &RealDisk,
                     );
                     None
                 }

@@ -20,7 +20,7 @@ use super::*;
 use crate::activity::Input as JobInput;
 use crate::recovery::{Disk, Kind};
 use crate::state::{AppState, Effect as StateEffect, Intent};
-use crate::testing::abs;
+use crate::testing::{abs, apply_checked};
 
 const STAGE: PictureBox = PictureBox {
     width: 832,
@@ -786,7 +786,7 @@ fn facts() -> SourceFacts {
 fn the_scene_follows_the_file_from_source_to_live_to_result() {
     let now = Instant::now();
     let mut state = AppState::default();
-    let apply = |state: &mut AppState, intent| state.apply(intent, now, &NoFiles).effects;
+    let apply = |state: &mut AppState, intent| apply_checked(state, intent, now, &NoFiles).effects;
     apply(
         &mut state,
         Intent::EngineAnswered(Ok(studio_domain::protocol::Capabilities {

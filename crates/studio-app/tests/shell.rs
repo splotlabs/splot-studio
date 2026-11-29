@@ -83,22 +83,20 @@ fn eight_files() -> AppState {
     let paths: Vec<PathBuf> = (0..8)
         .map(|i| PathBuf::from(format!("/media/clip {i}.y4m")))
         .collect();
-    let mut effects = state
-        .apply(Intent::FilesOpened(paths), now, &NoFiles)
-        .effects;
-    while let Some(Effect::Probe { request, .. }) = effects.pop() {
-        effects.extend(
-            state
-                .apply(
-                    Intent::ProbeAnswered {
-                        id: request.id,
-                        result: Ok(facts()),
-                    },
-                    now,
-                    &NoFiles,
-                )
-                .effects,
-        );
+    let mut effects = state.apply(Intent::FilesOpened(paths), now).effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request, .. } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(facts()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
     }
     state
 }
@@ -116,11 +114,7 @@ fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel
 }
 
 fn workspace(state: &mut AppState, workspace: Workspace) {
-    state.apply(
-        Intent::WorkspaceRequested(workspace),
-        Instant::now(),
-        &NoFiles,
-    );
+    state.apply(Intent::WorkspaceRequested(workspace), Instant::now());
 }
 
 #[test]

@@ -1,12 +1,45 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Helpers for unit tests: platform-absolute fixture paths and scratch
-//! directories for tests that touch real files.
+//! Helpers for unit tests: platform-absolute fixture paths, scratch
+//! directories for tests that touch real files, and a state driven with
+//! destination checks answered at once.
 
 use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+
+use crate::activity::Changed;
+use crate::recovery::Disk;
+use crate::state::{AppState, Effect, Intent, Update};
+
+/// Applies `intent` to `state` and answers each destination check on
+/// `disk` at once, as a fast disk would. Returns the other effects.
+pub fn apply_checked(
+    state: &mut AppState,
+    intent: Intent,
+    now: Instant,
+    disk: &dyn Disk,
+) -> Update {
+    let mut update = state.apply(intent, now);
+    while let Some(index) = update
+        .effects
+        .iter()
+        .position(|e| matches!(e, Effect::CheckDestinations { .. }))
+    {
+        let Effect::CheckDestinations { id, check } = update.effects.remove(index) else {
+            unreachable!("a check");
+        };
+        let result = Ok(check.run(disk));
+        let answer = state.apply(Intent::DestinationsChecked { id, result }, now);
+        if answer.changed == Changed::Phase {
+            update.changed = Changed::Phase;
+        }
+        update.effects.extend(answer.effects);
+    }
+    update
+}
 
 /// A platform-absolute path from a Unix-looking one: `/out/clip.ivf`
 /// stays as it is on Unix and becomes `C:\out\clip.ivf` on Windows, where
