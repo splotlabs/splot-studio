@@ -196,8 +196,6 @@ impl Session {
             if let Some(job) = self.exports.job(id) {
                 job.failure(message);
             }
-            self.exports
-                .interrupt("Studio could not save the export queue.");
             self.persist();
             let _ = self.release_export(now);
         }
@@ -236,23 +234,24 @@ impl Session {
         {
             return self.release_export(now);
         }
-        let journal_saved = result.is_ok();
-        let result = match (save, result) {
-            (Save::Start, Ok(())) => self.start_export_worker(id),
-            (Save::Proceed, Ok(())) => self.send_export(id, Command::ExportProceed),
-            (_, Err(error)) => {
-                self.exports
-                    .interrupt("Studio could not save the export queue.");
-                Err(format!("Cannot save the export job. {error}"))
+        // A failed save does not stop the export. The row shows the caution,
+        // and after a failed save of the temporary files also their caution.
+        if let (Err(why), Some(job)) = (result, self.exports.job(id)) {
+            if matches!(save, Save::Proceed) {
+                job.unrecorded = Some(why.clone());
             }
+            job.unsaved = Some(why);
+        }
+        let result = match save {
+            Save::Start => self.start_export_worker(id),
+            Save::Proceed => self.send_export(id, Command::ExportProceed),
         };
         let mut outcome = export_changed();
         if let Err(message) = result {
-            if journal_saved
-                && self
-                    .export
-                    .as_ref()
-                    .is_some_and(|active| active.worker.is_some())
+            if self
+                .export
+                .as_ref()
+                .is_some_and(|active| active.worker.is_some())
             {
                 self.interrupt_export(id, message);
             } else {
