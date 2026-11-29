@@ -104,11 +104,14 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-/// A worker whose pipes the test drives step by step.
+/// A worker whose pipes the test drives step by step. It answers each
+/// temporary file at once, as an app without a journal does, unless the
+/// test clears `answer_temps`.
 struct Live {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
+    answer_temps: bool,
 }
 
 impl Live {
@@ -125,6 +128,7 @@ impl Live {
             child,
             stdin,
             stdout,
+            answer_temps: true,
         })
     }
 
@@ -135,7 +139,18 @@ impl Live {
     }
 
     fn next(&mut self) -> Result<Envelope<Event>, Box<dyn Error>> {
-        Ok(read_message::<Event>(&mut self.stdout)?.ok_or("worker closed stdout")?)
+        let event = read_message::<Event>(&mut self.stdout)?.ok_or("worker closed stdout")?;
+        if let Event::Working { partial } = &event.body
+            && self.answer_temps
+            && self.stdin.is_some()
+        {
+            let answer = Command::TempRecorded {
+                partial: partial.clone(),
+                failure: None,
+            };
+            self.send(event.request_id, answer)?;
+        }
+        Ok(event)
     }
 
     /// Reads events until one matches `until`, returning all of them.
@@ -882,6 +897,143 @@ fn cancel_is_acknowledged_then_the_job_stops_clean() -> TestResult {
     Ok(())
 }
 
+/// Starts a long job that waits for the record of its output's temporary
+/// file. Returns the worker, that file and the source.
+fn held_job(dir: &Path) -> Result<(Live, std::path::PathBuf, std::path::PathBuf), Box<dyn Error>> {
+    let src = long_clip(dir)?;
+    let dst = dir.join("out.ivf");
+    let mut live = Live::spawn()?;
+    live.answer_temps = false;
+    live.send(
+        1,
+        Command::Start {
+            job: spec(&src, &dst, OutputKind::Ivf),
+            live: None,
+        },
+    )?;
+    let seen = live.read_until(|e| matches!(e, Event::Working { .. } | Event::Failed { .. }))?;
+    let Some(Event::Working { partial }) = seen.last().map(|e| &e.body) else {
+        return Err(format!("{seen:?}").into());
+    };
+    Ok((live, partial.to_path_buf()?, src))
+}
+
+/// The job writes no byte of its output before the app has recorded the
+/// temporary file, and refuses an answer for another file.
+#[test]
+fn a_job_writes_only_after_the_record_of_its_temporary_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (mut live, partial, src) = held_job(dir.path())?;
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(
+        std::fs::metadata(&partial)?.len(),
+        0,
+        "bytes before the record"
+    );
+    let other = dir.path().join("out.ivf");
+    let answer = |path: &Path| Command::TempRecorded {
+        partial: WirePath::from_path(path),
+        failure: None,
+    };
+    live.send(1, answer(&other))?;
+    let refused = live.next()?;
+    assert!(
+        matches!(
+            refused.body,
+            Event::Error {
+                code: ErrorCode::WrongState,
+                ..
+            }
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(std::fs::metadata(&partial)?.len(), 0);
+    live.send(1, answer(&partial))?;
+    live.read_until(|e| matches!(e, Event::Progress { progress } if progress.bytes_written > 0))?;
+    live.send(1, Command::Cancel)?;
+    live.read_until(terminal)?;
+    drop(live.stdin.take());
+    assert_eq!(live.child.wait()?.code(), Some(0));
+    assert_eq!(
+        leftovers(dir.path(), &[&src]),
+        Vec::<std::path::PathBuf>::new()
+    );
+    Ok(())
+}
+
+/// A cancel while the job waits for the record stops it and removes the file.
+#[test]
+fn a_cancel_while_waiting_for_the_record_removes_the_temporary_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (mut live, partial, src) = held_job(dir.path())?;
+    live.send(1, Command::Cancel)?;
+    let rest = live.read_until(terminal)?;
+    assert!(
+        matches!(rest.last().map(|e| &e.body), Some(Event::Cancelled)),
+        "{rest:?}"
+    );
+    assert!(!partial.exists());
+    drop(live.stdin.take());
+    assert_eq!(live.child.wait()?.code(), Some(0));
+    assert_eq!(
+        leftovers(dir.path(), &[&src]),
+        Vec::<std::path::PathBuf>::new()
+    );
+    Ok(())
+}
+
+/// The app is lost while the job waits for the record: the worker cancels,
+/// removes the file and exits.
+#[test]
+fn a_lost_app_while_waiting_for_the_record_leaves_no_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (mut live, partial, src) = held_job(dir.path())?;
+    drop(live.stdin.take());
+    let rest = live.read_until(terminal)?;
+    assert!(
+        matches!(rest.last().map(|e| &e.body), Some(Event::Cancelled)),
+        "{rest:?}"
+    );
+    assert_eq!(live.child.wait()?.code(), Some(0));
+    assert!(!partial.exists());
+    assert_eq!(
+        leftovers(dir.path(), &[&src]),
+        Vec::<std::path::PathBuf>::new()
+    );
+    Ok(())
+}
+
+/// A failed record fails the job with its reason and removes the file.
+#[test]
+fn a_failed_record_fails_the_job_and_removes_the_temporary_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (mut live, partial, src) = held_job(dir.path())?;
+    live.send(
+        1,
+        Command::TempRecorded {
+            partial: WirePath::from_path(&partial),
+            failure: Some("The disk is full.".into()),
+        },
+    )?;
+    let rest = live.read_until(terminal)?;
+    assert!(
+        matches!(
+            rest.last().map(|e| &e.body),
+            Some(Event::Failed { failure })
+                if failure.code == FailureCode::Output && failure.message.contains("The disk is full.")
+        ),
+        "{rest:?}"
+    );
+    assert!(!partial.exists());
+    drop(live.stdin.take());
+    assert_eq!(live.child.wait()?.code(), Some(0));
+    assert_eq!(
+        leftovers(dir.path(), &[&src]),
+        Vec::<std::path::PathBuf>::new()
+    );
+    Ok(())
+}
+
 /// Closing the worker's input cancels the job; it still reports and cleans up.
 #[test]
 fn stdin_eof_mid_job_cancels() -> TestResult {
@@ -972,6 +1124,8 @@ fn a_non_reading_peer_neither_deadlocks_nor_loses_the_terminal() -> TestResult {
             live: None,
         },
     )?;
+    // The job writes once its temporary file is answered.
+    live.read_until(|e| matches!(e, Event::Working { .. }))?;
     let mut stdin = live.stdin.take().ok_or("no stdin")?;
     // Far more replies than the pipe holds; written from another thread
     // because the worker stops reading once its reply backlog is full.

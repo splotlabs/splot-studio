@@ -48,11 +48,14 @@ use studio_domain::validation::{VALIDATION_SCHEMA, ValidationCompletion, Validat
 const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 
 /// An inspect process whose pipes the test drives.
+/// An inspect process. It answers each temporary report file at once, as
+/// an app without a journal does, unless the test clears `answer_temps`.
 struct Inspect {
     child: Child,
     stdin: Option<ChildStdin>,
     stdout: ChildStdout,
     next_id: u64,
+    answer_temps: bool,
 }
 
 impl Inspect {
@@ -74,7 +77,26 @@ impl Inspect {
             stdin,
             stdout,
             next_id: 1,
+            answer_temps: true,
         })
+    }
+
+    /// Answers the temporary file `partial` of request `request_id`.
+    fn record(
+        &mut self,
+        request_id: u64,
+        partial: &WirePath,
+        failure: Option<String>,
+    ) -> Result<(), Box<dyn Error>> {
+        let answer = Command::TempRecorded {
+            partial: partial.clone(),
+            failure,
+        };
+        write_message(
+            self.stdin.as_mut().ok_or("stdin closed")?,
+            &Envelope::new(request_id, answer),
+        )?;
+        Ok(())
     }
 
     /// Writes all `commands` at once and returns their request ids.
@@ -94,9 +116,16 @@ impl Inspect {
     }
 
     fn next(&mut self) -> Result<Envelope<Event>, Box<dyn Error>> {
-        Ok(read_event(&mut self.stdout)?
+        let event = read_event(&mut self.stdout)?
             .ok_or("inspect closed stdout")?
-            .0)
+            .0;
+        if let Event::BatchExportPrepared { partial, .. }
+        | Event::CompareMetricsExportPrepared { partial, .. } = &event.body
+            && self.answer_temps
+        {
+            self.record(event.request_id, partial, None)?;
+        }
+        Ok(event)
     }
 
     /// Sends one command and returns its one answer.

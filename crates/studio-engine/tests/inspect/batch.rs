@@ -156,6 +156,112 @@ fn check_export(inspect: &mut Inspect, destination: &Path, validation: u64) -> T
     Ok(())
 }
 
+/// Validates a missing file, whose report can be exported, and starts the
+/// export to `destination` without answering its temporary file. Returns
+/// the export request ID and the temporary file.
+fn held_export(
+    inspect: &mut Inspect,
+    source: &Path,
+    destination: &Path,
+) -> Result<(u64, WirePath), Box<dyn std::error::Error>> {
+    inspect.answer_temps = false;
+    let validation = inspect.next_id;
+    inspect.send(vec![validate(source)])?;
+    outcome(inspect, validation)?;
+    let [request] = inspect.send(vec![Command::BatchExport {
+        validation,
+        destination: WirePath::from_path(destination),
+        format: ReportFormat::Json,
+    }])?[..] else {
+        return Err("one id".into());
+    };
+    let prepared = inspect.next()?;
+    assert_eq!(prepared.request_id, request);
+    let Event::BatchExportPrepared { partial, .. } = prepared.body else {
+        return Err(format!("{:?}", prepared.body).into());
+    };
+    Ok((request, partial))
+}
+
+/// The process writes no byte of a report before the app has recorded its
+/// temporary file, and refuses an answer for another file.
+#[test]
+fn a_report_is_written_only_after_the_record_of_its_temporary_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let destination = dir.path().join("report.json");
+    let mut inspect = Inspect::spawn()?;
+    let (request, partial) =
+        held_export(&mut inspect, &dir.path().join("missing.obu"), &destination)?;
+    let path = partial.to_path_buf()?;
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert_eq!(fs::metadata(&path)?.len(), 0, "bytes before the record");
+    assert!(!destination.exists());
+
+    inspect.record(request, &WirePath::from_path(&destination), None)?;
+    let refused = inspect.next()?;
+    assert_eq!(refused.request_id, request);
+    assert!(
+        matches!(
+            refused.body,
+            Event::Error {
+                code: ErrorCode::WrongState,
+                ..
+            }
+        ),
+        "{:?}",
+        refused.body
+    );
+    assert_eq!(fs::metadata(&path)?.len(), 0);
+
+    inspect.record(request, &partial, None)?;
+    let done = inspect.next()?;
+    assert_eq!(done.request_id, request);
+    assert!(
+        matches!(done.body, Event::BatchExported { bytes, .. } if bytes > 0),
+        "{:?}",
+        done.body
+    );
+    assert!(!path.exists());
+    assert!(fs::metadata(&destination)?.len() > 0);
+    Ok(())
+}
+
+/// A failed record ends the export without a report or a temporary file.
+#[test]
+fn a_report_whose_record_failed_leaves_no_file() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let destination = dir.path().join("report.json");
+    let mut inspect = Inspect::spawn()?;
+    let (request, partial) =
+        held_export(&mut inspect, &dir.path().join("missing.obu"), &destination)?;
+    inspect.record(request, &partial, Some("The disk is full.".into()))?;
+    let refused = inspect.next()?;
+    assert_eq!(refused.request_id, request);
+    assert!(
+        matches!(&refused.body, Event::Error { message, .. } if message.contains("The disk is full.")),
+        "{:?}",
+        refused.body
+    );
+    assert!(!partial.to_path_buf()?.exists());
+    assert!(!destination.exists());
+    Ok(())
+}
+
+/// The app is lost while a report waits for its record: the process ends
+/// and removes the temporary file.
+#[test]
+fn a_report_waiting_for_its_record_ends_with_the_input() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let destination = dir.path().join("report.json");
+    let mut inspect = Inspect::spawn()?;
+    let (_, partial) = held_export(&mut inspect, &dir.path().join("missing.obu"), &destination)?;
+    drop(inspect.stdin.take());
+    assert!(inspect.child.wait()?.success());
+    assert!(!partial.to_path_buf()?.exists());
+    assert!(!destination.exists());
+    Ok(())
+}
+
 #[test]
 fn archive_caps_retained_reports_and_only_forgets_on_request() -> TestResult {
     let dir = tempfile::tempdir()?;

@@ -52,6 +52,7 @@ mod export;
 mod investigation;
 mod metrics;
 mod preflight;
+mod record;
 mod related;
 mod trace;
 
@@ -93,6 +94,9 @@ pub enum Route {
     Export(u64),
     /// The confirmed journal write for this export job.
     ExportSaved(u64),
+    /// The journal write that an answer to a temporary file announcement
+    /// waits for, by answer number.
+    TempRecorded(u64),
     /// The process that measures a trial of the experiment, by spawn number.
     Experiment(u64),
     /// The check of the source identity of the experiment, by check number.
@@ -220,6 +224,9 @@ pub struct Session {
     prepared: Option<(u64, JobSpec)>,
     encode_save: Option<u64>,
     confirming: Option<(u64, usize)>,
+    /// Answers to temporary file announcements that wait for the journal.
+    records: Vec<record::Pending>,
+    records_made: u64,
     preview: Preview,
     /// The open inspection read whose playback panel is visible.
     playback_document: Option<u64>,
@@ -317,6 +324,8 @@ impl Session {
             prepared: None,
             encode_save: None,
             confirming: None,
+            records: Vec::new(),
+            records_made: 0,
             preview: Preview::new(),
             playback_document: None,
             previewer: None,
@@ -969,8 +978,22 @@ impl Session {
         }
     }
 
-    /// Routes one worker delivery.
+    /// Routes one worker delivery. A temporary file that it announces is
+    /// answered once a journal that holds it is on disk, or at once when
+    /// this session saves no journal.
     pub fn deliver(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
+        let announced = record::announced(&delivery);
+        let outcome = self.deliver_to(route, delivery, now);
+        if !self.shut_down && matches!(route, Route::Batch(_) | Route::Metrics(_)) {
+            self.persist_staged();
+        }
+        if let Some((request, partial)) = announced {
+            self.acknowledge_temp(route, request, partial);
+        }
+        outcome
+    }
+
+    fn deliver_to(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
         let nothing = Outcome::nothing();
         if self.shut_down {
             return nothing;
@@ -1055,21 +1078,14 @@ impl Session {
             },
             Route::Preview(spawn) => self.deliver_preview(spawn, delivery),
             Route::Inspect(spawn) => self.deliver_inspect(spawn, delivery),
-            Route::Batch(spawn) => {
-                let outcome = self.deliver_batch(spawn, delivery, now);
-                self.persist_staged();
-                outcome
-            }
+            Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
-            Route::Metrics(spawn) => {
-                let outcome = self.deliver_metrics(spawn, delivery);
-                self.persist_staged();
-                outcome
-            }
+            Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
             Route::ExportSaved(id) => self.export_saved(id, delivery, now),
+            Route::TempRecorded(key) => self.temp_journalled(key, delivery),
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
             Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
@@ -1462,8 +1478,7 @@ impl Session {
 
     /// Saves the journal when the announced temporary report files changed,
     /// as the encode path saves its announced temporary files. The engine
-    /// does not wait for this save, so a stop of both processes right after
-    /// the announcement can leave the file without a record.
+    /// writes to the file only after a journal that holds it is on disk.
     fn persist_staged(&mut self) {
         if self.saved_staged != self.engine_staged() {
             self.persist();

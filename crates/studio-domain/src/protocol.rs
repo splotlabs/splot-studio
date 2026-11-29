@@ -52,7 +52,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 37;
+pub const PROTOCOL_VERSION: u32 = 38;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -236,6 +236,23 @@ pub enum Command {
     /// Worker only. Permit the verified export to publish its files.
     /// Use the request ID from [`Event::ExportPublishReady`].
     ExportPublish,
+    /// Answers [`Event::Working`], [`Event::BatchExportPrepared`] or
+    /// [`Event::CompareMetricsExportPrepared`] with the request ID of that
+    /// event. The engine writes no byte to the announced file before this
+    /// answer. Send it when a journal that names the file is on disk, or at
+    /// once when the app saves no journal. The engine refuses an answer for
+    /// a file it does not wait for with [`ErrorCode::WrongState`] and keeps
+    /// waiting. It ignores an answer for a job that has ended or stops, as
+    /// an answer can cross a cancel, and sends no reply to an accepted
+    /// answer. A cancel or the end of input stops the wait and removes the
+    /// file.
+    TempRecorded {
+        /// The announced temporary file.
+        partial: WirePath,
+        /// Why the app could not record the file. The engine then removes
+        /// the file and ends the job or the export with this reason.
+        failure: Option<String>,
+    },
     /// Asks the running job to stop. Use the export request ID to cancel an export.
     /// [`Event::CancelRequested`] acknowledges
     /// the request; only [`Event::Cancelled`] means the job has stopped.
@@ -751,6 +768,8 @@ pub enum Event {
         values: Vec<EffectiveOption>,
     },
     /// One temporary file now exists and can be recorded for crash recovery.
+    /// The worker writes nothing to it before [`Command::ExportProceed`],
+    /// which acknowledges all the files of the export.
     ExportTempCreated {
         /// The registered path and identity.
         file: ExportTemp,
@@ -788,9 +807,10 @@ pub enum Event {
     /// The job created a temporary file beside the destination, before any
     /// output is written. The first is the output. A job with a decision
     /// trace then sends a second one for its sidecar
-    /// (`.<sidecar name>.<random>.partial`). If the worker dies without a
-    /// terminal event, these files are what it leaves behind. After any
-    /// terminal event they are gone.
+    /// (`.<sidecar name>.<random>.partial`). The job writes nothing to the
+    /// file and announces no other file before [`Command::TempRecorded`]
+    /// names it. If the worker dies without a terminal event, these files
+    /// are what it leaves behind. After any terminal event they are gone.
     Working {
         /// The temporary file.
         partial: WirePath,
@@ -1084,7 +1104,8 @@ pub enum Event {
         /// The findings from `first`.
         findings: Vec<Finding>,
     },
-    /// The worker allocated the temporary file for a report export.
+    /// The worker allocated the temporary file for a report export. It
+    /// writes nothing to the file before [`Command::TempRecorded`] names it.
     BatchExportPrepared {
         /// The request ID that identifies the report.
         validation: u64,
@@ -1140,6 +1161,8 @@ pub enum Event {
         end: MetricEnd,
     },
     /// A metric report has a temporary file in the destination directory.
+    /// The process writes nothing to the file before
+    /// [`Command::TempRecorded`] names it.
     CompareMetricsExportPrepared {
         /// The request ID of the measurement.
         measurement: u64,

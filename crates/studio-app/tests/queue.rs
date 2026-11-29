@@ -305,7 +305,22 @@ fn worker_holding(partial: &Path) -> Option<u32> {
     None
 }
 
-#[cfg(target_os = "linux")]
+/// The worker process that has `partial` open (macOS), found through
+/// `lsof`, so parallel tests never kill each other's workers.
+#[cfg(target_os = "macos")]
+fn worker_holding(partial: &Path) -> Option<u32> {
+    let listed = Process::new("lsof")
+        .args(["-t", "--"])
+        .arg(partial)
+        .output()
+        .ok()?;
+    String::from_utf8_lossy(&listed.stdout)
+        .lines()
+        .filter_map(|line| line.trim().parse::<u32>().ok())
+        .find(|pid| *pid != std::process::id())
+}
+
+#[cfg(unix)]
 fn kill(pid: u32) {
     let status = Process::new("kill")
         .args(["-KILL", &pid.to_string()])
@@ -643,6 +658,56 @@ fn after_a_crash_with_a_killed_worker_the_reload_cleans_up_and_retry_converts() 
     assert_eq!(report.frames, 60);
     assert_eq!(scratch.media_entries(), ["long.ivf", "long.y4m"]);
     assert_eq!(fs::read(&source).unwrap_or_default(), original);
+}
+
+/// The worker and the app stop by force together right after the app
+/// answered the worker's temporary file. The journal on disk at that moment
+/// names the file, and the next start removes it.
+// Unix only: the worker is found through `/proc` or `lsof` and killed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn a_forced_stop_after_the_record_answer_leaves_a_file_that_the_next_start_removes() {
+    let scratch = Scratch::new("forced-stop");
+    let source = scratch.media("long.y4m");
+    write_y4m(&source, 320, 180, 60);
+    let mut h = Harness::open(&scratch);
+    h.dispatch(Intent::PresetEdited(0));
+    h.add(&[source]);
+    h.dispatch(Intent::ConvertRequested);
+    let answered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let seen = Arc::clone(&answered);
+    h.pump_inspecting(
+        "the answer to the temporary file",
+        JOB_TIMEOUT,
+        move |route, _| {
+            if matches!(route, Route::TempRecorded(_)) {
+                seen.store(true, Ordering::SeqCst);
+            }
+        },
+        |_| answered.load(Ordering::SeqCst),
+    );
+    let partial = partial_of(&h, 0).unwrap_or_default();
+    let pid = worker_holding(&partial).unwrap_or_else(|| unreachable!("no worker holds it"));
+    kill(pid);
+    // The app stops now: the journal is what is on disk at this moment.
+    let at_death = fs::read(scratch.journal()).unwrap_or_default();
+    drop(h);
+    fs::write(scratch.journal(), at_death).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(partial.is_file(), "{}", partial.display());
+
+    let h = Harness::open(&scratch);
+    let item = &h.state().items()[0];
+    assert_eq!(item.state(), ItemState::Interrupted);
+    assert!(
+        matches!(
+            item.ending(),
+            Some(Ending::Interrupted(Interruption { partial: PartialFate::Removed(removed), .. }))
+                if *removed == partial
+        ),
+        "{:?}",
+        item.ending()
+    );
+    assert_eq!(scratch.media_entries(), ["long.y4m"]);
 }
 
 /// Converts `source` with a decision trace until the worker announced the

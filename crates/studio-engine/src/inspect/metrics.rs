@@ -196,18 +196,11 @@ impl Archive {
             end: &measured.end,
         };
         let prepared = |partial: &std::path::Path| {
-            shared.send(
-                request,
-                Event::CompareMetricsExportPrepared {
-                    measurement,
-                    partial: WirePath::from_path(partial),
-                },
-            );
-            if shared.stopped() {
-                Err(Stop::Cancelled)
-            } else {
-                Ok(())
-            }
+            let event = Event::CompareMetricsExportPrepared {
+                measurement,
+                partial: WirePath::from_path(partial),
+            };
+            shared.announce(request, event, partial)
         };
         match report::export(&destination, &report, format, &prepared, &|| {
             shared.stopped()

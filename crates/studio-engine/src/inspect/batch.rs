@@ -16,7 +16,6 @@ use studio_domain::validation::{
 
 use super::document::{Document, Refusal, evidence::page};
 use super::{Pending, Queued, Shared, refusal, report, validation};
-use crate::job::Stop;
 use crate::output::FileId;
 
 #[derive(Debug)]
@@ -257,18 +256,11 @@ impl Archive {
             findings: &entry.findings,
         };
         let prepared = |partial: &std::path::Path| {
-            shared.send(
-                request,
-                Event::BatchExportPrepared {
-                    validation,
-                    partial: WirePath::from_path(partial),
-                },
-            );
-            if shared.stopped() {
-                Err(Stop::Cancelled)
-            } else {
-                Ok(())
-            }
+            let event = Event::BatchExportPrepared {
+                validation,
+                partial: WirePath::from_path(partial),
+            };
+            shared.announce(request, event, partial)
         };
         match report::export(&destination, &report, format, &prepared, &|| {
             shared.stopped()

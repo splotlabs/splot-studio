@@ -64,8 +64,20 @@ impl Worker {
         Ok(())
     }
 
+    /// The next event. It answers a temporary file at once, as an app
+    /// without a journal does.
     fn next(&mut self) -> Fallible<(Envelope<Event>, Option<Vec<u8>>)> {
-        Ok(read_event(&mut self.stdout)?.ok_or("the worker closed its output")?)
+        let next = read_event(&mut self.stdout)?.ok_or("the worker closed its output")?;
+        if let Event::Working { partial } = &next.0.body
+            && self.stdin.is_some()
+        {
+            let answer = Command::TempRecorded {
+                partial: partial.clone(),
+                failure: None,
+            };
+            self.send(next.0.request_id, answer)?;
+        }
+        Ok(next)
     }
 
     /// Events up to and including the job's terminal one, then a clean exit.
@@ -332,9 +344,10 @@ fn an_invalid_live_box_is_reported_and_the_job_runs() -> TestResult {
     Ok(())
 }
 
-/// A peer that does not read while the job runs gets the terminal event
-/// once it reads; the job never waited for it, and pictures did not pile
-/// up (only the newest one is kept).
+/// A peer that does not read while the job runs, after it answered the
+/// temporary file, gets the terminal event once it reads; the job never
+/// waited for it, and pictures did not pile up (only the newest one is
+/// kept).
 #[test]
 fn a_reader_that_stalls_gets_the_newest_picture_and_the_end() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -350,6 +363,13 @@ fn a_reader_that_stalls_gets_the_newest_picture_and_the_end() -> TestResult {
             live: Some(BOX),
         },
     )?;
+    let mut events = Vec::new();
+    while !events
+        .iter()
+        .any(|(e, _): &(Envelope<Event>, _)| matches!(e.body, Event::Working { .. }))
+    {
+        events.push(worker.next()?);
+    }
     let deadline = Instant::now() + Duration::from_secs(120);
     while !dst.exists() {
         assert!(
@@ -363,7 +383,6 @@ fn a_reader_that_stalls_gets_the_newest_picture_and_the_end() -> TestResult {
     worker.stdout.read_to_end(&mut bytes)?;
     assert_eq!(worker.child.wait()?.code(), Some(0));
     let mut slice = bytes.as_slice();
-    let mut events = Vec::new();
     while let Some(event) = read_event(&mut slice)? {
         events.push(event);
     }

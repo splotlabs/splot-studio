@@ -9,6 +9,9 @@
 //! progressive scans in round-robin order between commands. A scan keeps the
 //! facts it has found if the reader requests cancellation.
 //!
+//! A report export announces its temporary file and waits until the reader
+//! receives `TempRecorded` for it or the input ends.
+//!
 //! The [`Ledger`] serializes cancellation and terminal replies. Both threads
 //! write complete replies under one lock. One additional thread can collect
 //! document evidence while the work thread serves foreground queries.
@@ -30,9 +33,10 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -57,7 +61,8 @@ use studio_domain::trace::query::TraceQuery;
 use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, ValidationSettings};
 
 use self::document::{Document, OpeningDocument, Refusal};
-use crate::job::JOB_STACK_BYTES;
+use crate::job::{JOB_STACK_BYTES, Stop};
+use crate::output;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
 
@@ -81,6 +86,7 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
             error: None,
         }),
         ledger: Mutex::new(Ledger::default()),
+        recorded: Condvar::new(),
         stopped: Arc::new(AtomicBool::new(false)),
     };
     let (requests, queue) = mpsc::sync_channel(REQUEST_BACKLOG);
@@ -101,6 +107,9 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
                 for (_, flag) in &shared.ledger().pending {
                     flag.store(true, Ordering::SeqCst);
                 }
+                // The flag is set before that lock, so a report that waits
+                // for its record cannot miss this.
+                shared.recorded.notify_all();
                 // The validation producer may still send a result through the queue.
                 let _ = requests.send((0, 0, Request::ReaderStopped));
                 // The work body has no panics to report.
@@ -408,6 +417,8 @@ impl EvidenceResult {
 struct Shared<W> {
     out: Mutex<Out<W>>,
     ledger: Mutex<Ledger>,
+    /// Signals a change of [`Ledger::record`].
+    recorded: Condvar,
     /// The input ended or the output failed. Cancel all pending operations.
     stopped: Arc<AtomicBool>,
 }
@@ -450,6 +461,17 @@ struct Ledger {
     newest: u64,
     /// At most the queued requests and active scans and evidence pass.
     pending: Vec<(Pending, Arc<AtomicBool>)>,
+    /// The temporary report file that the work thread announced and the
+    /// answer to it.
+    record: Option<Record>,
+}
+
+#[derive(Debug)]
+enum Record {
+    /// The request ID and the file, until [`Command::TempRecorded`].
+    Waiting(u64, WirePath),
+    /// Why the app could not record the file, if it could not.
+    Answered(Option<String>),
 }
 
 impl Ledger {
@@ -541,6 +563,55 @@ impl<W: Write> Shared<W> {
         self.stopped.load(Ordering::SeqCst)
     }
 
+    /// Sends `event`, which announces the temporary report file `partial`,
+    /// and waits until the app has recorded it.
+    fn announce(&self, request_id: u64, event: Event, partial: &Path) -> Result<(), Stop> {
+        // Set before the send, so the answer cannot come first.
+        self.ledger().record = Some(Record::Waiting(request_id, WirePath::from_path(partial)));
+        self.send(request_id, event);
+        let mut ledger = self.ledger();
+        loop {
+            if self.stopped() {
+                ledger.record = None;
+                return Err(Stop::Cancelled);
+            }
+            match ledger.record.take() {
+                Some(Record::Answered(None)) => return Ok(()),
+                Some(Record::Answered(Some(reason))) => {
+                    return Err(output::output(format!(
+                        "Studio could not record the temporary file. {reason}"
+                    )));
+                }
+                waiting => ledger.record = waiting,
+            }
+            ledger = self
+                .recorded
+                .wait(ledger)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+    }
+
+    /// Ends the wait of [`Self::announce`] when `partial` is its file;
+    /// refuses the answer otherwise.
+    fn recorded(&self, request_id: u64, partial: &WirePath, failure: Option<String>) {
+        let mut ledger = self.ledger();
+        if matches!(&ledger.record, Some(Record::Waiting(id, file)) if *id == request_id && file == partial)
+        {
+            ledger.record = Some(Record::Answered(failure));
+            drop(ledger);
+            self.recorded.notify_all();
+            return;
+        }
+        drop(ledger);
+        self.send(
+            request_id,
+            refusal(
+                ErrorCode::WrongState,
+                "No report waits for the record of this temporary file.",
+            ),
+        );
+    }
+
     fn cancelled(&self, request: Pending) -> bool {
         self.stopped() || self.ledger().is_cancelled(request)
     }
@@ -596,7 +667,12 @@ fn serve<W: Write>(
                 continue;
             }
         };
-        route(shared, requests, envelope.request_id, envelope.body);
+        match envelope.body {
+            Command::TempRecorded { partial, failure } => {
+                shared.recorded(envelope.request_id, &partial, failure);
+            }
+            command => route(shared, requests, envelope.request_id, command),
+        }
     }
 }
 
@@ -1577,6 +1653,7 @@ mod tests {
                 error: None,
             }),
             ledger: Mutex::new(Ledger::default()),
+            recorded: std::sync::Condvar::new(),
             stopped: std::sync::Arc::default(),
         };
         shared.ledger().queue_open(1);
@@ -1614,6 +1691,7 @@ mod tests {
                 error: None,
             }),
             ledger: Mutex::new(Ledger::default()),
+            recorded: std::sync::Condvar::new(),
             stopped: Arc::default(),
         };
         let operation = Pending::Blocks {
