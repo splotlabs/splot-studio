@@ -450,6 +450,7 @@ impl Session {
         }
         let effects = self.preview.input(input);
         self.send_preview(effects);
+        self.sync_live();
         if self.note_picture_view() {
             self.persist_view();
         }
@@ -594,6 +595,7 @@ impl Session {
             }
         };
         let mut effects = self.preview.sync(scene);
+        self.sync_live();
         if let Some(doc) = self
             .analysis
             .shown()
@@ -610,6 +612,15 @@ impl Session {
         }
         self.send_preview(effects);
         self.sync_reference_preview();
+    }
+
+    /// Asks the running job for the live pictures the picture area shows,
+    /// or for none.
+    fn sync_live(&mut self) {
+        if let Some(effect) = self.preview.live_change() {
+            // A job worker that cannot take it is ending; its end reports that.
+            let _ = self.send_job(effect.request_id, effect.command);
+        }
     }
 
     fn sync_reference_preview(&mut self) {

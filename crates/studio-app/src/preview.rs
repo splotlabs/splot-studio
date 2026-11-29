@@ -292,6 +292,15 @@ impl Shown {
     }
 }
 
+/// The live pictures asked of a job, by `Start` (generation 0) or by
+/// `LivePictures`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct LiveRequest {
+    job: u64,
+    generation: u64,
+    size: Option<PictureBox>,
+}
+
 /// The picture area's state and the preview process's request queue. The
 /// flags are independent (sized, visible, comparing, playing).
 #[derive(Debug)]
@@ -333,6 +342,8 @@ pub struct Preview {
     /// The newest live picture of the subject's job.
     live: Option<Picture>,
     live_note: Option<String>,
+    /// The live pictures last asked of the newest job that was asked.
+    live_request: Option<LiveRequest>,
     next_generation: u64,
     /// The newest stage request sent (`Picture` or `Play`).
     stage_generation: u64,
@@ -383,6 +394,7 @@ impl Preview {
             failed: None,
             live: None,
             live_note: None,
+            live_request: None,
             next_generation: 1,
             stage_generation: 0,
             inflight: None,
@@ -399,6 +411,45 @@ impl Preview {
     #[must_use]
     pub const fn live_box(&self) -> PictureBox {
         self.stage_box
+    }
+
+    /// The live pictures job `job` makes from its start, as generation 0.
+    pub fn start_live(&mut self, job: u64) -> Option<PictureBox> {
+        let size = self.live_wanted(job);
+        self.live_request = Some(LiveRequest {
+            job,
+            generation: 0,
+            size,
+        });
+        size
+    }
+
+    /// The command that changes the live pictures of the job that was last
+    /// asked, when they no longer match what the picture area shows: the
+    /// window was minimized or restored, the stage changed size, or the
+    /// stage stopped or started showing the job.
+    pub fn live_change(&mut self) -> Option<Effect> {
+        let size = self.live_wanted(self.live_request?.job);
+        let request = self.live_request.as_mut()?;
+        if request.size == size {
+            return None;
+        }
+        request.generation += 1;
+        request.size = size;
+        Some(Effect {
+            request_id: request.job,
+            command: Command::LivePictures {
+                generation: request.generation,
+                size,
+            },
+        })
+    }
+
+    /// Pictures no larger than the stage while the visible window shows the
+    /// live picture of `job`; none otherwise.
+    fn live_wanted(&self, job: u64) -> Option<PictureBox> {
+        let shown = matches!(self.scene.stage, Some(Subject::Live { job: j, .. }) if j == job);
+        (shown && self.visible && self.sized).then_some(self.stage_box)
     }
 
     /// The bytes the cache holds.
@@ -876,6 +927,14 @@ impl Preview {
     /// that job's.
     pub fn live(&mut self, job: u64, picture: Picture) {
         if !matches!(self.scene.stage, Some(Subject::Live { job: j, .. }) if j == job) {
+            return;
+        }
+        // A picture made before the last request does not fit it.
+        let generation = self
+            .live_request
+            .filter(|request| request.job == job)
+            .map_or(0, |request| request.generation);
+        if picture.header.generation != generation {
             return;
         }
         if let Some(count) = picture.header.frame_count {

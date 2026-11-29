@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 
 use common::{Clip, TestResult, leftovers, spec};
 use studio_domain::job::{FailureCode, JobSpec};
+use studio_domain::options::OptionValue;
 use studio_domain::preview::{
     PictureBox, PictureFailure, PictureHeader, PictureOrigin, PictureView,
 };
@@ -31,6 +32,11 @@ const BIN: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
 const BOX: PictureBox = PictureBox {
     width: 40,
     height: 40,
+};
+
+const SMALL: PictureBox = PictureBox {
+    width: 20,
+    height: 20,
 };
 
 struct Worker {
@@ -135,8 +141,18 @@ fn live_pictures(events: &[(Event, Option<Vec<u8>>)]) -> Vec<(PictureHeader, Vec
 fn decoded(path: &Path, clip: &Clip) -> Fallible<Vec<[Vec<u16>; 3]>> {
     let raw = common::decode(path)?;
     let per_frame: usize = clip.planes().iter().map(|(w, h)| w * h).sum();
-    let mut samples = raw.iter().map(|&b| u16::from(b));
-    Ok((0..raw.len() / per_frame)
+    let samples: Vec<u16> = if clip.depth() > 8 {
+        raw.as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&pair| u16::from_le_bytes(pair))
+            .collect()
+    } else {
+        raw.iter().map(|&b| u16::from(b)).collect()
+    };
+    let frames = samples.len() / per_frame;
+    let mut samples = samples.into_iter();
+    Ok((0..frames)
         .map(|_| {
             let sizes = clip.planes();
             let mut planes = sizes
@@ -420,6 +436,227 @@ fn the_worker_refuses_picture_commands() -> TestResult {
         }
     ));
     drop(worker.stdin.take());
+    assert_eq!(worker.child.wait()?.code(), Some(0));
+    Ok(())
+}
+
+fn live(generation: u64, size: Option<PictureBox>) -> Command {
+    Command::LivePictures { generation, size }
+}
+
+/// Asserts that `pixels` is encoded frame `header.frame` of `reference`
+/// rendered into `size`.
+fn assert_encoded_frame(
+    header: &PictureHeader,
+    pixels: &[u8],
+    reference: &[[Vec<u16>; 3]],
+    clip: &Clip,
+    size: PictureBox,
+) -> TestResult {
+    let planes = &reference[usize::try_from(header.frame)?];
+    let sizes = clip.planes();
+    let sizes = [sizes[0], sizes[1], sizes[2]];
+    let depth = u8::try_from(clip.depth())?;
+    let frame = Frame::packed(planes, sizes, depth).ok_or("planes")?;
+    let want = picture::render(&frame, header.basis, PictureView::Fit, size);
+    assert_eq!((header.width, header.height), (want.width, want.height));
+    assert!(
+        pixels == want.pixels,
+        "live frame {} (generation {}) is not the encoded frame at {size:?}",
+        header.frame,
+        header.generation
+    );
+    Ok(())
+}
+
+/// Live pictures stopped, started again and resized several times while
+/// the job runs, at both depths: the output is byte for byte the output
+/// without live pictures and with them on throughout, and each picture is
+/// the encoded frame in the box of the request it names. No picture names
+/// a request for no pictures.
+#[test]
+fn live_requests_mid_job_change_nothing_at_both_depths() -> TestResult {
+    for colorspace in ["420", "420p10"] {
+        toggled(colorspace)?;
+    }
+    Ok(())
+}
+
+fn toggled(colorspace: &'static str) -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, colorspace, 400);
+    let src = dir.path().join("in.y4m");
+    clip.write(&src)?;
+    // Key frames every four frames, so pictures start again soon.
+    let job = |name: &str| {
+        let mut job = spec(&src, &dir.path().join(name), OutputKind::Ivf);
+        job.settings
+            .values
+            .insert("keyint".into(), OptionValue::Integer(4));
+        job
+    };
+    let plain = Worker::spawn()?.run(job("plain.ivf"), None)?;
+    assert!(matches!(plain.last(), Some((Event::Completed { .. }, _))));
+    assert_eq!(live_pictures(&plain).len(), 0);
+    let on = Worker::spawn()?.run(job("on.ivf"), Some(BOX))?;
+    assert!(matches!(on.last(), Some((Event::Completed { .. }, _))));
+
+    // From these encoded frame counts on: off, on smaller, off, on, smaller.
+    let requests = [
+        (40, None),
+        (80, Some(SMALL)),
+        (120, None),
+        (160, Some(BOX)),
+        (200, Some(SMALL)),
+    ];
+    let mut boxes = vec![Some(BOX)];
+    let mut worker = Worker::spawn()?;
+    worker.send(
+        1,
+        Command::Start {
+            job: job("toggled.ivf"),
+            live: Some(BOX),
+        },
+    )?;
+    let mut events = Vec::new();
+    loop {
+        let (envelope, pixels) = worker.next()?;
+        assert_eq!(envelope.request_id, 1);
+        if let Event::Progress { progress } = &envelope.body {
+            while let Some(&(at, size)) = requests.get(boxes.len() - 1)
+                && progress.frames_encoded >= at
+            {
+                worker.send(1, live(u64::try_from(boxes.len())?, size))?;
+                boxes.push(size);
+            }
+        }
+        let end = terminal(&envelope.body);
+        events.push((envelope.body, pixels));
+        if end {
+            break;
+        }
+    }
+    drop(worker.stdin.take());
+    assert!(read_event(&mut worker.stdout)?.is_none());
+    assert_eq!(worker.child.wait()?.code(), Some(0));
+    assert!(
+        matches!(events.last(), Some((Event::Completed { .. }, _))),
+        "{:?}",
+        events.last()
+    );
+    assert_eq!(boxes.len(), requests.len() + 1, "the job ended first");
+    let bytes = fs::read(dir.path().join("plain.ivf"))?;
+    assert!(
+        bytes == fs::read(dir.path().join("on.ivf"))?,
+        "{colorspace}: on"
+    );
+    let toggled = dir.path().join("toggled.ivf");
+    assert!(bytes == fs::read(&toggled)?, "{colorspace}: toggled");
+
+    let reference = decoded(&toggled, &clip)?;
+    let pictures = live_pictures(&events);
+    let mut per_generation = vec![0_usize; boxes.len()];
+    for (header, pixels) in &pictures {
+        let generation = usize::try_from(header.generation)?;
+        let size = boxes[generation].ok_or("a picture for a request without pictures")?;
+        assert_encoded_frame(header, pixels, &reference, &clip, size)?;
+        per_generation[generation] += 1;
+    }
+    eprintln!("{colorspace}: live pictures per request generation {per_generation:?}");
+    assert!(
+        per_generation[2..].iter().any(|&n| n > 0),
+        "{colorspace}: no picture after pictures started again"
+    );
+    Ok(())
+}
+
+/// A live request is refused without a job of its request ID, and an
+/// invalid one is answered and changes nothing; the job runs on with the
+/// last valid request. The job is held at its temporary file, so every
+/// request reaches it while it runs.
+#[test]
+fn invalid_live_requests_are_refused_and_change_nothing() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 60);
+    let src = dir.path().join("in.y4m");
+    clip.write(&src)?;
+    let dst = dir.path().join("out.ivf");
+    let mut worker = Worker::spawn()?;
+    let reply = |worker: &mut Worker, id, command| -> Fallible<Envelope<Event>> {
+        worker.send(id, command)?;
+        let (envelope, _) = read_event(&mut worker.stdout)?.ok_or("no reply")?;
+        Ok(envelope)
+    };
+    let wrong_state = |envelope: &Envelope<Event>, id| {
+        envelope.request_id == id
+            && matches!(
+                envelope.body,
+                Event::Error {
+                    code: ErrorCode::WrongState,
+                    ..
+                }
+            )
+    };
+    let invalid = |envelope: &Envelope<Event>, want| {
+        envelope.request_id == 1
+            && matches!(
+                envelope.body,
+                Event::PictureUnavailable {
+                    generation,
+                    code: PictureFailure::InvalidRequest,
+                    ..
+                } if generation == want
+            )
+    };
+    assert!(wrong_state(&reply(&mut worker, 1, live(1, Some(BOX)))?, 1));
+    worker.send(
+        1,
+        Command::Start {
+            job: spec(&src, &dst, OutputKind::Ivf),
+            live: Some(BOX),
+        },
+    )?;
+    let partial = loop {
+        let (envelope, _) = read_event(&mut worker.stdout)?.ok_or("no Working")?;
+        if let Event::Working { partial } = envelope.body {
+            break partial;
+        }
+        assert!(!terminal(&envelope.body), "{:?}", envelope.body);
+    };
+    assert!(wrong_state(&reply(&mut worker, 9, live(1, Some(BOX)))?, 9));
+    let outside = PictureBox {
+        width: 0,
+        height: 5000,
+    };
+    assert!(invalid(&reply(&mut worker, 1, live(1, Some(outside)))?, 1));
+    assert!(invalid(&reply(&mut worker, 1, live(0, None))?, 0));
+    worker.send(1, live(1, Some(SMALL)))?;
+    assert!(invalid(&reply(&mut worker, 1, live(1, None))?, 1));
+    let answer = Command::TempRecorded {
+        partial,
+        failure: None,
+    };
+    worker.send(1, answer)?;
+    let mut events = Vec::new();
+    loop {
+        let (envelope, pixels) = worker.next()?;
+        assert_eq!(envelope.request_id, 1, "{:?}", envelope.body);
+        let end = terminal(&envelope.body);
+        events.push((envelope.body, pixels));
+        if end {
+            break;
+        }
+    }
+    assert!(matches!(events.last(), Some((Event::Completed { .. }, _))));
+    let reference = decoded(&dst, &clip)?;
+    for (header, pixels) in &live_pictures(&events) {
+        assert_eq!(header.generation, 1);
+        assert_encoded_frame(header, pixels, &reference, &clip, SMALL)?;
+    }
+    // A request that crosses the end is ignored.
+    worker.send(1, live(2, None))?;
+    drop(worker.stdin.take());
+    assert!(read_event(&mut worker.stdout)?.is_none());
     assert_eq!(worker.child.wait()?.code(), Some(0));
     Ok(())
 }
