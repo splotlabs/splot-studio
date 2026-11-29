@@ -793,14 +793,24 @@ impl AppState {
     /// Notes that the journal could not record a temporary file of the
     /// attempt of request `id`, for the reason `why`.
     pub fn unrecorded(&mut self, id: u64, why: String) {
-        if let Some(attempt) = self
-            .items
+        if let Some(attempt) = self.attempt_mut(id) {
+            attempt.unrecorded = Some(why);
+        }
+    }
+
+    /// Notes that the journal could not save the encoder policy of the
+    /// attempt of request `id` before its start, for the reason `why`.
+    pub fn unsaved(&mut self, id: u64, why: String) {
+        if let Some(attempt) = self.attempt_mut(id) {
+            attempt.unsaved = Some(why);
+        }
+    }
+
+    fn attempt_mut(&mut self, id: u64) -> Option<&mut crate::queue::Attempt> {
+        self.items
             .iter_mut()
             .filter_map(|item| item.attempt.as_mut())
             .find(|attempt| attempt.request == id)
-        {
-            attempt.unrecorded = Some(why);
-        }
     }
 
     // Views.
