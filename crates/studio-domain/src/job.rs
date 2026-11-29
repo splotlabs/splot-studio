@@ -223,10 +223,10 @@ pub struct VideoTrack {
     pub stream: u32,
     /// The codec name as the reader reports it, for display only.
     pub codec: String,
-    /// Width in pixels.
-    pub width: u32,
-    /// Height in pixels.
-    pub height: u32,
+    /// Width in pixels, `None` when the reader does not report it.
+    pub width: Option<u32>,
+    /// Height in pixels, `None` when the reader does not report it.
+    pub height: Option<u32>,
     /// Cover art or another still attached to the file, not a movie track.
     pub attached_picture: bool,
 }
