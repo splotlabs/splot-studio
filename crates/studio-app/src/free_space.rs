@@ -34,16 +34,34 @@ pub fn available_bytes(folder: &Path) -> Result<u64, SpaceError> {
     sys::available_bytes(folder)
 }
 
+/// `blocks` blocks of `block_size` bytes each, in bytes.
 #[cfg(unix)]
+fn block_bytes(blocks: u64, block_size: u64) -> Result<u64, SpaceError> {
+    blocks.checked_mul(block_size).ok_or(SpaceError::Overflow)
+}
+
+// macOS `statvfs` has 32-bit block counts. It keeps only the low 32 bits of
+// a larger count and does not scale the block size (splotlabs/splot-studio#166).
+// `statfs` has 64-bit counts.
+#[cfg(target_os = "macos")]
 mod sys {
-    use super::{Path, SpaceError, io};
+    use super::{Path, SpaceError, block_bytes, io};
+
+    pub(super) fn available_bytes(folder: &Path) -> Result<u64, SpaceError> {
+        let stat = rustix::fs::statfs(folder).map_err(io::Error::from)?;
+        // The blocks for unprivileged users, in units of the fundamental block size.
+        block_bytes(stat.f_bavail, u64::from(stat.f_bsize))
+    }
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+mod sys {
+    use super::{Path, SpaceError, block_bytes, io};
 
     pub(super) fn available_bytes(folder: &Path) -> Result<u64, SpaceError> {
         let stat = rustix::fs::statvfs(folder).map_err(io::Error::from)?;
         // The blocks for unprivileged users, in units of the fragment size.
-        stat.f_bavail
-            .checked_mul(stat.f_frsize)
-            .ok_or(SpaceError::Overflow)
+        block_bytes(stat.f_bavail, stat.f_frsize)
     }
 }
 
@@ -136,6 +154,24 @@ mod tests {
         let scratch = Scratch::new("free-space-nul");
         let name = scratch.0.join("a\0b");
         assert!(matches!(available_bytes(&name), Err(SpaceError::Io(_))));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn block_counts_above_32_bits_give_the_full_bytes_or_an_overflow() {
+        use super::block_bytes;
+
+        // 5 × 2^32 + 7 free blocks of 4 KiB: about 80 TiB. A 32-bit count
+        // would keep only the 7.
+        let blocks = 5 * (1_u64 << 32) + 7;
+        assert_eq!(block_bytes(blocks, 4096).ok(), Some(87_960_930_250_752));
+        // The largest count that fits, and one block more.
+        let most = u64::MAX / 4096;
+        assert_eq!(block_bytes(most, 4096).ok(), Some(most * 4096));
+        assert!(matches!(
+            block_bytes(most + 1, 4096),
+            Err(SpaceError::Overflow)
+        ));
     }
 
     #[cfg(unix)]
