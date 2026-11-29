@@ -114,11 +114,11 @@ There is no installer, no updater and no background service.
 - Slint is used under the Slint Royalty-free License 2.0; its attribution is the
   "About Slint" panel in Splot Studio's About screen.
 - The Inter font embedded by Slint: SIL Open Font License 1.1.
-- **FFmpeg** (`ffmpeg`, `ffprobe`) is FFmpeg 8.0.3, LGPL 2.1 or later, with dav1d 1.5.5
+- **FFmpeg** (`ffmpeg`, `ffprobe`) is FFmpeg 9.1, LGPL 2.1 or later, with dav1d 1.5.5
   (BSD 2-clause), built from the unmodified upstream release archives by
   `native/ffmpeg/build.sh` in the Splot Studio source repository. The package carries
   its `MANIFEST.json` (source URLs and SHA-256, configure line, toolchain) and its
-  licences under `ffmpeg/`. FFmpeg source: <https://ffmpeg.org/releases/ffmpeg-8.0.3.tar.xz>;
+  licences under `ffmpeg/`. FFmpeg source: <https://ffmpeg.org/releases/ffmpeg-9.1.tar.xz>;
   dav1d source: <https://downloads.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.xz>.
   The tools are separate programs and can be replaced by rebuilding them
   (`ffmpeg/licenses/SOURCE.md`).
