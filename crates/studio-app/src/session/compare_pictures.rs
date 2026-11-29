@@ -135,7 +135,9 @@ impl Session {
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
-            | Delivery::PartialCleaned { .. } => Vec::new(),
+            | Delivery::PartialCleaned { .. }
+            | Delivery::ExportDestinations(_)
+            | Delivery::ExportCleaned(_) => Vec::new(),
         };
         let mut outcome = self.run_compare_pictures(effects);
         if self.compare_pictures.changed() {

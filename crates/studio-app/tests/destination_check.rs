@@ -129,6 +129,7 @@ fn settle(
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn the_window_keeps_drawing_while_a_slow_destination_check_waits() {
     let scratch = Scratch::new();
     let source = scratch.0.join("clip.y4m");
@@ -180,7 +181,10 @@ fn the_window_keeps_drawing_while_a_slow_destination_check_waits() {
 
     let mut buffer = vec![Rgb8Pixel::default(); (SIZE.0 * SIZE.1) as usize];
     let mut frames = 0_u32;
-    let mut last_frame = Instant::now();
+    // The gaps cover all the time from Convert to the start, so every call on
+    // the window thread in that time, Convert and the last delivery included,
+    // is inside one gap. The time of one frame does not count.
+    let mut last_frame = pressed;
     let mut longest_gap = Duration::ZERO;
     let mut longest_intent = Duration::ZERO;
     let mut intents = 0_u32;
@@ -192,6 +196,7 @@ fn the_window_keeps_drawing_while_a_slow_destination_check_waits() {
             let _ = session.deliver(route, delivery, Instant::now());
         }
         if session.state().items()[0].attempt().is_some() {
+            longest_gap = longest_gap.max(last_frame.elapsed());
             break pressed.elapsed();
         }
         // An intent every few frames, as a user would switch workspaces.
@@ -199,6 +204,7 @@ fn the_window_keeps_drawing_while_a_slow_destination_check_waits() {
             let at = Instant::now();
             let _ = session.dispatch(Intent::WorkspaceRequested(workspace), at);
             longest_intent = longest_intent.max(at.elapsed());
+            assert_eq!(session.state().workspace(), workspace, "intent {intents}");
             intents += 1;
             workspace = if workspace == Workspace::Analyze {
                 Workspace::Encode
@@ -225,7 +231,8 @@ fn the_window_keeps_drawing_while_a_slow_destination_check_waits() {
         convert_took < Duration::from_millis(500),
         "{convert_took:?}"
     );
-    assert!(frames >= 20, "{frames} frames");
+    // With `started >= DELAY`, gaps under 500 ms also mean that the window
+    // drew frames all through the check, at whatever speed the runner draws.
     assert!(longest_gap < Duration::from_millis(500), "{longest_gap:?}");
     assert!(
         longest_intent < Duration::from_millis(500),

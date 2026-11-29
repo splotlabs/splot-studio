@@ -145,7 +145,9 @@ fn event(rx: &Receiver<Delivery>, id: u64, timeout: Duration) -> Event {
         | Delivery::Fingerprint(_)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
-        | Delivery::PartialCleaned { .. } => {
+        | Delivery::PartialCleaned { .. }
+        | Delivery::ExportDestinations(_)
+        | Delivery::ExportCleaned(_) => {
             unreachable!("unexpected app delivery")
         }
         Delivery::Pictures(_) | Delivery::Pairs(_) => {
@@ -167,7 +169,9 @@ fn expect_clean_end(rx: &Receiver<Delivery>) -> Ending {
         | Delivery::Fingerprint(_)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
-        | Delivery::PartialCleaned { .. } => {
+        | Delivery::PartialCleaned { .. }
+        | Delivery::ExportDestinations(_)
+        | Delivery::ExportCleaned(_) => {
             unreachable!("unexpected app delivery")
         }
         Delivery::Pictures(_) | Delivery::Pairs(_) => {
@@ -585,7 +589,9 @@ fn shutdown_mid_job_stops_and_reaps_the_worker() {
                 | Delivery::Fingerprint(_)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
-                | Delivery::PartialCleaned { .. },
+                | Delivery::PartialCleaned { .. }
+                | Delivery::ExportDestinations(_)
+                | Delivery::ExportCleaned(_),
             ) => {
                 unreachable!("unexpected app delivery")
             }
@@ -630,7 +636,9 @@ fn a_killed_worker_ends_without_a_terminal_event() {
                 | Delivery::Fingerprint(_)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
-                | Delivery::PartialCleaned { .. },
+                | Delivery::PartialCleaned { .. }
+                | Delivery::ExportDestinations(_)
+                | Delivery::ExportCleaned(_),
             ) => {
                 unreachable!("unexpected app delivery")
             }

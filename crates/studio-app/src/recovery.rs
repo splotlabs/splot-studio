@@ -61,6 +61,18 @@ pub trait Disk {
     fn fingerprint(&self, _path: &Path) -> Option<SourceFingerprint> {
         None
     }
+
+    /// The absolute path of `path` with each link resolved, as
+    /// [`fs::canonicalize`].
+    ///
+    /// # Errors
+    /// Why the path cannot be resolved.
+    fn canonicalize(&self, _path: &Path) -> io::Result<PathBuf> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this disk does not resolve paths",
+        ))
+    }
 }
 
 /// The real file system.
@@ -83,6 +95,10 @@ impl Disk for RealDisk {
             .ok()
             .filter(fs::Metadata::is_file)
             .map(|m| SourceFingerprint::of(&m))
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
     }
 }
 
@@ -375,7 +391,7 @@ fn plan_staged(file: &StagedFile, disk: &dyn Disk) -> (PartialFate, PathBuf) {
 /// what became of each file in its item. A staged file that stays is added
 /// to [`Recovered::kept_staged`].
 pub fn clean_up(recovered: &mut Recovered) {
-    recovered.exports.clean_up();
+    recovered.exports.clean_up(&RealDisk);
     for (partial, destination) in std::mem::take(&mut recovered.staged) {
         let fate = remove_partial(&partial, &destination);
         if matches!(fate, PartialFate::Kept { .. }) {

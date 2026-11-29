@@ -11,8 +11,6 @@ use studio_domain::validation::{ReportFormat, ValidationSettings};
 use super::{Changed, Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
 use crate::batch::{Effect, Report};
 use crate::jobs::Work;
-use crate::queue::PartialFate;
-use crate::recovery;
 
 impl Session {
     /// Submits local files and one immutable set of options.
@@ -106,9 +104,12 @@ impl Session {
             Delivery::Event(envelope) => self.batch.event(envelope.request_id, envelope.body),
             Delivery::Ended(ending) => {
                 self.batch_worker = None;
-                let detail = ending_text(&ending);
-                let cleanup = self.cleanup_batch_partial();
-                self.batch.interrupted(&format!("{detail}{cleanup}"));
+                let partial = self.batch.take_partial();
+                self.batch.interrupted(&ending_text(&ending));
+                if let Some(partial) = partial {
+                    let notice = self.batch.notice.clone();
+                    self.clean_report_partial(partial, notice);
+                }
                 None
             }
             _ => return Outcome::nothing(),
@@ -160,40 +161,54 @@ impl Session {
             self.batch.notice = Some(format!("Cannot send the validation request. {error}"));
         }
     }
-
-    pub(super) fn cleanup_batch_partial(&mut self) -> String {
-        let Some((partial, destination)) = self.batch.take_partial() else {
-            return String::new();
-        };
-        match recovery::remove_partial(&partial, &destination) {
-            PartialFate::Kept { path, reason } => {
-                format!(
-                    " Studio kept the temporary report at {}. {reason}",
-                    path.display()
-                )
-            }
-            _ => String::new(),
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use std::error::Error;
     use std::fs;
+    use std::path::Path;
     use std::sync::Arc;
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::{Duration, Instant};
 
     use studio_domain::analysis::AnalysisFailure;
     use studio_domain::job::WirePath;
     use studio_domain::protocol::{Command, Event};
     use studio_domain::validation::{BatchOutcome, ReportFormat, ValidationSettings};
 
-    use std::path::Path;
-
     use super::{Effect, Session};
+    use crate::engine::Delivery;
+    use crate::session::Route;
     use crate::state::AppState;
     use crate::testing::Scratch;
     use crate::{journal, recovery};
+
+    type Answers = Receiver<(Route, Delivery)>;
+
+    fn session(journal: Option<journal::Writer>) -> (Session, Answers) {
+        let (sent, answers) = mpsc::channel();
+        let session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(move |route, delivery| {
+                let _ = sent.send((route, delivery));
+            }),
+            journal,
+        );
+        (session, answers)
+    }
+
+    /// Removes the temporary file of the report export, as the end of the
+    /// worker does, and delivers the answer of the cleanup thread.
+    fn clean_up(session: &mut Session, answers: &Answers) -> Result<(), Box<dyn Error>> {
+        let partial = session.batch.take_partial().ok_or("no temporary report")?;
+        session.clean_report_partial(partial, None);
+        let (route, delivery) = answers.recv_timeout(Duration::from_secs(30))?;
+        assert!(matches!(route, Route::ReportCleaned(_)), "{route:?}");
+        let _ = session.deliver(route, delivery, Instant::now());
+        Ok(())
+    }
 
     /// Starts a report export of a failed validation to `destination` and
     /// gives it the engine's temporary file `partial`, after an event of
@@ -257,12 +272,7 @@ mod tests {
         let unrelated = scratch.path(".report.json.123456.partial");
         fs::write(&partial, b"incomplete report")?;
         fs::write(&unrelated, b"unrelated")?;
-        let mut session = Session::new(
-            AppState::default(),
-            Err("No engine in this test.".into()),
-            Arc::new(|_, _| {}),
-            None,
-        );
+        let (mut session, answers) = session(None);
         prepared(
             &mut session,
             &destination,
@@ -270,7 +280,8 @@ mod tests {
             &unrelated,
             &scratch.path("source.obu"),
         )?;
-        assert_eq!(session.cleanup_batch_partial(), "");
+        clean_up(&mut session, &answers)?;
+        assert_eq!(session.batch.notice, None);
         assert!(!partial.exists());
         assert_eq!(fs::read(&unrelated)?, b"unrelated");
         assert!(!destination.exists());
@@ -293,12 +304,8 @@ mod tests {
         fs::write(&partial, b"incomplete report")?;
         fs::write(&unrelated, b"unrelated")?;
         fs::write(&source, b"source")?;
-        let mut session = Session::new(
-            AppState::default(),
-            Err("No engine in this test.".into()),
-            Arc::new(|_, _| {}),
-            Some(journal::Writer::spawn(journal_path.clone(), |_| {})?),
-        );
+        let (mut session, answers) =
+            session(Some(journal::Writer::spawn(journal_path.clone(), |_| {})?));
         prepared(&mut session, &destination, &partial, &unrelated, &source)?;
         // What a delivery of the inspect process does after each event.
         session.persist_staged();
@@ -326,9 +333,9 @@ mod tests {
         assert_eq!(fs::read(&unrelated)?, b"unrelated");
         assert_eq!(fs::read(&source)?, b"source");
 
-        // An export that ends takes its record out of the journal.
-        let _ = session.cleanup_batch_partial();
-        session.persist_staged();
+        // An export that ends takes its record out of the journal once its
+        // cleanup answered.
+        clean_up(&mut session, &answers)?;
         flush(&session);
         let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
             return Err("the journal does not load".into());
