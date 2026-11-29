@@ -18,8 +18,8 @@ no network connection.
 - **Input:** Y4M, and MP4/MOV, Matroska/WebM, MPEG-TS and AVI decoded by the bundled
   FFmpeg (video decoders: H.264, HEVC, VP8, VP9, AV1 through dav1d, MPEG-2, MPEG-4
   Part 2, ProRes, DNxHD, MJPEG, FFV1 and raw video, as configured in
-  `native/ffmpeg/README.md`; only H.264, VP9, FFV1, ProRes and raw video are covered
-  by tests, and those with a development FFmpeg, not the bundled build).
+  `native/ffmpeg/README.md`; tests cover each of these decoders with the bundled build
+  on all three platforms, DNxHD as DNxHR HQX 10-bit).
 - **Accepted video:** progressive, constant frame rate, SDR, limited range, square
   pixels, no rotation; 8-bit and 10-bit planar 4:2:0, 4:2:2, 4:4:4 and gray (plus
   `nv12`/`p010le`, repacked without changing a value). Every frame is checked before
