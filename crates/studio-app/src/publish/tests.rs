@@ -187,18 +187,23 @@ fn startup_leaves_a_recorded_path_alone_unless_it_is_the_temporary_file() -> Tes
     for file in [&ours, &user, &outside] {
         fs::write(file, b"bytes")?;
     }
-    let mut files = vec![
-        staged(&ours, "report.txt"),
-        staged(&user, "report.txt"),
-        staged(&outside, "report.txt"),
-    ];
+    // A symbolic link with the temporary name, where the system makes one.
     #[cfg(unix)]
     let link = {
         let link = scratch.path(".linked.txt.c3.partial");
         std::os::unix::fs::symlink(&user, &link)?;
-        files.push(staged(&link, "linked.txt"));
-        link
+        Some(link)
     };
+    #[cfg(not(unix))]
+    let link: Option<PathBuf> = None;
+    let files = [
+        staged(&ours, "report.txt"),
+        staged(&user, "report.txt"),
+        staged(&outside, "report.txt"),
+    ]
+    .into_iter()
+    .chain(link.iter().map(|link| staged(link, "linked.txt")))
+    .collect();
     let mut journal = journal::snapshot(1, INITIAL_SETTINGS.into(), &[], JournalView::default());
     journal.staged = files;
     let mut recovered = recovery::recover(journal, &RealDisk);
@@ -206,12 +211,10 @@ fn startup_leaves_a_recorded_path_alone_unless_it_is_the_temporary_file() -> Tes
     assert!(!ours.exists());
     assert_eq!(fs::read(&user)?, b"bytes");
     assert_eq!(fs::read(&outside)?, b"bytes");
-    let mut kept = vec![user, outside];
-    #[cfg(unix)]
-    {
-        assert!(fs::symlink_metadata(&link)?.is_symlink());
-        kept.push(link);
+    if let Some(link) = &link {
+        assert!(fs::symlink_metadata(link)?.is_symlink());
     }
+    let kept: Vec<PathBuf> = [user, outside].into_iter().chain(link).collect();
     let kept_paths: Vec<_> = recovered
         .kept_staged
         .iter()
