@@ -87,7 +87,7 @@ fn mixed_inputs_retain_independent_evidence_and_export() -> TestResult {
     assert!(matches!(
         outcome(&mut inspect, missing_id)?,
         BatchOutcome::Failed {
-            code: AnalysisFailure::Io,
+            code: AnalysisFailure::Missing,
             ..
         }
     ));
@@ -268,7 +268,7 @@ fn cancelling_one_validation_preserves_other_reports() -> TestResult {
                 assert!(matches!(
                     *outcome,
                     BatchOutcome::Failed {
-                        code: AnalysisFailure::Io,
+                        code: AnalysisFailure::Missing,
                         ..
                     }
                 ));

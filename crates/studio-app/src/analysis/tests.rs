@@ -142,10 +142,20 @@ impl Engine {
     fn event(&self, command: &Command) -> Option<Event> {
         let len = self.rows.len() as u64 * 9;
         Some(match command.clone() {
-            Command::AnalysisOpenProgressive { document, .. } => Event::AnalysisOpened {
-                document,
-                summary: summary(self.rows.len() as u64),
-            },
+            Command::AnalysisOpenProgressive {
+                document, expected, ..
+            } => {
+                let summary = summary(self.rows.len() as u64);
+                match expected {
+                    Some(expected) if !expected.admits(summary.fingerprint) => {
+                        Event::AnalysisChanged {
+                            document,
+                            found: summary.fingerprint,
+                        }
+                    }
+                    _ => Event::AnalysisOpened { document, summary },
+                }
+            }
             Command::AnalysisPage {
                 document,
                 filter,

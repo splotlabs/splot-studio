@@ -14,7 +14,7 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Deref;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use serde::{Deserialize, Serialize};
@@ -26,9 +26,9 @@ use splot_core::span::ByteOffset;
 use splot_core::stream_reader::{ReaderError, StreamUnit, TemporalUnitReader};
 use splot_core::types::ObuType;
 use studio_domain::analysis::{
-    AnalysisFailure, DocumentSummary, Element, Framing, IvfHeaderFact, LayerCount, LayerId,
-    LocateTarget, MAX_BYTE_RANGE, MAX_PAGE_ELEMENTS, ObuFact, ObuTypeCount, PacketFact, Problem,
-    ProblemKind, Provenance, Row, RowFilter, ScanOutcome, SourceDigest, Span,
+    AnalysisFailure, DocumentSummary, Element, ExpectedFile, Framing, IvfHeaderFact, LayerCount,
+    LayerId, LocateTarget, MAX_BYTE_RANGE, MAX_PAGE_ELEMENTS, ObuFact, ObuTypeCount, PacketFact,
+    Problem, ProblemKind, Provenance, Row, RowFilter, ScanOutcome, SourceDigest, Span,
 };
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::protocol::MAX_MESSAGE_BYTES;
@@ -80,6 +80,8 @@ pub struct Refusal {
     pub code: AnalysisFailure,
     /// A human-readable explanation.
     pub message: String,
+    /// The file at the path when it is not the expected file of an open.
+    pub found: Option<SourceFingerprint>,
 }
 
 impl Refusal {
@@ -87,7 +89,30 @@ impl Refusal {
         Self {
             code,
             message: message.into(),
+            found: None,
         }
+    }
+}
+
+/// The metadata of what `path` names, following links.
+fn named_metadata(path: &Path) -> Result<std::fs::Metadata, Refusal> {
+    std::fs::metadata(path).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => Refusal::new(AnalysisFailure::Missing, "nothing is at the path"),
+        _ => Refusal::new(AnalysisFailure::Io, format!("cannot inspect the file: {e}")),
+    })
+}
+
+/// Refuses the opened file `found` when it is not the `expected` file.
+fn check_expected(expected: Option<ExpectedFile>, found: SourceFingerprint) -> Result<(), Refusal> {
+    match expected {
+        Some(expected) if !expected.admits(found) => Err(Refusal {
+            found: Some(found),
+            ..Refusal::new(
+                AnalysisFailure::SourceChanged,
+                "The file at the path is not the expected file.",
+            )
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -109,19 +134,21 @@ impl Document {
     /// reading.
     ///
     /// # Errors
+    /// [`AnalysisFailure::Missing`] when nothing is at the path,
     /// [`AnalysisFailure::Io`] when the file cannot be opened or its first
     /// bytes read, [`AnalysisFailure::Unsupported`] when it is neither IVF
     /// nor Annex B, [`AnalysisFailure::Cancelled`], and
     /// [`AnalysisFailure::SourceChanged`] when it changed while being read.
     pub fn open(source: &WirePath, cancelled: &dyn Fn() -> bool) -> Result<Self, Refusal> {
-        Ok(Self::open_complete(source, cancelled)?.document)
+        Ok(Self::open_complete(source, None, cancelled)?.document)
     }
 
     pub(super) fn open_complete<'scan>(
         source: &WirePath,
+        expected: Option<ExpectedFile>,
         cancelled: impl Fn() -> bool + 'scan,
     ) -> Result<OpeningDocument<'scan>, Refusal> {
-        let mut document = Self::open_impl(source, cancelled, false)?;
+        let mut document = Self::open_impl(source, expected, cancelled, false)?;
         while !document.advance()? {}
         Ok(document)
     }
@@ -133,16 +160,19 @@ impl Document {
     /// until the scan ends.
     ///
     /// # Errors
-    /// The source could not be identified, opened or read.
+    /// The source could not be identified, opened or read, or it is not the
+    /// `expected` file: then [`Refusal::found`] names the file at the path.
     pub fn open_progressive<'scan>(
         source: &WirePath,
+        expected: Option<ExpectedFile>,
         cancelled: impl Fn() -> bool + 'scan,
     ) -> Result<OpeningDocument<'scan>, Refusal> {
-        Self::open_impl(source, cancelled, true)
+        Self::open_impl(source, expected, cancelled, true)
     }
 
     fn open_impl<'scan>(
         source: &WirePath,
+        expected: Option<ExpectedFile>,
         cancelled: impl Fn() -> bool + 'scan,
         cached: bool,
     ) -> Result<OpeningDocument<'scan>, Refusal> {
@@ -154,8 +184,7 @@ impl Document {
         let not_a_file = || Refusal::new(AnalysisFailure::Unsupported, "not a regular file");
         // Before opening: opening a FIFO waits for a writer, and Windows
         // refuses to open a directory.
-        let named = std::fs::metadata(&path).map_err(|e| io("cannot inspect the file", e))?;
-        if !named.is_file() {
+        if !named_metadata(&path)?.is_file() {
             return Err(not_a_file());
         }
         let file = source::open_verified(&path).map_err(|e| io("cannot open the file", e))?;
@@ -185,6 +214,7 @@ impl Document {
                 "The source changed during open.",
             ));
         }
+        check_expected(expected, fingerprint)?;
         if cancelled() {
             return Err(super::cancelled_open());
         }

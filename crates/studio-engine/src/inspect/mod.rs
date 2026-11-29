@@ -37,7 +37,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use studio_domain::analysis::{
-    AnalysisFailure, LocateTarget, RowFilter, ScanOutcome, SourceDigest,
+    AnalysisFailure, ExpectedFile, LocateTarget, RowFilter, ScanOutcome, SourceDigest,
 };
 use studio_domain::blocks::{BlockEvidence, BlockQuery};
 use studio_domain::compare::DescribeInput;
@@ -121,7 +121,11 @@ pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), Sessi
 /// One request for the work thread.
 #[derive(Debug)]
 enum Request {
-    Open { source: WirePath, progressive: bool },
+    Open {
+        source: WirePath,
+        expected: Option<ExpectedFile>,
+        progressive: bool,
+    },
     Evidence(EvidenceRequest),
     EvidenceDone(EvidenceResult),
     ReaderStopped,
@@ -555,10 +559,13 @@ impl<W: Write> Shared<W> {
 }
 
 fn failed(document: u64, refusal: Refusal) -> Event {
-    Event::AnalysisFailed {
-        document,
-        code: refusal.code,
-        message: refusal.message,
+    match refusal.found {
+        Some(found) => Event::AnalysisChanged { document, found },
+        None => Event::AnalysisFailed {
+            document,
+            code: refusal.code,
+            message: refusal.message,
+        },
     }
 }
 
@@ -650,12 +657,16 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
                 busy(shared, id, document);
             }
         }
-        Command::AnalysisOpen { document, source } => {
-            queue_open(shared, requests, id, document, source, false);
-        }
-        Command::AnalysisOpenProgressive { document, source } => {
-            queue_open(shared, requests, id, document, source, true);
-        }
+        Command::AnalysisOpen {
+            document,
+            source,
+            expected,
+        } => queue_open(shared, requests, id, document, (source, expected), false),
+        Command::AnalysisOpenProgressive {
+            document,
+            source,
+            expected,
+        } => queue_open(shared, requests, id, document, (source, expected), true),
         Command::AnalysisValidate { document, settings } => {
             queue_evidence(
                 shared,
@@ -901,7 +912,7 @@ fn queue_open<W: Write>(
     requests: &SyncSender<Queued>,
     id: u64,
     document: u64,
-    source: WirePath,
+    (source, expected): (WirePath, Option<ExpectedFile>),
     progressive: bool,
 ) {
     // The ledger is held until the open is recorded, so the work thread
@@ -928,6 +939,7 @@ fn queue_open<W: Write>(
             document,
             Request::Open {
                 source,
+                expected,
                 progressive,
             },
         ))
@@ -1091,9 +1103,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Request::TraceRead(query) => trace::read(self.trace.as_ref(), &query),
             Request::Open {
                 source,
+                expected,
                 progressive,
             } => {
-                self.open_document(id, document, &source, progressive);
+                self.open_document(id, document, (&source, expected), progressive);
                 return;
             }
             Request::Evidence(request) => {
@@ -1144,7 +1157,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         shared.send(id, answer);
     }
 
-    fn open_document(&mut self, id: u64, document: u64, source: &WirePath, progressive: bool) {
+    fn open_document(
+        &mut self,
+        id: u64,
+        document: u64,
+        (source, expected): (&WirePath, Option<ExpectedFile>),
+        progressive: bool,
+    ) {
         let shared = self.shared;
         let cancelled = move || shared.cancelled(Pending::Open(document));
         let opened = if cancelled() {
@@ -1152,9 +1171,9 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         } else if self.documents.len() >= MAX_DOCUMENTS {
             Err(open_limit())
         } else if progressive {
-            Document::open_progressive(source, cancelled)
+            Document::open_progressive(source, expected, cancelled)
         } else {
-            Document::open_complete(source, cancelled)
+            Document::open_complete(source, expected, cancelled)
         };
         let answer = match opened {
             Ok(doc) => {
