@@ -98,6 +98,28 @@ fn descriptors_cover_the_codec_fields_and_exact_writable_surface() -> TestResult
         )
         .collect();
     assert_eq!(writable, implemented);
+
+    // Each record example sets every writable member, so a new codec member
+    // cannot be accepted and then dropped unseen.
+    let examples = top_level_examples()?;
+    for field in OPTIONS {
+        let shape = match field.shape {
+            CodecShape::Optional(inner) => *inner,
+            shape => shape,
+        };
+        let (CodecShape::Record(members), Some(OptionValue::Record(example))) =
+            (shape, examples.get(field.key))
+        else {
+            continue;
+        };
+        let settings: BTreeSet<_> = members
+            .iter()
+            .filter(|member| member.class == OptionClass::Setting)
+            .map(|member| member.key)
+            .collect();
+        let given: BTreeSet<_> = example.keys().map(String::as_str).collect();
+        assert_eq!(given, settings, "{}", field.key);
+    }
     Ok(())
 }
 
@@ -112,7 +134,7 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "threads":{"mode":"fixed","count":2},
         "content":{"timing_info":true},
         "key_frame_metadata":{"icc_profile":vec![0; 128],"itut_t35":[181,0,1],"user_data_unregistered":vec![0; 16]},
-        "frame_metadata":{"timecode":true,"temporal_point_info":false,"scan_type":true,"banding_hints":[168,166]},
+        "frame_metadata":{"timecode":true,"temporal_point_info":false,"scan_type":true,"banding_hints":[168,166],"decoded_frame_hash":"per_plane"},
         "film_grain":true,
         "cbr_padding":true,
         "tune":"ssim",
