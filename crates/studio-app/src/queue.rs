@@ -368,6 +368,9 @@ pub struct Attempt {
     /// Why the journal could not record a temporary file of this attempt,
     /// which then ran without that record. Not journalled.
     pub unrecorded: Option<String>,
+    /// Why the journal could not save the encoder policy of this attempt
+    /// before its start. The attempt then ran without it. Not journalled.
+    pub unsaved: Option<String>,
 }
 
 /// One file in the queue.

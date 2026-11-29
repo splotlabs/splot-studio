@@ -1075,10 +1075,12 @@ impl Session {
                 {
                     return self.dispatch(Intent::WorkerIdle, now);
                 }
-                match result {
-                    Ok(()) => self.start_prepared(id, now),
-                    Err(message) => self.journal_failed(id, &message, now),
+                // A failed save does not stop the job, as in a session
+                // without a journal. The row shows the caution.
+                if let Err(why) = result {
+                    self.state.unsaved(id, why);
                 }
+                self.start_prepared(id, now)
             }
             Route::Advanced(generation) => self.deliver_advanced(generation, delivery),
             Route::Related(request) => match delivery {

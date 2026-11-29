@@ -498,6 +498,7 @@ fn ended(state: ItemState, job: JobSpec, ending: Ending) -> (ItemState, Option<A
             trace_partial: None,
             ending: Some(ending),
             unrecorded: None,
+            unsaved: None,
             policy: Vec::new(),
         }),
     )
