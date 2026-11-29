@@ -731,15 +731,7 @@ fn a_forced_stop_after_the_record_answer_leaves_a_file_that_the_next_start_remov
 /// the name of the temporary file that replaces the journal.
 fn block_journal(scratch: &Scratch) {
     let blocker = scratch.data().join(format!("{}.tmp", journal::FILE_NAME));
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    // A journal write in progress holds that name until its rename.
-    while let Err(e) = fs::create_dir(&blocker) {
-        assert!(
-            e.kind() == std::io::ErrorKind::AlreadyExists && Instant::now() < deadline,
-            "{e}"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
+    fs::create_dir(blocker).unwrap_or_else(|e| unreachable!("{e}"));
 }
 
 /// The caution of the app-process report writers.
