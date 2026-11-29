@@ -36,12 +36,7 @@ impl Saved {
     pub fn say(&self, done: &str) -> String {
         match &self.unrecorded {
             None => done.to_owned(),
-            Some(why) => format!(
-                "{done} Studio cannot record the temporary file in its journal ({}). If \
-                 Studio stops by force during a save, a temporary file can stay next to the \
-                 saved file.",
-                why.trim_end_matches('.')
-            ),
+            Some(why) => format!("{done} {}", crate::present::unrecorded(why)),
         }
     }
 }

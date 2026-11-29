@@ -10,6 +10,12 @@
 //! data folder, or a newer journal) answers at once, as the app-process
 //! report writers save without a record then.
 //!
+//! A journal that cannot be encoded or written does not stop the work of the
+//! user. The session lets the process continue and shows the caution of the
+//! app-process writers ([`crate::present::unrecorded`]) for that job or
+//! report. Only a file that the state does not hold gets a failure: the
+//! process then removes it and ends the job or the report.
+//!
 //! Decoded exports do not use this answer: their worker waits for
 //! [`Command::ExportProceed`], which the session sends after a confirmed
 //! journal write that names all their files.
@@ -51,9 +57,10 @@ pub(super) fn announced(delivery: &Delivery) -> Option<(u64, WirePath)> {
 
 impl Session {
     /// Answers the announcement of `partial` by the process of `route` once
-    /// a journal that holds it is on disk. Call it after the delivery of the
-    /// announcement. A file that the state did not take gets a failure: the
-    /// process removes it and ends the job or the report.
+    /// a journal that holds it is on disk, or once the journal failed. Call
+    /// it after the delivery of the announcement. A file that the state did
+    /// not take gets a failure: the process removes it and ends the job or
+    /// the report.
     pub(super) fn acknowledge_temp(&mut self, route: Route, request: u64, partial: WirePath) {
         if !self.announcer_current(route) {
             return;
@@ -69,8 +76,8 @@ impl Session {
         }
         // Submits the state that holds the file, unless it is already submitted.
         if !self.persist() {
-            let failure = "Studio could not encode the journal.".to_owned();
-            self.send_recorded(route, request, partial, Some(failure));
+            self.unrecorded(route, "Studio could not encode the journal.".to_owned());
+            self.send_recorded(route, request, partial, None);
             return;
         }
         let Some(writer) = &self.journal else {
@@ -106,7 +113,10 @@ impl Session {
             // answer to a job that ended meanwhile.
             if self.announcer_current(route) {
                 let failure = if self.holds_temp(route, &partial) {
-                    result.err()
+                    if let Err(why) = result {
+                        self.unrecorded(route, why);
+                    }
+                    None
                 } else {
                     Some("Studio let go of the temporary file before its record was saved.".into())
                 };
@@ -114,6 +124,17 @@ impl Session {
             }
         }
         Outcome::nothing()
+    }
+
+    /// Keeps `why` for the caution of the job or report of `route`, whose
+    /// temporary file has no record in the journal.
+    fn unrecorded(&mut self, route: Route, why: String) {
+        match route {
+            Route::Job(id) => self.state.unrecorded(id, why),
+            Route::Batch(_) => self.batch.unrecorded(why),
+            Route::Metrics(_) => self.metrics.unrecorded(why),
+            _ => {}
+        }
     }
 
     fn announcer_current(&self, route: Route) -> bool {

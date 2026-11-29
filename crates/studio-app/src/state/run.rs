@@ -283,6 +283,7 @@ impl AppState {
             partial: None,
             trace_partial: None,
             ending: None,
+            unrecorded: None,
         });
         if let Some(run) = &mut self.run {
             run.attempted.push(id);
@@ -321,6 +322,7 @@ impl AppState {
                         partial: None,
                         trace_partial: None,
                         ending: Some(Ending::Failed(failure)),
+                        unrecorded: None,
                     });
                 }
                 if let Some(run) = &mut self.run {

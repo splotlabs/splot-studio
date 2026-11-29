@@ -233,6 +233,8 @@ struct Export {
     request: u64,
     destination: PathBuf,
     partial: Option<PathBuf>,
+    /// Why the journal could not record the temporary file.
+    unrecorded: Option<String>,
 }
 
 /// The model of the metrics section.
@@ -564,6 +566,7 @@ impl Metrics {
             request,
             destination: destination.to_path_buf(),
             partial: None,
+            unrecorded: None,
         });
         self.notice = None;
         self.dirty = true;
@@ -581,6 +584,14 @@ impl Metrics {
     pub(crate) fn partial(&self) -> Option<(&Path, &Path)> {
         let export = self.export.as_ref()?;
         Some((export.partial.as_deref()?, &export.destination))
+    }
+
+    /// Notes that the journal could not record the temporary file of the
+    /// export that runs, for the reason `why`.
+    pub(crate) fn unrecorded(&mut self, why: String) {
+        if let Some(export) = &mut self.export {
+            export.unrecorded = Some(why);
+        }
     }
 
     /// Ends the export. Returns the temporary file of an export that did
@@ -697,10 +708,15 @@ impl Metrics {
                 self.export = Some(export);
             }
             Event::CompareMetricsExported { bytes, .. } => {
-                self.notice = Some(format!(
+                let mut notice = format!(
                     "The report was exported: {}, {bytes} bytes.",
                     crate::present::file_name(&export.destination)
-                ));
+                );
+                if let Some(why) = &export.unrecorded {
+                    notice.push(' ');
+                    notice.push_str(&crate::present::unrecorded(why));
+                }
+                self.notice = Some(notice);
             }
             Event::Error { message, .. } => {
                 self.notice = Some(format!("The report was not exported. {message}"));

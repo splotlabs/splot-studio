@@ -653,6 +653,25 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     assert_eq!(fs::read_to_string(&json).ok(), Some(text));
     let reports = fs::read_dir(scratch.0.join("reports")).map_or(0, Iterator::count);
     assert_eq!(reports, 2);
+    // A journal that cannot be written costs no report: a folder takes the
+    // name of the temporary file that replaces the journal. The notice
+    // shows the caution of the app-process report writers.
+    let blocker = scratch
+        .0
+        .join("data")
+        .join(format!("{}.tmp", journal::FILE_NAME));
+    fs::create_dir(&blocker).unwrap_or_else(|e| unreachable!("{e}"));
+    let unrecorded = scratch.report("unrecorded.csv");
+    let notice = rig.export(MetricReportFormat::Csv, &unrecorded);
+    assert!(
+        notice.starts_with("The report was exported: unrecorded.csv, ")
+            && notice.contains(" bytes. Studio cannot record the temporary file in its journal (")
+            && notice.ends_with("a temporary file can stay next to the saved file."),
+        "{notice}"
+    );
+    assert_eq!(fs::read_to_string(&unrecorded).ok(), Some(csv_text));
+    fs::remove_dir(&blocker).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::remove_file(&unrecorded).unwrap_or_else(|e| unreachable!("{e}"));
 
     // Another film grain policy is another comparison: the measurement goes.
     rig.inputs

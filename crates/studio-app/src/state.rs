@@ -790,6 +790,19 @@ impl AppState {
         self.run = None;
     }
 
+    /// Notes that the journal could not record a temporary file of the
+    /// attempt of request `id`, for the reason `why`.
+    pub fn unrecorded(&mut self, id: u64, why: String) {
+        if let Some(attempt) = self
+            .items
+            .iter_mut()
+            .filter_map(|item| item.attempt.as_mut())
+            .find(|attempt| attempt.request == id)
+        {
+            attempt.unrecorded = Some(why);
+        }
+    }
+
     // Views.
 
     /// How the window shows the queue.

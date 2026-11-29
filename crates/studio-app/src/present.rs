@@ -48,6 +48,17 @@ pub fn file_name(path: &Path) -> String {
     )
 }
 
+/// The caution for a file that Studio saved although the journal could not
+/// record its temporary file, for the reason `why`.
+#[must_use]
+pub fn unrecorded(why: &str) -> String {
+    format!(
+        "Studio cannot record the temporary file in its journal ({}). If Studio stops by force \
+         during a save, a temporary file can stay next to the saved file.",
+        why.trim_end_matches('.')
+    )
+}
+
 /// `30000/1001 fps (≈ 29.97)`, or `25 fps` when the rate is a whole number.
 #[must_use]
 pub fn frame_rate(rate: Rational) -> String {

@@ -81,6 +81,8 @@ enum Action {
     Export {
         destination: PathBuf,
         partial: Option<PathBuf>,
+        /// Why the journal could not record the temporary file.
+        unrecorded: Option<String>,
     },
     Remove,
 }
@@ -205,6 +207,7 @@ impl Batch {
             Action::Export {
                 destination: destination.to_path_buf(),
                 partial: None,
+                unrecorded: None,
             },
             Command::BatchExport {
                 validation,
@@ -261,8 +264,21 @@ impl Batch {
             Action::Export {
                 destination,
                 partial: Some(partial),
+                ..
             } => Some((partial, destination)),
             _ => None,
+        }
+    }
+
+    /// Notes that the journal could not record the temporary file of the
+    /// report export that runs, for the reason `why`.
+    pub(crate) fn unrecorded(&mut self, why: String) {
+        if let Some(ReportRequest {
+            action: Action::Export { unrecorded, .. },
+            ..
+        }) = &mut self.report
+        {
+            *unrecorded = Some(why);
         }
     }
 
@@ -270,6 +286,7 @@ impl Batch {
         let Action::Export {
             destination,
             partial,
+            ..
         } = &mut self.report.as_mut()?.action
         else {
             return None;
@@ -368,6 +385,7 @@ impl Batch {
                 Action::Export {
                     destination,
                     partial: None,
+                    unrecorded,
                 },
                 Event::BatchExportPrepared {
                     validation,
@@ -379,15 +397,20 @@ impl Batch {
                     action: Action::Export {
                         destination,
                         partial,
+                        unrecorded,
                     },
                     ..pending
                 });
                 None
             }
-            (Action::Export { .. }, Event::BatchExported { validation, .. })
+            (Action::Export { unrecorded, .. }, Event::BatchExported { validation, .. })
                 if validation == id =>
             {
-                self.notice = Some("The validation report was exported.".into());
+                let done = "The validation report was exported.";
+                self.notice = Some(match unrecorded {
+                    None => done.to_owned(),
+                    Some(why) => format!("{done} {}", crate::present::unrecorded(&why)),
+                });
                 None
             }
             (Action::Remove, Event::BatchForgotten { validation }) if validation == id => {

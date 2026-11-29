@@ -226,19 +226,21 @@ fn a_report_is_written_only_after_the_record_of_its_temporary_file() -> TestResu
     Ok(())
 }
 
-/// A failed record ends the export without a report or a temporary file.
+/// The app refuses the temporary file because it does not hold it: the
+/// export ends with that reason, without a report or a temporary file.
 #[test]
-fn a_report_whose_record_failed_leaves_no_file() -> TestResult {
+fn a_refused_report_file_leaves_no_file() -> TestResult {
+    const UNKNOWN: &str = "Studio did not take the announced temporary file.";
     let dir = tempfile::tempdir()?;
     let destination = dir.path().join("report.json");
     let mut inspect = Inspect::spawn()?;
     let (request, partial) =
         held_export(&mut inspect, &dir.path().join("missing.obu"), &destination)?;
-    inspect.record(request, &partial, Some("The disk is full.".into()))?;
+    inspect.record(request, &partial, Some(UNKNOWN.into()))?;
     let refused = inspect.next()?;
     assert_eq!(refused.request_id, request);
     assert!(
-        matches!(&refused.body, Event::Error { message, .. } if message.contains("The disk is full.")),
+        matches!(&refused.body, Event::Error { message, .. } if message == UNKNOWN),
         "{:?}",
         refused.body
     );

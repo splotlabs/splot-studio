@@ -365,6 +365,9 @@ pub struct Attempt {
     pub trace_partial: Option<PathBuf>,
     /// How it ended; `None` while it runs.
     pub ending: Option<Ending>,
+    /// Why the journal could not record a temporary file of this attempt,
+    /// which then ran without that record. Not journalled.
+    pub unrecorded: Option<String>,
 }
 
 /// One file in the queue.

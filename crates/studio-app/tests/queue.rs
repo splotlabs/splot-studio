@@ -35,10 +35,15 @@ use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
 #[cfg(target_os = "linux")]
 use studio_domain::trace::{TraceRequest, sidecar_path};
+use studio_domain::validation::{ReportFormat, ValidationSettings};
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// An AVM stream of the engine tests.
+const FOREIGN: &[u8] =
+    include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-lcr-64x64.ivf");
 
 fn app_binary() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_splot-studio"))
@@ -216,11 +221,22 @@ impl Harness {
         &mut self,
         what: &str,
         timeout: Duration,
-        mut seen: impl FnMut(&Route, &Delivery),
+        seen: impl FnMut(&Route, &Delivery),
         done: impl Fn(&AppState) -> bool,
     ) {
+        self.pump_session(what, timeout, seen, |session| done(session.state()));
+    }
+
+    /// As [`Self::pump_inspecting`], until `done` holds for the session.
+    fn pump_session(
+        &mut self,
+        what: &str,
+        timeout: Duration,
+        mut seen: impl FnMut(&Route, &Delivery),
+        done: impl Fn(&Session) -> bool,
+    ) {
         let deadline = Instant::now() + timeout;
-        while !done(self.session.state()) {
+        while !done(&self.session) {
             let left = deadline.saturating_duration_since(Instant::now());
             let (route, delivery) = self
                 .rx
@@ -709,6 +725,96 @@ fn a_forced_stop_after_the_record_answer_leaves_a_file_that_the_next_start_remov
         item.ending()
     );
     assert_eq!(scratch.media_entries(), ["long.y4m"]);
+}
+
+/// Makes every later journal write fail on all platforms: a folder takes
+/// the name of the temporary file that replaces the journal.
+fn block_journal(scratch: &Scratch) {
+    let blocker = scratch.data().join(format!("{}.tmp", journal::FILE_NAME));
+    fs::create_dir(blocker).unwrap_or_else(|e| unreachable!("{e}"));
+}
+
+/// The caution of the app-process report writers.
+const UNRECORDED: &str = "Studio cannot record the temporary file in its journal (";
+
+/// The journal cannot be written after the encoder policy is saved. The
+/// missing record of the temporary file does not stop the encode: it
+/// publishes its output, and the row shows the caution.
+#[test]
+fn an_encode_whose_journal_write_fails_completes_with_a_caution() {
+    let scratch = Scratch::new("unrecorded-encode");
+    let source = scratch.media("a.y4m");
+    write_y4m(&source, 64, 36, 3);
+    let mut h = Harness::open(&scratch);
+    h.add(&[source]);
+    h.dispatch(Intent::ConvertRequested);
+    let mut blocked = false;
+    h.pump_inspecting(
+        "the run ended",
+        JOB_TIMEOUT,
+        |route, _| {
+            // The confirmed policy save ended: the job starts after it.
+            if matches!(route, Route::Journal(_)) && !blocked {
+                block_journal(&scratch);
+                blocked = true;
+            }
+        },
+        |s| !s.running(),
+    );
+    assert!(blocked);
+    let item = &h.state().items()[0];
+    assert_eq!(item.state(), ItemState::Completed);
+    let Some(Ending::Completed(report)) = item.ending() else {
+        unreachable!("{:?}", item.ending())
+    };
+    assert_eq!(
+        fs::metadata(scratch.media("a.ivf")).map_or(0, |m| m.len()),
+        report.bytes
+    );
+    assert_eq!(scratch.media_entries(), ["a.ivf", "a.y4m"]);
+    let detail = studio_app::present::queue::detail(item, "Retry");
+    assert!(
+        detail.contains(UNRECORDED)
+            && detail.ends_with("a temporary file can stay next to the saved file."),
+        "{detail}"
+    );
+}
+
+/// The journal cannot be written. A batch report is still written, and the
+/// notice shows the caution.
+#[test]
+fn a_batch_report_whose_journal_write_fails_is_written_with_a_caution() {
+    let scratch = Scratch::new("unrecorded-batch");
+    let stream = scratch.media("stream.ivf");
+    fs::write(&stream, FOREIGN).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut h = Harness::open(&scratch);
+    h.session
+        .batch_start(vec![stream], ValidationSettings::default());
+    h.pump_session(
+        "the validation",
+        ANSWER_TIMEOUT,
+        |_, _| {},
+        |s| !s.batch_active(),
+    );
+    let id = (0..h.session.jobs().len())
+        .find_map(|index| h.session.batch_export_target(index))
+        .map_or_else(|| unreachable!("no report to export"), |(id, _)| id);
+    block_journal(&scratch);
+    let report = scratch.media("report.json");
+    h.session.batch_export(id, &report, ReportFormat::Json);
+    h.pump_session(
+        "the report",
+        ANSWER_TIMEOUT,
+        |_, _| {},
+        |s| s.batch_notice().is_some(),
+    );
+    let notice = h.session.batch_notice().unwrap_or_default();
+    assert!(
+        notice.starts_with(&format!("The validation report was exported. {UNRECORDED}")),
+        "{notice}"
+    );
+    assert!(fs::metadata(&report).is_ok_and(|m| m.len() > 0));
+    assert_eq!(scratch.media_entries(), ["report.json", "stream.ivf"]);
 }
 
 /// Converts `source` with a decision trace until the worker announced the

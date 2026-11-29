@@ -575,8 +575,8 @@ struct State {
     temps: Vec<PathBuf>,
     /// The file of the last `Working`, until `TempRecorded` names it.
     recording: Option<WirePath>,
-    /// Why the client could not record that file.
-    record_failure: Option<String>,
+    /// Why the client refused that file.
+    refusal: Option<String>,
     export: Option<ExportRun>,
     /// Stops the job's encoder, once it exists.
     encoder: Option<CancelToken>,
@@ -702,7 +702,7 @@ impl Outbox {
             && state.recording.as_ref() == Some(partial)
         {
             state.recording = None;
-            state.record_failure = failure;
+            state.refusal = failure;
             drop(state);
             self.changed.notify_all();
             return;
@@ -954,12 +954,9 @@ impl Control for Outbox {
         if state.job != JobState::Running || self.cancel.load(Ordering::Relaxed) {
             return Err(Stop::Cancelled);
         }
-        match state.record_failure.take() {
+        match state.refusal.take() {
             None => Ok(()),
-            Some(reason) => Err(Stop::failed(
-                FailureCode::Output,
-                format!("Studio could not record the temporary file. {reason}"),
-            )),
+            Some(reason) => Err(Stop::failed(FailureCode::Output, reason)),
         }
     }
 
