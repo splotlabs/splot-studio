@@ -65,8 +65,8 @@ mod sys {
     }
 }
 
-// The only app-owned `unsafe` code. The owner approved it for this one call
-// in splotlabs/splot-studio#161 (2026-11-28).
+// App-owned `unsafe` code, with `dll_search`. The owner approved it for
+// this one call in splotlabs/splot-studio#161 (2026-11-28).
 #[cfg(windows)]
 #[allow(unsafe_code)]
 #[deny(

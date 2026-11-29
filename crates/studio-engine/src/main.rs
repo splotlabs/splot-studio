@@ -21,6 +21,13 @@ const FAILURE: u8 = 1;
 const USAGE: u8 = 2;
 
 fn main() -> ExitCode {
+    // First, before any other code can load a DLL (#29).
+    if let Err(error) = dll_search::restrict() {
+        return fail(
+            &format!("cannot limit the DLL search to System32: {error}"),
+            FAILURE,
+        );
+    }
     match cli::parse(std::env::args_os().skip(1)) {
         Ok(Cli::Help) => print(&cli::help_text()),
         Ok(Cli::Version) => print(&cli::version_text()),
@@ -255,4 +262,46 @@ fn fail(message: &dyn std::fmt::Display, status: u8) -> ExitCode {
         ENGINE = studio_engine::ENGINE_NAME
     );
     ExitCode::from(status)
+}
+
+/// Where Windows looks for a DLL that the engine loads while it runs. The
+/// library forbids `unsafe`, so this call is in the executable. The linker
+/// option `/DEPENDENTLOADFLAG:0x800` (see `build.rs`) does the same for the
+/// DLLs that the executable imports when it starts.
+// The owner approved this call in splotlabs/splot-studio#29 (2026-11-29).
+#[allow(unsafe_code)]
+#[deny(
+    clippy::undocumented_unsafe_blocks,
+    clippy::multiple_unsafe_ops_per_block
+)]
+mod dll_search {
+    use std::io;
+
+    /// Makes `System32` the only folder that Windows searches for a DLL
+    /// that is loaded without a full path or without search flags. It does
+    /// nothing on other systems.
+    #[cfg(not(windows))]
+    // The same signature as the Windows call, which can fail.
+    #[allow(clippy::unnecessary_wraps)]
+    pub fn restrict() -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Makes `System32` the only folder that Windows searches for a DLL
+    /// that is loaded without a full path or without search flags.
+    #[cfg(windows)]
+    pub fn restrict() -> io::Result<()> {
+        use windows_sys::Win32::System::LibraryLoader::{
+            LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+        };
+        // SAFETY: the call takes one flag value and no pointer. The flag is
+        // a documented `LOAD_LIBRARY_SEARCH_*` value. The call changes only
+        // the DLL search order of this process.
+        let succeeded = unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) };
+        if succeeded == 0 {
+            // `last_os_error` reads `GetLastError` before another call can change it.
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
 }

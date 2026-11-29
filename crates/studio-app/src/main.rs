@@ -27,6 +27,11 @@ use studio_app::instance::{self, DATA_DIR_VAR};
 use studio_app::{APP_NAME, Opening};
 
 fn main() -> ExitCode {
+    // First, before any other code can load a DLL (#29).
+    if let Err(error) = studio_app::dll_search::restrict() {
+        eprintln!("{APP_NAME}: cannot limit the DLL search to System32: {error}");
+        return ExitCode::FAILURE;
+    }
     if std::env::args_os()
         .nth(1)
         .is_some_and(|arg| arg == "--version")

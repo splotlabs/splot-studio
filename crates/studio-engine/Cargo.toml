@@ -35,6 +35,9 @@ rustix = { version = "1.1", features = ["fs"] }
 
 [target.'cfg(windows)'.dependencies]
 winapi-util.workspace = true
+# SetDefaultDllDirectories at start-up (src/main.rs); already in the graph
+# through winapi-util.
+windows-sys = { version = "0.61.2", features = ["Win32_System_LibraryLoader"] }
 
 [lints]
 workspace = true

@@ -35,6 +35,7 @@ pub mod compare;
 mod controller;
 pub mod cpu;
 pub mod decisions;
+pub mod dll_search;
 pub mod engine;
 pub mod experiment;
 pub mod export_jobs;
