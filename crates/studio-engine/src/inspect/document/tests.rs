@@ -1179,7 +1179,7 @@ fn a_changed_or_replaced_source_is_refused() -> Result<(), Box<dyn std::error::E
         matches!(
             missing,
             Err(Refusal {
-                code: AnalysisFailure::Io,
+                code: AnalysisFailure::Missing,
                 ..
             })
         ),
@@ -1396,7 +1396,7 @@ fn progressive_pages_keep_packet_links_and_source_coordinates()
     bytes.extend(record(0, &payload));
     bytes.extend(record(1, &TD_SH));
     std::fs::write(&path, &bytes)?;
-    let mut doc = Document::open_progressive(&WirePath::from_path(&path), never)
+    let mut doc = Document::open_progressive(&WirePath::from_path(&path), None, never)
         .map_err(|reason| reason.message)?;
     assert_eq!(doc.summary().outcome, ScanOutcome::Scanning);
     assert_eq!(doc.summary().elements, 1);
@@ -1479,7 +1479,7 @@ fn a_large_ivf_record_yields_and_cancels_during_payload_indexing()
         }
         polls.get() > 16
     };
-    let mut doc = Document::open_progressive(&WirePath::from_path(&path), cancel)
+    let mut doc = Document::open_progressive(&WirePath::from_path(&path), None, cancel)
         .map_err(|error| error.message)?;
     let digest = doc
         .summary()
@@ -1553,5 +1553,59 @@ fn an_indexed_source_cannot_be_modified_while_open() -> Result<(), Box<dyn std::
     assert!(File::options().write(true).open(&path).is_err());
     drop(doc);
     assert!(File::options().write(true).open(&path).is_ok());
+    Ok(())
+}
+
+/// The open compares the expected file after it opens the file and before
+/// it scans: another size or modification time is refused with the file
+/// found, and the scan never polls its stop.
+#[test]
+fn an_open_refuses_another_file_than_expected_before_it_scans()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("expected.obu");
+    std::fs::write(&path, annex_b())?;
+    let source = WirePath::from_path(&path);
+    let found = SourceFingerprint::of(&std::fs::metadata(&path)?);
+    let polls = Cell::new(0);
+    let counted = || {
+        polls.set(polls.get() + 1);
+        false
+    };
+    let earlier = SourceFingerprint {
+        modified: Some((1, 0)),
+        ..found
+    };
+    for expected in [
+        ExpectedFile::Same {
+            fingerprint: earlier,
+        },
+        ExpectedFile::Size { len: found.len + 1 },
+    ] {
+        let Err(refusal) = Document::open_progressive(&source, Some(expected), counted) else {
+            return Err(format!("{expected:?} opened another file").into());
+        };
+        assert_eq!(refusal.code, AnalysisFailure::SourceChanged);
+        assert_eq!(refusal.found, Some(found));
+    }
+    assert_eq!(polls.get(), 0, "the refused opens scanned nothing");
+
+    for expected in [
+        ExpectedFile::Same { fingerprint: found },
+        ExpectedFile::Size { len: found.len },
+    ] {
+        let opened = Document::open_complete(&source, Some(expected), never)
+            .map_err(|refusal| refusal.message)?;
+        assert_eq!(opened.summary().fingerprint, found);
+    }
+
+    let gone = WirePath::from_path(&dir.path().join("gone.obu"));
+    let Err(missing) = Document::open(&gone, &never) else {
+        return Err("a missing file opened".into());
+    };
+    assert_eq!(
+        (missing.code, missing.found),
+        (AnalysisFailure::Missing, None)
+    );
     Ok(())
 }

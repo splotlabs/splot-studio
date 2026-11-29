@@ -22,7 +22,9 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::analysis::{AnalysisFailure, DocumentSummary, Framing, LocateTarget, Row, RowFilter};
+use crate::analysis::{
+    AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
+};
 use crate::blocks::{BlockEvidence, BlockQuery};
 use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
 use crate::compare::{DescribeInput, PairContent, PairHeader, PairedOutput, SideFacts};
@@ -30,7 +32,9 @@ use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
 use crate::identity::{IdentityKind, IdentityPage, IdentitySummary};
-use crate::job::{Failure, JobReport, JobSpec, Progress, SourceFacts, Stage, WirePath};
+use crate::job::{
+    Failure, JobReport, JobSpec, Progress, SourceFacts, SourceFingerprint, Stage, WirePath,
+};
 use crate::layers::{LayerDecodeSelection, LayerEvidence, LayerRow};
 use crate::options::{EffectiveOption, FieldError, OptionDescriptor, OptionRequest};
 use crate::preview::{
@@ -48,7 +52,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 35;
+pub const PROTOCOL_VERSION: u32 = 36;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -342,26 +346,31 @@ pub enum Command {
         document: u64,
     },
     /// Inspect process only. Opens `source` read-only and reads all of its
-    /// framing once. Answered by [`Event::AnalysisOpened`] or
-    /// [`Event::AnalysisFailed`]. Requests are served one at a time, in
-    /// order, so a page asked for after this open waits for it.
+    /// framing once. Answered by [`Event::AnalysisOpened`],
+    /// [`Event::AnalysisChanged`] or [`Event::AnalysisFailed`]. Requests are
+    /// served one at a time, in order, so a page asked for after this open
+    /// waits for it.
     AnalysisOpen {
         /// Chosen by the app; greater than every id used before in this
         /// process.
         document: u64,
         /// The file. It is never modified.
         source: WirePath,
+        /// The file that must be at the path. Another file is not read.
+        expected: Option<ExpectedFile>,
     },
     /// Inspect process only. Opens a read-only document and scans its framing.
     /// If the scan continues after the first slice, the engine sends
     /// [`Event::AnalysisOpenProgress`]. Page, locate, byte and syntax requests
-    /// can use the document after that event. The final reply is [`Event::AnalysisOpened`]
-    /// or [`Event::AnalysisFailed`].
+    /// can use the document after that event. The final reply is [`Event::AnalysisOpened`],
+    /// [`Event::AnalysisChanged`] or [`Event::AnalysisFailed`].
     AnalysisOpenProgressive {
         /// A document ID greater than each previously accepted ID.
         document: u64,
         /// The source file.
         source: WirePath,
+        /// The file that must be at the path. Another file is not read.
+        expected: Option<ExpectedFile>,
     },
     /// Inspect process only. Removes persistent index data owned by the engine.
     /// Answered by [`Event::AnalysisCacheCleared`] or [`Event::Error`].
@@ -893,6 +902,14 @@ pub enum Event {
         document: u64,
         /// What reading the file found.
         summary: DocumentSummary,
+    },
+    /// Answers [`Command::AnalysisOpen`]: the file at the path is not the
+    /// expected file. Nothing was read and the document is not open.
+    AnalysisChanged {
+        /// The document.
+        document: u64,
+        /// The file that is at the path.
+        found: SourceFingerprint,
     },
     /// Answers [`Command::AnalysisClearCache`].
     AnalysisCacheCleared,

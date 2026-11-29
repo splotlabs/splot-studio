@@ -370,6 +370,41 @@ pub struct SourceDigest {
     pub bytes: u64,
 }
 
+/// Whether two readings are of the same file. A file system that reports
+/// no modification time cannot tell, so that is never the same.
+#[must_use]
+pub fn same_file(a: SourceFingerprint, b: SourceFingerprint) -> bool {
+    a.len == b.len && a.modified.is_some() && a.modified == b.modified
+}
+
+/// The file that an analysis open must find at its path. The engine
+/// compares it after it opens the file and before it reads framing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ExpectedFile {
+    /// The same size and modification time, as [`same_file`] decides.
+    Same {
+        /// The file as it was read before.
+        fingerprint: SourceFingerprint,
+    },
+    /// The same size. The content decides after the scan.
+    Size {
+        /// File length in bytes.
+        len: u64,
+    },
+}
+
+impl ExpectedFile {
+    /// Whether the file `found` at the path can be the expected file.
+    #[must_use]
+    pub fn admits(&self, found: SourceFingerprint) -> bool {
+        match *self {
+            Self::Same { fingerprint } => same_file(fingerprint, found),
+            Self::Size { len } => found.len == len,
+        }
+    }
+}
+
 /// What opening a document found.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentSummary {
@@ -416,6 +451,8 @@ pub enum AnalysisFailure {
     SourceChanged,
     /// The file could not be read.
     Io,
+    /// Nothing is at the path.
+    Missing,
     /// The open was cancelled before its framing was known.
     Cancelled,
     /// Too many documents are open, or too many requests are waiting.

@@ -9,22 +9,9 @@ use std::path::Path;
 
 use studio_domain::analysis::SourceDigest;
 
-use crate::recovery::{Disk, Kind, RestoredView};
+use crate::recovery::RestoredView;
 
 use super::*;
-
-/// A disk where every path is a file with this size and modification time.
-struct Stat(SourceFingerprint);
-
-impl Disk for Stat {
-    fn kind(&self, _: &std::path::Path) -> Kind {
-        Kind::File
-    }
-
-    fn fingerprint(&self, _: &std::path::Path) -> Option<SourceFingerprint> {
-        Some(self.0)
-    }
-}
 
 fn digest(byte: &str, bytes: u64) -> SourceDigest {
     SourceDigest {
@@ -76,7 +63,7 @@ fn open_with(analysis: &mut Analysis, summary: DocumentSummary) {
     let engine = Engine {
         rows: stream(summary.elements),
     };
-    let effects = analysis.read_shown(&Stat(summary.fingerprint));
+    let effects = analysis.read_shown();
     let [open] = &effects[..] else {
         unreachable!("one open, not {effects:?}")
     };
@@ -121,9 +108,12 @@ fn a_file_at_another_time_or_place_is_the_same_file_only_by_its_digest() {
     open_with(&mut analysis, read(200, digest("cd", 1800)));
     assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
 
-    // Another size cannot be the same content: no read is needed to know.
+    // Another size cannot be the same content: the engine answers before
+    // it scans.
     let mut analysis = restored(moved());
-    assert_eq!(analysis.read_shown(&Stat(summary(120).fingerprint)), []);
+    let effects = analysis.read_shown();
+    let shorter = Engine { rows: stream(120) };
+    assert_eq!(shorter.answer(&mut analysis, effects), []);
     assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
 
     // Without a recorded digest, a new modification time is a change.
@@ -132,7 +122,9 @@ fn a_file_at_another_time_or_place_is_the_same_file_only_by_its_digest() {
         restore.digest = None;
     }
     let mut analysis = restored(old);
-    assert_eq!(analysis.read_shown(&Stat(summary(200).fingerprint)), []);
+    let effects = analysis.read_shown();
+    let same_size = Engine { rows: stream(200) };
+    assert_eq!(same_size.answer(&mut analysis, effects), []);
     assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
 }
 
@@ -157,7 +149,7 @@ fn the_documents_of_an_investigation_replace_the_open_ones() {
     assert_eq!(analysis.saved().0, [moved()]);
 
     // The new read has a new id: an answer for the closed document reaches nothing.
-    let effects = analysis.read_shown(&Stat(summary(200).fingerprint));
+    let effects = analysis.read_shown();
     assert!(
         matches!(
             commands(&effects)[..],

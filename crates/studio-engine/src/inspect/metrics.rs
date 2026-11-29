@@ -254,7 +254,7 @@ pub(super) fn measure(
     }
     let end = match outcome {
         Ok(()) => MetricEnd::Complete,
-        Err(Refusal { code, message }) if code == AnalysisFailure::SourceChanged => {
+        Err(Refusal { code, message, .. }) if code == AnalysisFailure::SourceChanged => {
             rows.clear();
             MetricEnd::Failed { code, message }
         }
@@ -263,7 +263,7 @@ pub(super) fn measure(
             code: AnalysisFailure::Cancelled,
             ..
         }) => MetricEnd::Cancelled,
-        Err(Refusal { code, message }) => MetricEnd::Failed { code, message },
+        Err(Refusal { code, message, .. }) => MetricEnd::Failed { code, message },
     };
     for page in rows
         .get(sent..)
