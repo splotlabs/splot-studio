@@ -96,7 +96,9 @@ executable needs anything outside:
   are `KERNEL32`, `ADVAPI32`, `BCRYPT`, `SHELL32`, `OLE32`, `PSAPI`, `USER32` and
   the `api-ms-win-crt-*`/`api-ms-win-core-*` (UCRT) DLLs.
 - macOS: anything under `/usr/lib/` or `/System/Library/` (expected:
-  `/usr/lib/libSystem.B.dylib` only).
+  `/usr/lib/libSystem.B.dylib` and the CoreFoundation, CoreVideo and
+  CoreMedia system frameworks, which `libavutil` selects even with
+  `--disable-autodetect`).
 
 It also starts both with an empty environment (no `PATH`) and requires both to
 report `ffmpeg|ffprobe version 9.1-splot-studio`.
