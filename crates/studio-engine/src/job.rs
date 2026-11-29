@@ -104,6 +104,16 @@ pub trait Control: Sync {
     /// The temporary files are gone: removed, or published.
     fn release_temp(&self) {}
 
+    /// Waits until the client has recorded the temporary file of the last
+    /// [`Event::Working`]. The job writes nothing to the file before.
+    ///
+    /// # Errors
+    /// [`Stop::Cancelled`] when the job stops first, or the failure that
+    /// the client reports.
+    fn await_recorded(&self) -> Result<(), Stop> {
+        Ok(())
+    }
+
     /// Claims publication. `false` means a cancel was accepted first.
     fn claim_publish(&self) -> bool {
         !self.cancel_flag().load(Ordering::Relaxed)
@@ -442,11 +452,13 @@ fn open_output(
     report(Event::Working {
         partial: WirePath::from_path(temp.path()),
     });
+    control.await_recorded()?;
     Ok(temp)
 }
 
 /// Creates and announces the temporary file of the trace sidecar. The error
-/// says why the job has no trace file. It does not stop the job.
+/// says why the job has no trace file. It does not stop the job: the job
+/// sees a cancel at its next check.
 fn open_trace(
     destination: &Path,
     control: &dyn Control,
@@ -456,6 +468,7 @@ fn open_trace(
     report(Event::Working {
         partial: WirePath::from_path(temp.path()),
     });
+    control.await_recorded().map_err(|stop| stop.to_string())?;
     Ok(temp)
 }
 

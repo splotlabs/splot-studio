@@ -14,6 +14,10 @@
 //! the writer empties only when no event is waiting; the job hands it
 //! packets without ever waiting, and the thread ends with the job.
 //!
+//! The job writes nothing to a temporary file that it announced with
+//! `Working` before `TempRecorded` names that file: the reader ends the
+//! wait, and a cancel ends it too.
+//!
 //! A cancel (the `Cancel` command, the end of input or a failed output) is
 //! cooperative: it sets the job's flag, which the job polls between frames
 //! and packets, and cancels the encoder's token, which stops a codec call in
@@ -41,7 +45,7 @@ use std::thread::{self, Scope, ScopedJoinHandle};
 use std::time::{Duration, Instant};
 
 use splot_encode::CancelToken;
-use studio_domain::job::{Failure, FailureCode, JobPurpose, JobSpec, SourceFacts};
+use studio_domain::job::{Failure, FailureCode, JobPurpose, JobSpec, SourceFacts, WirePath};
 use studio_domain::options::OptionRequest;
 use studio_domain::preview::{
     MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, PictureBox, PictureFailure, PictureHeader,
@@ -204,6 +208,7 @@ fn serve<'scope>(
             }
             Command::ExportProceed => export::proceed(outbox, id),
             Command::ExportPublish => export::permit(outbox, id),
+            Command::TempRecorded { partial, failure } => outbox.recorded(id, &partial, failure),
             Command::Cancel => {
                 if cancel_job(outbox, id) {
                     return (Ok(()), true);
@@ -568,6 +573,10 @@ struct State {
     /// The job's temporary files, while they exist: the output, and the
     /// decision trace of a job that asked for one.
     temps: Vec<PathBuf>,
+    /// The file of the last `Working`, until `TempRecorded` names it.
+    recording: Option<WirePath>,
+    /// Why the client could not record that file.
+    record_failure: Option<String>,
     export: Option<ExportRun>,
     /// Stops the job's encoder, once it exists.
     encoder: Option<CancelToken>,
@@ -678,6 +687,36 @@ impl Outbox {
         self.changed.notify_all();
     }
 
+    /// Ends the wait of [`Control::await_recorded`] when `partial` is the
+    /// file it waits for. Ignores the answer when the job has ended or
+    /// stops, as an answer can cross a cancel; refuses it otherwise.
+    fn recorded(&self, request_id: u64, partial: &WirePath, failure: Option<String>) {
+        let mut state = self.lock();
+        if state.job_id == request_id
+            && (state.job == JobState::Ended || self.cancel.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        if state.job == JobState::Running
+            && state.job_id == request_id
+            && state.recording.as_ref() == Some(partial)
+        {
+            state.recording = None;
+            state.record_failure = failure;
+            drop(state);
+            self.changed.notify_all();
+            return;
+        }
+        drop(state);
+        self.reply(
+            request_id,
+            refusal(
+                ErrorCode::WrongState,
+                "The job does not wait for the record of this temporary file.",
+            ),
+        );
+    }
+
     /// Queues a stage event after any pending progress, so order holds.
     fn job_event(&self, request_id: u64, event: Event) {
         let mut state = self.lock();
@@ -691,6 +730,10 @@ impl Outbox {
                 && *first as usize + values.len() == *total as usize
             {
                 state.policy = PolicyCheck::Waiting;
+            }
+            // Set with the push, so an answer cannot come before it.
+            if let Event::Working { partial } = &event {
+                state.recording = Some(partial.clone());
             }
             state.flush_progress();
             state.push(Envelope::new(request_id, event));
@@ -895,6 +938,29 @@ impl Control for Outbox {
 
     fn release_temp(&self) {
         self.lock().temps.clear();
+    }
+
+    fn await_recorded(&self) -> Result<(), Stop> {
+        let mut state = self.lock();
+        while state.job == JobState::Running
+            && !self.cancel.load(Ordering::Relaxed)
+            && state.recording.is_some()
+        {
+            state = self
+                .changed
+                .wait(state)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        if state.job != JobState::Running || self.cancel.load(Ordering::Relaxed) {
+            return Err(Stop::Cancelled);
+        }
+        match state.record_failure.take() {
+            None => Ok(()),
+            Some(reason) => Err(Stop::failed(
+                FailureCode::Output,
+                format!("Studio could not record the temporary file. {reason}"),
+            )),
+        }
     }
 
     fn hold_encoder(&self, token: CancelToken) {

@@ -966,6 +966,8 @@ struct Slot {
     staged_settled: u64,
     /// Why the last write failed; `None` when it worked.
     failure: Option<String>,
+    /// [`Writer::after_write`] callers, with the submission each waits for.
+    waiters: Vec<(u64, SaveNotice)>,
     /// How many journals were submitted, and how many of those are settled
     /// (written, or skipped for a newer one).
     submitted: u64,
@@ -1061,15 +1063,20 @@ impl Writer {
                         report(result.clone());
                         last.clone_from(&result);
                     }
-                    {
+                    let written: Vec<SaveNotice> = {
                         let mut slot = lock(&worker);
                         slot.settled = upto;
                         slot.staged_settled = staged_upto;
                         slot.failure = result.clone().err();
-                    }
+                        let (done, waiting) = std::mem::take(&mut slot.waiters)
+                            .into_iter()
+                            .partition(|(generation, _)| *generation <= upto);
+                        slot.waiters = waiting;
+                        done.into_iter().map(|(_, notify)| notify).collect()
+                    };
                     worker.1.notify_all();
-                    if let Some(notify) = notify {
-                        notify(result);
+                    for notify in notify.into_iter().chain(written) {
+                        notify(result.clone());
                     }
                 }
             })?;
@@ -1113,6 +1120,22 @@ impl Writer {
         });
         drop(slot);
         self.shared.1.notify_all();
+    }
+
+    /// Calls `notify` with the result of the write that holds everything
+    /// submitted so far. It never blocks: when that write is done, it calls
+    /// `notify` at once with its result, on this thread. Otherwise the
+    /// writer thread calls it.
+    pub fn after_write(&self, notify: impl FnOnce(Result<(), String>) + Send + 'static) {
+        let mut slot = lock(&self.shared);
+        let target = slot.submitted;
+        if slot.settled < target {
+            slot.waiters.push((target, Box::new(notify)));
+            return;
+        }
+        let result = slot.failure.clone().map_or(Ok(()), Err);
+        drop(slot);
+        notify(result);
     }
 
     /// Blocks until everything submitted so far is written (or failed),
@@ -1864,6 +1887,40 @@ mod tests {
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(Ok(Some(2))));
         writer.flush();
         assert_eq!(written(&path), Some(3));
+    }
+
+    /// `after_write` reports the write that holds everything submitted
+    /// before it, at once when that write is done, and its failure.
+    #[test]
+    fn after_write_reports_the_write_that_holds_the_last_submission() {
+        let dir = Scratch::new("after-write");
+        let folder = dir.path("blocked");
+        let path = folder.join(FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {}).unwrap_or_else(|e| unreachable!("{e}"));
+        let (tx, rx) = mpsc::channel();
+        let wait = Duration::from_secs(10);
+        writer.submit(numbered(1));
+        let failed = tx.clone();
+        writer.after_write(move |result| {
+            let _ = failed.send(result.map(|()| None));
+        });
+        assert!(matches!(rx.recv_timeout(wait), Ok(Err(_))));
+
+        fs::create_dir(&folder).unwrap_or_else(|e| unreachable!("{e}"));
+        writer.submit(numbered(2));
+        writer.submit(numbered(3));
+        let checked = path.clone();
+        let sender = tx.clone();
+        writer.after_write(move |result| {
+            let _ = sender.send(result.map(|()| written(&checked)));
+        });
+        assert_eq!(rx.recv_timeout(wait), Ok(Ok(Some(3))));
+        // Nothing new is submitted: the answer comes at once, on this thread.
+        let checked = path.clone();
+        writer.after_write(move |result| {
+            let _ = tx.send(result.map(|()| written(&checked)));
+        });
+        assert_eq!(rx.try_recv(), Ok(Ok(Some(3))));
     }
 
     #[test]

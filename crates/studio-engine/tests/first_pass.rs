@@ -431,6 +431,13 @@ fn worker_death_during_first_pass_cannot_publish_an_artifact() -> TestResult {
             }
             match reply.body {
                 Event::Progress { progress } if progress.frames_read > 0 => return Ok(()),
+                Event::Working { partial } => {
+                    let answer = Command::TempRecorded {
+                        partial,
+                        failure: None,
+                    };
+                    write_message(pipe, &Envelope::new(1, answer))?;
+                }
                 Event::Completed { .. }
                 | Event::Cancelled
                 | Event::Failed { .. }

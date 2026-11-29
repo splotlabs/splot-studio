@@ -302,13 +302,24 @@ fn start_with(
     (worker, rx)
 }
 
-/// Collects a job's events up to and including its terminal event.
-fn run_to_end(rx: &Receiver<Delivery>, activity: &mut Activity) -> Vec<Event> {
+/// Collects a job's events up to and including its terminal event. It
+/// answers each temporary file at once, as a session without a journal does.
+fn run_to_end(worker: &mut Worker, rx: &Receiver<Delivery>, activity: &mut Activity) -> Vec<Event> {
     let deadline = Instant::now() + JOB_TIMEOUT;
     let mut events = Vec::new();
     loop {
         let left = deadline.saturating_duration_since(Instant::now());
         let e = event(rx, 1, left);
+        if let Event::Working { partial } = &e {
+            // The input is closed in some tests: the job then stops by itself.
+            let _ = worker.send(
+                1,
+                Command::TempRecorded {
+                    partial: partial.clone(),
+                    failure: None,
+                },
+            );
+        }
         activity.apply(Input::Event(e.clone()), Instant::now());
         let done = is_terminal(&e);
         events.push(e);
@@ -410,7 +421,7 @@ fn encodes_both_depths_to_both_outputs_and_publishes_only_the_result() {
         let destination = dir.path(&format!("clip.{}", output.extension()));
         let (mut worker, rx) = start(&source, &destination, settings(output));
         let mut activity = Activity::new(destination.clone(), Some(4), false, Instant::now());
-        let events = run_to_end(&rx, &mut activity);
+        let events = run_to_end(&mut worker, &rx, &mut activity);
 
         let Phase::Completed(report) = activity.phase() else {
             unreachable!("{output:?}: {events:?}")
@@ -466,7 +477,7 @@ fn an_existing_destination_is_refused_and_left_alone() {
     fs::write(&destination, b"precious").unwrap_or_else(|e| unreachable!("{e}"));
     let (mut worker, rx) = start(&source, &destination, settings(OutputKind::Ivf));
     let mut activity = Activity::new(destination.clone(), Some(2), false, Instant::now());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     assert!(
         matches!(activity.phase(), Phase::Failed(f) if f.code == FailureCode::DestinationExists),
         "{events:?}"
@@ -513,7 +524,7 @@ fn cancel_is_acknowledged_then_ends_with_nothing_published() {
     wait_until_running(&rx);
     activity.apply(Input::CancelPressed, Instant::now());
     assert!(worker.send(1, Command::Cancel).is_ok());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     worker.close_input();
     expect_clean_end(&rx);
     match activity.phase() {
@@ -536,7 +547,7 @@ fn closing_the_input_mid_job_cancels_it() {
     let mut activity = Activity::new(destination.clone(), None, false, Instant::now());
     wait_until_running(&rx);
     worker.close_input();
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     expect_clean_end(&rx);
     match activity.phase() {
         Phase::Cancelled => {
@@ -659,7 +670,7 @@ fn an_ordinary_file_with_audio_converts_only_once_acknowledged() {
     // Not acknowledged: refused, nothing written.
     let (mut worker, rx) = start_with(&source, &facts, false, &destination, fast);
     let mut activity = Activity::new(destination.clone(), facts.frame_count, true, Instant::now());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     assert!(
         matches!(activity.phase(), Phase::Failed(f) if f.code == FailureCode::OmissionsNotAcknowledged),
         "{events:?}"
@@ -671,7 +682,7 @@ fn an_ordinary_file_with_audio_converts_only_once_acknowledged() {
     // Acknowledged: video only, every frame.
     let (mut worker, rx) = start_with(&source, &facts, true, &destination, fast);
     let mut activity = Activity::new(destination.clone(), facts.frame_count, true, Instant::now());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     let Phase::Completed(report) = activity.phase() else {
         unreachable!("{events:?}")
     };
@@ -696,7 +707,7 @@ fn a_video_only_file_needs_no_acknowledgement() {
     let output = settings(OutputKind::Av2AnnexB);
     let (mut worker, rx) = start_with(&source, &facts, false, &destination, output);
     let mut activity = Activity::new(destination.clone(), facts.frame_count, true, Instant::now());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     assert!(
         matches!(activity.phase(), Phase::Completed(r) if r.frames == 6),
         "{events:?}"
@@ -717,7 +728,7 @@ fn a_source_that_changed_since_its_probe_is_refused() {
     let output = settings(OutputKind::Ivf);
     let (mut worker, rx) = start_with(&source, &facts, false, &destination, output);
     let mut activity = Activity::new(destination.clone(), Some(2), false, Instant::now());
-    let events = run_to_end(&rx, &mut activity);
+    let events = run_to_end(&mut worker, &rx, &mut activity);
     assert!(
         matches!(activity.phase(), Phase::Failed(f) if f.code == FailureCode::SourceChanged),
         "{events:?}"

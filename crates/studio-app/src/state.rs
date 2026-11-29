@@ -31,7 +31,7 @@ pub use related::{RelatedAction, RelatedPreview, RelatedResolution};
 mod tests;
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use studio_domain::compare::{EncodeProvenance, StreamInput};
@@ -806,6 +806,21 @@ impl AppState {
     #[must_use]
     pub fn items(&self) -> &[Item] {
         &self.items
+    }
+
+    /// Whether the attempt of request `id` recorded `partial` as one of its
+    /// temporary files.
+    #[must_use]
+    pub fn holds_partial(&self, id: u64, partial: &Path) -> bool {
+        self.items
+            .iter()
+            .filter_map(Item::attempt)
+            .find(|attempt| attempt.request == id)
+            .is_some_and(|attempt| {
+                [&attempt.partial, &attempt.trace_partial]
+                    .into_iter()
+                    .any(|held| held.as_deref() == Some(partial))
+            })
     }
 
     /// The next item id, for the journal.
