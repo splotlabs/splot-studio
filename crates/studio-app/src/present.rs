@@ -64,15 +64,22 @@ pub fn unrecorded(why: &str) -> String {
 /// reason `reason`.
 #[must_use]
 pub fn kept_report(before: Option<&str>, path: &Path, reason: &str) -> String {
-    let kept = format!(
-        "Studio kept the temporary report at {} because {}.",
-        path.display(),
-        reason.trim_end_matches('.')
-    );
+    let kept = kept_temporary("report", path, reason);
     match before {
         Some(notice) => format!("{notice} {kept}"),
         None => kept,
     }
+}
+
+/// The text that Studio kept the temporary `what` (a file or a report) at
+/// `path` for the reason `reason`, a clause such as "it is a folder".
+#[must_use]
+pub fn kept_temporary(what: &str, path: &Path, reason: &str) -> String {
+    format!(
+        "Studio kept the temporary {what} at {} because {}.",
+        path.display(),
+        reason.trim_end_matches('.')
+    )
 }
 
 /// The caution for a job that runs although the journal could not save it

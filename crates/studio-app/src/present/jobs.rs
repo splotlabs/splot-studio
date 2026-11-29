@@ -210,7 +210,14 @@ fn export_detail(file: &ExportJob) -> String {
     }
     lines.extend(file.cleanup.iter().cloned());
     lines.extend(file.unsaved.as_deref().map(super::unsaved));
-    lines.extend(file.unrecorded.as_deref().map(super::unrecorded));
+    // As for an encode, the caution is about a saved file: only an export
+    // that published a file has one.
+    if matches!(
+        file.phase,
+        ExportPhase::Finished(ExportOutcome::Completed { .. } | ExportOutcome::Partial { .. })
+    ) {
+        lines.extend(file.unrecorded.as_deref().map(super::unrecorded));
+    }
     lines.join("\n")
 }
 
