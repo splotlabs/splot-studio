@@ -649,6 +649,7 @@ impl Controller {
             render_jobs(&window, &session.jobs());
         }
         drop(session);
+        self.end_export_check(&window);
         if outcome.advanced || outcome.changed == Changed::Phase {
             self.check_preset_preview();
         }

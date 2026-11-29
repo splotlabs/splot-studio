@@ -129,13 +129,12 @@ fn wire_window(window: &AppWindow, rig: &Rig, destination: PathBuf) {
                 .plan(&form)
                 .unwrap_or_else(|error| unreachable!("{error}"));
             let mut session = session.borrow_mut();
-            session.export_start(plan.requests(&destination), Instant::now());
+            session.export_start(plan.requests(&destination));
             assert_eq!(session.export_notice(), None);
-            assert!(session.export_active());
+            assert!(session.export_checking() && session.export_active());
             let window = window
                 .upgrade()
                 .unwrap_or_else(|| unreachable!("The window closed."));
-            studio_app::render_jobs(&window, &session.jobs());
             window.invoke_close_export_setup();
         }
     });
@@ -240,6 +239,9 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     press(&window, Key::Tab);
     press(&window, Key::Return);
     assert!(!window.get_export_open());
+    rig.wait(|session| !session.export_checking())?;
+    assert_eq!(rig.session.borrow().export_notice(), None);
+    studio_app::render_jobs(&window, &rig.session.borrow().jobs());
     assert!(window.get_jobs().iter().any(|job| job.kind == "Export raw"));
     assert!(!destination.exists());
 

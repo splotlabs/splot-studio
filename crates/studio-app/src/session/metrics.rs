@@ -13,8 +13,6 @@ use studio_domain::protocol::{Command, Event};
 use super::{Delivery, Outcome, Role, Route, Session, UiEffect, ending_text};
 use crate::compare::Status;
 use crate::metrics::{Effect, Input, Metrics};
-use crate::queue::PartialFate;
-use crate::recovery;
 
 impl Session {
     /// The quality measurement of the comparison.
@@ -137,9 +135,8 @@ impl Session {
             }
             Delivery::Ended(ending) => {
                 self.metrics_worker = None;
-                let kept = self.cleanup_metrics_partial();
-                self.metrics
-                    .interrupted(&format!("{}{kept}", ending_text(&ending)));
+                self.cleanup_metrics_partial();
+                self.metrics.interrupted(&ending_text(&ending));
             }
             _ => return Outcome::nothing(),
         }
@@ -155,12 +152,12 @@ impl Session {
                 Effect::Stop => {
                     // Dropping the worker ends its input. It stops and exits.
                     self.metrics_worker = None;
-                    let _ = self.cleanup_metrics_partial();
+                    self.cleanup_metrics_partial();
                 }
                 Effect::Start(id, request) => {
                     // A new process: the old one and its export end.
                     self.metrics_worker = None;
-                    let _ = self.cleanup_metrics_partial();
+                    self.cleanup_metrics_partial();
                     let spawn = self.metrics_workers_started;
                     self.metrics_workers_started += 1;
                     match self.spawn_as(Role::Inspect, Route::Metrics(spawn)) {
@@ -193,17 +190,13 @@ impl Session {
         }
     }
 
-    /// Removes the temporary file of a report that the engine did not finish.
-    pub(super) fn cleanup_metrics_partial(&mut self) -> String {
-        let Some((partial, destination)) = self.metrics.take_partial() else {
-            return String::new();
-        };
-        match recovery::remove_partial(&partial, &destination) {
-            PartialFate::Kept { path, reason } => format!(
-                " Studio kept the temporary report at {}. {reason}",
-                path.display()
-            ),
-            _ => String::new(),
+    /// Removes the temporary file of a report that the engine did not
+    /// finish, on another thread. The section shows no text about a kept
+    /// file: a report exports only an ended measurement, and the end of a
+    /// measurement keeps its own text.
+    fn cleanup_metrics_partial(&mut self) {
+        if let Some(partial) = self.metrics.take_partial() {
+            self.clean_report_partial(partial, None);
         }
     }
 }

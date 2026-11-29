@@ -1,22 +1,49 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The disk work of the Encode files, each on its own thread: the size of a
-//! probed source and the removal of a temporary file that a lost worker
-//! left. A slow or network disk must not stop the window.
+//! The disk work of the Encode files and the reports, each on its own
+//! thread: the size of a probed source, the removal of a temporary file that
+//! a lost worker left, and the removal of the temporary file of a report
+//! that did not end. A slow or network disk must not stop the window.
 
 use std::collections::VecDeque;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use super::{Outcome, Route, Session};
+use super::{Changed, Outcome, Route, Session};
 use crate::engine::Delivery;
-use crate::queue::ItemId;
+use crate::queue::{ItemId, PartialFate};
 use crate::recovery::{self, Disk};
 use crate::state::Intent;
+
+/// The temporary report files whose removal runs on other threads. The
+/// journal keeps each until its answer, so that the next start removes a
+/// file that the app did not.
+#[derive(Default)]
+pub(super) struct ReportCleanups {
+    pending: Vec<ReportCleanup>,
+    made: u64,
+}
+
+struct ReportCleanup {
+    number: u64,
+    partial: PathBuf,
+    destination: PathBuf,
+    /// The validation notice that the text about a kept file completes.
+    notice: Option<String>,
+}
+
+impl ReportCleanups {
+    /// Each pending file with its destination.
+    pub(super) fn files(&self) -> impl Iterator<Item = (&Path, &Path)> {
+        self.pending
+            .iter()
+            .map(|cleanup| (cleanup.partial.as_path(), cleanup.destination.as_path()))
+    }
+}
 
 impl Session {
     /// Runs `work` on the session's disk on a thread named `name`, and posts
@@ -102,24 +129,112 @@ impl Session {
             now,
         )
     }
+
+    /// Removes `partial`, the temporary file of an unfinished report at
+    /// `destination`, if the cleanup rule allows it. The answer comes back on
+    /// [`Route::ReportCleaned`]. If Studio keeps the file and the validation
+    /// notice is still `notice`, the notice then says so.
+    pub(super) fn clean_report_partial(
+        &mut self,
+        (partial, destination): (PathBuf, PathBuf),
+        notice: Option<String>,
+    ) {
+        self.report_cleanups.made += 1;
+        let number = self.report_cleanups.made;
+        let (file, folder) = (partial.clone(), destination.clone());
+        let cleaned = self.on_disk_thread(
+            "report-cleanup",
+            Route::ReportCleaned(number),
+            move |disk| {
+                let fate = recovery::remove_partial_on(&file, &folder, disk);
+                Delivery::PartialCleaned {
+                    partial: file,
+                    fate,
+                }
+            },
+        );
+        if let Err(error) = &cleaned {
+            // The journal keeps the file, and shutdown or the next start
+            // removes it.
+            eprintln!(
+                "{}: could not start the cleanup of a temporary report: {error}",
+                crate::APP_NAME
+            );
+        }
+        self.report_cleanups.pending.push(ReportCleanup {
+            number,
+            partial,
+            destination,
+            notice: notice.filter(|_| cleaned.is_ok()),
+        });
+    }
+
+    /// The removal of the temporary report of cleanup `number` answered.
+    pub(super) fn report_cleaned(&mut self, number: u64, delivery: Delivery) -> Outcome {
+        let Delivery::PartialCleaned { fate, .. } = delivery else {
+            return Outcome::nothing();
+        };
+        let pending = &mut self.report_cleanups.pending;
+        let Some(at) = pending.iter().position(|cleanup| cleanup.number == number) else {
+            return Outcome::nothing();
+        };
+        let cleanup = pending.remove(at);
+        self.persist_staged();
+        match (fate, cleanup.notice) {
+            (PartialFate::Kept { path, reason }, Some(notice))
+                if self.batch.notice.as_ref() == Some(&notice) =>
+            {
+                self.batch.notice = Some(format!(
+                    "{notice} Studio kept the temporary report at {}. {reason}",
+                    path.display()
+                ));
+                Outcome {
+                    changed: Changed::Phase,
+                    ..Outcome::nothing()
+                }
+            }
+            _ => Outcome::nothing(),
+        }
+    }
+
+    /// Removes on this thread the temporary report files that are still
+    /// recorded. Only shutdown does this.
+    pub(super) fn clean_reports_now(&mut self) {
+        let files: Vec<_> = [self.batch.take_partial(), self.metrics.take_partial()]
+            .into_iter()
+            .flatten()
+            .chain(
+                self.report_cleanups
+                    .pending
+                    .drain(..)
+                    .map(|cleanup| (cleanup.partial, cleanup.destination)),
+            )
+            .collect();
+        for (partial, destination) in files {
+            let _ = recovery::remove_partial_on(&partial, &destination, &*self.disk);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::error::Error;
+    use std::fs;
     use std::path::Path;
     use std::sync::mpsc::{self, Receiver};
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
-    use studio_domain::job::SourceFingerprint;
+    use studio_domain::job::{SourceFingerprint, WirePath};
 
     use crate::activity::Changed;
     use crate::engine::Delivery;
-    use crate::queue::ItemState;
-    use crate::recovery::{Disk, Kind};
-    use crate::session::{Route, Session};
+    use crate::journal::StagedFile;
+    use crate::queue::{ItemState, PartialFate};
+    use crate::recovery::{Disk, Kind, RealDisk};
+    use crate::session::{Outcome, Route, Session};
     use crate::state::{AppState, Intent};
-    use crate::testing::abs;
+    use crate::testing::{Scratch, abs};
     use crate::workspace::Workspace;
 
     /// A disk without files whose size reads do not answer until the test
@@ -219,5 +334,103 @@ mod tests {
         let outcome = session.deliver(route, stale, Instant::now());
         assert_eq!(outcome.changed, Changed::Nothing);
         assert_eq!(session.state(), &before);
+    }
+
+    /// The real disk, except that a question about a temporary file waits
+    /// until the test lets it go on, as a network path that does not answer.
+    /// A cleanup on the window thread would go on after the timeout, too
+    /// late.
+    struct HeldPartials(Mutex<Receiver<()>>);
+
+    impl Disk for HeldPartials {
+        fn kind(&self, path: &Path) -> Kind {
+            if path.extension().is_some_and(|e| e == "partial") {
+                let _ = self
+                    .0
+                    .lock()
+                    .map(|release| release.recv_timeout(Duration::from_secs(10)));
+            }
+            RealDisk.kind(path)
+        }
+    }
+
+    #[test]
+    fn intents_keep_working_while_a_report_cleanup_waits_and_a_late_answer_changes_nothing()
+    -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("report-cleanup-held");
+        let destination = scratch.path("report.json");
+        let partial = scratch.path(".report.json.abcdef.partial");
+        let folder = scratch.path(".report.json.123456.partial");
+        fs::write(&partial, b"incomplete report")?;
+        fs::create_dir(&folder)?;
+        let (release, held) = mpsc::channel();
+        let (sent, answers) = mpsc::channel();
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(move |route, delivery| {
+                let _ = sent.send((route, delivery));
+            }),
+            None,
+        )
+        .with_disk(Arc::new(HeldPartials(Mutex::new(held))));
+        let answer = |session: &mut Session| -> Result<Outcome, Box<dyn Error>> {
+            release.send(())?;
+            let (route, delivery) = answers.recv_timeout(Duration::from_secs(30))?;
+            assert!(matches!(route, Route::ReportCleaned(_)), "{route:?}");
+            Ok(session.deliver(route, delivery, Instant::now()))
+        };
+
+        session.clean_report_partial((partial.clone(), destination.clone()), None);
+        for intent in [
+            Intent::PresetEdited(3),
+            Intent::WorkspaceRequested(Workspace::Analyze),
+            Intent::WorkspaceRequested(Workspace::Encode),
+        ] {
+            let _ = session.dispatch(intent, Instant::now());
+        }
+        assert_eq!(session.state().settings().preset.get(), 3);
+        assert!(partial.is_file());
+        // The journal keeps the file until the answer.
+        assert_eq!(
+            session.engine_staged(),
+            [StagedFile {
+                partial: WirePath::from_path(&partial),
+                destination: WirePath::from_path(&destination),
+            }]
+        );
+        let _ = answer(&mut session)?;
+        assert!(!partial.exists());
+        assert_eq!(session.engine_staged(), []);
+
+        // A kept file completes the notice of the stopped validation worker.
+        let stopped = "The validation worker stopped. exit status: 9";
+        session.batch.notice = Some(stopped.to_owned());
+        session.clean_report_partial((folder.clone(), destination.clone()), Some(stopped.into()));
+        assert_eq!(answer(&mut session)?.changed, Changed::Phase);
+        assert_eq!(
+            session.batch.notice,
+            Some(format!(
+                "{stopped} Studio kept the temporary report at {}. it is a folder",
+                folder.display()
+            ))
+        );
+
+        // An answer after the notice changed, and a repeated answer, change
+        // nothing.
+        session.batch.notice = Some(stopped.to_owned());
+        session.clean_report_partial((folder.clone(), destination), Some(stopped.into()));
+        session.batch.notice = Some("A later notice.".to_owned());
+        assert_eq!(answer(&mut session)?.changed, Changed::Nothing);
+        assert_eq!(session.batch.notice.as_deref(), Some("A later notice."));
+        let repeated = Delivery::PartialCleaned {
+            partial: folder.clone(),
+            fate: PartialFate::Gone,
+        };
+        let outcome = session.deliver(Route::ReportCleaned(3), repeated, Instant::now());
+        assert_eq!(outcome.changed, Changed::Nothing);
+        assert_eq!(session.engine_staged(), []);
+        assert!(folder.is_dir());
+        Ok(())
     }
 }

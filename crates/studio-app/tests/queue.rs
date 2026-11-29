@@ -1028,7 +1028,7 @@ fn decoded_exports_whose_queue_save_fails_complete_with_a_caution() {
             },
         })
         .collect();
-    h.session.export_start(requests, Instant::now());
+    h.session.export_start(requests);
     assert_eq!(h.session.export_notice(), None);
     let mut saves = 0;
     h.pump_session(
