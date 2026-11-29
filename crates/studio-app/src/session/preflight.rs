@@ -35,6 +35,8 @@ pub(super) enum Next {
     Send(Box<Command>),
     Ready(Vec<EffectiveOption>),
     Failed(Failure),
+    /// The worker ended: the job is lost, as after a kill in the encode.
+    Lost(String),
     Ignore,
 }
 
@@ -93,10 +95,7 @@ impl Preflight {
                 Event::Error { message, .. } => failure(message),
                 _ => failure("The engine sent an unexpected preflight reply."),
             },
-            Delivery::Ended(ending) => failure(format!(
-                "The engine stopped during preflight ({}).",
-                super::ending_text(&ending)
-            )),
+            Delivery::Ended(ending) => Next::Lost(super::ending_text(&ending)),
             _ => Next::Ignore,
         }
     }
@@ -205,34 +204,24 @@ impl Session {
         delivery: Delivery,
         now: Instant,
     ) -> Outcome {
-        let disconnected = matches!(delivery, Delivery::Ended(_));
         let Some(preflight) = self.preflight.as_mut() else {
             return Outcome::nothing();
         };
         let next = preflight.handle(delivery);
-        self.preflight_next(id, next, disconnected, now)
+        self.preflight_next(id, next, now)
     }
 
-    fn preflight_next(&mut self, id: u64, next: Next, disconnected: bool, now: Instant) -> Outcome {
+    fn preflight_next(&mut self, id: u64, next: Next, now: Instant) -> Outcome {
         let result = match next {
             Next::Ignore => return Outcome::nothing(),
             Next::Send(command) => {
                 return match self.send_job(id, *command) {
                     Ok(()) => Outcome::nothing(),
-                    Err(message) => self.preflight_failed(
-                        id,
-                        Failure {
-                            code: FailureCode::InvalidSettings,
-                            message,
-                        },
-                        now,
-                    ),
+                    Err(detail) => self.preflight_lost(id, detail, now),
                 };
             }
+            Next::Lost(detail) => return self.preflight_lost(id, detail, now),
             Next::Ready(values) => Ok(values),
-            Next::Failed(failure) if disconnected => {
-                return self.preflight_failed(id, failure, now);
-            }
             Next::Failed(failure) => Err(failure),
         };
         let Some(preflight) = self.preflight.take() else {
@@ -295,7 +284,7 @@ impl Session {
                 continue;
             }
             self.preflight = Some(preflight);
-            outcome.merge(self.preflight_next(id, next, false, now));
+            outcome.merge(self.preflight_next(id, next, now));
             return outcome;
         }
         outcome.merge(self.save_prepared(id, now));
@@ -382,15 +371,8 @@ impl Session {
 
         if end == total as usize {
             self.confirming = None;
-            if let Err(message) = self.send_job(id, Command::ConfirmPolicy) {
-                return self.preflight_failed(
-                    id,
-                    Failure {
-                        code: FailureCode::InvalidSettings,
-                        message,
-                    },
-                    now,
-                );
+            if let Err(detail) = self.send_job(id, Command::ConfirmPolicy) {
+                return self.preflight_lost(id, detail, now);
             }
         } else {
             self.confirming = Some((id, end));
@@ -426,6 +408,20 @@ impl Session {
             Intent::Job {
                 id,
                 input: activity::Input::Event(Event::Failed { failure }),
+            },
+            now,
+        )
+    }
+
+    /// The worker cannot take the job: it ends as lost. A worker that is
+    /// still there is stopped, so its end frees the job slot.
+    fn preflight_lost(&mut self, id: u64, detail: String, now: Instant) -> Outcome {
+        self.clear_preflight();
+        self.stop_preflight_worker(id);
+        self.dispatch(
+            Intent::Job {
+                id,
+                input: activity::Input::WorkerEnded { detail },
             },
             now,
         )
