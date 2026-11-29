@@ -85,9 +85,16 @@ fn pinned_channel() -> Result<String, String> {
 const SYSTEM_OPT_IN: &str = "SPLOT_STUDIO_SYSTEM_FFMPEG";
 
 /// Encoders the engine tests make their fixtures with.
-const FIXTURE_ENCODERS: [&str; 8] = [
+const FIXTURE_ENCODERS: [&str; 15] = [
     "libx264",
+    "libx265",
+    "libvpx",
     "libvpx-vp9",
+    "libsvtav1",
+    "mpeg2video",
+    "mpeg4",
+    "dnxhd",
+    "mjpeg",
     "ffv1",
     "prores",
     "rawvideo",

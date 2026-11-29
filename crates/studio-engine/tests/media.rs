@@ -748,6 +748,64 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
     Ok(())
 }
 
+/// Each decoder the release names that no other test covers: the codec
+/// `ffprobe` reports, the planes reaching the encoder equal to the `ffmpeg`
+/// on `PATH` decoding the same file, and a verified encode. With the bundled
+/// `FFmpeg` beside the engine, that comparison is between two builds.
+#[test]
+fn every_named_decoder_is_read() -> TestResult {
+    let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
+    let svt = ["-c:v", "libsvtav1"];
+    let mpeg2 = ["-c:v", "mpeg2video"];
+    let dnxhr = ["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx"];
+    // Limited-range JPEG is unofficial; the encoder marks it (CS=ITU601).
+    let mjpeg = ["-c:v", "mjpeg", "-strict", "-1"];
+    let cases: [(&str, &str, &[&str], &str); 11] = [
+        ("hevc", "in.mp4", &x265, "420"),
+        ("hevc", "in.mkv", &x265, "420p10"),
+        ("vp8", "in.webm", &["-c:v", "libvpx"], "420"),
+        ("av1", "in.mkv", &svt, "420"),
+        ("av1", "in.mp4", &svt, "420p10"),
+        ("mpeg2video", "in.ts", &mpeg2, "420"),
+        ("mpeg2video", "in.mkv", &mpeg2, "422"),
+        ("mpeg4", "in.mp4", &["-c:v", "mpeg4"], "420"),
+        ("dnxhd", "in.mov", &dnxhr, "422p10"),
+        ("mjpeg", "in.avi", &mjpeg, "420"),
+        ("mjpeg", "in.mkv", &mjpeg, "422"),
+    ];
+    for (codec, name, args, colorspace) in cases {
+        let what = format!("{codec} {colorspace} in {name}");
+        let dir = tempfile::tempdir()?;
+        let src = dir.path().join(name);
+        // DNxHR has a 256x120 minimum.
+        let (width, height) = if codec == "dnxhd" {
+            (256, 128)
+        } else {
+            (64, 64)
+        };
+        let clip = Clip {
+            rate: "25:1",
+            ..Clip::new(width, height, colorspace, 3)
+        };
+        make(&clip, dir.path(), args, &src)?;
+        let facts = source::probe(&src, None).map_err(|e| format!("{what}: {e}"))?;
+        assert_eq!(facts.video_tracks[0].codec, codec, "{what}");
+        assert_eq!(u32::from(facts.bit_depth), clip.depth(), "{what}");
+        let reference = split_raw(&clip, &raw_decode(&src, 0, clip.pix_fmt())?);
+        let frames = frames_of(&src, None)?;
+        assert_eq!(frames.len(), clip.frames, "{what}");
+        for (i, frame) in frames.iter().enumerate() {
+            assert_eq!(
+                frame.as_slice(),
+                reference[i].as_slice(),
+                "{what} frame {i}"
+            );
+        }
+        encode_ok(&src, 0, OutputKind::Ivf, 3).map_err(|e| format!("{what}: {e}"))?;
+    }
+    Ok(())
+}
+
 /// Makes the fixture for one refused case in `dir`.
 type Maker = fn(&Path) -> Fallible<PathBuf>;
 

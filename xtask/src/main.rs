@@ -2,13 +2,15 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! Splot Studio development automation: `cargo xtask ci [--fast]`, `cargo xtask doctor`,
-//! `cargo xtask run [--release]`, `cargo xtask package` and `cargo xtask smoke`.
+//! `cargo xtask run [--release]`, `cargo xtask package`, `cargo xtask smoke` and
+//! `cargo xtask engine-identity`.
 //!
 //! Every step runs a real command, stops at the first failure, and says which
 //! command failed. Nothing here downloads or modifies the machine.
 
 mod checks;
 mod doctor;
+mod identity;
 mod inspect;
 mod notices;
 mod package;
@@ -32,6 +34,9 @@ usage:
                               or DIR for a placeholder package that must not be shipped;
                               --smoke runs the smoke test on it afterwards
     cargo xtask smoke [ARCHIVE] unpack a package and run it with a clean environment
+    cargo xtask engine-identity build the engine portable and at the release CPU floor
+                              (x86-64 only), encode the same sources with both and
+                              require identical output
 ";
 
 fn main() -> ExitCode {
@@ -61,6 +66,7 @@ fn main() -> ExitCode {
         }
         ["smoke"] => smoke::run(None),
         ["smoke", archive] => smoke::run(Some(PathBuf::from(archive))),
+        ["engine-identity"] => identity::run(),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
