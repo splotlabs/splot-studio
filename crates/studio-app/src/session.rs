@@ -37,7 +37,7 @@ use crate::engine::{self, Delivery, Ending, EngineStatus, Role, Worker};
 use crate::jobs::{self, Work};
 use crate::journal::{self, JournalView, Writer};
 use crate::preview::{self, Dirty, Preview};
-use crate::recovery::{self, RealDisk};
+use crate::recovery::{self, Disk, RealDisk};
 use crate::source::ProbeFailure;
 use crate::state::{AppState, Effect, Intent, JournalProblem};
 use crate::workspace::Workspace;
@@ -47,6 +47,7 @@ mod batch;
 mod compare;
 mod compare_pictures;
 mod decisions;
+mod destinations;
 mod experiment;
 mod export;
 mod investigation;
@@ -104,6 +105,8 @@ pub enum Route {
     /// The check of the free space of the output folder of the experiment
     /// preview, by check number.
     ExperimentSpace(u64),
+    /// The check of the destinations of the Encode files, by check number.
+    Destinations(u64),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -280,6 +283,8 @@ pub struct Session {
     saved_view: Option<JournalView>,
     /// The temporary report files of the inspect processes in them.
     saved_staged: Vec<journal::StagedFile>,
+    /// The disk that destination checks read, on their own threads.
+    disk: Arc<dyn Disk + Send + Sync>,
     shut_down: bool,
 }
 
@@ -364,6 +369,7 @@ impl Session {
             saved: None,
             saved_view: None,
             saved_staged: Vec::new(),
+            disk: Arc::new(RealDisk),
             shut_down: false,
         };
         session.compare_pictures.restore(comparison.as_ref());
@@ -498,18 +504,6 @@ impl Session {
         let batch_policy = matches!(intent, Intent::QueuedPolicy { .. });
         let mut pending = VecDeque::from([intent]);
         while let Some(intent) = pending.pop_front() {
-            // Destinations are looked at before anything can start, but not
-            // for every progress counter.
-            let counters = matches!(
-                intent,
-                Intent::Job {
-                    input: activity::Input::Event(Event::Progress { .. }),
-                    ..
-                }
-            );
-            if !counters && !batch_policy {
-                self.state.refresh_destinations(&RealDisk);
-            }
             let worker_available =
                 self.job.is_none() && self.encode_save.is_none() && self.export.is_none();
             let worker_ended = matches!(
@@ -519,9 +513,7 @@ impl Session {
                     ..
                 }
             );
-            let update = self
-                .state
-                .apply_with_worker(intent, now, &RealDisk, worker_available);
+            let update = self.state.apply_with_worker(intent, now, worker_available);
             if worker_ended && worker_available && update.changed != Changed::Phase {
                 pending.push_back(Intent::WorkerIdle);
             }
@@ -949,6 +941,7 @@ impl Session {
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1015,6 +1008,7 @@ impl Session {
                     | Delivery::Related(_)
                     | Delivery::Fingerprint(_)
                     | Delivery::FreeSpace(_)
+                    | Delivery::Destinations(_)
                     | Delivery::Pairs(_) => {
                         return nothing;
                     }
@@ -1091,6 +1085,7 @@ impl Session {
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
             Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
+            Route::Destinations(id) => self.destinations_checked(id, delivery, now),
         }
     }
 
@@ -1121,6 +1116,7 @@ impl Session {
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_)
             | Delivery::Pairs(_) => {
                 return nothing;
             }
@@ -1190,6 +1186,7 @@ impl Session {
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
+            | Delivery::Destinations(_)
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1291,6 +1288,7 @@ impl Session {
                 output,
             }),
             Effect::Reveal(path) => ui.push(UiEffect::Reveal(path)),
+            Effect::CheckDestinations { id, check } => self.check_destinations(id, check, pending),
             Effect::Probe { item, request } => {
                 // One metadata read for the row; the engine reads the rest.
                 let size = std::fs::metadata(&request.path).ok().map(|m| m.len());

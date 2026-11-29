@@ -18,10 +18,10 @@ use super::*;
 use crate::activity::{Effect as JobEffect, Input};
 use crate::journal;
 use crate::queue::{Cause, Ending, Interruption, PartialFate};
-use crate::recovery::{self, Kind};
+use crate::recovery::{self, Disk, Kind};
 use crate::simple::{Priority, Quality};
 use crate::source::ProbeFailure;
-use crate::testing::abs;
+use crate::testing::{abs, apply_checked};
 
 const PRINT: SourceFingerprint = SourceFingerprint {
     len: 1000,
@@ -126,8 +126,7 @@ impl App {
     }
 
     fn apply(&mut self, intent: Intent) -> Update {
-        self.state.refresh_destinations(&self.disk);
-        self.state.apply(intent, self.now, &self.disk)
+        apply_checked(&mut self.state, intent, self.now, &self.disk)
     }
 
     /// Adds `paths` and answers every probe with `answer`; returns the
@@ -222,6 +221,15 @@ impl App {
 
     fn states(&self) -> Vec<ItemState> {
         self.state.items().iter().map(Item::state).collect()
+    }
+}
+
+/// `state` without what it knows about destination checks: each intent
+/// checks the destinations again.
+fn without_checks(state: &AppState) -> AppState {
+    AppState {
+        checks: destinations::Checks::default(),
+        ..state.clone()
     }
 }
 
@@ -508,7 +516,8 @@ fn convert_builds_the_job_from_the_probe_and_the_current_settings() {
     ] {
         assert_eq!(app.apply(intent.clone()).effects, [], "{intent:?}");
         assert_eq!(
-            app.state, before,
+            without_checks(&app.state),
+            without_checks(&before),
             "{intent:?} must not change a running job"
         );
     }
@@ -1490,15 +1499,25 @@ fn a_restored_queue_waits_for_continue() {
     // Nothing starts by itself, whatever the engine and the disk say.
     let now = Instant::now();
     let none = Files::default();
-    let update = state.apply(Intent::EngineAnswered(Ok(capabilities(true))), now, &none);
+    let update = apply_checked(
+        &mut state,
+        Intent::EngineAnswered(Ok(capabilities(true))),
+        now,
+        &none,
+    );
     assert_eq!(starts(&update.effects), []);
     assert_eq!(update.effects, []);
     // Ids continue after the old ones.
-    let added = state.apply(Intent::FilesOpened(vec![abs("/m/d.y4m")]), now, &none);
+    let added = apply_checked(
+        &mut state,
+        Intent::FilesOpened(vec![abs("/m/d.y4m")]),
+        now,
+        &none,
+    );
     assert!(matches!(added.effects.as_slice(), [Effect::Probe { .. }]));
     assert_eq!(state.items()[3].id(), 4);
-    state.apply(Intent::RemoveRequested(3), now, &none);
-    let update = state.apply(Intent::ConvertRequested, now, &none);
+    apply_checked(&mut state, Intent::RemoveRequested(3), now, &none);
+    let update = apply_checked(&mut state, Intent::ConvertRequested, now, &none);
     let (_, job) = only_start(&update.effects);
     assert_eq!(source_of(&job), abs("/m/b.y4m"));
     assert_eq!(state.restored(), None);
@@ -1707,7 +1726,7 @@ fn a_workspace_switch_never_touches_the_queue() {
         );
     }
     app.apply(Intent::WorkspaceRequested(Workspace::Encode));
-    assert_eq!(app.state, before);
+    assert_eq!(without_checks(&app.state), without_checks(&before));
 }
 
 /// Compare takes a converted file with what its job recorded. A file that
@@ -2120,4 +2139,224 @@ fn dismissing_a_related_check_keeps_its_worker_slot_until_the_reply() {
         app.apply(prepare).effects.as_slice(),
         [Effect::PrepareRelated { .. }]
     ));
+}
+
+// Destination checks, answered by hand as a slow disk answers them.
+
+/// The one destination check in `effects`.
+fn only_check(effects: &[Effect]) -> (u64, DestinationCheck) {
+    match effects
+        .iter()
+        .filter_map(|e| match e {
+            Effect::CheckDestinations { id, check } => Some((*id, check.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [one] => one.clone(),
+        other => unreachable!("expected one check, got {other:?} in {effects:?}"),
+    }
+}
+
+fn blocker_text(app: &App) -> Option<String> {
+    app.state.blocker().map(|b| b.text)
+}
+
+/// A disk that does not answer until the test releases it, as a network
+/// path that does not answer for a while.
+struct Gate {
+    release: std::sync::mpsc::Receiver<()>,
+    released: std::cell::Cell<bool>,
+    files: Files,
+}
+
+impl Disk for Gate {
+    fn kind(&self, path: &Path) -> Kind {
+        if !self.released.get() {
+            let _ = self.release.recv();
+            self.released.set(true);
+        }
+        self.files.kind(path)
+    }
+}
+
+#[test]
+fn intents_keep_working_while_a_check_waits_and_convert_waits_for_it() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m", "/m/b.y4m"], ready);
+    let update = app.state.apply(Intent::ConvertRequested, app.now);
+    assert_eq!(starts(&update.effects), []);
+    let (id, check) = only_check(&update.effects);
+    let (release, gate) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        check.run(&Gate {
+            release: gate,
+            released: std::cell::Cell::new(false),
+            files: Files::default(),
+        })
+    });
+    assert_eq!(
+        blocker_text(&app).as_deref(),
+        Some("Checking destinations…")
+    );
+    // Edits, workspace switches, Cancel and Convert again all answer at
+    // once. None starts a file, and none checks the same files again.
+    for intent in [
+        Intent::PresetEdited(3),
+        Intent::RowSelected(1),
+        Intent::WorkspaceRequested(Workspace::Analyze),
+        Intent::WorkspaceRequested(Workspace::Encode),
+        Intent::CancelRequested,
+        Intent::ConvertRequested,
+    ] {
+        let update = app.state.apply(intent.clone(), app.now);
+        assert_eq!(update.effects, [], "{intent:?}");
+    }
+    assert_eq!(app.state.settings().preset.get(), 3);
+    assert_eq!(app.states(), [ItemState::Waiting, ItemState::Waiting]);
+    assert!(!worker.is_finished(), "the disk has not answered");
+    assert!(!app.state.running());
+
+    let _ = release.send(());
+    let answers = worker.join().unwrap_or_else(|_| unreachable!("the check"));
+    let update = app.state.apply(
+        Intent::DestinationsChecked {
+            id,
+            result: Ok(answers),
+        },
+        app.now,
+    );
+    let (_, job) = only_start(&update.effects);
+    assert_eq!(source_of(&job), abs("/m/a.y4m"));
+    assert_eq!(job.settings.base.preset.get(), 3);
+    assert_eq!(app.states(), [ItemState::Running, ItemState::Waiting]);
+}
+
+#[test]
+fn an_answer_to_an_older_check_changes_nothing() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m"], ready);
+    let (old, check) = only_check(&app.state.apply(Intent::ConvertRequested, app.now).effects);
+    // Another output kind moves the destination: a newer check is sent.
+    let (new, newer) = only_check(&app.state.apply(Intent::OutputSelected(1), app.now).effects);
+    assert!(new > old);
+    let before = app.state.clone();
+    let taken = Files(vec![abs("/m/a.ivf"), abs("/m/a.obu")]);
+    for (id, check) in [(old, &check), (new + 1, &newer)] {
+        let update = app.state.apply(
+            Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&taken)),
+            },
+            app.now,
+        );
+        assert_eq!(update.effects, []);
+        assert_eq!(update.changed, Changed::Nothing);
+        assert_eq!(app.state, before);
+    }
+    let update = app.state.apply(
+        Intent::DestinationsChecked {
+            id: new,
+            result: Ok(newer.run(&Files::default())),
+        },
+        app.now,
+    );
+    let (_, job) = only_start(&update.effects);
+    assert_eq!(job.destination, WirePath::from_path(&abs("/m/a.obu")));
+}
+
+#[test]
+fn a_destination_that_appears_during_the_check_is_refused_or_renamed() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m"], ready);
+    let (id, check) = only_check(&app.state.apply(Intent::ConvertRequested, app.now).effects);
+    // The output file appears before the check reads the disk.
+    app.disk.0.push(abs("/m/a.ivf"));
+    let update = app.state.apply(
+        Intent::DestinationsChecked {
+            id,
+            result: Ok(check.run(&app.disk)),
+        },
+        app.now,
+    );
+    assert_eq!(starts(&update.effects), []);
+    assert!(!app.state.running());
+    assert_eq!(
+        blocker_text(&app).as_deref(),
+        Some("The output file already exists.")
+    );
+
+    // A file added while its name is checked gets the next free name.
+    let (id, check) = only_check(
+        &app.state
+            .apply(Intent::FilesOpened(vec![abs("/m/b.y4m")]), app.now)
+            .effects,
+    );
+    assert_eq!(app.state.items()[1].destination().path, abs("/m/b.ivf"));
+    assert!(app.state.checks_destinations());
+    app.disk.0.push(abs("/m/b.ivf"));
+    app.apply(Intent::DestinationsChecked {
+        id,
+        result: Ok(check.run(&app.disk)),
+    });
+    assert_eq!(app.state.items()[1].destination().path, abs("/m/b (2).ivf"));
+    assert!(!app.state.checks_destinations());
+}
+
+#[test]
+fn a_name_that_another_file_uses_is_chosen_again() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m", "/m/b.y4m"], ready);
+    let (id, check) = only_check(&app.state.apply(Intent::OutputSelected(1), app.now).effects);
+    // An answer that gives `a` the destination of `b` is not taken: the
+    // next check chooses again.
+    let mut answers = check.run(&app.disk);
+    answers[0].path = abs("/m/b.obu");
+    app.apply(Intent::DestinationsChecked {
+        id,
+        result: Ok(answers),
+    });
+    let paths: Vec<_> = app
+        .state
+        .items()
+        .iter()
+        .map(|i| i.destination().path.clone())
+        .collect();
+    assert_eq!(paths, [abs("/m/a.obu"), abs("/m/b.obu")]);
+    assert!(!app.state.checks_destinations());
+}
+
+#[test]
+fn a_check_that_cannot_run_says_so_and_convert_tries_again() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m"], ready);
+    let (id, _) = only_check(&app.state.apply(Intent::ConvertRequested, app.now).effects);
+    let update = app.state.apply(
+        Intent::DestinationsChecked {
+            id,
+            result: Err("No thread.".into()),
+        },
+        app.now,
+    );
+    // Nothing starts, and no check is sent again by itself.
+    assert_eq!(update.effects, []);
+    assert_eq!(
+        blocker_text(&app).as_deref(),
+        Some("Studio could not check the output files. No thread.")
+    );
+    let update = app.state.apply(Intent::ConvertRequested, app.now);
+    let (id, check) = only_check(&update.effects);
+    let update = app.state.apply(
+        Intent::DestinationsChecked {
+            id,
+            result: Ok(check.run(&app.disk)),
+        },
+        app.now,
+    );
+    only_start(&update.effects);
+    assert_eq!(
+        blocker_text(&app).as_deref(),
+        Some("Converting. Closing the window stops it.")
+    );
 }

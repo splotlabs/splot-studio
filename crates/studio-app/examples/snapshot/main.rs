@@ -164,11 +164,26 @@ struct Driver {
 
 impl Driver {
     fn apply(&mut self, intent: Intent) -> Vec<Effect> {
-        self.state.apply(intent, self.now, &NoFiles).effects
+        self.apply_at(intent, self.now)
     }
 
+    /// Applies `intent` at `at` and answers each destination check at
+    /// once; returns the other effects.
     fn apply_at(&mut self, intent: Intent, at: Instant) -> Vec<Effect> {
-        self.state.apply(intent, at, &NoFiles).effects
+        let mut effects = self.state.apply(intent, at).effects;
+        while let Some(index) = effects
+            .iter()
+            .position(|e| matches!(e, Effect::CheckDestinations { .. }))
+        {
+            if let Effect::CheckDestinations { id, check } = effects.remove(index) {
+                let answer = Intent::DestinationsChecked {
+                    id,
+                    result: Ok(check.run(&NoFiles)),
+                };
+                effects.extend(self.state.apply(answer, at).effects);
+            }
+        }
+        effects
     }
 
     /// Answers the probes in `effects`, and those that follow, with
@@ -504,11 +519,7 @@ fn restored_scenario(now: Instant) -> AppState {
         recovered: Some(recovered),
         problem: None,
     });
-    state.apply(
-        Intent::EngineAnswered(Ok(capabilities(true))),
-        now,
-        &NoFiles,
-    );
+    state.apply(Intent::EngineAnswered(Ok(capabilities(true))), now);
     state
 }
 

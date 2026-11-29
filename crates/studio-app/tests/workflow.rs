@@ -1001,6 +1001,10 @@ fn preflight_loss(rig: &Rig) {
     let window = rig.window();
     let before = rig.journal().unwrap_or_else(|| unreachable!());
     let lost = slow_convert(rig);
+    // The worker starts once the destination check answers.
+    rig.until("the worker", ANSWER_TIMEOUT, |_| {
+        !engine_children("worker").is_empty()
+    });
     let workers = engine_children("worker");
     assert_eq!(workers.len(), 1, "{workers:?}");
     for pid in workers {
