@@ -757,7 +757,7 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
 ///
 /// The reference is not a second `FFmpeg` build: decoders differ between
 /// versions. `FFmpeg` before a598cc994e (in 9.1, not in 8.0 or 9.0) decodes
-/// DNxHR HQX 10-bit (CID 1271) with the wrong weight tables, so the bundled
+/// `DNxHR` HQX 10-bit (CID 1271) with the wrong weight tables, so the bundled
 /// `FFmpeg` must contain that commit (#215).
 #[test]
 fn every_named_decoder_is_read() -> TestResult {
