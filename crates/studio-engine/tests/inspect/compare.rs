@@ -3,11 +3,15 @@
 
 //! Comparison sides read by the real inspect process from encodes the job
 //! path made here: a result pairs with the source its job recorded, results
-//! of other sources pair explicitly, and a replaced source is refused.
+//! of other sources pair explicitly, a replaced source is refused, and the
+//! read of a long stream reports progress and stops when the input closes.
 
 use std::error::Error;
 use std::fs;
 use std::path::Path;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
@@ -15,9 +19,9 @@ use studio_domain::compare::{
     ConfigComparison, DescribeInput, DomainMismatch, DomainProperty, EncodeProvenance, Reference,
     Side, SideFacts, StreamInput,
 };
-use studio_domain::job::JobSpec;
+use studio_domain::job::{JobSpec, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::protocol::{Command, ErrorCode, Event};
+use studio_domain::protocol::{Command, ErrorCode, Event, read_event};
 use studio_domain::settings::OutputKind;
 
 use super::common::{run_job, spec};
@@ -253,6 +257,93 @@ fn a_replaced_source_is_refused_and_other_processes_do_not_describe() -> TestRes
             ),
             "{mode}"
         );
+    }
+    Ok(())
+}
+
+/// The copies of one encode in the long stream. Annex B has no file
+/// header: each copy starts with its sequence header and key frame, so the
+/// copies are one valid stream.
+const COPIES: usize = 8_000;
+
+/// How long the process can take to exit after its input closes.
+const STOP_LIMIT: Duration = Duration::from_secs(10);
+
+/// The read of a long stream sends progress as it reads. Closing the input
+/// during the read stops it: the process sends no facts and exits soon.
+///
+/// The first progress comes after a full progress interval of reading, and
+/// it must show less than a fifth of the file. So the rest of the read takes
+/// at least four progress intervals, much longer than the close takes. A
+/// machine that reads faster fails this check; it does not pass by chance.
+#[test]
+fn closing_the_input_stops_the_read_of_a_long_stream() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let (job, _) = encoded(
+        dir.path(),
+        &Clip::new(64, 48, "420", 5),
+        "copy",
+        OutputKind::Av2AnnexB,
+    )?;
+    let long = dir.path().join("long.obu");
+    fs::write(
+        &long,
+        fs::read(job.destination.to_path_buf()?)?.repeat(COPIES),
+    )?;
+    let size = fs::metadata(&long)?.len();
+
+    let mut inspect = Inspect::spawn()?;
+    let [id] = inspect.send(vec![Command::CompareDescribe {
+        input: DescribeInput::Stream {
+            path: WirePath::from_path(&long),
+            selection: LayerDecodeSelection::Default,
+        },
+    }])?[..] else {
+        return Err("one id".into());
+    };
+    let first = inspect.next()?;
+    assert_eq!(first.request_id, id);
+    let Event::CompareProgress { read, total } = first.body else {
+        return Err(format!("not a progress: {:?}", first.body).into());
+    };
+    assert_eq!(total, size);
+    assert!(read > 0 && read < size / 5, "read {read} of {size} bytes");
+
+    inspect.stdin = None;
+    let (sender, events) = mpsc::channel();
+    let ended = thread::scope(|scope| {
+        let stdout = &mut inspect.stdout;
+        scope.spawn(move || {
+            let mut after = Vec::new();
+            let end = loop {
+                match read_event(stdout) {
+                    Ok(Some((envelope, _))) => after.push(envelope),
+                    Ok(None) => break Ok(after),
+                    Err(error) => break Err(error.to_string()),
+                }
+            };
+            let _ = sender.send(end);
+        });
+        let ended = events.recv_timeout(STOP_LIMIT);
+        if ended.is_err() {
+            // The reader thread ends with the output of the killed process.
+            let _ = inspect.child.kill();
+        }
+        ended
+    });
+    let after = ended.map_err(|_| "the process did not exit after its input closed")??;
+    assert!(inspect.child.wait()?.success());
+    // More progress, at most a stop, and no facts.
+    for (at, envelope) in after.iter().enumerate() {
+        assert_eq!(envelope.request_id, id);
+        match &envelope.body {
+            Event::CompareProgress { read, total } => assert!(read < total),
+            Event::CompareFailed {
+                code: AnalysisFailure::Cancelled,
+                ..
+            } if at + 1 == after.len() => {}
+            other => return Err(format!("after the close: {other:?}").into()),
+        }
     }
     Ok(())
 }

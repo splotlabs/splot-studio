@@ -50,12 +50,19 @@ pub fn line(job: &Job<'_>) -> Line {
         ),
         Work::Inspect(_, doc) => ("Inspect", file_name(doc.path()), read(doc, job.state), None),
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
-        Work::Compare(status) => {
+        Work::Compare(compare) => {
+            let status = compare.status();
             let (name, mut detail) = super::compare::job(status);
             if job.state == State::Running && matches!(status, crate::compare::Status::Ready(_)) {
                 "Reading both files again to check them.".clone_into(&mut detail);
             }
-            ("Compare", name, detail, None)
+            let progress = compare.progress();
+            if let Some(progress) = progress {
+                detail = format!("{detail} {}", super::compare::progress(progress));
+            }
+            #[allow(clippy::cast_precision_loss)] // A share for a progress bar.
+            let share = progress.map(|p| p.read as f32 / p.total.max(1) as f32);
+            ("Compare", name, detail, share)
         }
         Work::Measure(measurement) => {
             let (name, detail, fraction) = super::metrics::job(measurement);
