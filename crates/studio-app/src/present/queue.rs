@@ -310,7 +310,13 @@ pub fn detail(item: &Item, verb: &str) -> String {
     let destination = &item.destination().path;
     let name = file_name(destination);
     match item.ending() {
-        None => item.activity().map_or_default(super::detail),
+        None => {
+            let mut text = item.activity().map_or_default(super::detail);
+            if let Some(why) = item.attempt().and_then(|a| a.unsaved.as_deref()) {
+                push(&mut text, &super::unsaved(why));
+            }
+            text
+        }
         Some(Ending::Completed(report)) => {
             let mut text = match item.activity() {
                 Some(activity) => super::detail(activity),
@@ -321,7 +327,11 @@ pub fn detail(item: &Item, verb: &str) -> String {
                     bytes_exact(report.bytes)
                 ),
             };
-            if let Some(why) = item.attempt().and_then(|a| a.unrecorded.as_deref()) {
+            let attempt = item.attempt();
+            if let Some(why) = attempt.and_then(|a| a.unsaved.as_deref()) {
+                push(&mut text, &super::unsaved(why));
+            }
+            if let Some(why) = attempt.and_then(|a| a.unrecorded.as_deref()) {
                 push(&mut text, &super::unrecorded(why));
             }
             text

@@ -85,6 +85,14 @@ pub struct ExportJob {
     pub(crate) cleanup: Vec<String>,
     #[serde(skip)]
     pub(crate) progress: Option<ExportProgress>,
+    /// Why the journal could not save the export queue before the start
+    /// or before the decode. The job then went on. Not journalled.
+    #[serde(skip)]
+    pub(crate) unsaved: Option<String>,
+    /// Why the journal could not record the temporary files before the
+    /// decode. The job then went on without that record. Not journalled.
+    #[serde(skip)]
+    pub(crate) unrecorded: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +123,8 @@ impl ExportJob {
             verified_frames: None,
             cleanup: Vec::new(),
             progress: None,
+            unsaved: None,
+            unrecorded: None,
         }
     }
 

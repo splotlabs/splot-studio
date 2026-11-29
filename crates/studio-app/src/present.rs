@@ -59,6 +59,18 @@ pub fn unrecorded(why: &str) -> String {
     )
 }
 
+/// The caution for a job that runs although the journal could not save it
+/// before the start, for the reason `why`: the encoder policy of an encode,
+/// or the queue of a decoded export.
+#[must_use]
+pub fn unsaved(why: &str) -> String {
+    format!(
+        "Studio cannot save this job in its journal ({}). If Studio stops before a later \
+         journal save, it cannot restore this job when it starts again.",
+        why.trim_end_matches('.')
+    )
+}
+
 /// `30000/1001 fps (≈ 29.97)`, or `25 fps` when the rate is a whole number.
 #[must_use]
 pub fn frame_rate(rate: Rational) -> String {

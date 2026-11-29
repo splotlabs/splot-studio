@@ -209,6 +209,8 @@ fn export_detail(file: &ExportJob) -> String {
         lines.push(format!("{status} · {}", path.display()));
     }
     lines.extend(file.cleanup.iter().cloned());
+    lines.extend(file.unsaved.as_deref().map(super::unsaved));
+    lines.extend(file.unrecorded.as_deref().map(super::unrecorded));
     lines.join("\n")
 }
 

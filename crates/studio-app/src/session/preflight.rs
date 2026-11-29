@@ -303,18 +303,6 @@ impl Session {
         Outcome::nothing()
     }
 
-    pub(super) fn journal_failed(&mut self, id: u64, message: &str, now: Instant) -> Outcome {
-        self.state.pause_after_current();
-        self.preflight_failed(
-            id,
-            Failure {
-                code: FailureCode::Output,
-                message: format!("Cannot save the submitted encoder policy. {message}"),
-            },
-            now,
-        )
-    }
-
     pub(super) fn start_prepared(&mut self, id: u64, now: Instant) -> Outcome {
         let Some((_, job)) = self.prepared.take_if(|(current, _)| *current == id) else {
             return Outcome::nothing();

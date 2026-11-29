@@ -103,6 +103,7 @@ fn item(id: ItemId, job: &JobSpec, ending: Option<Ending>) -> Item {
         trace_partial: None,
         ending: Some(ending),
         unrecorded: None,
+        unsaved: None,
     });
     item
 }
