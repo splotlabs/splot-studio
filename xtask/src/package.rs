@@ -419,7 +419,7 @@ fn protocol_version(root: &Path) -> Result<u32, String> {
 /// `build.rustflags` setting does not apply (`CARGO_ENCODED_RUSTFLAGS` wins
 /// over both). With `--target` given, the flags reach target code only, not
 /// build scripts. Paths are remapped so the builder's home is not embedded.
-fn build(
+pub fn build(
     target: &Target,
     package: &str,
     bin: &str,

@@ -103,6 +103,7 @@ fn item(id: ItemId, job: &JobSpec, ending: Option<Ending>) -> Item {
         trace_partial: None,
         ending: Some(ending),
         unrecorded: None,
+        unsaved: None,
     });
     item
 }
@@ -458,4 +459,23 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     // An unknown field is refused.
     let extra = text.replacen("\"codec\"", "\"extra\":1,\"codec\"", 1);
     assert!(serde_json::from_str::<Experiment>(&extra).is_err());
+}
+
+#[test]
+fn a_trial_keeps_the_name_that_the_destination_check_chose() {
+    let mut experiment = experiment(&[(24, 10)]);
+    let mut job = experiment.trials[0].job.clone();
+    job.destination = media("clip (2).ivf");
+    let mut waiting = item(1, &job, None);
+    waiting.submitted = Some(crate::queue::Submission {
+        job: job.clone(),
+        policy: Vec::new(),
+    });
+    assert!(experiment.follow(&[waiting], Instant::now()));
+    assert_eq!(experiment.trials[0].job.destination, job.destination);
+    assert_eq!(experiment.trials[0].outcome, None);
+    let done = item(1, &job, Some(Ending::Completed(report(&job, 500))));
+    assert!(experiment.follow(&[done], Instant::now()));
+    assert_eq!(experiment.trials[0].job.destination, job.destination);
+    assert!(experiment.validate().is_ok(), "{:?}", experiment.validate());
 }

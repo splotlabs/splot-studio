@@ -7,7 +7,7 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use splot_encode::config::options::{OPTIONS, OptionClass, OptionDescription, ValueShape};
 use splot_encode::y4m::Y4mHeader;
 use splot_encode::{
-    BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error,
+    BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error, FrameHash,
     FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat, Preset, PresetError, ProfileIdc,
     RateControlMode, ThreadCount, Tier, TileLayout, Tune,
 };
@@ -389,6 +389,17 @@ fn frame_metadata(record: &Record<'_>) -> Result<FrameMetadata, FieldError> {
     metadata.temporal_point_info = flag("temporal_point_info")?;
     metadata.scan_type = flag("scan_type")?;
     metadata.banding_hints = payloads(record)("banding_hints")?;
+    metadata.decoded_frame_hash = match record.values.get("decoded_frame_hash") {
+        None | Some(OptionValue::None) => None,
+        Some(OptionValue::Choice(hash)) if hash == "frame" => Some(FrameHash::Frame),
+        Some(OptionValue::Choice(hash)) if hash == "per_plane" => Some(FrameHash::PerPlane),
+        Some(_) => {
+            return Err(FieldError::new(
+                record.path("decoded_frame_hash"),
+                "Select frame, per_plane, or none.",
+            ));
+        }
+    };
     Ok(metadata)
 }
 
@@ -438,6 +449,17 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
                 (
                     "banding_hints",
                     byte_value(metadata.banding_hints.as_deref()),
+                ),
+                (
+                    "decoded_frame_hash",
+                    metadata
+                        .decoded_frame_hash
+                        .map_or(OptionValue::None, |hash| {
+                            choice(match hash {
+                                FrameHash::Frame => "frame",
+                                FrameHash::PerPlane => "per_plane",
+                            })
+                        }),
                 ),
             ])
         }
@@ -832,9 +854,19 @@ mod tests {
             ("temporal_point_info", OptionValue::Bool(true)),
             ("scan_type", OptionValue::Bool(false)),
             ("banding_hints", byte_value(Some(&[0xA8, 0xA6]))),
+            ("decoded_frame_hash", choice("per_plane")),
         ]);
         apply(&mut config, "frame_metadata", &request)?;
         assert_eq!(value(&config, "frame_metadata"), Some(request));
+        assert_eq!(
+            config.frame_metadata.decoded_frame_hash,
+            Some(FrameHash::PerPlane)
+        );
+        let unknown = record([("decoded_frame_hash", choice("sha1"))]);
+        assert!(matches!(
+            apply(&mut config, "frame_metadata", &unknown),
+            Err(error) if error.field == "frame_metadata.decoded_frame_hash"
+        ));
 
         // Temporal point info counts timing-info ticks, which are off by default.
         let failed = |config: &Config| config.validate().map_err(|cause| error(config, &cause));

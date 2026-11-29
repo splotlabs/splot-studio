@@ -85,9 +85,15 @@ fn pinned_channel() -> Result<String, String> {
 const SYSTEM_OPT_IN: &str = "SPLOT_STUDIO_SYSTEM_FFMPEG";
 
 /// Encoders the engine tests make their fixtures with.
-const FIXTURE_ENCODERS: [&str; 8] = [
+const FIXTURE_ENCODERS: [&str; 14] = [
     "libx264",
+    "libx265",
+    "libvpx",
     "libvpx-vp9",
+    "mpeg2video",
+    "mpeg4",
+    "dnxhd",
+    "mjpeg",
     "ffv1",
     "prores",
     "rawvideo",
@@ -95,6 +101,10 @@ const FIXTURE_ENCODERS: [&str; 8] = [
     "png",
     "srt",
 ];
+
+/// The AV1 fixture encoders, of which one is enough: the Homebrew build has
+/// only SVT-AV1, the Chocolatey (gyan.dev essentials) build only libaom.
+const AV1_ENCODERS: [&str; 2] = ["libsvtav1", "libaom-av1"];
 
 /// `ffmpeg` and `ffprobe` on `PATH`, at one version, with the fixture
 /// encoders. The engine tests fail without them; they never skip.
@@ -141,12 +151,23 @@ fn ffmpeg(report: &mut impl FnMut(bool, String)) {
         );
         match capture("ffmpeg", &["-hide_banner", "-encoders"]) {
             Ok(list) => {
+                let has = |encoder: &str| {
+                    list.lines()
+                        .any(|line| line.split_whitespace().nth(1) == Some(encoder))
+                };
                 for encoder in FIXTURE_ENCODERS {
-                    let found = list
-                        .lines()
-                        .any(|line| line.split_whitespace().nth(1) == Some(encoder));
-                    report(found, format!("ffmpeg encoder {encoder} (test fixtures)"));
+                    report(
+                        has(encoder),
+                        format!("ffmpeg encoder {encoder} (test fixtures)"),
+                    );
                 }
+                report(
+                    AV1_ENCODERS.iter().any(|e| has(e)),
+                    format!(
+                        "ffmpeg encoder {} (test fixtures)",
+                        AV1_ENCODERS.join(" or ")
+                    ),
+                );
             }
             Err(e) => report(false, format!("ffmpeg -encoders: {e}")),
         }

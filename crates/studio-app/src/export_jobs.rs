@@ -17,7 +17,7 @@ use studio_domain::preview::GrainPolicy;
 
 use crate::analysis::Document;
 use crate::queue::PartialFate;
-use crate::recovery;
+use crate::recovery::{self, Disk};
 
 /// An open Analyze document whose inspection read all source bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +85,14 @@ pub struct ExportJob {
     pub(crate) cleanup: Vec<String>,
     #[serde(skip)]
     pub(crate) progress: Option<ExportProgress>,
+    /// Why the journal could not save the export queue before the start
+    /// or before the decode. The job then went on. Not journalled.
+    #[serde(skip)]
+    pub(crate) unsaved: Option<String>,
+    /// Why the journal could not record the temporary files before the
+    /// decode. The job then went on without that record. Not journalled.
+    #[serde(skip)]
+    pub(crate) unrecorded: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,6 +123,8 @@ impl ExportJob {
             verified_frames: None,
             cleanup: Vec::new(),
             progress: None,
+            unsaved: None,
+            unrecorded: None,
         }
     }
 
@@ -284,9 +294,19 @@ impl ExportJob {
         self.published.first()?.path.to_path_buf().ok()
     }
 
-    pub(crate) fn cleanup_partials(&mut self) {
+    /// Cleans up what this ended job left, on `disk`. See [`Self::sweep`].
+    pub(crate) fn cleanup_partials(&mut self, disk: &dyn Disk) {
+        let cleanup = self.sweep(disk);
+        self.cleaned(cleanup);
+    }
+
+    /// Finds the outputs that an interrupted job published, and removes the
+    /// temporary files that the cleanup rule lets go, on `disk`. Only the
+    /// disk changes: [`Self::cleaned`] gives the job the answer.
+    pub(crate) fn sweep(&self, disk: &dyn Disk) -> ExportCleanup {
         let format = &self.request.format;
         let source = &self.request.source.path;
+        let mut found = Vec::new();
         if self.publication_possible && matches!(self.phase, Phase::Interrupted(_)) {
             for file in &self.temporary {
                 if self
@@ -302,7 +322,7 @@ impl ExportJob {
                 if let Ok(path) = file.destination.to_path_buf()
                     && let Some(metadata) = identified_output(file, &path)
                 {
-                    self.published.push(ExportArtifact {
+                    found.push(ExportArtifact {
                         kind: file.kind,
                         path: file.destination.clone(),
                         bytes: metadata.len(),
@@ -311,48 +331,71 @@ impl ExportJob {
                 }
             }
         }
-        self.temporary.retain(|file| {
+        let mut kept = Vec::new();
+        for file in &self.temporary {
             if &file.partial == source
                 || !format.destinations().any(|(kind, destination)| {
                     file.kind == kind && &file.destination == destination
                 })
             {
-                return false;
+                continue;
             }
             let (Ok(partial), Ok(destination)) =
                 (file.partial.to_path_buf(), file.destination.to_path_buf())
             else {
-                return false;
+                continue;
             };
-            match remove_export_partial(file, &partial, &destination) {
-                PartialFate::Kept { path, reason } => {
-                    let detail = format!(
-                        "Studio kept the temporary file at {}. {reason}",
-                        path.display()
-                    );
-                    if !self.cleanup.contains(&detail) {
-                        self.cleanup.push(detail);
-                    }
-                    true
-                }
-                _ => false,
+            if let PartialFate::Kept { path, reason } =
+                remove_export_partial(file, &partial, &destination, disk)
+            {
+                let detail = crate::present::kept_temporary("file", &path, &reason);
+                kept.push((file.clone(), detail));
             }
-        });
+        }
+        ExportCleanup { found, kept }
+    }
+
+    /// Records what [`Self::sweep`] did: the outputs it found, and only the
+    /// temporary files that stay, each with why.
+    pub(crate) fn cleaned(&mut self, cleanup: ExportCleanup) {
+        self.published.extend(cleanup.found);
+        self.temporary
+            .retain(|file| cleanup.kept.iter().any(|(kept, _)| kept == file));
+        for (_, detail) in cleanup.kept {
+            if !self.cleanup.contains(&detail) {
+                self.cleanup.push(detail);
+            }
+        }
     }
 }
 
-fn remove_export_partial(file: &ExportTemp, partial: &Path, destination: &Path) -> PartialFate {
-    let planned = recovery::plan_partial(partial, destination, &recovery::RealDisk);
+/// What the cleanup of an ended export did on the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExportCleanup {
+    /// The outputs of an interrupted export that are on the disk with the
+    /// identity of their temporary files.
+    found: Vec<ExportArtifact>,
+    /// The temporary files that stay, each with why.
+    kept: Vec<(ExportTemp, String)>,
+}
+
+fn remove_export_partial(
+    file: &ExportTemp,
+    partial: &Path,
+    destination: &Path,
+    disk: &dyn Disk,
+) -> PartialFate {
+    let planned = recovery::plan_partial(partial, destination, disk);
     if !matches!(planned, PartialFate::Pending(_)) {
         return planned;
     }
     if identified_output(file, partial).is_none() {
         return PartialFate::Kept {
             path: partial.to_path_buf(),
-            reason: "Studio could not confirm the identity of the file or its folder.".to_owned(),
+            reason: "Studio could not confirm the identity of the file or its folder".to_owned(),
         };
     }
-    recovery::remove_partial(partial, destination)
+    recovery::remove_partial_on(partial, destination, disk)
 }
 
 fn identified_output(file: &ExportTemp, path: &Path) -> Option<fs::Metadata> {
@@ -468,7 +511,8 @@ impl ExportJobs {
         }
     }
 
-    pub(crate) fn add(&mut self, requests: Vec<ExportRequest>) -> Result<(), String> {
+    /// The output paths of `requests`, after the checks that need no disk.
+    pub(crate) fn outputs(&self, requests: &[ExportRequest]) -> Result<Vec<PathBuf>, String> {
         if requests.is_empty() {
             return Err("Select one or more AV2 files to export.".to_owned());
         }
@@ -481,20 +525,43 @@ impl ExportJobs {
         self.next_id
             .checked_add(count)
             .ok_or_else(|| "The export queue has no free job IDs.".to_owned())?;
-        for request in &requests {
+        for request in requests {
             request.validate().map_err(|error| error.to_string())?;
             for (_, output) in request.format.destinations() {
                 let path = output.to_path_buf().map_err(|error| error.to_string())?;
-                let key = destination_key(&path)?;
-                if paths.contains(&key) {
-                    return Err(format!(
-                        "Several export outputs use {}. Choose distinct paths.",
-                        path.display()
-                    ));
+                if !path.is_absolute() {
+                    return Err("Select an absolute path for each export output.".to_owned());
                 }
-                paths.push(key);
+                if path.parent().is_none() || path.file_name().is_none() {
+                    return Err("Select an output file name.".to_owned());
+                }
+                paths.push(path);
             }
         }
+        Ok(paths)
+    }
+
+    /// Refuses two of `outputs` that are one file. The folders are read on
+    /// `disk`, because two paths can name one folder.
+    pub(crate) fn check_destinations(outputs: &[PathBuf], disk: &dyn Disk) -> Result<(), String> {
+        let mut keys = Vec::new();
+        for path in outputs {
+            let key = destination_key(path, disk)?;
+            if keys.contains(&key) {
+                return Err(format!(
+                    "Several export outputs use {}. Choose distinct paths.",
+                    path.display()
+                ));
+            }
+            keys.push(key);
+        }
+        Ok(())
+    }
+
+    /// Queues `requests`, after [`Self::check_destinations`] accepted their
+    /// [`Self::outputs`].
+    pub(crate) fn add(&mut self, requests: Vec<ExportRequest>) -> Result<(), String> {
+        self.outputs(&requests)?;
         for request in requests {
             self.next_id += 1;
             self.rows.push(ExportJob::queued(self.next_id, request));
@@ -524,21 +591,18 @@ impl ExportJobs {
             .fold(self.next_id, u64::max);
     }
 
-    pub(crate) fn clean_up(&mut self) {
+    pub(crate) fn clean_up(&mut self, disk: &dyn Disk) {
         for job in &mut self.rows {
-            job.cleanup_partials();
+            job.cleanup_partials(disk);
         }
     }
 }
 
-fn destination_key(path: &Path) -> Result<PathBuf, String> {
-    if !path.is_absolute() {
-        return Err("Select an absolute path for each export output.".to_owned());
-    }
+fn destination_key(path: &Path, disk: &dyn Disk) -> Result<PathBuf, String> {
     let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
         return Err("Select an output file name.".to_owned());
     };
-    let directory = parent.canonicalize().map_err(|error| {
+    let directory = disk.canonicalize(parent).map_err(|error| {
         format!(
             "Cannot open the output folder {}. {error}",
             parent.display()
@@ -606,7 +670,11 @@ mod tests {
         let path = WirePath::from_path(&scratch.path("out.y4m"));
         let request = request(ExportFormat::Y4m { path }, &scratch);
         let mut jobs = ExportJobs::default();
-        assert!(jobs.add(vec![request.clone(), request.clone()]).is_err());
+        let outputs = jobs.outputs(&[request.clone(), request.clone()])?;
+        assert!(
+            ExportJobs::check_destinations(&outputs, &recovery::RealDisk)
+                .is_err_and(|why| why.starts_with("Several export outputs use"))
+        );
         assert_eq!(jobs.rows(), []);
         jobs.add(vec![request])?;
         assert_eq!(jobs.next_queued(), Some(1));
@@ -684,6 +752,56 @@ mod tests {
         assert!(!export(&job).can_cancel());
     }
 
+    #[test]
+    fn the_unrecorded_caution_shows_only_after_a_file_is_saved() {
+        let scratch = Scratch::new("export-unrecorded");
+        let path = WirePath::from_path(&scratch.path("out.y4m"));
+        let mut job = ExportJob::queued(1, request(ExportFormat::Y4m { path }, &scratch));
+        job.unrecorded = Some("disk full".to_owned());
+        let failure = Failure {
+            code: FailureCode::Output,
+            message: "test error".to_owned(),
+        };
+        for (phase, shown) in [
+            (Phase::Queued, false),
+            (Phase::Running(ExportStage::Decoding), false),
+            (Phase::Running(ExportStage::Publishing), false),
+            (Phase::Cancelling, false),
+            (Phase::Finished(ExportOutcome::Cancelled), false),
+            (
+                Phase::Finished(ExportOutcome::Failed {
+                    failure: failure.clone(),
+                }),
+                false,
+            ),
+            (Phase::Interrupted("The app closed.".to_owned()), false),
+            (
+                Phase::Finished(ExportOutcome::Partial {
+                    frames: 1,
+                    files: Vec::new(),
+                    failure,
+                }),
+                true,
+            ),
+            (
+                Phase::Finished(ExportOutcome::Completed {
+                    frames: 1,
+                    files: Vec::new(),
+                }),
+                true,
+            ),
+        ] {
+            job.phase = phase;
+            let detail = crate::present::jobs::line(&export(&job)).detail;
+            assert_eq!(
+                detail.contains("cannot record the temporary file in its journal (disk full)"),
+                shown,
+                "{:?}: {detail}",
+                job.phase
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_path_check_accepts_native_file_names() -> Result<(), String> {
@@ -748,7 +866,7 @@ mod tests {
         let bytes = serde_json::to_vec(&jobs)?;
         let mut restored: ExportJobs = serde_json::from_slice(&bytes)?;
         restored.recover();
-        restored.clean_up();
+        restored.clean_up(&recovery::RealDisk);
         let job = &restored.rows()[0];
         if layout_has_identity {
             assert_eq!(export(job).state, State::Partial);
@@ -761,9 +879,12 @@ mod tests {
         assert_eq!(fs::read(&samples_partial)?, b"a different file");
         assert_eq!(fs::read(&moved)?, b"raw temp");
         assert_eq!(fs::read(&layout)?, b"layout temp");
-        assert!(job.cleanup.iter().any(
-            |line| line.contains("out.raw") && line.contains("could not confirm the identity")
-        ));
+        let kept = format!(
+            "Studio kept the temporary file at {} because Studio could not confirm the identity \
+             of the file or its folder.",
+            samples_partial.display()
+        );
+        assert!(job.cleanup.contains(&kept), "{:?}", job.cleanup);
         Ok(())
     }
 }

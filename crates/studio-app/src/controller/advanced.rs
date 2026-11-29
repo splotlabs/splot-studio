@@ -745,7 +745,6 @@ mod tests {
 
     use studio_domain::options::OptionValue;
 
-    use crate::recovery::RealDisk;
     use crate::session::Session;
     use crate::simple::Priority;
     use crate::state::Startup;
@@ -765,7 +764,6 @@ mod tests {
                 value: Some(override_value.clone()),
             },
             now,
-            &RealDisk,
         );
         let proposal = simple_preset_candidate(&state, &intent);
         assert!(proposal.is_some());

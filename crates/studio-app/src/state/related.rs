@@ -6,7 +6,6 @@ use studio_domain::options::{EffectiveOption, FieldError, OptionRequest, OptionV
 
 use super::{AppState, Effect, Intent};
 use crate::queue::{Ending, Item, ItemId, ItemState, Submission, Transition};
-use crate::recovery::Disk;
 use crate::source::default_destination;
 use crate::workspace::Workspace;
 
@@ -240,7 +239,7 @@ impl AppState {
         }
     }
 
-    pub(super) fn approve_related(&mut self, disk: &dyn Disk) {
+    pub(super) fn approve_related(&mut self) {
         let Some(mut related) = self.related.take() else {
             return;
         };
@@ -267,8 +266,8 @@ impl AppState {
         if related.action == RelatedAction::CloneSettings {
             // The draft is not editable while a finished file is selected.
             self.selected = None;
-            self.edit_options(Intent::ReplaceOptions(related.job.settings.clone()), disk);
-            self.selected = self.queue_source(&related.job, *facts, disk);
+            self.edit_options(Intent::ReplaceOptions(related.job.settings.clone()));
+            self.selected = self.queue_source(&related.job, *facts);
             return;
         }
         let mut job = related.job;
@@ -278,7 +277,7 @@ impl AppState {
         };
         let id = self.next_id;
         self.next_id += 1;
-        let destination = self.unique(wanted, id, Some(disk));
+        let destination = self.name(id, wanted);
         job.destination = WirePath::from_path(&destination);
         job.omissions_acknowledged |= facts.omissions.any();
         let mut item = Item::new(id, source, destination);
@@ -294,12 +293,7 @@ impl AppState {
     /// source waits for Convert with the facts that the check read. A file
     /// of that source and track that already waits is used. The settings
     /// are checked again for the source when Convert starts.
-    fn queue_source(
-        &mut self,
-        job: &JobSpec,
-        facts: SourceFacts,
-        disk: &dyn Disk,
-    ) -> Option<ItemId> {
+    fn queue_source(&mut self, job: &JobSpec, facts: SourceFacts) -> Option<ItemId> {
         let source = job.source.to_path_buf().ok()?;
         let waiting = self.items.iter().find(|item| {
             item.source == source
@@ -312,7 +306,7 @@ impl AppState {
         let id = self.next_id;
         self.next_id += 1;
         let wanted = default_destination(&source, self.draft_settings().base.output);
-        let destination = self.unique(wanted, id, Some(disk));
+        let destination = self.name(id, wanted);
         let mut item = Item::new(id, source, destination);
         item.stream = Some(job.video_stream);
         item.size = Some(facts.fingerprint.len);
@@ -323,7 +317,7 @@ impl AppState {
     }
 
     fn run_related(&mut self, item: Item) {
-        self.begin_run();
+        self.begin_run(self.checks.sent());
         if let Some(run) = &mut self.run {
             run.attempted.extend(self.items.iter().map(|item| item.id));
         }

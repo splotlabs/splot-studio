@@ -27,9 +27,15 @@ use studio_app::journal::{self, Journal, JournalState, Loaded};
 use studio_app::queue::{Attempt, Cause, Ending, Interruption, ItemState, PartialFate};
 #[cfg(target_os = "linux")]
 use studio_app::recovery::check_partial_path;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_app::recovery::{Disk, Kind, RealDisk};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_app::workspace::Workspace;
 use studio_app::{Opening, Prepared};
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use studio_domain::job::SourceFingerprint;
 use studio_domain::job::{FailureCode, Stage};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
@@ -203,12 +209,26 @@ impl Harness {
         harness
     }
 
+    /// Dispatches `intent`, then delivers worker answers while a destination
+    /// check is awaited, as the window goes on between frames.
     fn dispatch(&mut self, intent: Intent) {
         self.session.dispatch(intent, Instant::now());
+        self.pump_until("the destination check", ANSWER_TIMEOUT, |s| {
+            !s.checks_destinations()
+        });
     }
 
     fn state(&self) -> &AppState {
         self.session.state()
+    }
+
+    /// The session's disk work uses `disk`.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn with_disk(self, disk: Arc<dyn Disk + Send + Sync>) -> Self {
+        Self {
+            session: self.session.with_disk(disk),
+            ..self
+        }
     }
 
     /// Delivers worker events until `done` holds.
@@ -625,6 +645,80 @@ fn a_killed_worker_is_lost_and_its_temporary_file_removed() {
     assert!(h.state().items()[0].state().can_retry());
 }
 
+/// The real disk, except that a question about a temporary file waits
+/// until the test lets it go on, as a network path that does not answer.
+/// A cleanup on the window thread would go on after the timeout, too late.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+struct HeldPartials(Mutex<Receiver<()>>);
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+impl Disk for HeldPartials {
+    fn kind(&self, path: &Path) -> Kind {
+        if path.extension().is_some_and(|e| e == "partial") {
+            let _ = self
+                .0
+                .lock()
+                .map(|release| release.recv_timeout(ANSWER_TIMEOUT));
+        }
+        RealDisk.kind(path)
+    }
+
+    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+        RealDisk.fingerprint(path)
+    }
+}
+
+// Unix only: the worker is found through `/proc` or `lsof` and killed.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn intents_keep_working_while_a_killed_workers_cleanup_waits() {
+    let scratch = Scratch::new("killed-held");
+    let source = scratch.media("long.y4m");
+    write_y4m(&source, 320, 180, 60);
+    let (release, held) = mpsc::channel();
+    let mut h = Harness::open(&scratch).with_disk(Arc::new(HeldPartials(Mutex::new(held))));
+    h.dispatch(Intent::PresetEdited(0));
+    h.add(&[source]);
+    h.dispatch(Intent::ConvertRequested);
+    h.pump_until("the temporary file", JOB_TIMEOUT, |s| {
+        s.items()[0].attempt().is_some_and(|a| a.partial.is_some())
+    });
+    let partial = partial_of(&h, 0).unwrap_or_default();
+    let pid = worker_holding(&partial).unwrap_or_else(|| unreachable!("no worker holds it"));
+    kill(pid);
+    h.pump_until("the worker ended", ANSWER_TIMEOUT, |s| {
+        s.items()[0].state() == ItemState::Lost
+    });
+    // The cleanup waits for the disk; the window goes on.
+    for intent in [
+        Intent::PresetEdited(10),
+        Intent::RowSelected(0),
+        Intent::WorkspaceRequested(Workspace::Analyze),
+        Intent::WorkspaceRequested(Workspace::Encode),
+    ] {
+        h.dispatch(intent);
+    }
+    assert_eq!(h.state().settings().preset.get(), 10);
+    assert!(matches!(
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((PartialFate::Pending(_), PartialFate::None))
+    ));
+    assert!(partial.is_file());
+
+    let _ = release.send(());
+    h.pump_until("the cleanup", ANSWER_TIMEOUT, |s| {
+        !matches!(
+            s.items()[0].ending().and_then(Ending::partials),
+            Some((PartialFate::Pending(_), _))
+        )
+    });
+    assert_eq!(
+        h.state().items()[0].ending().and_then(Ending::partials),
+        Some((&PartialFate::Removed(partial), &PartialFate::None))
+    );
+    assert_eq!(scratch.media_entries(), ["long.y4m"]);
+}
+
 // Linux only: the worker is found (and killed) through `/proc`.
 #[cfg(target_os = "linux")]
 #[test]
@@ -731,7 +825,15 @@ fn a_forced_stop_after_the_record_answer_leaves_a_file_that_the_next_start_remov
 /// the name of the temporary file that replaces the journal.
 fn block_journal(scratch: &Scratch) {
     let blocker = scratch.data().join(format!("{}.tmp", journal::FILE_NAME));
-    fs::create_dir(blocker).unwrap_or_else(|e| unreachable!("{e}"));
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    // A journal write in progress holds that name until its rename.
+    while let Err(e) = fs::create_dir(&blocker) {
+        assert!(
+            e.kind() == std::io::ErrorKind::AlreadyExists && Instant::now() < deadline,
+            "{e}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
 }
 
 /// The caution of the app-process report writers.
@@ -815,6 +917,154 @@ fn a_batch_report_whose_journal_write_fails_is_written_with_a_caution() {
     );
     assert!(fs::metadata(&report).is_ok_and(|m| m.len() > 0));
     assert_eq!(scratch.media_entries(), ["report.json", "stream.ivf"]);
+}
+
+/// The caution of a job that the journal cannot save before its start.
+const UNSAVED: &str = "Studio cannot save this job in its journal (";
+
+/// The data folder cannot take a journal from the start, as when its disk
+/// is full or read-only. A run of two encodes does not pause: both publish
+/// their outputs, and each row shows that Studio cannot restore the job.
+/// The next start finds no record, so it restores no job.
+#[test]
+fn encodes_whose_policy_save_fails_complete_with_a_caution() {
+    let scratch = Scratch::new("unsaved-encodes");
+    let sources = [scratch.media("a.y4m"), scratch.media("b.y4m")];
+    for source in &sources {
+        write_y4m(source, 64, 36, 3);
+    }
+    block_journal(&scratch);
+    let mut h = Harness::open(&scratch);
+    h.add(&sources);
+    h.dispatch(Intent::ConvertRequested);
+    let mut saves = 0;
+    h.pump_inspecting(
+        "the run ended",
+        JOB_TIMEOUT,
+        |route, delivery| {
+            if let (Route::Journal(_), Delivery::JournalSaved(result)) = (route, delivery) {
+                assert!(result.is_err(), "{result:?}");
+                saves += 1;
+            }
+        },
+        |s| !s.running(),
+    );
+    assert_eq!(saves, 2, "one policy save for each job");
+    assert_eq!(h.states(), [ItemState::Completed, ItemState::Completed]);
+    assert_eq!(
+        scratch.media_entries(),
+        ["a.ivf", "a.y4m", "b.ivf", "b.y4m"]
+    );
+    for item in h.state().items() {
+        let Some(Ending::Completed(report)) = item.ending() else {
+            unreachable!("{:?}", item.ending())
+        };
+        assert_eq!(
+            fs::metadata(&item.destination().path).map_or(0, |m| m.len()),
+            report.bytes
+        );
+        let detail = studio_app::present::queue::detail(item, "Retry");
+        assert!(
+            detail.contains(UNSAVED)
+                && detail.contains("it cannot restore this job when it starts again.")
+                && detail.contains(UNRECORDED),
+            "{detail}"
+        );
+    }
+    drop(h);
+    assert!(!scratch.journal().exists());
+    let h = Harness::open(&scratch);
+    assert_eq!(h.states(), []);
+}
+
+/// As for the encodes: a batch of two decoded exports from Analyze starts
+/// although the export queue cannot be saved. Both write their outputs, no
+/// row is interrupted, and each row shows both cautions.
+#[test]
+fn decoded_exports_whose_queue_save_fails_complete_with_a_caution() {
+    use studio_app::analysis::Input as AnalysisInput;
+    use studio_app::jobs::{State, Work};
+    use studio_app::workspace::Workspace;
+    use studio_domain::export::{ExportFormat, ExportRange, ExportRequest, ExportSampleFormat};
+    use studio_domain::job::{ChromaLayout, WirePath};
+    use studio_domain::preview::GrainPolicy;
+
+    const CLIP: &[u8] = include_bytes!(
+        "../../studio-engine/tests/preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf"
+    );
+    let scratch = Scratch::new("unsaved-exports");
+    let stream = scratch.media("clip.ivf");
+    fs::write(&stream, CLIP).unwrap_or_else(|e| unreachable!("{e}"));
+    block_journal(&scratch);
+    let mut h = Harness::open(&scratch);
+    h.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    h.session.analysis_input(AnalysisInput::Open(vec![stream]));
+    h.pump_session(
+        "the complete read",
+        ANSWER_TIMEOUT,
+        |_, _| {},
+        |s| !s.export_sources().is_empty(),
+    );
+    let source = h.session.export_sources().remove(0).source;
+    let outputs = [
+        scratch.media("first.hashes.json"),
+        scratch.media("second.hashes.json"),
+    ];
+    let requests = outputs
+        .iter()
+        .map(|path| ExportRequest {
+            source: source.clone(),
+            range: ExportRange::All,
+            layer: None,
+            grain: GrainPolicy::Skip,
+            selection: studio_domain::layers::LayerDecodeSelection::Default,
+            frame_rate: None,
+            expected: ExportSampleFormat {
+                bit_depth: 10,
+                chroma: ChromaLayout::Yuv422,
+            },
+            format: ExportFormat::Hashes {
+                path: WirePath::from_path(path),
+            },
+        })
+        .collect();
+    h.session.export_start(requests);
+    assert_eq!(h.session.export_notice(), None);
+    let mut saves = 0;
+    h.pump_session(
+        "the exports",
+        JOB_TIMEOUT,
+        |route, delivery| {
+            if let (Route::ExportSaved(_), Delivery::JournalSaved(result)) = (route, delivery) {
+                assert!(result.is_err(), "{result:?}");
+                saves += 1;
+            }
+        },
+        |s| !s.export_active(),
+    );
+    assert_eq!(saves, 4, "a start and a decode save for each export");
+    let jobs = h.session.jobs();
+    let rows: Vec<_> = jobs
+        .iter()
+        .filter(|job| matches!(job.work, Work::Export(_)))
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let line = studio_app::present::jobs::line(row);
+        assert_eq!(row.state, State::Completed, "{}", line.detail);
+        assert!(
+            line.detail.contains(UNSAVED) && line.detail.contains(UNRECORDED),
+            "{}",
+            line.detail
+        );
+    }
+    for output in &outputs {
+        assert!(fs::metadata(output).is_ok_and(|m| m.len() > 0));
+    }
+    assert_eq!(
+        scratch.media_entries(),
+        ["clip.ivf", "first.hashes.json", "second.hashes.json"]
+    );
 }
 
 /// Converts `source` with a decision trace until the worker announced the

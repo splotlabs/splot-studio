@@ -408,6 +408,14 @@ with an emptied environment. Packages are unsigned test builds; see `docs/releas
 
 `cargo run -p studio-app` rebuilds only the app, not the engine it starts; use `cargo xtask run`.
 
+The independent AVM check needs an AVM `avmdec` build, so CI does not run it. It encodes a
+fixed set of generated clips through the job path. AVM checks each picture against the
+encoder's decoded frame hash, and its output must equal Splot's decode byte for byte:
+
+```sh
+SPLOT_STUDIO_AVMDEC=/path/to/avmdec cargo test -p studio-engine --test avm -- --ignored --nocapture
+```
+
 Rules for contributors and coding agents are in [`AGENTS.md`](AGENTS.md).
 
 ## Licence

@@ -313,8 +313,8 @@ impl Ending {
     }
 
     /// Replaces the fate of the temporary file that is
-    /// [`PartialFate::Pending`] at `path`.
-    pub fn settle(&mut self, path: &Path, fate: PartialFate) {
+    /// [`PartialFate::Pending`] at `path`. Returns whether one was.
+    pub fn settle(&mut self, path: &Path, fate: PartialFate) -> bool {
         let (Self::Lost {
             partial,
             trace_partial,
@@ -326,14 +326,15 @@ impl Ending {
             ..
         })) = self
         else {
-            return;
+            return false;
         };
         for slot in [partial, trace_partial] {
             if matches!(slot, PartialFate::Pending(pending) if pending == path) {
                 *slot = fate;
-                return;
+                return true;
             }
         }
+        false
     }
 }
 
@@ -368,6 +369,9 @@ pub struct Attempt {
     /// Why the journal could not record a temporary file of this attempt,
     /// which then ran without that record. Not journalled.
     pub unrecorded: Option<String>,
+    /// Why the journal could not save the encoder policy of this attempt
+    /// before its start. The attempt then ran without it. Not journalled.
+    pub unsaved: Option<String>,
 }
 
 /// One file in the queue.
@@ -386,6 +390,9 @@ pub struct Item {
     pub(crate) probe_failure: Option<ProbeFailure>,
     /// The probe request in flight for it; `None` while it waits its turn.
     pub(crate) probe_request: Option<u64>,
+    /// The probe request whose size read still counts; `None` once it
+    /// answered. Not journalled.
+    pub(crate) size_request: Option<u64>,
     pub(crate) destination: Destination,
     pub(crate) ack: Option<Acknowledgement>,
     pub(crate) submitted: Option<Submission>,
@@ -407,6 +414,7 @@ impl Item {
             facts: None,
             probe_failure: None,
             probe_request: None,
+            size_request: None,
             destination: Destination {
                 path: destination,
                 chosen: false,

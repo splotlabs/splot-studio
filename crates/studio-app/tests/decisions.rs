@@ -252,8 +252,13 @@ impl Rig {
         studio_app::render_investigation(&self.window, &self.session);
     }
 
+    /// Dispatches `intent`, then delivers worker answers while a destination
+    /// check is awaited, as the window goes on between frames.
     fn dispatch(&mut self, intent: Intent) {
         self.session.dispatch(intent, Instant::now());
+        self.settle("the destination check", |s| {
+            !s.state().checks_destinations()
+        });
     }
 
     /// Converts `source` with `request` and selects its row.

@@ -154,9 +154,7 @@ impl Session {
                     fingerprint: facts.fingerprint,
                     video_stream: facts.video_stream,
                     omissions_acknowledged: facts.omissions.any(),
-                    destination: WirePath::from_path(
-                        &self.state.trial_destination(&wanted, &RealDisk),
-                    ),
+                    destination: WirePath::from_path(&self.state.trial_destination(&wanted)),
                     settings,
                     identity: Some(codec.clone()),
                     pass_artifact: None,

@@ -95,6 +95,7 @@ struct Stream {
     field_order: Option<String>,
     sample_aspect_ratio: Option<String>,
     r_frame_rate: Option<String>,
+    avg_frame_rate: Option<String>,
     time_base: Option<String>,
     start_pts: Option<i64>,
     disposition: Disposition,
@@ -269,8 +270,9 @@ fn accept(
                 .chars()
                 .take(MAX_CODEC_CHARS)
                 .collect(),
-            width: s.width.unwrap_or(0),
-            height: s.height.unwrap_or(0),
+            // `ffprobe` reports 0 when no decoder states the size.
+            width: s.width.filter(|&w| w > 0),
+            height: s.height.filter(|&h| h > 0),
             attached_picture: s.disposition.attached_pic != 0,
         })
         .collect();
@@ -503,22 +505,13 @@ fn contract(stream: &Stream, diagnostics: &str) -> Result<Accepted, Stop> {
             format!("{width}x{height} exceeds the encoder limit of {MAX_FRAME_DIMENSION}"),
         ));
     }
-    let frame_rate = stream
-        .r_frame_rate
-        .as_deref()
-        .and_then(|s| ratio(s, '/'))
-        .filter(|&(n, d)| n > 0 && d > 0)
-        .and_then(|(n, d)| {
-            let (n, d) = reduce(n, d);
-            Some((u32::try_from(n).ok()?, u32::try_from(d).ok()?))
-        })
-        .ok_or_else(|| {
-            unsupported(format!(
-                "stream {index} declares no usable frame rate ({}); only constant frame \
-                 rate video is supported",
-                stream.r_frame_rate.as_deref().unwrap_or("none")
-            ))
-        })?;
+    let frame_rate = frame_rate(stream).ok_or_else(|| {
+        unsupported(format!(
+            "stream {index} declares no usable frame rate ({}); only constant frame \
+             rate video is supported",
+            stream.r_frame_rate.as_deref().unwrap_or("none")
+        ))
+    })?;
     let time_base = stream
         .time_base
         .as_deref()
@@ -734,6 +727,32 @@ fn rotated() -> Stop {
     unsupported("the video is rotated or flipped for display, which is not applied or signalled")
 }
 
+/// The frame rate the scan must prove, reduced.
+///
+/// `r_frame_rate` is `FFmpeg`'s timing grid: the lowest rate that represents
+/// every timestamp, not always the frame rate. For MPEG-1 video in MPEG-TS
+/// it is the field rate, twice the frame rate, because the codec is marked
+/// as able to code fields (`AV_CODEC_PROP_FIELDS`). When `avg_frame_rate`
+/// divides `r_frame_rate` exactly, every frame at the average rate is on
+/// that grid, so the average is the candidate. This guesses nothing: the
+/// scan then requires every frame on the grid of the candidate, so variable
+/// frame rate is still refused.
+fn frame_rate(stream: &Stream) -> Option<(u32, u32)> {
+    let rate = |text: Option<&str>| {
+        let (num, den) = ratio(text?, '/').filter(|&(n, d)| n > 0 && d > 0)?;
+        let (num, den) = reduce(num, den);
+        Some((u32::try_from(num).ok()?, u32::try_from(den).ok()?))
+    };
+    let grid = rate(stream.r_frame_rate.as_deref())?;
+    let Some(average) = rate(stream.avg_frame_rate.as_deref()) else {
+        return Some(grid);
+    };
+    // grid / average = (g.0 · a.1) / (g.1 · a.0), a whole number or not.
+    let multiple = u64::from(grid.0) * u64::from(average.1);
+    let unit = u64::from(grid.1) * u64::from(average.0);
+    Some(if multiple % unit == 0 { average } else { grid })
+}
+
 /// `"a/b"` or `"a:b"` as two unsigned numbers.
 fn ratio(text: &str, separator: char) -> Option<(u64, u64)> {
     let (num, den) = text.split_once(separator)?;
@@ -909,6 +928,30 @@ mod tests {
         );
     }
 
+    /// A video track whose size `ffprobe` leaves out, or reports as 0, has
+    /// an unknown size, not 0 × 0.
+    #[test]
+    fn an_unreported_track_size_is_unknown() {
+        let json = format!(
+            r#"{{"streams":[{VIDEO},{{"index":2,"codec_type":"video","codec_name":"theora"}},
+            {{"index":3,"codec_type":"video","codec_name":"png","width":0,"height":0}}]}}"#
+        );
+        let probed = accept(&report(&json), FINGERPRINT, None, "");
+        let Ok(probed) = probed else {
+            unreachable!("{probed:?}");
+        };
+        let sizes: Vec<_> = probed
+            .facts
+            .video_tracks
+            .iter()
+            .map(|t| (t.stream, t.width, t.height))
+            .collect();
+        assert_eq!(
+            sizes,
+            [(1, Some(64), Some(48)), (2, None, None), (3, None, None)]
+        );
+    }
+
     #[test]
     fn identity_matrix_is_accepted_and_others_are_not() {
         let dump = "\n00000000:        65536           0           0\n00000001:            0       65536           0\n00000002:            0           0  1073741824\n";
@@ -950,6 +993,35 @@ mod tests {
         assert!(!names_a_format(&said));
         assert!(!said.contains("whitelist"));
         assert!(said.contains(INVALID_DATA));
+    }
+
+    /// `r_frame_rate` and `avg_frame_rate` as `ffprobe` 9.1 reports them.
+    #[test]
+    fn frame_rate_is_the_average_only_when_it_divides_the_grid() {
+        let rate = |r: &str, avg: Option<&str>| {
+            frame_rate(&Stream {
+                r_frame_rate: Some(r.into()),
+                avg_frame_rate: avg.map(Into::into),
+                ..Stream::default()
+            })
+        };
+        // MPEG-1 in MPEG-TS: the grid is the field rate.
+        assert_eq!(rate("50/1", Some("25/1")), Some((25, 1)));
+        assert_eq!(rate("48/1", Some("24/1")), Some((24, 1)));
+        assert_eq!(rate("60000/1001", Some("30000/1001")), Some((30000, 1001)));
+        // MPEG-1 in AVI or Matroska, and an unreduced average.
+        assert_eq!(rate("25/1", Some("25/1")), Some((25, 1)));
+        assert_eq!(rate("30000/1001", Some("60000/2002")), Some((30000, 1001)));
+        // A frame missing from an MP4: the average is no divisor, and the
+        // scan refuses the stream at the grid rate.
+        assert_eq!(rate("25/1", Some("200/9")), Some((25, 1)));
+        // Telecine, and an average above the grid.
+        assert_eq!(rate("30000/1001", Some("24000/1001")), Some((30000, 1001)));
+        assert_eq!(rate("25/1", Some("50/1")), Some((25, 1)));
+        // No average: the grid. No grid: no rate.
+        assert_eq!(rate("25/1", Some("0/0")), Some((25, 1)));
+        assert_eq!(rate("25/1", None), Some((25, 1)));
+        assert_eq!(rate("0/0", Some("25/1")), None);
     }
 
     #[test]

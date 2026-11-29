@@ -18,7 +18,7 @@ use crate::activity::{self, Activity, Changed, Phase};
 use crate::queue::{
     Acknowledgement, Attempt, Ending, Item, ItemId, ItemState, PartialFate, Submission, Transition,
 };
-use crate::recovery::{Disk, check_partial_path, pending_partials};
+use crate::recovery::{check_partial_path, pending_partials};
 use crate::source::attached_pictures;
 
 impl AppState {
@@ -50,8 +50,9 @@ impl AppState {
                 || item.acknowledged_for(self.draft_settings().base))
     }
 
-    /// Convert, Convert N Files or Continue.
-    pub(super) fn convert(&mut self, disk: &dyn Disk) {
+    /// Convert, Convert N Files or Continue, once a check sent after check
+    /// number `checked_after` looked at every file.
+    pub(super) fn convert(&mut self, checked_after: u64) {
         if self.run.is_some() || self.confirmation.is_some() || self.blocker().is_some() {
             return;
         }
@@ -60,7 +61,7 @@ impl AppState {
             && only.state.can_retry()
         {
             let id = only.id;
-            self.retry(id, None, RetryKind::NewRequest, disk);
+            self.retry(id, None, RetryKind::NewRequest);
         }
         let asked = self.unacknowledged(None);
         if !asked.is_empty() {
@@ -73,17 +74,20 @@ impl AppState {
         let pending =
             self.startable_count() > 0 || self.items.iter().any(|i| i.state == ItemState::Probing);
         if pending {
-            self.begin_run();
+            self.begin_run(checked_after);
         }
     }
 
-    pub(super) fn begin_run(&mut self) {
+    /// Starts a run. Its first file starts when a check sent after check
+    /// number `checked_after` confirmed its destination.
+    pub(super) fn begin_run(&mut self, checked_after: u64) {
         self.run = Some(Run {
             settings: self.settings.clone(),
             trace: self.trace,
             attempted: Vec::new(),
             stop_after_current: false,
         });
+        self.checks.start_after(checked_after);
         self.paused = false;
         self.restored = None;
     }
@@ -138,7 +142,7 @@ impl AppState {
             }
         }
         if self.run.is_none() {
-            self.begin_run();
+            self.begin_run(self.checks.sent());
         }
     }
 
@@ -153,27 +157,35 @@ impl AppState {
         }
     }
 
-    /// Starts the next file of the run, waits for files still being read,
-    /// asks about files that joined the run unacknowledged, or ends the run.
-    pub(super) fn advance(&mut self, now: Instant, update: &mut Update, worker_available: bool) {
+    /// Starts the next file of the run, waits for files still being read
+    /// or for a destination check, asks about files that joined the run
+    /// unacknowledged, or ends the run. Returns whether the run holds: it
+    /// cannot start a file now.
+    pub(super) fn advance(
+        &mut self,
+        now: Instant,
+        update: &mut Update,
+        worker_available: bool,
+    ) -> bool {
+        self.checks.wait_to_start(None);
         if self.run.is_none() {
-            return;
+            return false;
         }
         self.freeze_ready();
         let Some(run) = &self.run else {
-            return;
+            return false;
         };
         if self.active().is_some() || self.confirmation.is_some() {
-            return;
+            return true;
         }
         if run.stop_after_current {
             self.run = None;
             self.paused = self.items.iter().any(|i| i.state == ItemState::Waiting);
-            return;
+            return false;
         }
         let fresh = |i: &Item| !run.attempted.contains(&i.id);
         if run.attempted.is_empty() && self.items.iter().any(|i| i.state == ItemState::Probing) {
-            return;
+            return true;
         }
         if let Some(id) = self
             .items
@@ -181,17 +193,26 @@ impl AppState {
             .find(|i| fresh(i) && self.runnable(i))
             .map(|i| i.id)
         {
-            if worker_available {
-                self.start(id, now, update);
+            let after = self.checks.started_after();
+            if !worker_available {
+                return true;
             }
-            return;
+            if self
+                .item(id)
+                .is_some_and(|item| self.confirmed_after(item, after))
+            {
+                self.start(id, now, update);
+            } else {
+                self.checks.wait_to_start(Some(after));
+            }
+            return false;
         }
         if self
             .items
             .iter()
             .any(|i| fresh(i) && i.state == ItemState::Probing)
         {
-            return;
+            return true;
         }
         let asked = self.unacknowledged(Some(run));
         if asked.is_empty() {
@@ -202,6 +223,7 @@ impl AppState {
                 output: self.draft_settings().base.output,
             });
         }
+        false
     }
 
     /// Freeze each ready job before the first job starts.
@@ -284,6 +306,7 @@ impl AppState {
             trace_partial: None,
             ending: None,
             unrecorded: None,
+            unsaved: None,
         });
         if let Some(run) = &mut self.run {
             run.attempted.push(id);
@@ -323,6 +346,7 @@ impl AppState {
                         trace_partial: None,
                         ending: Some(Ending::Failed(failure)),
                         unrecorded: None,
+                        unsaved: None,
                     });
                 }
                 if let Some(run) = &mut self.run {
@@ -369,7 +393,6 @@ impl AppState {
         id: u64,
         input: activity::Input,
         now: Instant,
-        disk: &dyn Disk,
         update: &mut Update,
     ) {
         let Some(index) = self.items.iter().position(|i| {
@@ -424,7 +447,7 @@ impl AppState {
                 effect: step.effect,
             });
         }
-        if self.follow_activity(index, disk) {
+        if self.follow_activity(index) {
             update.changed = Changed::Phase;
         }
         // The worker is gone: what it left behind can be removed now.
@@ -450,7 +473,7 @@ impl AppState {
 
     /// Moves item `index` through the table to where its activity is.
     /// Returns whether its state changed.
-    fn follow_activity(&mut self, index: usize, disk: &dyn Disk) -> bool {
+    fn follow_activity(&mut self, index: usize) -> bool {
         let item = &mut self.items[index];
         let before = item.state;
         let Some(attempt) = &mut item.attempt else {
@@ -496,32 +519,30 @@ impl AppState {
             // does not convert it again; Convert does.
             if changed {
                 let id = item.id;
-                self.retry(id, None, RetryKind::Refresh, disk);
+                self.retry(id, None, RetryKind::Refresh);
             }
         }
         self.items[index].state != before
     }
 
     /// [`Effect::CleanPartial`] was carried out for `partial` of `id`.
-    pub(super) fn partial_cleaned(&mut self, id: ItemId, partial: &Path, fate: PartialFate) {
-        if let Some(ending) = self
-            .item_mut(id)
+    /// Returns false when the item no longer waits for it: it was removed,
+    /// or a retry replaced its ending.
+    pub(super) fn partial_cleaned(
+        &mut self,
+        id: ItemId,
+        partial: &Path,
+        fate: PartialFate,
+    ) -> bool {
+        self.item_mut(id)
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut())
-        {
-            ending.settle(partial, fate);
-        }
+            .is_some_and(|ending| ending.settle(partial, fate))
     }
 
     /// A row's action: Remove a file that has not run, Cancel the
     /// converting one, Retry one that ended, Show a converted one.
-    pub(super) fn row_action(
-        &mut self,
-        index: i32,
-        now: Instant,
-        disk: &dyn Disk,
-        update: &mut Update,
-    ) {
+    pub(super) fn row_action(&mut self, index: i32, now: Instant, update: &mut Update) {
         let Some(item) = self.at(index) else {
             return;
         };
@@ -535,7 +556,7 @@ impl AppState {
             ItemState::Running | ItemState::Publishing => self.cancel(now, update),
             ItemState::Cancelled | ItemState::Failed | ItemState::Lost | ItemState::Interrupted => {
                 if self.confirmation.is_none() {
-                    self.retry(id, None, RetryKind::Replay, disk);
+                    self.retry(id, None, RetryKind::Replay);
                 }
             }
             ItemState::Completed => {

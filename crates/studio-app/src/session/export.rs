@@ -3,6 +3,7 @@
 
 //! Schedules one export on the shared worker lane.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -10,7 +11,7 @@ use studio_domain::export::{ExportOutcome, ExportRequest, ExportStage};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 
 use super::{Changed, Delivery, Intent, Outcome, Route, Session, UiEffect, Worker, ending_text};
-use crate::export_jobs::{ExportFrameSource, ExportSource, Phase};
+use crate::export_jobs::{ExportFrameSource, ExportJobs, ExportSource, Phase};
 
 #[derive(Clone, Copy)]
 enum Save {
@@ -18,11 +19,31 @@ enum Save {
     Proceed,
 }
 
-/// The job keeps its lane until the worker exits and the journal answers.
+/// The job keeps its lane until the worker exits, the journal answers and
+/// the cleanup of what it left answers.
 pub(super) struct Active {
     id: u64,
     save: Option<Save>,
     worker: Option<Worker>,
+}
+
+/// The disk work of the exports, each on its own thread: a slow or network
+/// disk must not stop the window. Only the answer to the newest request of
+/// each kind counts.
+#[derive(Default)]
+pub(super) struct DiskWork {
+    /// The requests whose output folders are checked, by check number.
+    check: Option<(u64, Vec<ExportRequest>)>,
+    /// The cleanups that run.
+    cleanups: Vec<Cleanup>,
+    made: u64,
+}
+
+struct Cleanup {
+    number: u64,
+    job: u64,
+    /// Remove the row when no temporary file stays.
+    remove: bool,
 }
 
 impl Session {
@@ -43,37 +64,107 @@ impl Session {
         self.preview.export_frame_source(source)
     }
 
-    /// Adds one export job per source, with the options from the dialog.
-    pub fn export_start(&mut self, requests: Vec<ExportRequest>, now: Instant) -> Outcome {
+    /// Checks the output folders of one export job per source, with the
+    /// options from the dialog, on another thread. When the check accepts
+    /// them, the jobs are added. Until then [`Self::export_checking`] holds.
+    pub fn export_start(&mut self, requests: Vec<ExportRequest>) -> Outcome {
         if self.shut_down {
             return Outcome::nothing();
         }
+        self.export_disk.check = None;
+        self.export_notice = match self.export_outputs(&requests) {
+            Ok(outputs) => {
+                self.export_disk.made += 1;
+                let number = self.export_disk.made;
+                let spawned = self.on_disk_thread(
+                    "export-destinations",
+                    Route::ExportDestinations(number),
+                    move |disk| {
+                        Delivery::ExportDestinations(ExportJobs::check_destinations(&outputs, disk))
+                    },
+                );
+                match spawned {
+                    Ok(()) => {
+                        self.export_disk.check = Some((number, requests));
+                        None
+                    }
+                    Err(error) => Some(format!(
+                        "Studio could not check the output folders. {error}."
+                    )),
+                }
+            }
+            Err(why) => Some(why),
+        };
+        export_changed()
+    }
+
+    /// The output paths of `requests`, or why they cannot start.
+    fn export_outputs(&self, requests: &[ExportRequest]) -> Result<Vec<PathBuf>, String> {
         let sources = self.export_sources();
         if requests
             .iter()
             .any(|request| !sources.iter().any(|source| source.source == request.source))
         {
-            self.export_notice =
-                Some("An export source changed. Open the source in Analyze again.".to_owned());
+            Err("An export source changed. Open the source in Analyze again.".to_owned())
         } else if self.journal.is_none() {
-            self.export_notice = Some(
+            Err(
                 "Studio cannot save export jobs in this session. Open a writable Studio session."
                     .to_owned(),
-            );
+            )
         } else {
-            self.export_notice = self.exports.add(requests).err();
-            if self.export_notice.is_none() {
-                self.persist();
-                self.advance_export(now);
-            }
+            self.exports.outputs(requests)
+        }
+    }
+
+    /// The answer of output folder check `number`. The jobs start only when
+    /// it is the newest check and the requests can still start.
+    pub(super) fn export_checked(
+        &mut self,
+        number: u64,
+        delivery: Delivery,
+        now: Instant,
+    ) -> Outcome {
+        let Delivery::ExportDestinations(result) = delivery else {
+            return Outcome::nothing();
+        };
+        if self
+            .export_disk
+            .check
+            .as_ref()
+            .is_none_or(|(current, _)| *current != number)
+        {
+            return Outcome::nothing();
+        }
+        let Some((_, requests)) = self.export_disk.check.take() else {
+            return Outcome::nothing();
+        };
+        let added = result
+            .and_then(|()| self.export_outputs(&requests))
+            .and_then(|_| self.exports.add(requests));
+        self.export_notice = added.err();
+        if self.export_notice.is_none() {
+            self.persist();
+            self.advance_export(now);
         }
         export_changed()
     }
 
-    /// Whether a file is waiting, running, or stopping.
+    /// Whether the output folders of an export are checked now.
+    #[must_use]
+    pub const fn export_checking(&self) -> bool {
+        self.export_disk.check.is_some()
+    }
+
+    /// Drops the output folder check that runs. Its answer then changes
+    /// nothing.
+    pub fn export_check_cancel(&mut self) {
+        self.export_disk.check = None;
+    }
+
+    /// Whether a file is checked, waiting, running, stopping, or cleaned up.
     #[must_use]
     pub fn export_active(&self) -> bool {
-        self.export.is_some() || self.exports.active()
+        self.export_checking() || self.export.is_some() || self.exports.active()
     }
 
     pub(crate) fn export_cancelling(&self) -> bool {
@@ -91,8 +182,10 @@ impl Session {
         self.export_notice.as_deref()
     }
 
-    /// Cancels the active export and the remaining files in the batch.
+    /// Cancels the output folder check, the active export and the remaining
+    /// files in the batch.
     pub fn export_cancel_remaining(&mut self, now: Instant) -> Outcome {
+        self.export_check_cancel();
         let had_queued = self.exports.next_queued().is_some();
         self.exports.cancel_queued();
         if had_queued {
@@ -153,24 +246,104 @@ impl Session {
     }
 
     pub(super) fn remove_export(&mut self, id: u64) -> Outcome {
-        if self.export.as_ref().is_some_and(|active| active.id == id) {
+        if self.export.as_ref().is_some_and(|active| active.id == id)
+            || self.exports.job(id).is_none_or(|job| job.phase.active())
+        {
             return Outcome::nothing();
         }
-        if let Some(job) = self.exports.job(id).filter(|job| !job.phase.active()) {
-            job.cleanup_partials();
-            if job.temporary.is_empty() {
-                self.exports.remove(id);
-                self.export_notice = None;
-            } else {
-                self.export_notice = Some(
-                    "Studio kept a temporary file for this export. See its details in Jobs."
-                        .to_owned(),
-                );
-            }
+        if let Some(cleanup) = self
+            .export_disk
+            .cleanups
+            .iter_mut()
+            .find(|cleanup| cleanup.job == id)
+        {
+            cleanup.remove = true;
+            return Outcome::nothing();
+        }
+        if self
+            .exports
+            .job(id)
+            .is_some_and(|job| job.temporary.is_empty())
+        {
+            self.removed_export(id);
             self.persist();
             return export_changed();
         }
+        self.clean_export(id, true);
         Outcome::nothing()
+    }
+
+    /// Takes the row of ended job `id` out of Jobs, unless a temporary file
+    /// stays.
+    fn removed_export(&mut self, id: u64) {
+        if self
+            .exports
+            .job(id)
+            .is_some_and(|job| job.temporary.is_empty())
+        {
+            self.exports.remove(id);
+            self.export_notice = None;
+        } else {
+            self.export_notice = Some(
+                "Studio kept a temporary file for this export. See its details in Jobs.".to_owned(),
+            );
+        }
+    }
+
+    /// Cleans up the temporary files of ended job `id` on another thread.
+    /// The answer comes back on [`Route::ExportCleaned`]. With `remove`, the
+    /// row then goes.
+    fn clean_export(&mut self, id: u64, remove: bool) {
+        let Some(job) = self.exports.job(id).map(|job| job.clone()) else {
+            return;
+        };
+        self.export_disk.made += 1;
+        let number = self.export_disk.made;
+        let cleaned = self.on_disk_thread(
+            "export-cleanup",
+            Route::ExportCleaned(number),
+            move |disk| Delivery::ExportCleaned(job.sweep(disk)),
+        );
+        match cleaned {
+            Ok(()) => self.export_disk.cleanups.push(Cleanup {
+                number,
+                job: id,
+                remove,
+            }),
+            // The journal keeps the files, and shutdown or the next start
+            // removes them.
+            Err(error) => eprintln!(
+                "{}: could not start the cleanup of an export: {error}",
+                crate::APP_NAME
+            ),
+        }
+    }
+
+    /// The cleanup `number` of an ended job answered.
+    pub(super) fn export_cleaned(
+        &mut self,
+        number: u64,
+        delivery: Delivery,
+        now: Instant,
+    ) -> Outcome {
+        let Delivery::ExportCleaned(cleanup) = delivery else {
+            return Outcome::nothing();
+        };
+        let cleanups = &mut self.export_disk.cleanups;
+        let Some(at) = cleanups.iter().position(|pending| pending.number == number) else {
+            return Outcome::nothing();
+        };
+        let pending = cleanups.remove(at);
+        if let Some(job) = self.exports.job(pending.job) {
+            job.cleaned(cleanup);
+        }
+        if pending.remove {
+            self.removed_export(pending.job);
+        }
+        self.persist();
+        let mut outcome = export_changed();
+        outcome.merge(self.release_export(now));
+        outcome
     }
 
     pub(super) fn advance_export(&mut self, now: Instant) {
@@ -196,8 +369,6 @@ impl Session {
             if let Some(job) = self.exports.job(id) {
                 job.failure(message);
             }
-            self.exports
-                .interrupt("Studio could not save the export queue.");
             self.persist();
             let _ = self.release_export(now);
         }
@@ -236,23 +407,24 @@ impl Session {
         {
             return self.release_export(now);
         }
-        let journal_saved = result.is_ok();
-        let result = match (save, result) {
-            (Save::Start, Ok(())) => self.start_export_worker(id),
-            (Save::Proceed, Ok(())) => self.send_export(id, Command::ExportProceed),
-            (_, Err(error)) => {
-                self.exports
-                    .interrupt("Studio could not save the export queue.");
-                Err(format!("Cannot save the export job. {error}"))
+        // A failed save does not stop the export. The row shows the caution,
+        // and after a failed save of the temporary files also their caution.
+        if let (Err(why), Some(job)) = (result, self.exports.job(id)) {
+            if matches!(save, Save::Proceed) {
+                job.unrecorded = Some(why.clone());
             }
+            job.unsaved = Some(why);
+        }
+        let result = match save {
+            Save::Start => self.start_export_worker(id),
+            Save::Proceed => self.send_export(id, Command::ExportProceed),
         };
         let mut outcome = export_changed();
         if let Err(message) = result {
-            if journal_saved
-                && self
-                    .export
-                    .as_ref()
-                    .is_some_and(|active| active.worker.is_some())
+            if self
+                .export
+                .as_ref()
+                .is_some_and(|active| active.worker.is_some())
             {
                 self.interrupt_export(id, message);
             } else {
@@ -333,6 +505,7 @@ impl Session {
                 if let Some(active) = self.export.as_mut() {
                     active.worker = None;
                 }
+                let mut left_files = false;
                 if let Some(job) = self.exports.job(id) {
                     if job.phase.active() {
                         job.phase = Phase::Interrupted(format!(
@@ -340,7 +513,10 @@ impl Session {
                             ending_text(&ending)
                         ));
                     }
-                    job.cleanup_partials();
+                    left_files = !job.temporary.is_empty();
+                }
+                if left_files {
+                    self.clean_export(id, false);
                 }
                 self.persist();
                 let mut outcome = export_changed();
@@ -434,11 +610,15 @@ impl Session {
     }
 
     fn release_export(&mut self, now: Instant) -> Outcome {
-        if self
-            .export
-            .as_ref()
-            .is_some_and(|active| active.worker.is_none() && active.save.is_none())
-        {
+        if self.export.as_ref().is_some_and(|active| {
+            active.worker.is_none()
+                && active.save.is_none()
+                && !self
+                    .export_disk
+                    .cleanups
+                    .iter()
+                    .any(|cleanup| cleanup.job == active.id)
+        }) {
             self.export = None;
             self.dispatch(Intent::WorkerIdle, now)
         } else {
@@ -460,5 +640,158 @@ fn export_changed() -> Outcome {
     Outcome {
         changed: Changed::Phase,
         ..Outcome::nothing()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::error::Error;
+    use std::fs;
+    use std::path::Path;
+    use std::sync::mpsc::{self, Receiver};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, Instant};
+
+    use studio_domain::analysis::{Framing, SourceDigest};
+    use studio_domain::export::{
+        ExportArtifactKind, ExportFormat, ExportRange, ExportRequest, ExportSampleFormat,
+        ExportSource, ExportTemp,
+    };
+    use studio_domain::job::{ChromaLayout, SourceFingerprint, WirePath};
+    use studio_domain::preview::GrainPolicy;
+
+    use crate::activity::Changed;
+    use crate::engine::Delivery;
+    use crate::export_jobs::{ExportJobs, Phase};
+    use crate::recovery::{Disk, Kind, RealDisk};
+    use crate::session::{Route, Session};
+    use crate::state::{AppState, Intent};
+    use crate::testing::Scratch;
+    use crate::workspace::Workspace;
+
+    /// The real disk, except that a question about a temporary file waits
+    /// until the test lets it go on, as a network path that does not answer.
+    /// A cleanup on the window thread would go on after the timeout, too
+    /// late.
+    struct HeldPartials(Mutex<Receiver<()>>);
+
+    impl Disk for HeldPartials {
+        fn kind(&self, path: &Path) -> Kind {
+            if path.extension().is_some_and(|e| e == "partial") {
+                let _ = self
+                    .0
+                    .lock()
+                    .map(|release| release.recv_timeout(Duration::from_secs(10)));
+            }
+            RealDisk.kind(path)
+        }
+    }
+
+    /// An ended export to `destination` that recorded `partial` without its
+    /// identity, so that the cleanup keeps it.
+    fn interrupted(destination: &Path, partial: &Path) -> Result<ExportJobs, String> {
+        let request = ExportRequest {
+            source: ExportSource {
+                path: WirePath::from_path(&destination.with_file_name("source.ivf")),
+                fingerprint: SourceFingerprint {
+                    len: 32,
+                    modified: None,
+                },
+                digest: SourceDigest {
+                    sha256: "a".repeat(64),
+                    bytes: 32,
+                },
+                framing: Framing::Ivf,
+            },
+            range: ExportRange::All,
+            layer: None,
+            grain: GrainPolicy::Skip,
+            selection: studio_domain::layers::LayerDecodeSelection::Default,
+            frame_rate: None,
+            expected: ExportSampleFormat {
+                bit_depth: 8,
+                chroma: ChromaLayout::Yuv420,
+            },
+            format: ExportFormat::Y4m {
+                path: WirePath::from_path(destination),
+            },
+        };
+        let mut jobs = ExportJobs::default();
+        jobs.add(vec![request])?;
+        let job = jobs.job(1).ok_or("the export was not queued")?;
+        job.phase = Phase::Interrupted("The export worker stopped.".to_owned());
+        job.temporary.push(ExportTemp {
+            kind: ExportArtifactKind::Video,
+            partial: WirePath::from_path(partial),
+            destination: WirePath::from_path(destination),
+            identity: None,
+            parent_identity: None,
+        });
+        Ok(jobs)
+    }
+
+    #[test]
+    fn intents_keep_working_while_an_export_cleanup_waits_and_a_late_answer_changes_nothing()
+    -> Result<(), Box<dyn Error>> {
+        let scratch = Scratch::new("export-cleanup-held");
+        let destination = scratch.path("out.y4m");
+        let partial = scratch.path(".out.y4m.abc123.partial");
+        fs::write(&partial, b"incomplete export")?;
+        let (release, held) = mpsc::channel();
+        let (sent, answers) = mpsc::channel();
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(move |route, delivery| {
+                let _ = sent.send((route, delivery));
+            }),
+            None,
+        )
+        .with_disk(Arc::new(HeldPartials(Mutex::new(held))));
+        session.exports = interrupted(&destination, &partial)?;
+
+        // Remove asks the disk on another thread. The row stays until the
+        // answer, and a second Remove starts no second cleanup.
+        assert_eq!(session.remove_export(1).changed, Changed::Nothing);
+        assert_eq!(session.remove_export(1).changed, Changed::Nothing);
+        assert_eq!(session.export_disk.cleanups.len(), 1);
+        for intent in [
+            Intent::PresetEdited(3),
+            Intent::WorkspaceRequested(Workspace::Analyze),
+            Intent::WorkspaceRequested(Workspace::Encode),
+        ] {
+            let _ = session.dispatch(intent, Instant::now());
+        }
+        assert_eq!(session.state().settings().preset.get(), 3);
+        assert_eq!(session.exports.rows()[0].temporary.len(), 1);
+        assert_eq!(session.exports.rows()[0].cleanup, [] as [String; 0]);
+        assert_eq!(session.export_notice(), None);
+
+        release.send(())?;
+        let (route, delivery) = answers.recv_timeout(Duration::from_secs(30))?;
+        assert!(matches!(route, Route::ExportCleaned(_)), "{route:?}");
+        let outcome = session.deliver(route, delivery, Instant::now());
+        assert_eq!(outcome.changed, Changed::Phase);
+        // Without its identity, Studio keeps the file, and so the row.
+        let job = &session.exports.rows()[0];
+        assert_eq!(job.temporary.len(), 1);
+        assert!(
+            job.cleanup
+                .iter()
+                .any(|line| line.contains("could not confirm the identity"))
+        );
+        assert_eq!(
+            session.export_notice(),
+            Some("Studio kept a temporary file for this export. See its details in Jobs.")
+        );
+        assert!(partial.is_file());
+
+        // An answer that no longer counts changes nothing.
+        let before = session.exports.clone();
+        let late = Delivery::ExportCleaned(session.exports.rows()[0].sweep(&RealDisk));
+        let outcome = session.deliver(route, late, Instant::now());
+        assert_eq!(outcome.changed, Changed::Nothing);
+        assert_eq!(session.exports, before);
+        Ok(())
     }
 }

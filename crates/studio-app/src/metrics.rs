@@ -601,6 +601,13 @@ impl Metrics {
         Some((export.partial?, export.destination))
     }
 
+    /// Studio kept the temporary file of a report that did not end. The
+    /// notice says so: `notice`.
+    pub(crate) fn report_kept(&mut self, notice: String) {
+        self.notice = Some(notice);
+        self.dirty = true;
+    }
+
     /// The engine process could not start, or it ended.
     pub(crate) fn interrupted(&mut self, detail: &str) {
         self.export = None;

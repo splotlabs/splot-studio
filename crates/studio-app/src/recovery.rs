@@ -61,6 +61,18 @@ pub trait Disk {
     fn fingerprint(&self, _path: &Path) -> Option<SourceFingerprint> {
         None
     }
+
+    /// The absolute path of `path` with each link resolved, as
+    /// [`fs::canonicalize`].
+    ///
+    /// # Errors
+    /// Why the path cannot be resolved.
+    fn canonicalize(&self, _path: &Path) -> io::Result<PathBuf> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "this disk does not resolve paths",
+        ))
+    }
 }
 
 /// The real file system.
@@ -83,6 +95,10 @@ impl Disk for RealDisk {
             .ok()
             .filter(fs::Metadata::is_file)
             .map(|m| SourceFingerprint::of(&m))
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        fs::canonicalize(path)
     }
 }
 
@@ -150,7 +166,13 @@ pub fn plan_partial(partial: &Path, destination: &Path, disk: &dyn Disk) -> Part
 /// engine's name for a temporary file of `destination`.
 #[must_use]
 pub fn remove_partial(partial: &Path, destination: &Path) -> PartialFate {
-    match plan_partial(partial, destination, &RealDisk) {
+    remove_partial_on(partial, destination, &RealDisk)
+}
+
+/// [`remove_partial`], with what is at `partial` judged through `disk`.
+#[must_use]
+pub fn remove_partial_on(partial: &Path, destination: &Path, disk: &dyn Disk) -> PartialFate {
+    match plan_partial(partial, destination, disk) {
         PartialFate::Pending(path) => match fs::remove_file(&path) {
             Ok(()) => PartialFate::Removed(path),
             Err(e) if e.kind() == io::ErrorKind::NotFound => PartialFate::Gone,
@@ -369,7 +391,7 @@ fn plan_staged(file: &StagedFile, disk: &dyn Disk) -> (PartialFate, PathBuf) {
 /// what became of each file in its item. A staged file that stays is added
 /// to [`Recovered::kept_staged`].
 pub fn clean_up(recovered: &mut Recovered) {
-    recovered.exports.clean_up();
+    recovered.exports.clean_up(&RealDisk);
     for (partial, destination) in std::mem::take(&mut recovered.staged) {
         let fate = remove_partial(&partial, &destination);
         if matches!(fate, PartialFate::Kept { .. }) {
@@ -385,7 +407,7 @@ pub fn clean_up(recovered: &mut Recovered) {
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut());
         if let Some(ending) = ending {
-            ending.settle(&cleanup.partial, fate);
+            let _ = ending.settle(&cleanup.partial, fate);
         }
     }
 }
@@ -498,6 +520,7 @@ fn ended(state: ItemState, job: JobSpec, ending: Ending) -> (ItemState, Option<A
             trace_partial: None,
             ending: Some(ending),
             unrecorded: None,
+            unsaved: None,
             policy: Vec::new(),
         }),
     )

@@ -2,8 +2,10 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 use super::*;
+use std::sync::Mutex;
+use studio_app::recovery::{Disk, Kind, RealDisk};
 use studio_domain::export::{ExportFormat, ExportRange, ExportRequest, ExportSampleFormat};
-use studio_domain::job::{ChromaLayout, WirePath};
+use studio_domain::job::{ChromaLayout, SourceFingerprint, WirePath};
 use studio_domain::preview::GrainPolicy;
 
 pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std::error::Error>> {
@@ -42,8 +44,8 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
     });
     rig.dispatch(Intent::ConvertRequested);
     let first = scratch.media("first.hashes.json");
-    rig.session()
-        .export_start(vec![request(&first)], Instant::now());
+    rig.session().export_start(vec![request(&first)]);
+    rig.settle("the export output check", |s| !s.export_checking());
     assert!(rig.session().export_notice().is_none());
     let last = |s: &Session| {
         s.jobs()
@@ -66,8 +68,8 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
         s.state().startable_count() == 1
     });
     let second = scratch.media("second.hashes.json");
-    rig.session()
-        .export_start(vec![request(&second)], Instant::now());
+    rig.session().export_start(vec![request(&second)]);
+    rig.settle("the export output check", |s| !s.export_checking());
     rig.dispatch(Intent::ConvertRequested);
     assert_eq!(rig.session().state().items()[2].state(), ItemState::Waiting);
     assert_eq!(last(rig.session()), Some(State::Running));
@@ -77,8 +79,7 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
     assert_eq!(last(rig.session()), Some(State::Completed));
     assert_eq!(fs::read(&second)?, original);
 
-    rig.session()
-        .export_start(vec![request(&first)], Instant::now());
+    rig.session().export_start(vec![request(&first)]);
     rig.settle("the existing output was refused", |s| !s.export_active());
     assert_eq!(last(rig.session()), Some(State::Failed));
     assert_eq!(fs::read(&first)?, original);
@@ -88,6 +89,8 @@ pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std
         let destination = scratch.media("interrupted.hashes.json");
         kill_before_proceed(rig, request(&destination), &destination, &source_path)?;
     }
+    let destination = scratch.media("held.hashes.json");
+    held_disk(rig, &request(&destination), &destination)?;
 
     rig.start(&scratch);
     let states: Vec<_> = rig
@@ -132,7 +135,7 @@ fn kill_before_proceed(
     destination: &Path,
     source_path: &Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    rig.session().export_start(vec![request], Instant::now());
+    rig.session().export_start(vec![request]);
     let (temporary, can_remove) = loop {
         let (route, delivery) = rig.rx.recv_timeout(ANSWER_TIMEOUT)?;
         let partial = match &delivery {
@@ -177,5 +180,124 @@ fn kill_before_proceed(
     assert_eq!(temporary.exists(), !can_remove);
     assert!(!destination.exists());
     assert!(fs::read(source_path)?.starts_with(b"DKIF"));
+    Ok(())
+}
+
+/// The real disk, except that the check of an export folder and each
+/// question about a temporary file wait until the test lets them go on, as a
+/// network path that does not answer. On the window thread they would go on
+/// after the timeout, too late.
+struct HeldExport(Mutex<Receiver<()>>);
+
+impl HeldExport {
+    fn hold(&self) {
+        let _ = self
+            .0
+            .lock()
+            .map(|release| release.recv_timeout(ANSWER_TIMEOUT));
+    }
+}
+
+impl Disk for HeldExport {
+    fn kind(&self, path: &Path) -> Kind {
+        if path.extension().is_some_and(|e| e == "partial") {
+            self.hold();
+        }
+        RealDisk.kind(path)
+    }
+
+    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+        RealDisk.fingerprint(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> std::io::Result<PathBuf> {
+        self.hold();
+        RealDisk.canonicalize(path)
+    }
+}
+
+/// Delivers what arrives, up to and with the first delivery that `last`
+/// names.
+fn deliver_until(
+    rig: &mut Rig,
+    last: impl Fn(&Route, &Delivery) -> bool,
+) -> Result<(), Box<dyn std::error::Error>> {
+    loop {
+        let (route, delivery) = rig.rx.recv_timeout(JOB_TIMEOUT)?;
+        let found = last(&route, &delivery);
+        rig.session().deliver(route, delivery, Instant::now());
+        if found {
+            return Ok(());
+        }
+    }
+}
+
+fn export_states(session: &Session) -> Vec<State> {
+    session
+        .jobs()
+        .into_iter()
+        .filter(|job| matches!(job.work, Work::Export(_)))
+        .map(|job| job.state)
+        .collect()
+}
+
+/// An export starts only after the check of its output folder answered, and
+/// its lane waits for the cleanup of what its worker left. Intents work
+/// meanwhile. A check that the user cancelled starts nothing when it
+/// answers.
+fn held_disk(
+    rig: &mut Rig,
+    request: &ExportRequest,
+    destination: &Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (release, held) = mpsc::channel();
+    let session = rig.session.take().ok_or("no session")?;
+    rig.session = Some(session.with_disk(Arc::new(HeldExport(Mutex::new(held)))));
+    let before = export_states(rig.session());
+
+    rig.session().export_start(vec![request.clone()]);
+    assert!(rig.session().export_checking());
+    rig.session().export_check_cancel();
+    release.send(())?;
+    deliver_until(rig, |route, _| {
+        matches!(route, Route::ExportDestinations(_))
+    })?;
+    assert!(!rig.session().export_active());
+    assert_eq!(rig.session().export_notice(), None);
+    assert_eq!(export_states(rig.session()), before);
+
+    // The export waits for the check. The window goes on.
+    rig.session().export_start(vec![request.clone()]);
+    for intent in [
+        Intent::PresetEdited(3),
+        Intent::WorkspaceRequested(Workspace::Encode),
+        Intent::WorkspaceRequested(Workspace::Analyze),
+    ] {
+        rig.dispatch(intent);
+    }
+    assert_eq!(rig.session().state().settings().preset.get(), 3);
+    assert!(rig.session().export_checking());
+    assert_eq!(export_states(rig.session()), before);
+    release.send(())?;
+    deliver_until(rig, |route, _| {
+        matches!(route, Route::ExportDestinations(_))
+    })?;
+    assert!(!rig.session().export_checking());
+    assert_eq!(rig.session().export_notice(), None);
+    assert_eq!(export_states(rig.session()).len(), before.len() + 1);
+
+    // The worker ends. The lane waits for the cleanup. The window goes on.
+    deliver_until(rig, |route, delivery| {
+        matches!((route, delivery), (Route::Export(_), Delivery::Ended(_)))
+    })?;
+    assert_eq!(export_states(rig.session()).last(), Some(&State::Completed));
+    assert!(rig.session().export_active());
+    rig.dispatch(Intent::PresetEdited(10));
+    assert_eq!(rig.session().state().settings().preset.get(), 10);
+    assert!(rig.session().export_active());
+    assert!(destination.is_file());
+    release.send(())?;
+    rig.settle("the cleanup of the export", |s| !s.export_active());
+    assert_eq!(export_states(rig.session()).last(), Some(&State::Completed));
     Ok(())
 }

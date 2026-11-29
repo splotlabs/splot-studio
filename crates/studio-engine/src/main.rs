@@ -140,13 +140,15 @@ fn print_inventory(facts: &SourceFacts, started: Instant, acknowledged: bool) {
         },
     };
     for track in &facts.video_tracks {
+        let size = match (track.width, track.height) {
+            (Some(width), Some(height)) => format!("{width}x{height}"),
+            _ => "size unknown".to_owned(),
+        };
         let _ = write!(
             text,
-            "\n          video stream {}: {} {}x{}{}{}",
+            "\n          video stream {}: {} {size}{}{}",
             track.stream,
             track.codec,
-            track.width,
-            track.height,
             if track.attached_picture {
                 " (attached picture)"
             } else {

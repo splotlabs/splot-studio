@@ -9,6 +9,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Clip, TestResult, ffmpeg, leftovers, make, raw_decode, run_job, spec};
@@ -488,15 +489,16 @@ fn multi_track_inventory_selection_and_acknowledgement() -> TestResult {
         .map(|t| (t.stream, t.width, t.height, t.attached_picture))
         .collect();
     // The PNG cover's size comes from its decoder; the bundled build has
-    // none (it needs zlib), so the size is unknown there and reads 0x0. An
-    // attached picture is never encoded and the app never shows its size.
+    // none (it needs zlib), so ffprobe reports 0x0 there: the size is
+    // unknown. An attached picture is never encoded and the app never shows
+    // its size.
     assert!(
         matches!(
             tracks.as_slice(),
             [
-                (0, 32, 16, false),
-                (1, 16, 8, false),
-                (5, 8, 8, true) | (5, 0, 0, true)
+                (0, Some(32), Some(16), false),
+                (1, Some(16), Some(8), false),
+                (5, Some(8), Some(8), true) | (5, None, None, true)
             ]
         ),
         "{tracks:?}"
@@ -617,6 +619,60 @@ fn variable_frame_rate_is_refused_before_any_output() -> TestResult {
     Ok(())
 }
 
+/// MPEG-1 video in MPEG-TS, where `ffprobe`'s `r_frame_rate` is the field
+/// rate (twice the frame rate): read and encoded at the frame rate. A frame
+/// missing from the same kind of file is still variable frame rate. In AVI
+/// the frames after the first have no timestamp, so the rate cannot be
+/// proven and the file stays refused.
+#[test]
+fn mpeg1_is_read_at_its_frame_rate_and_vfr_stays_refused() -> TestResult {
+    let refusal = |src: &Path| -> Fallible<String> {
+        let dst = src.with_extension("ivf");
+        let (_, end) = run_job(spec(src, &dst, OutputKind::Ivf), |_, _| {});
+        let (code, message) = failure(&end).ok_or(format!("{end:?}"))?;
+        assert_eq!(code, FailureCode::UnsupportedSource, "{message}");
+        Ok(message)
+    };
+    let mpeg1 = ["-c:v", "mpeg1video"];
+    for (rate, num, den) in [
+        ("25:1", 25, 1),
+        ("24:1", 24, 1),
+        ("30000:1001", 30000, 1001),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let clip = Clip {
+            rate,
+            ..Clip::new(32, 16, "420", 6)
+        };
+        let ts = dir.path().join("in.ts");
+        make(&clip, dir.path(), &mpeg1, &ts)?;
+        let facts = source::probe(&ts, None).map_err(|e| e.to_string())?;
+        assert_eq!(facts.frame_rate, Rational { num, den }, "{rate}");
+        encode_ok(&ts, 0, OutputKind::Ivf, 6)?;
+
+        let gap = dir.path().join("gap.ts");
+        // The raw input's time base is one frame, so the steps are exact.
+        let setpts = "setpts='if(gte(N,3),N+1,N)'";
+        let args = [
+            "-vf",
+            setpts,
+            "-fps_mode",
+            "passthrough",
+            "-c:v",
+            "mpeg1video",
+        ];
+        make(&clip, dir.path(), &args, &gap)?;
+        let message = refusal(&gap)?;
+        assert!(message.contains("variable frame rate"), "{rate}: {message}");
+
+        let avi = dir.path().join("in.avi");
+        make(&clip, dir.path(), &mpeg1, &avi)?;
+        let message = refusal(&avi)?;
+        assert!(message.contains("has no timestamp"), "{rate}: {message}");
+    }
+    Ok(())
+}
+
 /// The video starts two seconds in: disclosed, and encoded from zero.
 #[test]
 fn a_start_offset_is_disclosed() -> TestResult {
@@ -691,6 +747,128 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
     )?;
     encode_ok(&src, 0, OutputKind::Ivf, 3)?;
     Ok(())
+}
+
+/// Each decoder the release names that no other test covers: the codec
+/// `ffprobe` reports, the planes reaching the encoder equal to the `ffmpeg`
+/// on `PATH` decoding the same file, and a verified encode. With the bundled
+/// `FFmpeg` beside the engine, that comparison is between two builds. Every
+/// case runs; the failure lists each failed case.
+#[test]
+fn every_named_decoder_is_read() -> TestResult {
+    let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
+    let av1 = av1_encoder()?;
+    let mpeg2 = ["-c:v", "mpeg2video"];
+    let dnxhr = ["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx"];
+    // Limited-range JPEG is unofficial; the encoder marks it (CS=ITU601).
+    let mjpeg = ["-c:v", "mjpeg", "-strict", "-1"];
+    let cases: [(&str, &str, &[&str], &str); 11] = [
+        ("hevc", "in.mp4", &x265, "420"),
+        ("hevc", "in.mkv", &x265, "420p10"),
+        ("vp8", "in.webm", &["-c:v", "libvpx"], "420"),
+        ("av1", "in.mkv", &av1, "420"),
+        ("av1", "in.mp4", &av1, "420p10"),
+        ("mpeg2video", "in.ts", &mpeg2, "420"),
+        ("mpeg2video", "in.mkv", &mpeg2, "422"),
+        ("mpeg4", "in.mp4", &["-c:v", "mpeg4"], "420"),
+        ("dnxhd", "in.mov", &dnxhr, "422p10"),
+        ("mjpeg", "in.avi", &mjpeg, "420"),
+        ("mjpeg", "in.mkv", &mjpeg, "422"),
+    ];
+    let mut failed = Vec::new();
+    for (codec, name, args, colorspace) in cases {
+        if let Err(e) = read_named_decoder(codec, name, args, colorspace) {
+            failed.push(format!("{codec} {colorspace} in {name}: {e}"));
+        }
+    }
+    // An assertion, not an error: its message keeps one line per case.
+    assert!(
+        failed.is_empty(),
+        "{} of {} cases failed:\n{}",
+        failed.len(),
+        cases.len(),
+        failed.join("\n")
+    );
+    Ok(())
+}
+
+/// One case of `every_named_decoder_is_read`.
+fn read_named_decoder(
+    codec: &str,
+    name: &str,
+    args: &[&str],
+    colorspace: &'static str,
+) -> Fallible<()> {
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join(name);
+    // DNxHR has a 256x120 minimum.
+    let (width, height) = if codec == "dnxhd" {
+        (256, 128)
+    } else {
+        (64, 64)
+    };
+    let clip = Clip {
+        rate: "25:1",
+        ..Clip::new(width, height, colorspace, 3)
+    };
+    make(&clip, dir.path(), args, &src)?;
+    let facts = source::probe(&src, None)?;
+    let reported = facts.video_tracks.first().map(|track| track.codec.as_str());
+    if reported != Some(codec) {
+        return Err(format!("probe reports codec {reported:?}").into());
+    }
+    if u32::from(facts.bit_depth) != clip.depth() {
+        return Err(format!("probe reports bit depth {}", facts.bit_depth).into());
+    }
+    let reference = split_raw(&clip, &raw_decode(&src, 0, clip.pix_fmt())?);
+    let frames = frames_of(&src, None)?;
+    if frames.len() != clip.frames || reference.len() != clip.frames {
+        return Err(format!(
+            "{} frames read, {} in the reference",
+            frames.len(),
+            reference.len()
+        )
+        .into());
+    }
+    let mut differences = Vec::new();
+    for (i, (frame, expected)) in frames.iter().zip(&reference).enumerate() {
+        for (plane, (got, want)) in frame.iter().zip(expected).enumerate() {
+            let differ = got.iter().zip(want).filter(|(a, b)| a != b).count();
+            if differ > 0 || got.len() != want.len() {
+                differences.push(format!(
+                    "frame {i} plane {plane}: {differ} of {} samples differ ({} read)",
+                    want.len(),
+                    got.len()
+                ));
+            }
+        }
+    }
+    if !differences.is_empty() {
+        return Err(differences.join("; ").into());
+    }
+    encode_ok(&src, 0, OutputKind::Ivf, 3)?;
+    Ok(())
+}
+
+/// The output options of the AV1 encoder in the `ffmpeg` on `PATH`: the
+/// Homebrew build has only SVT-AV1, the Chocolatey (gyan.dev essentials)
+/// build only libaom.
+fn av1_encoder() -> Fallible<[&'static str; 4]> {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()?;
+    let list = String::from_utf8_lossy(&output.stdout);
+    let has = |name: &str| {
+        list.lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(name))
+    };
+    if has("libsvtav1") {
+        Ok(["-c:v", "libsvtav1", "-preset", "12"])
+    } else if has("libaom-av1") {
+        Ok(["-c:v", "libaom-av1", "-cpu-used", "8"])
+    } else {
+        Err("the ffmpeg on PATH has no AV1 encoder (libsvtav1 or libaom-av1)".into())
+    }
 }
 
 /// Makes the fixture for one refused case in `dir`.
