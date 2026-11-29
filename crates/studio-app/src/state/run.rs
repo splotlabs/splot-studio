@@ -159,32 +159,33 @@ impl AppState {
 
     /// Starts the next file of the run, waits for files still being read
     /// or for a destination check, asks about files that joined the run
-    /// unacknowledged, or ends the run.
-    pub(super) fn advance(&mut self, now: Instant, update: &mut Update, worker_available: bool) {
+    /// unacknowledged, or ends the run. Returns whether the run holds: it
+    /// cannot start a file now.
+    pub(super) fn advance(
+        &mut self,
+        now: Instant,
+        update: &mut Update,
+        worker_available: bool,
+    ) -> bool {
         self.checks.wait_to_start(None);
         if self.run.is_none() {
-            return;
+            return false;
         }
         self.freeze_ready();
-        // While the run cannot start a file, the next start waits for a
-        // check sent from now on.
-        let sent = self.checks.sent();
         let Some(run) = &self.run else {
-            return;
+            return false;
         };
         if self.active().is_some() || self.confirmation.is_some() {
-            self.checks.start_after(sent);
-            return;
+            return true;
         }
         if run.stop_after_current {
             self.run = None;
             self.paused = self.items.iter().any(|i| i.state == ItemState::Waiting);
-            return;
+            return false;
         }
         let fresh = |i: &Item| !run.attempted.contains(&i.id);
         if run.attempted.is_empty() && self.items.iter().any(|i| i.state == ItemState::Probing) {
-            self.checks.start_after(sent);
-            return;
+            return true;
         }
         if let Some(id) = self
             .items
@@ -194,8 +195,9 @@ impl AppState {
         {
             let after = self.checks.started_after();
             if !worker_available {
-                self.checks.start_after(sent);
-            } else if self
+                return true;
+            }
+            if self
                 .item(id)
                 .is_some_and(|item| self.confirmed_after(item, after))
             {
@@ -203,15 +205,14 @@ impl AppState {
             } else {
                 self.checks.wait_to_start(Some(after));
             }
-            return;
+            return false;
         }
         if self
             .items
             .iter()
             .any(|i| fresh(i) && i.state == ItemState::Probing)
         {
-            self.checks.start_after(sent);
-            return;
+            return true;
         }
         let asked = self.unacknowledged(Some(run));
         if asked.is_empty() {
@@ -222,6 +223,7 @@ impl AppState {
                 output: self.draft_settings().base.output,
             });
         }
+        false
     }
 
     /// Freeze each ready job before the first job starts.

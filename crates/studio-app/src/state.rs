@@ -756,7 +756,7 @@ impl AppState {
         if let Some(effect) = self.next_probe() {
             update.effects.push(effect);
         }
-        self.advance(now, update, worker_available);
+        let held = self.advance(now, update, worker_available);
         if !self.items.iter().any(|i| i.state == ItemState::Waiting) {
             self.paused = false;
         }
@@ -764,6 +764,11 @@ impl AppState {
             self.restored = None;
         }
         self.send_check(update);
+        // While the run cannot start a file, even this check is too early
+        // for its next start.
+        if held {
+            self.checks.start_after(self.checks.sent());
+        }
     }
 
     /// Records a source file's size as read from its metadata.

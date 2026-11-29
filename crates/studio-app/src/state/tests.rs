@@ -2360,3 +2360,59 @@ fn a_check_that_cannot_run_says_so_and_convert_tries_again() {
         Some("Converting. Closing the window stops it.")
     );
 }
+
+#[test]
+fn the_next_file_of_a_run_waits_for_a_check_sent_after_the_last_one_ended() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m", "/m/b.y4m"], ready);
+    let (a, job) = convert(&mut app);
+    // A check while `a` converts finds no file at b's destination.
+    let publishing = app.state.apply(
+        Intent::Job {
+            id: a,
+            input: Input::Event(Event::Stage {
+                stage: Stage::Publishing,
+            }),
+        },
+        app.now,
+    );
+    let (id, check) = only_check(&publishing.effects);
+    app.state.apply(
+        Intent::DestinationsChecked {
+            id,
+            result: Ok(check.run(&Files::default())),
+        },
+        app.now,
+    );
+    // Then the file appears, and `a` completes.
+    app.disk.0.push(abs("/m/b.ivf"));
+    let completed = app.state.apply(
+        Intent::Job {
+            id: a,
+            input: Input::Event(Event::Completed {
+                report: JobReport {
+                    timing: None,
+                    trace: None,
+                    pass_digest: None,
+                    destination: job.destination,
+                    frames: 3,
+                    bytes: 100,
+                    published: None,
+                    checks: Vec::new(),
+                    disclosures: Vec::new(),
+                },
+            }),
+        },
+        app.now,
+    );
+    assert_eq!(starts(&completed.effects), []);
+    let (id, check) = only_check(&completed.effects);
+    let answer = app.apply(Intent::DestinationsChecked {
+        id,
+        result: Ok(check.run(&app.disk)),
+    });
+    assert_eq!(starts(&answer.effects), []);
+    assert_eq!(app.states(), [ItemState::Completed, ItemState::Waiting]);
+    assert!(app.state.items()[1].destination().exists);
+    assert!(!app.state.running());
+}
