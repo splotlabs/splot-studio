@@ -9,6 +9,7 @@ mod common;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use common::{Clip, TestResult, ffmpeg, leftovers, make, raw_decode, run_job, spec};
@@ -755,7 +756,7 @@ fn webm_mov_and_mpegts_are_read() -> TestResult {
 #[test]
 fn every_named_decoder_is_read() -> TestResult {
     let x265 = ["-c:v", "libx265", "-x265-params", "log-level=error"];
-    let svt = ["-c:v", "libsvtav1"];
+    let av1 = av1_encoder()?;
     let mpeg2 = ["-c:v", "mpeg2video"];
     let dnxhr = ["-c:v", "dnxhd", "-profile:v", "dnxhr_hqx"];
     // Limited-range JPEG is unofficial; the encoder marks it (CS=ITU601).
@@ -764,8 +765,8 @@ fn every_named_decoder_is_read() -> TestResult {
         ("hevc", "in.mp4", &x265, "420"),
         ("hevc", "in.mkv", &x265, "420p10"),
         ("vp8", "in.webm", &["-c:v", "libvpx"], "420"),
-        ("av1", "in.mkv", &svt, "420"),
-        ("av1", "in.mp4", &svt, "420p10"),
+        ("av1", "in.mkv", &av1, "420"),
+        ("av1", "in.mp4", &av1, "420p10"),
         ("mpeg2video", "in.ts", &mpeg2, "420"),
         ("mpeg2video", "in.mkv", &mpeg2, "422"),
         ("mpeg4", "in.mp4", &["-c:v", "mpeg4"], "420"),
@@ -804,6 +805,27 @@ fn every_named_decoder_is_read() -> TestResult {
         encode_ok(&src, 0, OutputKind::Ivf, 3).map_err(|e| format!("{what}: {e}"))?;
     }
     Ok(())
+}
+
+/// The output options of the AV1 encoder in the `ffmpeg` on `PATH`: the
+/// Homebrew build has only SVT-AV1, the Chocolatey (gyan.dev essentials)
+/// build only libaom.
+fn av1_encoder() -> Fallible<[&'static str; 4]> {
+    let output = Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()?;
+    let list = String::from_utf8_lossy(&output.stdout);
+    let has = |name: &str| {
+        list.lines()
+            .any(|line| line.split_whitespace().nth(1) == Some(name))
+    };
+    if has("libsvtav1") {
+        Ok(["-c:v", "libsvtav1", "-preset", "12"])
+    } else if has("libaom-av1") {
+        Ok(["-c:v", "libaom-av1", "-cpu-used", "8"])
+    } else {
+        Err("the ffmpeg on PATH has no AV1 encoder (libsvtav1 or libaom-av1)".into())
+    }
 }
 
 /// Makes the fixture for one refused case in `dir`.
