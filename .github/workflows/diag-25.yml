@@ -62,8 +62,7 @@ jobs:
           dec() { # tool name file extra...
             local t=$1 n=$2 f=$3; shift 3
             "$t" -hide_banner -v error -nostdin -flags:v +bitexact "$@" -i "$f" -map 0:0 -fps_mode passthrough -noautoscale -strict -1 -f yuv4mpegpipe -y "$n.y4m"
-            "$t" -hide_banner -v error -nostdin -flags:v +bitexact "$@" -i "$f" -map 0:0 -f framemd5 -y "$n.framemd5"
-            echo "$n $(md5sum < "$n.y4m")"; grep -v '^#' "$n.framemd5"
+            echo "$n $(md5sum < "$n.y4m")"
           }
           for f in in.mov in-bitexact.mov; do
             echo "== $f"
