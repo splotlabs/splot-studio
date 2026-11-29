@@ -526,14 +526,18 @@ impl AppState {
     }
 
     /// [`Effect::CleanPartial`] was carried out for `partial` of `id`.
-    pub(super) fn partial_cleaned(&mut self, id: ItemId, partial: &Path, fate: PartialFate) {
-        if let Some(ending) = self
-            .item_mut(id)
+    /// Returns false when the item no longer waits for it: it was removed,
+    /// or a retry replaced its ending.
+    pub(super) fn partial_cleaned(
+        &mut self,
+        id: ItemId,
+        partial: &Path,
+        fate: PartialFate,
+    ) -> bool {
+        self.item_mut(id)
             .and_then(|i| i.attempt.as_mut())
             .and_then(|a| a.ending.as_mut())
-        {
-            ending.settle(partial, fate);
-        }
+            .is_some_and(|ending| ending.settle(partial, fate))
     }
 
     /// A row's action: Remove a file that has not run, Cancel the

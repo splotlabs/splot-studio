@@ -2416,3 +2416,5 @@ fn the_next_file_of_a_run_waits_for_a_check_sent_after_the_last_one_ended() {
     assert!(app.state.items()[1].destination().exists);
     assert!(!app.state.running());
 }
+
+mod disk;

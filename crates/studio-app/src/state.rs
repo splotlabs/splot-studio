@@ -134,6 +134,13 @@ pub enum Intent {
         /// The facts, or why the source cannot be read.
         result: Result<SourceFacts, ProbeFailure>,
     },
+    /// The size read of a probed source answered.
+    SourceSizeRead {
+        /// The probe, as returned in [`Effect::Probe`].
+        id: u64,
+        /// The size in bytes, or `None` when it could not be read.
+        size: Option<u64>,
+    },
     /// A row was selected, by index.
     RowSelected(i32),
     /// A row's action (Remove, Cancel, Retry, Show in Folder), by index.
@@ -266,10 +273,10 @@ pub enum Effect {
         /// The output kind, for the file type filter.
         output: OutputKind,
     },
-    /// Probe a source with a new worker; any older probe is obsolete.
+    /// Probe a source with a new worker, then send [`Intent::ProbeAnswered`];
+    /// any older probe is obsolete. Also read the size of the source on
+    /// another thread, then send [`Intent::SourceSizeRead`].
     Probe {
-        /// The item it is for, so its size can be noted.
-        item: ItemId,
         /// The request.
         request: ProbeRequest,
     },
@@ -295,8 +302,8 @@ pub enum Effect {
         effect: activity::Effect,
     },
     /// The worker of a job is gone and left `partial`, a temporary file of
-    /// `destination` (the output or its trace sidecar): remove it with
-    /// [`crate::recovery::remove_partial`], then send
+    /// `destination` (the output or its trace sidecar): remove it on another
+    /// thread with [`crate::recovery::remove_partial_on`], then send
     /// [`Intent::PartialCleaned`].
     CleanPartial {
         /// The item.
@@ -326,6 +333,16 @@ pub struct Update {
     /// What to redraw. [`Changed::Phase`] also means the journal may have
     /// changed.
     pub changed: Changed,
+}
+
+impl Update {
+    /// An answer that no longer counts changed nothing: there is nothing to
+    /// redraw or save.
+    fn unless_stale(&mut self, counted: bool) {
+        if !counted {
+            self.changed = Changed::Nothing;
+        }
+    }
 }
 
 /// Why Convert is unavailable.
@@ -599,7 +616,8 @@ impl AppState {
             changed: Changed::Phase,
         };
         // Destinations are checked again after each intent, but not for
-        // progress counters, preflight answers or the answer of a check.
+        // progress counters, preflight answers or the answers of disk work
+        // on other threads.
         let quiet = matches!(
             intent,
             Intent::Job {
@@ -607,6 +625,8 @@ impl AppState {
                 ..
             } | Intent::QueuedPolicy { .. }
                 | Intent::DestinationsChecked { .. }
+                | Intent::SourceSizeRead { .. }
+                | Intent::PartialCleaned { .. }
         );
         if !quiet {
             self.checks.refresh = true;
@@ -641,6 +661,7 @@ impl AppState {
             Intent::PickFinished(paths) => self.pick_finished(paths),
             Intent::FilesOpened(paths) => self.add(paths),
             Intent::ProbeAnswered { id, result } => self.probe_answered(id, result),
+            Intent::SourceSizeRead { id, size } => update.unless_stale(self.size_read(id, size)),
             Intent::RowSelected(index) => {
                 if let Some(item) = self.at(index) {
                     self.selected = Some(item.id);
@@ -705,13 +726,11 @@ impl AppState {
                 item,
                 partial,
                 fate,
-            } => self.partial_cleaned(item, &partial, fate),
+            } => update.unless_stale(self.partial_cleaned(item, &partial, fate)),
             Intent::JournalSaved(result) => self.save_error = result.err(),
             Intent::Trials(trials) => self.trials(trials),
             Intent::DestinationsChecked { id, result } => {
-                if !self.destinations_checked(id, result) {
-                    update.changed = Changed::Nothing;
-                }
+                update.unless_stale(self.destinations_checked(id, result));
             }
         }
     }
@@ -768,13 +787,6 @@ impl AppState {
         // for its next start.
         if held {
             self.checks.start_after(self.checks.sent());
-        }
-    }
-
-    /// Records a source file's size as read from its metadata.
-    pub fn note_size(&mut self, item: ItemId, size: Option<u64>) {
-        if let Some(item) = self.item_mut(item) {
-            item.size = size;
         }
     }
 

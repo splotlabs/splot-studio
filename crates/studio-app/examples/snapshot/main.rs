@@ -199,17 +199,19 @@ impl Driver {
             let mut next = None;
             for effect in effects {
                 match effect {
-                    Effect::Probe { item, request } => next = Some((item, request)),
+                    Effect::Probe { request } => next = Some(request),
                     other => others.push(other),
                 }
             }
-            let Some((item, request)) = next else {
+            let Some(request) = next else {
                 return others;
             };
             // Plausible, different sizes for different files.
             let spread = request.path.as_os_str().len() as u64 % 7;
-            self.state
-                .note_size(item, Some(size / 7 * (spread + 3) / 4));
+            self.apply(Intent::SourceSizeRead {
+                id: request.id,
+                size: Some(size / 7 * (spread + 3) / 4),
+            });
             effects = self.apply(Intent::ProbeAnswered {
                 id: request.id,
                 result: answer(&request.path),
@@ -575,17 +577,17 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
         (false, false) => SOURCE,
     };
     let effects = d.apply(Intent::FilesOpened(vec![source.into()]));
-    let Some((item, request)) = effects.iter().find_map(|e| match e {
-        Effect::Probe { item, request } => Some((*item, request.clone())),
+    let Some(request) = effects.iter().find_map(|e| match e {
+        Effect::Probe { request } => Some(request.clone()),
         _ => None,
     }) else {
         return Err("picking did not probe".into());
     };
     // 300 frames of 1920x1080 10-bit 4:2:0 Y4M, or a phone clip.
-    d.state.note_size(
-        item,
-        Some(if ordinary { 412_733_901 } else { 1_866_247_800 }),
-    );
+    d.apply(Intent::SourceSizeRead {
+        id: request.id,
+        size: Some(if ordinary { 412_733_901 } else { 1_866_247_800 }),
+    });
     let total = if name == "running-unknown" {
         None
     } else {

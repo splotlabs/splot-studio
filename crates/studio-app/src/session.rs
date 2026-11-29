@@ -37,7 +37,7 @@ use crate::engine::{self, Delivery, Ending, EngineStatus, Role, Worker};
 use crate::jobs::{self, Work};
 use crate::journal::{self, JournalView, Writer};
 use crate::preview::{self, Dirty, Preview};
-use crate::recovery::{self, Disk, RealDisk};
+use crate::recovery::{Disk, RealDisk};
 use crate::source::ProbeFailure;
 use crate::state::{AppState, Effect, Intent, JournalProblem};
 use crate::workspace::Workspace;
@@ -50,6 +50,7 @@ mod decisions;
 mod destinations;
 mod experiment;
 mod export;
+mod files;
 mod investigation;
 mod metrics;
 mod preflight;
@@ -107,6 +108,11 @@ pub enum Route {
     ExperimentSpace(u64),
     /// The check of the destinations of the Encode files, by check number.
     Destinations(u64),
+    /// The size read of a probed Encode source, by probe request id.
+    SourceSize(u64),
+    /// The removal of a temporary file that a lost Encode worker left, by
+    /// item.
+    PartialCleaned(crate::queue::ItemId),
 }
 
 /// How worker deliveries leave their reader threads.
@@ -283,7 +289,8 @@ pub struct Session {
     saved_view: Option<JournalView>,
     /// The temporary report files of the inspect processes in them.
     saved_staged: Vec<journal::StagedFile>,
-    /// The disk that destination checks read, on their own threads.
+    /// The disk that destination checks, source size reads and temporary
+    /// file cleanups use, on their own threads.
     disk: Arc<dyn Disk + Send + Sync>,
     shut_down: bool,
 }
@@ -953,6 +960,7 @@ impl Session {
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
+            | Delivery::PartialCleaned { .. }
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1020,6 +1028,7 @@ impl Session {
                     | Delivery::Fingerprint(_)
                     | Delivery::FreeSpace(_)
                     | Delivery::Destinations(_)
+                    | Delivery::PartialCleaned { .. }
                     | Delivery::Pairs(_) => {
                         return nothing;
                     }
@@ -1097,6 +1106,8 @@ impl Session {
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
             Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
             Route::Destinations(id) => self.destinations_checked(id, delivery, now),
+            Route::SourceSize(id) => self.source_size_read(id, &delivery, now),
+            Route::PartialCleaned(item) => self.partial_cleaned(item, delivery, now),
         }
     }
 
@@ -1128,6 +1139,7 @@ impl Session {
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
+            | Delivery::PartialCleaned { .. }
             | Delivery::Pairs(_) => {
                 return nothing;
             }
@@ -1198,6 +1210,7 @@ impl Session {
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
+            | Delivery::PartialCleaned { .. }
             | Delivery::Pairs(_) => {
                 return Outcome::nothing();
             }
@@ -1300,11 +1313,9 @@ impl Session {
             }),
             Effect::Reveal(path) => ui.push(UiEffect::Reveal(path)),
             Effect::CheckDestinations { id, check } => self.check_destinations(id, check, pending),
-            Effect::Probe { item, request } => {
-                // One metadata read for the row; the engine reads the rest.
-                let size = std::fs::metadata(&request.path).ok().map(|m| m.len());
-                self.state.note_size(item, size);
+            Effect::Probe { request } => {
                 let id = request.id;
+                self.read_source_size(id, request.path.clone(), pending);
                 // Replacing an older probe drops its worker, which then exits.
                 let started = self.spawn(Route::Probe(id)).and_then(|mut worker| {
                     let command = Command::Probe {
@@ -1376,14 +1387,7 @@ impl Session {
                 item,
                 partial,
                 destination,
-            } => {
-                let fate = recovery::remove_partial(&partial, &destination);
-                pending.push_back(Intent::PartialCleaned {
-                    item,
-                    partial,
-                    fate,
-                });
-            }
+            } => self.clean_partial(item, partial, destination),
         }
     }
 
