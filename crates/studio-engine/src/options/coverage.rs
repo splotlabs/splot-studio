@@ -120,7 +120,69 @@ fn descriptors_cover_the_codec_fields_and_exact_writable_surface() -> TestResult
         let given: BTreeSet<_> = example.keys().map(String::as_str).collect();
         assert_eq!(given, settings, "{}", field.key);
     }
+
+    // Each variant of a writable choice with fields has an example that sets
+    // every writable field of that variant, for the same reason.
+    let variants = variant_examples()?;
+    for field in OPTIONS {
+        let shape = match field.shape {
+            CodecShape::Optional(inner) => *inner,
+            shape => shape,
+        };
+        let CodecShape::Choice(choices) = shape else {
+            continue;
+        };
+        if !writable.contains(field.key) || choices.iter().all(|choice| choice.fields.is_empty()) {
+            continue;
+        }
+        let settings: BTreeMap<_, BTreeSet<_>> = choices
+            .iter()
+            .map(|choice| {
+                let fields = choice
+                    .fields
+                    .iter()
+                    .filter(|member| member.class == OptionClass::Setting)
+                    .map(|member| member.key)
+                    .collect();
+                (choice.key, fields)
+            })
+            .collect();
+        let given: BTreeMap<_, BTreeSet<_>> = variants
+            .iter()
+            .filter(|(key, _)| key == field.key)
+            .map(|(_, value)| {
+                let OptionValue::Record(example) = value else {
+                    unreachable!("Expected a tagged record for {}.", field.key);
+                };
+                let Some(OptionValue::Choice(mode)) = example.get("mode") else {
+                    unreachable!("Expected a mode for {}.", field.key);
+                };
+                let fields = example
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|key| *key != "mode")
+                    .collect();
+                (mode.as_str(), fields)
+            })
+            .collect();
+        assert_eq!(given, settings, "{}", field.key);
+    }
     Ok(())
+}
+
+/// One example of each variant of the writable choices that have fields.
+fn variant_examples() -> serde_json::Result<Vec<(String, OptionValue)>> {
+    serde_json::from_value(json!([
+        ["rate_control", {"mode":"constant_qp","qp":0}],
+        ["rate_control", {"mode":"crf","crf":30}],
+        ["rate_control", {"mode":"capped_crf","crf":30,"max_bitrate_kbps":400,"buffer_ms":600,"initial_ms":300}],
+        ["rate_control", {"mode":"vbr","bitrate_kbps":400}],
+        ["rate_control", {"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300}],
+        ["tiles", {"mode":"uniform","cols_log2":0,"rows_log2":0}],
+        ["tiles", {"mode":"explicit","widths":[2],"heights":[1]}],
+        ["threads", {"mode":"auto"}],
+        ["threads", {"mode":"fixed","count":3}]
+    ]))
 }
 
 fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
@@ -152,7 +214,7 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
 fn every_editable_top_level_field_survives_the_job_policy_path() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = fixture(&dir)?;
-    for (key, expected) in top_level_examples()? {
+    for (key, expected) in top_level_examples()?.into_iter().chain(variant_examples()?) {
         let mut request = request()?;
         if key == "cbr_padding" {
             request.values.insert(

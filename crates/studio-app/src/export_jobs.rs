@@ -755,6 +755,56 @@ mod tests {
         assert!(!export(&job).can_cancel());
     }
 
+    #[test]
+    fn the_unrecorded_caution_shows_only_after_a_file_is_saved() {
+        let scratch = Scratch::new("export-unrecorded");
+        let path = WirePath::from_path(&scratch.path("out.y4m"));
+        let mut job = ExportJob::queued(1, request(ExportFormat::Y4m { path }, &scratch));
+        job.unrecorded = Some("disk full".to_owned());
+        let failure = Failure {
+            code: FailureCode::Output,
+            message: "test error".to_owned(),
+        };
+        for (phase, shown) in [
+            (Phase::Queued, false),
+            (Phase::Running(ExportStage::Decoding), false),
+            (Phase::Running(ExportStage::Publishing), false),
+            (Phase::Cancelling, false),
+            (Phase::Finished(ExportOutcome::Cancelled), false),
+            (
+                Phase::Finished(ExportOutcome::Failed {
+                    failure: failure.clone(),
+                }),
+                false,
+            ),
+            (Phase::Interrupted("The app closed.".to_owned()), false),
+            (
+                Phase::Finished(ExportOutcome::Partial {
+                    frames: 1,
+                    files: Vec::new(),
+                    failure,
+                }),
+                true,
+            ),
+            (
+                Phase::Finished(ExportOutcome::Completed {
+                    frames: 1,
+                    files: Vec::new(),
+                }),
+                true,
+            ),
+        ] {
+            job.phase = phase;
+            let detail = crate::present::jobs::line(&export(&job)).detail;
+            assert_eq!(
+                detail.contains("cannot record the temporary file in its journal (disk full)"),
+                shown,
+                "{:?}: {detail}",
+                job.phase
+            );
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn cleanup_path_check_accepts_native_file_names() -> Result<(), String> {
