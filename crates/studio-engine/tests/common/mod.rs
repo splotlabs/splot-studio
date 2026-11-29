@@ -243,10 +243,12 @@ pub fn make(
     made
 }
 
-/// `ffmpeg`'s own raw planar decode of the selected stream.
+/// `ffmpeg`'s own bit-exact raw planar decode of the selected stream, as
+/// the engine asks for it.
 pub fn raw_decode(source: &Path, stream: u32, pix_fmt: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let output = Command::new("ffmpeg")
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-i"])
+        .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(["-flags:v", "+bitexact", "-i"])
         .arg(source)
         .args(["-map", &format!("0:{stream}"), "-pix_fmt", pix_fmt])
         .args(["-f", "rawvideo", "pipe:1"])

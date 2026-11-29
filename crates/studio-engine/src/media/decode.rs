@@ -40,7 +40,10 @@ pub fn start(
     start: &Start,
 ) -> Result<(Decoder, ChildStdout), Stop> {
     let map = format!("0:{}", probed.facts.video_stream);
-    let mut input = vec!["-nostdin", "-nostats"];
+    // Bit-exact decoding: by default FFmpeg's x86 half-pel functions for
+    // H.263 and MPEG-4 Part 2 are approximate, so samples would depend on
+    // the processor.
+    let mut input = vec!["-nostdin", "-nostats", "-flags:v", "+bitexact"];
     if let Start::Time { seek, .. } = start {
         input.extend(["-copyts", "-noaccurate_seek"]);
         if let Some(seek) = seek {
