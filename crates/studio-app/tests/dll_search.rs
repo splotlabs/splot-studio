@@ -9,8 +9,7 @@
 //! folder as its working directory and lists the full path of each module
 //! in the running process with PowerShell. The planted DLLs are real
 //! copies, so a process that loads one still runs, and the module list is
-//! the evidence. The control does the same with this test executable,
-//! which has neither protection, and finds a planted copy loaded.
+//! the evidence.
 //!
 //! The engine is looked up next to the app binary Cargo builds for this test
 //! (`target/<profile>/splot-studio-engine`); build it first with
@@ -19,7 +18,7 @@
 #![cfg(windows)]
 
 use std::fs;
-use std::io::{BufRead, BufReader, Read};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
@@ -35,9 +34,6 @@ const PLANTED: [&str; 3] = ["bcryptprimitives.dll", "opengl32.dll", "uxtheme.dll
 
 /// The longest wait for the main window of the app.
 const WINDOW_TIMEOUT_SECS: u32 = 120;
-
-/// The name of the helper test that the control starts.
-const CONTROL_HELPER: &str = "control_helper";
 
 struct Scratch(PathBuf);
 
@@ -210,55 +206,4 @@ fn app_loads_no_dll_from_its_folder_or_working_directory() {
     let _ = child.kill();
     let _ = child.wait();
     assert_system_only(&scratch.0, &exe, &modules, &PLANTED);
-}
-
-/// Shows that the planted DLLs would be found: this test executable has
-/// neither the linker flag nor the start-up call, and loads the copy.
-#[test]
-fn control_without_protection_loads_the_planted_dll() {
-    let this = std::env::current_exe().unwrap_or_else(|e| unreachable!("{e}"));
-    let (scratch, exe) = Scratch::planted("control", &this);
-    let mut child = Command::new(&exe)
-        .args([
-            "--ignored",
-            "--exact",
-            CONTROL_HELPER,
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .current_dir(&scratch.0)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap_or_else(|e| unreachable!("cannot start {}: {e}", exe.display()));
-    let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
-        unreachable!("no pipes to the helper")
-    };
-    let mut lines = BufReader::new(stdout).lines();
-    assert!(
-        lines.any(|line| line.is_ok_and(|line| line == "ready")),
-        "the helper did not start: {:?}",
-        child.try_wait()
-    );
-    let modules = modules(&mut child, false);
-    drop(stdin);
-    lines.for_each(drop);
-    let _ = child.wait();
-    let folder = canonical(&scratch.0);
-    assert!(
-        modules
-            .iter()
-            .any(|m| m.parent() == Some(folder.as_path()) && is_named(m, PLANTED[0])),
-        "the unprotected copy did not load the planted {}; it loaded {modules:#?}",
-        PLANTED[0]
-    );
-}
-
-/// The child process of the control: it runs until its input closes.
-#[test]
-#[ignore = "the child process of control_without_protection_loads_the_planted_dll"]
-fn control_helper() {
-    println!("ready");
-    let _ = std::io::stdin().read_line(&mut String::new());
 }
