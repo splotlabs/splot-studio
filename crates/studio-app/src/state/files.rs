@@ -99,9 +99,9 @@ impl AppState {
         let request = self.take_request();
         let item = &mut self.items[index];
         item.probe_request = Some(request);
+        item.size_request = Some(request);
         self.probing = Some((request, item.id));
         Some(Effect::Probe {
-            item: item.id,
             request: ProbeRequest {
                 id: request,
                 path: item.source.clone(),
@@ -136,6 +136,17 @@ impl AppState {
             }
         };
         let _ = item.transition(transition);
+    }
+
+    /// The size read of probe `id` answered. Returns false for an answer
+    /// that no longer counts: its item was removed or read again since.
+    pub(super) fn size_read(&mut self, id: u64, size: Option<u64>) -> bool {
+        let Some(item) = self.items.iter_mut().find(|i| i.size_request == Some(id)) else {
+            return false;
+        };
+        item.size_request = None;
+        item.size = size;
+        true
     }
 
     /// Reads `id` again for `stream`: a waiting or unreadable file directly,

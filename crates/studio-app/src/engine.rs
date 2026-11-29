@@ -266,6 +266,13 @@ pub enum Delivery {
     FreeSpace(Result<u64, String>),
     /// What a destination check found.
     Destinations(Vec<crate::state::Checked>),
+    /// What the cleanup of a temporary file did with it.
+    PartialCleaned {
+        /// The temporary file.
+        partial: std::path::PathBuf,
+        /// What became of it.
+        fate: crate::queue::PartialFate,
+    },
 }
 
 /// The catalog and validation result for one Advanced generation.
@@ -600,7 +607,10 @@ impl EngineStatus {
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
             | Delivery::FreeSpace(_)
-            | Delivery::Destinations(_) => Self::Failed("The engine did not answer Hello.".into()),
+            | Delivery::Destinations(_)
+            | Delivery::PartialCleaned { .. } => {
+                Self::Failed("The engine did not answer Hello.".into())
+            }
             Delivery::Pictures(_) | Delivery::Pairs(_) => {
                 Self::Failed("answered Hello with a picture".to_owned())
             }

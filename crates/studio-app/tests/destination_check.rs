@@ -28,6 +28,7 @@ use studio_app::recovery::{Disk, Kind, RealDisk};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
+use studio_domain::job::SourceFingerprint;
 use studio_domain::protocol::BuildIdentity;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -71,6 +72,10 @@ impl Disk for SlowPath {
             std::thread::sleep(DELAY);
         }
         RealDisk.kind(path)
+    }
+
+    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+        RealDisk.fingerprint(path)
     }
 }
 
