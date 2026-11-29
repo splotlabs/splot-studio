@@ -15,11 +15,16 @@ import { Tokens } from "tokens.slint";
 export enum CompareState { empty, reading, ready, failed }
 
 // One side: the file name, what is known about it, one fact per line, and
-// the values that must stay exact (the digest and the path).
+// the values that must stay exact (the digest and the path). `points` are
+// the decoder operating points of a read stream, empty when the stream
+// offers no choice. `point-reason` says why the choice is disabled.
 export struct CompareSide {
     name: string,
     lines: [string],
     exact: [string],
+    points: [string],
+    can-choose-point: bool,
+    point-reason: string,
 }
 
 // What Compare offers for one side. `reason` says why a disabled action
@@ -50,6 +55,9 @@ export global Comparison {
     in property <string> progress;
     in property <CompareSide> a;
     in property <CompareSide> b;
+    // The selected operating point of each side, an index into its `points`.
+    in-out property <int> a-point;
+    in-out property <int> b-point;
     in property <CompareActions> a-actions;
     in property <CompareActions> b-actions;
 
@@ -78,6 +86,7 @@ export global Comparison {
     callback set-grain(bool);
     callback close();
     // Side 0 is A, side 1 is B.
+    callback choose-point(int, int);
     callback analyze(int);
     callback clone-settings(int);
     callback reencode(int);
@@ -90,7 +99,9 @@ component SideCard inherits Rectangle {
     // A pair exists: the card offers the actions of its side.
     in property <bool> paired;
     in property <CompareActions> actions;
+    in-out property <int> point;
     callback pick();
+    callback choose-point(int);
     callback analyze();
     callback clone-settings();
     callback reencode();
@@ -140,6 +151,33 @@ component SideCard inherits Rectangle {
         for value in root.side.exact: Caption {
             text: value;
             wrap: char-wrap;
+        }
+
+        if root.side.points.length > 0: HorizontalLayout {
+            spacing: Tokens.space-2;
+
+            Caption {
+                text: "Operating point";
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            ComboBox {
+                horizontal-stretch: 1;
+                model: root.side.points;
+                current-index <=> root.point;
+                enabled: root.side.can-choose-point && !root.busy;
+                accessible-label: "Operating point of " + root.title;
+                accessible-description: root.side.point-reason != "" ? root.side.point-reason : "Studio reads the stream of " + root.title + " again with the selected decoder operating point.";
+                selected => {
+                    root.choose-point(self.current-index);
+                }
+            }
+        }
+
+        if root.side.point-reason != "": Caption {
+            text: root.side.point-reason;
+            wrap: word-wrap;
         }
 
         if root.paired: HorizontalLayout {
@@ -260,12 +298,16 @@ export component CompareView inherits VerticalLayout {
         SideCard {
             title: "Side A";
             side: Comparison.a;
+            point <=> Comparison.a-point;
             busy: root.busy;
             paired: Comparison.state != CompareState.empty;
             actions: Comparison.a-actions;
             width: root.side-width;
             pick => {
                 Comparison.pick(0);
+            }
+            choose-point(index) => {
+                Comparison.choose-point(0, index);
             }
             analyze => {
                 Comparison.analyze(0);
@@ -281,12 +323,16 @@ export component CompareView inherits VerticalLayout {
         SideCard {
             title: "Side B";
             side: Comparison.b;
+            point <=> Comparison.b-point;
             busy: root.busy;
             paired: Comparison.state != CompareState.empty;
             actions: Comparison.b-actions;
             width: root.side-width;
             pick => {
                 Comparison.pick(1);
+            }
+            choose-point(index) => {
+                Comparison.choose-point(1, index);
             }
             analyze => {
                 Comparison.analyze(1);

@@ -95,6 +95,12 @@ impl Session {
                 outcome.compare = self.compare.take_dirty();
                 return outcome;
             }
+            Input::OperatingPoint(side, index) => {
+                match crate::present::compare::point_at(&self.compare, side, index) {
+                    Some(selection) => self.compare.select(side, selection),
+                    None => return outcome,
+                }
+            }
             Input::Close => {
                 self.compare_dialog = None;
                 self.compare.close()
