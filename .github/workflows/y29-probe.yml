@@ -63,44 +63,6 @@ jobs:
           $known = $item.GetValueNames() | ForEach-Object { "$($item.GetValue($_))".ToLower() }
           Write-Host "KnownDLLs: $($known -join ' ')"
           [System.Environment]::OSVersion.Version
-      - name: Discover
-        shell: pwsh
-        timeout-minutes: 10
-        run: |
-          $item = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs'
-          $known = $item.GetValueNames() | ForEach-Object { "$($item.GetValue($_))".ToLower() }
-          $sys = (Resolve-Path "$env:SystemRoot\System32").Path
-          function Probe($exe, $dir, $arguments, $window) {
-            $psi = New-Object System.Diagnostics.ProcessStartInfo $exe
-            $psi.Arguments = $arguments; $psi.WorkingDirectory = $dir; $psi.UseShellExecute = $false
-            $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true
-            $psi.EnvironmentVariables['SPLOT_STUDIO_DATA_DIR'] = Join-Path $dir 'data'
-            $p = [System.Diagnostics.Process]::Start($psi)
-            if ($window) {
-              $end = (Get-Date).AddSeconds(120)
-              while ($p.MainWindowHandle -eq 0) { if ($p.HasExited -or (Get-Date) -gt $end) { throw "no window, exited=$($p.HasExited)" }; Start-Sleep -Milliseconds 200; $p.Refresh() }
-            }
-            Start-Sleep -Seconds 5; $p.Refresh()
-            $mods = @($p.Modules | ForEach-Object { $_.FileName })
-            try { $p.Kill() } catch {}
-            $p.WaitForExit()
-            return $mods
-          }
-          foreach ($case in @(@('target/debug/splot-studio.exe', '', $true), @('target/debug/splot-studio-engine.exe', 'worker', $false))) {
-            $exe = (Resolve-Path $case[0]).Path; $name = Split-Path $exe -Leaf
-            $d1 = Join-Path $env:RUNNER_TEMP "clean-$name"; New-Item -ItemType Directory $d1 | Out-Null
-            Copy-Item $exe $d1
-            $m1 = Probe (Join-Path $d1 $name) $d1 $case[1] $case[2]
-            Write-Host "== $name clean modules ($($m1.Count)):"; $m1 | ForEach-Object { Write-Host "  $_" }
-            $cand = @($m1 | Where-Object { (Split-Path $_ -Parent) -ieq $sys } | ForEach-Object { (Split-Path $_ -Leaf).ToLower() } | Where-Object { $known -notcontains $_ } | Sort-Object -Unique)
-            Write-Host "== $name candidates ($($cand.Count)): $($cand -join ' ')"
-            $d2 = Join-Path $env:RUNNER_TEMP "plant-$name"; New-Item -ItemType Directory $d2 | Out-Null
-            Copy-Item $exe $d2
-            foreach ($c in $cand) { Copy-Item (Join-Path $sys $c) $d2 }
-            $m2 = Probe (Join-Path $d2 $name) $d2 $case[1] $case[2]
-            $taken = @($m2 | Where-Object { (Split-Path $_ -Parent) -ieq $d2 } | ForEach-Object { Split-Path $_ -Leaf })
-            Write-Host "== $name TAKEN FROM PLANT ($($taken.Count)): $($taken -join ' ')"
-          }
       - name: Test
         timeout-minutes: 10
         continue-on-error: true

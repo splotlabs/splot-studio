@@ -10,12 +10,6 @@ fn main() -> Result<(), slint_build::CompileError> {
     // the same for DLLs loaded while the app runs.
     if std::env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        // The flag does not reach the imports of an imported DLL:
-        // opengl32.dll imports GLU32.dll with the standard search order.
-        // Loaded on first use, after `dll_search::restrict`, opengl32.dll
-        // and its imports come from System32.
-        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
-        println!("cargo:rustc-link-arg-bins=delayimp.lib");
     }
     // "native" resolves per target without Qt: cupertino on macOS, fluent on
     // Windows and Linux. `SLINT_STYLE` is ignored so builds stay reproducible.
