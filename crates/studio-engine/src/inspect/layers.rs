@@ -362,6 +362,27 @@ impl Replay {
     }
 }
 
+/// The decoder selections that an operating-point set OBU declares, one
+/// for each of its points, as Analyze offers them. Any other OBU, a set
+/// reset and an OBU that does not parse declare none.
+pub(super) fn declared_points(obu: &ObuEnvelope<'_>) -> Vec<LayerDecodeSelection> {
+    if obu.header.obu_type != ObuType::OperatingPointSet {
+        return Vec::new();
+    }
+    let Ok(PayloadStatus::Parsed(ParsedObu::OperatingPointSet(ops))) = obu.payload_status() else {
+        return Vec::new();
+    };
+    let scope = scope(obu.header.extended_layer_id);
+    ops.payloads
+        .iter()
+        .map(|point| LayerDecodeSelection::OperatingPoint {
+            scope,
+            set: ops.ops_id,
+            point: point.index,
+        })
+        .collect()
+}
+
 fn scope(xlayer: ExtendedLayerId) -> LayerScope {
     if xlayer.is_global() {
         LayerScope::Global

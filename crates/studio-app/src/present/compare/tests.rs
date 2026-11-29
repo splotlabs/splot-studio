@@ -104,6 +104,7 @@ fn facts(len: u64, outputs: u64, clock: Clock) -> Event {
                 film_grain: false,
             }),
             clock,
+            operating_points: Vec::new(),
         }),
     }
 }
@@ -196,7 +197,7 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
     assert!(view.summary.contains("Side A: clip.y4m\n"));
     assert!(view.summary.contains("Film grain: applied\n"));
     assert_eq!(
-        super::job(compare.status()),
+        super::job(&compare),
         (
             "clip.y4m and clip.ivf".to_owned(),
             "Read 5 pictures of side A and 5 pictures of side B.".to_owned()

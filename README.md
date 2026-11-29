@@ -60,7 +60,9 @@ codec is young.
   modification time of the source, and the size and picture count of the result. It does
   not hash the source. You can also choose two AV2 files. Studio decodes each stream once.
   Compare and Jobs show how much of the stream Studio has read, and **Close Comparison**
-  or Cancel in Jobs stops the read. After the read, Studio
+  or Cancel in Jobs stops the read. When a stream declares more than one decoder operating
+  point, its side offers them. Another operating point reads that side again. Measurements
+  and the saved row of the old operating point do not apply to the new one. After the read, Studio
   shows whether sample values can be compared without a conversion, how the pictures of
   the two sides align, and which recorded encoder settings differ. Studio does not crop,
   scale, change bit depth or convert colour. Pictures align by the frame order of the

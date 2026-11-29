@@ -81,6 +81,7 @@ fn facts(len: u64, outputs: u64, clock: Clock) -> SideFacts {
         outputs: Some(outputs),
         domain: Some(domain()),
         clock,
+        operating_points: Vec::new(),
     }
 }
 

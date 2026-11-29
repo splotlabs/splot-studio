@@ -309,7 +309,13 @@ pub struct SideFacts {
     pub domain: Option<SampleDomain>,
     /// The presentation clock.
     pub clock: Clock,
+    /// The operating points that the stream declares, in the order of their
+    /// first declaration, at most [`MAX_OPERATING_POINTS`]. Empty for a source.
+    pub operating_points: Vec<LayerDecodeSelection>,
 }
+
+/// The most declared operating points that the read of a stream keeps.
+pub const MAX_OPERATING_POINTS: usize = 64;
 
 /// Why a pair of inputs cannot become a session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
