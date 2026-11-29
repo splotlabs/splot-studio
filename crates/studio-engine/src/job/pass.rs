@@ -3,7 +3,7 @@
 
 //! Write verified first-pass statistics and load them before final output.
 
-use std::fs::{self, File};
+use std::fs;
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
 
@@ -16,7 +16,7 @@ use studio_domain::protocol::Event;
 use super::{Control, Stop, encoder_error, open_output, options_identity, report_policy, stop_if};
 use crate::artifact::{self, Artifact, ArtifactError, Header, MAX_FRAMES};
 use crate::output;
-use crate::source::Source;
+use crate::source::{self, Source};
 
 pub(super) fn generate(
     job: &JobSpec,
@@ -165,7 +165,9 @@ pub(super) fn load(
             "The first-pass artifact must be a readable regular file.",
         ));
     }
-    let file = File::open(path).map_err(|error| invalid(error.to_string()))?;
+    let file = source::read_options()
+        .open(path)
+        .map_err(|error| invalid(error.to_string()))?;
     let artifact = artifact::read(&file, cancel).map_err(read_error)?;
     if artifact.sha256 != digest {
         return Err(invalid(

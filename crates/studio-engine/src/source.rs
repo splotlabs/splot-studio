@@ -167,12 +167,19 @@ struct Decoding {
 /// [`FailureCode::UnsupportedSource`], [`FailureCode::TooLarge`],
 /// [`FailureCode::SourceChanged`] or [`FailureCode::MediaToolMissing`].
 pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
-    let file = File::open(path).map_err(|e| invalid(format!("cannot open the source: {e}")))?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| invalid(format!("cannot inspect the source: {e}")))?;
+    let inspect_error = |e| invalid(format!("cannot inspect the source: {e}"));
+    let not_a_file = || invalid("the source is not a regular file");
+    // Before opening: opening a FIFO waits for a writer.
+    if !std::fs::metadata(path).map_err(inspect_error)?.is_file() {
+        return Err(not_a_file());
+    }
+    let file = read_options()
+        .open(path)
+        .map_err(|e| invalid(format!("cannot open the source: {e}")))?;
+    // The file opened, in case the path changed after the check.
+    let metadata = file.metadata().map_err(inspect_error)?;
     if !metadata.is_file() {
-        return Err(invalid("the source is not a regular file"));
+        return Err(not_a_file());
     }
     let id = FileId::of_file(&file, path)
         .map_err(|e| invalid(format!("cannot identify the source: {e}")))?;
@@ -605,28 +612,37 @@ fn hash_io(error: impl std::fmt::Display) -> Stop {
     invalid(format!("Cannot identify the first-pass source. {error}"))
 }
 
-/// Open an analysis source for content verification and later reads.
-pub(crate) fn open_verified(path: &Path) -> io::Result<File> {
+/// Read-only options whose open does not wait. A replacement between the
+/// regular-file check and the open can be a FIFO: on Unix it then opens at
+/// once, and the check of the opened handle refuses it.
+pub(crate) fn read_options() -> std::fs::OpenOptions {
     let mut options = File::options();
     options.read(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
 
-        // A replacement between the regular-file check and open can be a FIFO.
         options.custom_flags(i32::from_ne_bytes(
             rustix::fs::OFlags::NONBLOCK.bits().to_ne_bytes(),
         ));
     }
+    options
+}
+
+/// Open an analysis source for content verification and later reads.
+pub(crate) fn open_verified(path: &Path) -> io::Result<File> {
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
 
         // Permit other readers. Deny handles with write or delete access.
         const FILE_SHARE_READ: u32 = 1;
-        options.share_mode(FILE_SHARE_READ);
+        read_options().share_mode(FILE_SHARE_READ).open(path)
     }
-    options.open(path)
+    #[cfg(not(windows))]
+    {
+        read_options().open(path)
+    }
 }
 
 /// Detects a Unix file change even if its modification time is restored.
