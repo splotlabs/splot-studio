@@ -300,6 +300,11 @@ pub(crate) fn publish_recorded(
     publish_with_sync(temp, destination, sync_folder).map(|(publication, _)| publication)
 }
 
+/// Syncs the folder of a published file. Other systems have no folder sync.
+#[cfg_attr(
+    not(unix),
+    expect(clippy::unnecessary_wraps, reason = "the Unix version can fail")
+)]
 fn sync_folder(destination: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
