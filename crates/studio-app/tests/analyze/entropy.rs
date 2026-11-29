@@ -6,7 +6,7 @@ use std::cell::RefCell;
 use slint::platform::Key;
 use slint::{ComponentHandle, Model};
 use studio_app::EntropyView;
-use studio_app::analysis::{BlockOverlayInput, Input};
+use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input};
 
 use super::{Rig, Scratch, overlays};
 
@@ -210,6 +210,16 @@ fn page_with_keys(rig: &mut Rig, clipboard: &RefCell<String>) {
         rig.idle("the moved symbol selection");
         assert_selected(rig, expected);
     }
+    // A click on the first row, with the rows after it below the window,
+    // focuses the table and does not scroll the page (#222). Its keys work.
+    assert_eq!(
+        rig.click_cut_control(false, 60, Key::UpArrow),
+        [
+            Input::Entropy(EntropyInput::Pick(0)),
+            Input::Entropy(EntropyInput::Move(-1))
+        ]
+    );
+    assert_selected(rig, 0);
 }
 
 /// The table shows the page of `index`, marks only that row, and the detail

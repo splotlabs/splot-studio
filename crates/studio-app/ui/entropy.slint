@@ -3,7 +3,7 @@
 
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Caption, LinkButton } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct EntropyTableRow {
@@ -53,7 +53,7 @@ component Cell inherits Caption {
     accessible-role: none;
 }
 
-component SymbolTable inherits KeyboardFocus {
+component SymbolTable inherits PressFocus {
     callback copy(string);
     height: EntropyView.rows.length * 24px;
     accessible-role: list;
@@ -110,7 +110,7 @@ component SymbolTable inherits KeyboardFocus {
         hit := TouchArea {
             mouse-cursor: pointer;
             clicked => {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 EntropyView.pick(EntropyView.first + index);
             }
         }

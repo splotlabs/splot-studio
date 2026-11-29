@@ -4,18 +4,20 @@
 //! The workspace shell in the real compiled window: the switch is the first
 //! Tab stop and chooses with the arrow keys, the hidden workspace takes no
 //! keyboard focus, and a round trip through Analyze leaves Encode exactly
-//! as it was, scrolled file list included.
+//! as it was, scrolled file list included. A click on the file list or on
+//! a segmented control at the bottom edge of the page does not scroll the
+//! page.
 //!
 //! Runs headless on Slint's software renderer, so it needs no display: one
 //! test function, because a process has one Slint platform.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
     ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -102,6 +104,9 @@ fn eight_files() -> AppState {
 }
 
 const SIZE: (u32, u32) = (900, 680);
+// Light colours: the focus ring and the selected row.
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const SELECTED_ROW: Rgb8Pixel = Rgb8Pixel::new(0xE9, 0xE4, 0xFB);
 
 /// Renders the window into a fresh buffer.
 fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
@@ -111,6 +116,81 @@ fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel
         renderer.render(&mut buffer, SIZE.0 as usize);
     });
     buffer
+}
+
+/// The box (left, top, right, bottom) of the pixels of `color`.
+fn spot(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    color: Rgb8Pixel,
+) -> (usize, usize, usize, usize) {
+    let width = SIZE.0 as usize;
+    let spots: Vec<(usize, usize)> = pixels(platform, window)
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == color)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    let left = spots.iter().map(|s| s.0).min();
+    let top = spots.iter().map(|s| s.1).min();
+    let right = spots.iter().map(|s| s.0).max();
+    let bottom = spots.iter().map(|s| s.1).max();
+    match (left, top, right, bottom) {
+        (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
+        _ => unreachable!("no pixel has the colour {color:?}"),
+    }
+}
+
+/// Runs the animations of the window, a smooth scroll among them, to their
+/// end, and returns the last frame.
+fn animate(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        slint::platform::update_timers_and_animations();
+        let frame = pixels(platform, window);
+        if !window.window().has_active_animations() {
+            return frame;
+        }
+        assert!(Instant::now() < deadline, "the animations did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// Turns the mouse wheel over the left margin of the page: a positive
+/// `delta` moves the content down.
+fn wheel(window: &AppWindow, delta: f32) {
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(10.0, 300.0),
+            delta_x: 0.0,
+            delta_y: delta,
+        });
+}
+
+/// Moves the content down until the control at `top` starts 20 px above
+/// the bottom of the page, so the page cuts it. A click 10 px into it, `x`
+/// px from the left of the window, focuses it. The page does not scroll: no
+/// pixel changes while the animations run to their end.
+fn click_at_page_end(platform: &MinimalSoftwareWindow, window: &AppWindow, x: usize, top: usize) {
+    #[allow(clippy::cast_precision_loss)]
+    wheel(window, (SIZE.1 as usize - 20 - top) as f32);
+    animate(platform, window);
+    #[allow(clippy::cast_precision_loss)]
+    let position = LogicalPosition::new(x as f32, (SIZE.1 - 10) as f32);
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position });
+    animate(platform, window);
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    let clicked = pixels(platform, window);
+    assert!(animate(platform, window) == clicked, "the page scrolled");
 }
 
 fn workspace(state: &mut AppState, workspace: Workspace) {
@@ -226,4 +306,68 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     studio_app::render(&window, &state, Instant::now());
     let back = pixels(&platform, &window);
     assert!(back == scrolled, "Encode changed across a workspace switch");
+
+    clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
+}
+
+/// Notices above the list make the page taller than the window, so it
+/// scrolls. A click on the file list or on the Quality control at the
+/// bottom edge of the page focuses it and does not scroll the page; its keys
+/// work (#222).
+fn clicks_at_the_page_end_keep_the_page(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    state: &mut AppState,
+) {
+    // The colours are the light ones.
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let chosen: Rc<RefCell<Vec<(&str, i32)>>> = Rc::default();
+    window.on_row_selected({
+        let chosen = chosen.clone();
+        move |i| chosen.borrow_mut().push(("row", i))
+    });
+    window.on_quality_selected({
+        let chosen = chosen.clone();
+        move |i| chosen.borrow_mut().push(("quality", i))
+    });
+    state.apply(Intent::RowSelected(6), Instant::now());
+    studio_app::render(window, state, Instant::now());
+    let notice = studio_app::Notice {
+        text: "Kept the converted output of a file that was not published.".into(),
+        tone: studio_app::Tone::Warning,
+    };
+    window.set_notices(Rc::new(slint::VecModel::from(vec![notice; 32])).into());
+    // At the end of the page, the selected row is the second of three shown.
+    wheel(window, -10_000.0);
+    let row = spot(platform, window, SELECTED_ROW);
+    click_at_page_end(platform, window, row.0 + 150, row.1);
+    press(window, Key::DownArrow);
+    assert_eq!(
+        chosen.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [("row", 6), ("row", 7)]
+    );
+    // Tab shows the ring around Quality. Back Tab moves the focus to the list.
+    for _ in 0..20 {
+        press(window, Key::Tab);
+        press(window, Key::Home);
+        if chosen
+            .borrow_mut()
+            .drain(..)
+            .any(|(kind, _)| kind == "quality")
+        {
+            break;
+        }
+    }
+    animate(platform, window);
+    let quality = spot(platform, window, RING);
+    press(window, Key::Backtab);
+    animate(platform, window);
+    click_at_page_end(platform, window, quality.0 + 40, quality.1 + 3);
+    press(window, Key::End);
+    assert_eq!(
+        chosen.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [("quality", 0), ("quality", 3)]
+    );
 }

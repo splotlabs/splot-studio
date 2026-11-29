@@ -3,7 +3,7 @@
 
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Caption, Label, LinkButton } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct TimelineBar {
@@ -63,7 +63,7 @@ export global TimelineUi {
     callback save-statistics();
 }
 
-component TimelineGraph inherits KeyboardFocus {
+component TimelineGraph inherits PressFocus {
     min-height: 104px;
     accessible-role: image;
     accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
@@ -131,7 +131,7 @@ component TimelineGraph inherits KeyboardFocus {
 
                 TouchArea {
                     clicked => {
-                        root.focus();
+                        root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         TimelineUi.pick(index);
                     }
                 }

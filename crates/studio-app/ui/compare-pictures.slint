@@ -9,7 +9,7 @@
 
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
 import { Caption, LinkButton, SectionTitle } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
@@ -164,12 +164,7 @@ component Pane inherits Rectangle {
 // pan a zoomed view. I, J, K and L move the sample. In the single view,
 // Space changes the side and holding O shows the other side. In the wipe
 // view, the square brackets move the line.
-//
-// The area gets its keys from its child `keyboard`, which has the focus. The
-// area itself never takes the focus.
-component PictureArea inherits FocusScope {
-    focus-on-click: false;
-    focus-on-tab-navigation: false;
+component PictureArea inherits PressFocus {
     property <length> gap: Tokens.space-1;
     property <bool> two: ComparePictures.arrangement == CompareArrangement.two;
     property <bool> wiping: ComparePictures.arrangement == CompareArrangement.wipe;
@@ -184,8 +179,6 @@ component PictureArea inherits FocusScope {
     property <bool> dragged;
     // O is down: its release lets go, whatever Rust says meanwhile.
     property <bool> key-held;
-    // A press gave the focus: `keyboard` is only the pressed point.
-    property <bool> pressed-focus;
 
     function report-size() {
         ComparePictures.resized(round(root.width / 1phx), round(root.height / 1phx), round(root.gap / 1phx));
@@ -217,7 +210,7 @@ component PictureArea inherits FocusScope {
 
     key-pressed(event) => {
         if (event.text == "o" || event.text == "O") && (ComparePictures.single || root.key-held) {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             if !root.key-held {
                 root.key-held = true;
                 ComparePictures.hold(true);
@@ -225,32 +218,32 @@ component PictureArea inherits FocusScope {
             return accept;
         }
         if event.text == " " && ComparePictures.single {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
             return accept;
         }
         if root.wiping && (event.text == "[" || event.text == "]") {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.set-wipe(round(ComparePictures.wipe * 1000) + (event.text == "[" ? -10 : 10));
             return accept;
         }
         if root.zoomed && (event.text == "a" || event.text == "A" || event.text == "d" || event.text == "D") {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.pan(event.text == "a" || event.text == "A" ? -32px : 32px, 0px);
             return accept;
         }
         if root.zoomed && (event.text == "w" || event.text == "W" || event.text == "s" || event.text == "S") {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.pan(0px, event.text == "w" || event.text == "W" ? -32px : 32px);
             return accept;
         }
         if root.can-sample && (event.text == "j" || event.text == "J" || event.text == "l" || event.text == "L") {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.move-sample(event.text == "j" || event.text == "J" ? -1 : 1, 0);
             return accept;
         }
         if root.can-sample && (event.text == "i" || event.text == "I" || event.text == "k" || event.text == "K") {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.move-sample(0, event.text == "i" || event.text == "I" ? -1 : 1);
             return accept;
         }
@@ -258,17 +251,17 @@ component PictureArea inherits FocusScope {
             return reject;
         }
         if event.text == Key.LeftArrow || event.text == Key.RightArrow {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.step(event.text == Key.LeftArrow ? -1 : 1);
             return accept;
         }
         if event.text == Key.PageUp || event.text == Key.PageDown {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.step(event.text == Key.PageUp ? -10 : 10);
             return accept;
         }
         if event.text == Key.Home || event.text == Key.End {
-            keyboard.keyboard-used();
+            root.keyboard-used();
             ComparePictures.seek(event.text == Key.Home ? 0 : ComparePictures.rows - 1);
             return accept;
         }
@@ -283,25 +276,15 @@ component PictureArea inherits FocusScope {
         reject
     }
 
-    // Slint scrolls the page to show all of an element that gets the focus.
-    // A press focuses only the pressed point, so the picture stays under the
-    // pointer. Tab focuses, and shows, the whole area.
-    keyboard := KeyboardFocus {
-        x: root.pressed-focus ? root.drag-x : 0;
-        y: root.pressed-focus ? root.drag-y : 0;
-        width: root.pressed-focus ? 0 : root.width;
-        height: root.pressed-focus ? 0 : root.height;
-        focus-lost => {
-            root.pressed-focus = false;
-            if root.key-held {
-                root.key-held = false;
-                ComparePictures.hold(false);
-            }
+    focus-ended => {
+        if root.key-held {
+            root.key-held = false;
+            ComparePictures.hold(false);
         }
     }
 
     FocusRing {
-        shown: keyboard.ring;
+        shown: root.ring;
         x: -3px;
         y: -3px;
         width: root.width + 6px;
@@ -415,8 +398,7 @@ component PictureArea inherits FocusScope {
                 root.drag-x = self.mouse-x;
                 root.drag-y = self.mouse-y;
                 root.dragged = false;
-                root.pressed-focus = true;
-                keyboard.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             }
         }
         moved => {

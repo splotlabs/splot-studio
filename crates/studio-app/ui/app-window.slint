@@ -12,7 +12,7 @@
 
 import { AboutSlint, Button, ComboBox, Palette, ScrollView, SpinBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Caption, Label, LinkButton, SectionTitle, WorkspaceSwitch } from "controls.slint";
 import { IconButton, Playback, PlaybackPanel, StageState } from "stage.slint";
 import { AnalyzeView } from "analyze.slint";
@@ -246,7 +246,7 @@ component PrimaryButton inherits KeyboardFocus {
 
 // A row of mutually exclusive steps, read as a radio group. Arrow keys,
 // Home and End move the selection; `selected` -1 means no step matches.
-component Segmented inherits KeyboardFocus {
+component Segmented inherits PressFocus {
     in property <[string]> options;
     in property <int> selected;
     in property <string> label;
@@ -351,7 +351,7 @@ component Segmented inherits KeyboardFocus {
                     enabled: root.enabled;
                     mouse-cursor: root.enabled ? pointer : default;
                     clicked => {
-                        root.focus();
+                        root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         root.chosen(i);
                     }
                 }
@@ -731,7 +731,8 @@ component FileRow inherits Rectangle {
     in property <int> index;
     in property <int> count;
     in property <bool> actions-enabled;
-    callback select();
+    // `x` and `y`: the window position of the click, or of the row.
+    callback select(length, length);
     callback act();
 
     background: root.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
@@ -743,13 +744,13 @@ component FileRow inherits Rectangle {
     accessible-item-index: root.index;
     accessible-item-count: root.count;
     accessible-action-default => {
-        root.select();
+        root.select(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
     }
 
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            root.select();
+            root.select(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
         }
     }
 
@@ -901,7 +902,7 @@ component FileRow inherits Rectangle {
 // The file list: one Tab stop. Up and Down (Home, End) choose a row,
 // Enter or Space performs its action, Delete removes a file that has not
 // run. At most `visible-rows` are shown; the rest scroll inside the list.
-component FileList inherits KeyboardFocus {
+component FileList inherits PressFocus {
     in property <[QueueRow]> rows;
     // Row thumbnails by index; missing ones show the empty frame.
     in property <[image]> thumbs;
@@ -995,8 +996,8 @@ component FileList inherits KeyboardFocus {
             selected: i == root.selected;
             ring: root.ring && i == root.selected;
             actions-enabled: root.actions-enabled;
-            select => {
-                root.focus();
+            select(x, y) => {
+                root.focus-at(x, y);
                 root.row-selected(i);
             }
             act => {

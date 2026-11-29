@@ -51,6 +51,8 @@ mod timeline;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const SIZE: (u32, u32) = (960, 680);
+// The light colour of the focus ring.
+const RING: (u8, u8, u8) = (0x0B, 0x72, 0xA8);
 
 struct Headless {
     window: Rc<MinimalSoftwareWindow>,
@@ -278,6 +280,92 @@ impl Rig {
         let x = spots.iter().map(|at| at % width).min()?;
         let y = spots.iter().map(|at| at / width).min()?;
         Some((x, y))
+    }
+
+    /// Runs the animations of the window, a smooth scroll among them, to
+    /// their end, and returns the last frame.
+    fn animate(&self) -> Vec<Rgb8Pixel> {
+        let deadline = Instant::now() + ANSWER_TIMEOUT;
+        loop {
+            slint::platform::update_timers_and_animations();
+            let frame = self.pixels();
+            if !self.window.window().has_active_animations() {
+                return frame;
+            }
+            assert!(Instant::now() < deadline, "the animations did not end");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The box (left, top, right, bottom) of the shown focus ring.
+    fn ring(&self) -> (usize, usize, usize, usize) {
+        let width = SIZE.0 as usize;
+        let spots: Vec<(usize, usize)> = self
+            .pixels()
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| (p.r, p.g, p.b) == RING)
+            .map(|(at, _)| (at % width, at / width))
+            .collect();
+        let left = spots.iter().map(|s| s.0).min();
+        let top = spots.iter().map(|s| s.1).min();
+        let right = spots.iter().map(|s| s.0).max();
+        let bottom = spots.iter().map(|s| s.1).max();
+        match (left, top, right, bottom) {
+            (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
+            _ => unreachable!("no focus ring"),
+        }
+    }
+
+    /// The focused control: Back Tab and Tab focus it again at its full
+    /// size and show all of it. The mouse wheel scrolls the page until the
+    /// page cuts the control: with `at_top`, only its lowest 60 px show
+    /// under the top edge, else only its highest 20 px above the bottom
+    /// edge. Tab (with `at_top`) or Back Tab moves the focus to a shown stop
+    /// next to it. A click 10 px into the shown part, `x` px from the left
+    /// of the control, focuses it, and `key` shows its ring. The page did
+    /// not scroll: the ring is where it was before the click. Returns the
+    /// inputs of the click and the key.
+    fn click_cut_control(&mut self, at_top: bool, x: usize, key: Key) -> Vec<Input> {
+        self.animate();
+        self.press(Key::Backtab);
+        self.press(Key::Tab);
+        self.animate();
+        // The ring is 3 px outside the control and 2 px wide.
+        let ring = self.ring();
+        let (left, top, bottom) = (ring.0 + 3, ring.1 + 3, ring.3 - 2);
+        let height = SIZE.1 as usize;
+        #[allow(clippy::cast_precision_loss)]
+        let (delta, y) = if at_top {
+            (60.0 - bottom as f32, 50)
+        } else {
+            ((height - 20) as f32 - top as f32, height - 10)
+        };
+        let window = self.window.window();
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(10.0, 300.0),
+            delta_x: 0.0,
+            delta_y: delta,
+        });
+        let cut = self.ring();
+        self.press(if at_top { Key::Tab } else { Key::Backtab });
+        #[allow(clippy::cast_precision_loss)]
+        let position = slint::LogicalPosition::new((left + x) as f32, y as f32);
+        window.dispatch_event(WindowEvent::PointerMoved { position });
+        self.animate();
+        self.inputs.borrow_mut().clear();
+        window.dispatch_event(WindowEvent::PointerPressed {
+            position,
+            button: PointerEventButton::Left,
+        });
+        window.dispatch_event(WindowEvent::PointerReleased {
+            position,
+            button: PointerEventButton::Left,
+        });
+        self.animate();
+        self.press(key);
+        assert_eq!(self.ring(), cut, "the page scrolled");
+        self.inputs.borrow_mut().drain(..).collect()
     }
 
     /// Tabs until `focused` says the wanted control has the keys, and
