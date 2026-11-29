@@ -49,8 +49,8 @@ pub fn data_dir(overridden: Option<OsString>) -> Result<PathBuf, String> {
 #[derive(Debug)]
 pub struct Instance {
     dir: PathBuf,
-    // Held, never read: the OS lock lives as long as this handle.
-    _lock: File,
+    // The OS lock lives as long as this handle.
+    lock: File,
 }
 
 impl Instance {
@@ -58,6 +58,16 @@ impl Instance {
     #[must_use]
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+}
+
+impl Drop for Instance {
+    fn drop(&mut self) {
+        // Closing the handle is not enough on Unix: a child that another
+        // thread is starting at this moment holds a copy of it until its
+        // exec, and the lock stays until the last copy closes. An explicit
+        // unlock releases it at once. If it fails, the close still does.
+        let _ = self.lock.unlock();
     }
 }
 
@@ -92,7 +102,7 @@ pub fn acquire(dir: &Path) -> Acquired {
     match file.try_lock() {
         Ok(()) => Acquired::Owner(Instance {
             dir: dir.to_path_buf(),
-            _lock: file,
+            lock: file,
         }),
         Err(TryLockError::WouldBlock) => Acquired::AlreadyOpen,
         Err(TryLockError::Error(e)) => {
@@ -136,6 +146,23 @@ mod tests {
         assert!(matches!(acquire(&dir), Acquired::AlreadyOpen));
         drop(first);
         assert!(matches!(acquire(&dir), Acquired::Owner(_)));
+    }
+
+    /// A child process that another thread starts gets a copy of the lock
+    /// handle until its exec (#88). Dropping the instance still releases
+    /// the lock while that copy is open.
+    #[test]
+    fn drop_releases_the_lock_while_a_copy_of_the_handle_is_open() {
+        let scratch = Scratch::new("lock-copy");
+        let dir = scratch.path("data");
+        let Acquired::Owner(first) = acquire(&dir) else {
+            unreachable!("the first holder must own the folder")
+        };
+        let copy = first.lock.try_clone();
+        assert!(copy.is_ok(), "{copy:?}");
+        drop(first);
+        assert!(matches!(acquire(&dir), Acquired::Owner(_)));
+        drop(copy);
     }
 
     #[test]
