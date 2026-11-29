@@ -10,7 +10,7 @@
 //! itself, and an existing file there is never replaced.
 
 use std::cell::Cell;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -192,9 +192,7 @@ fn temporary(destination: &Path) -> Result<NamedTempFile, Stop> {
         Some(dir) if !dir.as_os_str().is_empty() => dir.to_path_buf(),
         _ => PathBuf::from("."),
     };
-    let mut prefix = OsString::from(".");
-    prefix.push(name);
-    prefix.push(".");
+    let prefix = studio_domain::job::partial_prefix(name);
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".partial");
     // The published file gets the usual umask-limited mode, not 0600.
@@ -348,7 +346,11 @@ fn sync_parent(destination: &Path) -> io::Result<()> {
         .parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    File::open(parent)?.sync_all()
+    let folder = crate::source::read_options().open(parent)?;
+    if !folder.metadata()?.is_dir() {
+        return Err(io::Error::other("the output folder is not a folder"));
+    }
+    folder.sync_all()
 }
 
 /// Writes packets in one output format and counts the bytes.
@@ -564,6 +566,49 @@ mod publication_tests {
         assert_eq!(publication.bytes, 16);
         assert!(publication.sync.is_err());
         assert_eq!(fs::read(&destination)?, b"verified samples");
+        Ok(())
+    }
+
+    /// A 250-byte destination name gets a temporary name that the file
+    /// system accepts, with the shared bounded prefix.
+    #[test]
+    fn a_long_destination_name_gets_a_short_temporary_name()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let name = format!("{}.ivf", "n".repeat(246));
+        let destination = dir.path().join(&name);
+        let temp =
+            prepare_new(&destination).map_err(|stop| io::Error::other(format!("{stop:?}")))?;
+        let partial = temp.path().file_name().ok_or("no name")?;
+        let prefix = studio_domain::job::partial_prefix(OsStr::new(&name));
+        assert!(
+            partial
+                .as_encoded_bytes()
+                .starts_with(prefix.as_encoded_bytes())
+        );
+        assert!(partial.len() < 255, "{}", partial.len());
+        Ok(())
+    }
+
+    /// The folder sync opens without a wait and refuses a parent that is
+    /// not a folder, such as a FIFO.
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_sync_refuses_a_fifo_without_waiting() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let fifo = dir.path().join("pipe");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&fifo)
+                .status()?
+                .success()
+        );
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = tx.send(sync_parent(&fifo.join("out.ivf")).is_err());
+        });
+        assert!(rx.recv_timeout(std::time::Duration::from_secs(10))?);
+        sync_parent(&dir.path().join("out.ivf"))?;
         Ok(())
     }
 }

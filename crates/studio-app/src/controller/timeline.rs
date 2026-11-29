@@ -145,9 +145,9 @@ fn save_report(
     }
 }
 
-fn save_status(outcome: io::Result<()>) -> slint::SharedString {
+fn save_status(outcome: io::Result<crate::publish::Saved>) -> slint::SharedString {
     match outcome {
-        Ok(()) => "Report saved.".into(),
+        Ok(saved) => saved.say("Report saved.").into(),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
             "Choose a new file name. The destination already exists.".into()
         }

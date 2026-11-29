@@ -77,22 +77,135 @@ fn an_existing_destination_and_the_source_are_never_replaced() -> TestResult {
 }
 
 #[test]
-fn nothing_is_written_when_the_record_cannot_be_saved() -> TestResult {
+fn a_report_is_saved_with_a_caution_when_the_journal_cannot_be_written() -> TestResult {
     let scratch = Scratch::new("publish-unrecorded");
     let data = scratch.path("data");
     fs::create_dir(&data)?;
-    let writer = writer(&data)?;
+    let failing = writer(&data)?;
     // The journal can no longer be replaced: its folder is gone.
     fs::remove_dir_all(&data)?;
-    let staging = writer.staging();
+    let staging = failing.staging();
     let report = scratch.path("report.txt");
-    let failed = new_file(&report, b"statistics", Some(&staging));
+    let saved = new_file(&report, b"statistics", Some(&staging))?;
+    let said = saved.say("Report saved.");
     assert!(
-        failed
-            .as_ref()
-            .is_err_and(|error| error.to_string().contains("journal")),
-        "{failed:?}"
+        said.starts_with("Report saved. Studio cannot record the temporary file in its journal")
+            && said.ends_with("a temporary file can stay next to the saved file."),
+        "{said}"
     );
+    assert_eq!(fs::read(&report)?, b"statistics");
+    assert_eq!(scratch.entries(), ["report.txt"]);
+    // A save with a working journal or without a journal has no caution.
+    let healthy = writer(&scratch.0)?;
+    let other = new_file(&scratch.path("other.txt"), b"x", Some(&healthy.staging()))?;
+    assert_eq!(other.say("Report saved."), "Report saved.");
+    let plain = new_file(&scratch.path("plain.txt"), b"x", None)?;
+    assert_eq!(plain.say("Report saved."), "Report saved.");
+    Ok(())
+}
+
+#[test]
+fn the_journal_holds_the_record_before_any_byte_is_written() -> TestResult {
+    let scratch = Scratch::new("publish-record-first");
+    let writer = writer(&scratch.0)?;
+    let staging = writer.staging();
+    let stage = Stage::create(&scratch.path("report.txt"), Some(&staging))?;
+    assert_eq!(stage.unrecorded, None);
+    assert_eq!(fs::metadata(&stage.partial)?.len(), 0);
+    let recorded = staged_on_disk(&scratch.0).unwrap_or_default();
+    assert_eq!(
+        recorded
+            .iter()
+            .map(|file| &file.partial)
+            .collect::<Vec<_>>(),
+        [&WirePath::from_path(&stage.partial)]
+    );
+    drop(stage);
+    writer.flush();
+    assert_eq!(scratch.entries(), [FILE_NAME]);
+    assert_eq!(staged_on_disk(&scratch.0), Some(Vec::new()));
+    Ok(())
+}
+
+/// A forced stop between the record and the create leaves a record of a
+/// file that does not exist. Startup treats it as gone.
+#[test]
+fn a_recorded_temporary_file_that_was_never_created_is_gone() {
+    let scratch = Scratch::new("publish-never-created");
+    let mut journal = journal::snapshot(1, INITIAL_SETTINGS.into(), &[], JournalView::default());
+    journal.staged = vec![StagedFile {
+        partial: WirePath::from_path(&scratch.path(".report.txt.1n0.partial")),
+        destination: WirePath::from_path(&scratch.path("report.txt")),
+    }];
+    let mut recovered = recovery::recover(journal, &RealDisk);
+    assert_eq!(recovered.staged, []);
+    recovery::clean_up(&mut recovered);
+    assert_eq!(recovered.kept_staged, []);
+    assert_eq!(scratch.entries(), Vec::<String>::new());
+}
+
+/// A file that already has the temporary name is not Studio's: the writer
+/// keeps it, forgets its record and takes a new name.
+#[test]
+fn a_taken_temporary_name_is_kept_and_its_record_forgotten() -> TestResult {
+    let scratch = Scratch::new("publish-taken-name");
+    let writer = writer(&scratch.0)?;
+    let staging = writer.staging();
+    let next = NEXT_FILE.load(Ordering::Relaxed);
+    let taken: Vec<PathBuf> = (next..next + 8)
+        .map(|k| scratch.path(&format!(".report.txt.{}n{k}.partial", std::process::id())))
+        .collect();
+    for file in &taken {
+        fs::write(file, b"not Studio's")?;
+    }
+    new_file(&scratch.path("report.txt"), b"statistics", Some(&staging))?;
+    writer.flush();
+    assert_eq!(fs::read(scratch.path("report.txt"))?, b"statistics");
+    for file in &taken {
+        assert_eq!(fs::read(file)?, b"not Studio's");
+    }
+    assert_eq!(staged_on_disk(&scratch.0), Some(Vec::new()));
+    Ok(())
+}
+
+#[test]
+fn a_250_byte_destination_name_is_published() -> TestResult {
+    let scratch = Scratch::new("publish-long-name");
+    let writer = writer(&scratch.0)?;
+    let staging = writer.staging();
+    let name = format!("{}.txt", "r".repeat(246));
+    assert_eq!(name.len(), 250);
+    let saved = new_file(&scratch.path(&name), b"statistics", Some(&staging))?;
+    assert_eq!(saved.say("Saved."), "Saved.");
+    writer.flush();
+    assert_eq!(fs::read(scratch.path(&name))?, b"statistics");
+    assert_eq!(staged_on_disk(&scratch.0), Some(Vec::new()));
+    Ok(())
+}
+
+/// Startup removes a temporary file of a long name in the new, bounded
+/// form and in the old form with the full name, which an older journal
+/// names.
+#[test]
+fn startup_removes_both_forms_of_a_long_temporary_name() -> TestResult {
+    let scratch = Scratch::new("publish-long-recovery");
+    let name = format!("{}.txt", "r".repeat(196));
+    let mut new_form = partial_prefix(std::ffi::OsStr::new(&name));
+    new_form.push("1n0.partial");
+    let new_form = scratch.0.join(new_form);
+    let old_form = scratch.path(&format!(".{name}.a1.partial"));
+    assert_ne!(new_form, old_form);
+    let mut journal = journal::snapshot(1, INITIAL_SETTINGS.into(), &[], JournalView::default());
+    for partial in [&new_form, &old_form] {
+        fs::write(partial, b"bytes")?;
+        journal.staged.push(StagedFile {
+            partial: WirePath::from_path(partial),
+            destination: WirePath::from_path(&scratch.path(&name)),
+        });
+    }
+    let mut recovered = recovery::recover(journal, &RealDisk);
+    recovery::clean_up(&mut recovered);
+    assert_eq!(recovered.kept_staged, []);
     assert_eq!(scratch.entries(), Vec::<String>::new());
     Ok(())
 }

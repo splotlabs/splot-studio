@@ -3,57 +3,86 @@
 
 //! Writes the reports and exports that the app process makes itself as new
 //! files. The bytes go to a temporary file beside the destination, named
-//! as the engine names its temporary files (`.<name>.<random>.partial`).
-//! The journal records that file before anything is written to it, so
-//! startup recovery removes it after a forced termination. A hard link then
-//! publishes it, which refuses every existing destination, the source
-//! included.
+//! as the engine names its temporary files
+//! ([`partial_prefix`]`<random>.partial`). The journal records that file
+//! before Studio creates it, so startup recovery removes it after a forced
+//! termination. A hard link then publishes it, which refuses every
+//! existing destination, the source included.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use studio_domain::job::WirePath;
+use studio_domain::job::{WirePath, partial_prefix};
 
 use crate::journal::{StagedFile, Staging};
 use crate::recovery;
 
 static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
 
+/// A file that [`new_file`] saved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Saved {
+    /// Why the journal has no record of the temporary file, when it had to
+    /// have one.
+    unrecorded: Option<String>,
+}
+
+impl Saved {
+    /// `done`, the message of the caller, and the caution about the
+    /// temporary file when the journal could not record it.
+    #[must_use]
+    pub fn say(&self, done: &str) -> String {
+        match &self.unrecorded {
+            None => done.to_owned(),
+            Some(why) => format!(
+                "{done} Studio cannot record the temporary file in its journal ({}). If \
+                 Studio stops by force during a save, a temporary file can stay next to the \
+                 saved file.",
+                why.trim_end_matches('.')
+            ),
+        }
+    }
+}
+
 /// Writes `bytes` to a new file at `path`. An existing file is never
-/// replaced. With `staging`, the journal records the temporary file first,
-/// and the file is not written when that record cannot be saved. Without
-/// it (the session saves no journal), nothing can recover the temporary
-/// file after a forced termination.
+/// replaced. With `staging`, the journal records the temporary file before
+/// Studio creates it. When that record cannot be saved, the file is saved
+/// as without `staging` (the session saves no journal), and [`Saved`] says
+/// so: nothing can then recover the temporary file after a forced
+/// termination.
 ///
 /// This needs a file system that can publish a new hard link in the folder.
 ///
 /// # Errors
 /// [`io::ErrorKind::AlreadyExists`] when something is at `path`, or the
 /// error of any other step. The temporary file is removed in all cases.
-pub(crate) fn new_file(path: &Path, bytes: &[u8], staging: Option<&Staging>) -> io::Result<()> {
+pub(crate) fn new_file(path: &Path, bytes: &[u8], staging: Option<&Staging>) -> io::Result<Saved> {
     let mut stage = Stage::create(path, staging)?;
     stage.write(bytes)?;
-    stage.publish()
+    let unrecorded = stage.unrecorded.take();
+    stage.publish()?;
+    Ok(Saved { unrecorded })
 }
 
-/// The temporary file of one publication. Dropping it removes the file,
-/// then the record of it.
+/// The temporary file of one publication. Dropping it removes the file
+/// that it created, then the record of it.
 struct Stage<'a> {
     partial: PathBuf,
     destination: PathBuf,
     file: Option<File>,
+    created: bool,
     staging: Option<&'a Staging>,
     recorded: bool,
+    unrecorded: Option<String>,
 }
 
 impl<'a> Stage<'a> {
-    /// Creates the temporary file of `path` exclusively and records it.
+    /// Records the temporary file of `path`, then creates it exclusively.
     ///
     /// # Errors
-    /// When the path has no file name, the file cannot be created, or its
-    /// record cannot be saved.
+    /// When the path has no file name or the file cannot be created.
     fn create(path: &Path, staging: Option<&'a Staging>) -> io::Result<Self> {
         let destination = std::path::absolute(path)?;
         let (Some(folder), Some(name)) = (destination.parent(), destination.file_name()) else {
@@ -63,30 +92,35 @@ impl<'a> Stage<'a> {
             ));
         };
         for _ in 0..32 {
-            let mut stage_name = std::ffi::OsString::from(".");
-            stage_name.push(name);
+            let mut stage_name = partial_prefix(name);
             stage_name.push(format!(
-                ".{}n{}.partial",
+                "{}n{}.partial",
                 std::process::id(),
                 NEXT_FILE.fetch_add(1, Ordering::Relaxed)
             ));
-            let partial = folder.join(stage_name);
+            let mut stage = Self {
+                partial: folder.join(stage_name),
+                destination: destination.clone(),
+                file: None,
+                created: false,
+                staging,
+                recorded: false,
+                unrecorded: None,
+            };
+            // A forced stop after the record and before the create leaves a
+            // record of a missing file, which recovery treats as gone.
+            stage.record();
             match OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&partial)
+                .open(&stage.partial)
             {
                 Ok(file) => {
-                    let mut stage = Self {
-                        partial,
-                        destination,
-                        file: Some(file),
-                        staging,
-                        recorded: false,
-                    };
-                    stage.record()?;
+                    stage.file = Some(file);
+                    stage.created = true;
                     return Ok(stage);
                 }
+                // The drop forgets the record and keeps the file of another.
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
                 Err(error) => return Err(error),
             }
@@ -96,28 +130,22 @@ impl<'a> Stage<'a> {
         ))
     }
 
-    fn record(&mut self) -> io::Result<()> {
+    /// Records the temporary file in the journal. A failure goes to
+    /// `unrecorded`: the user keeps the file, without its cleanup record.
+    fn record(&mut self) {
         let Some(staging) = self.staging else {
-            return Ok(());
+            return;
         };
         // A record that recovery would refuse protects nothing.
-        recovery::check_partial_path(&self.partial, &self.destination).map_err(|why| {
-            io::Error::other(format!(
-                "Studio cannot recover the temporary file {}: {why}.",
-                self.partial.display()
-            ))
-        })?;
-        self.recorded = true;
-        staging
-            .record(StagedFile {
-                partial: WirePath::from_path(&self.partial),
-                destination: WirePath::from_path(&self.destination),
-            })
-            .map_err(|why| {
-                io::Error::other(format!(
-                    "Studio cannot record the temporary file in its journal. {why}"
-                ))
-            })
+        let recorded =
+            recovery::check_partial_path(&self.partial, &self.destination).and_then(|()| {
+                self.recorded = true;
+                staging.record(StagedFile {
+                    partial: WirePath::from_path(&self.partial),
+                    destination: WirePath::from_path(&self.destination),
+                })
+            });
+        self.unrecorded = recorded.err();
     }
 
     /// Writes `bytes` to the temporary file and syncs it.
@@ -146,10 +174,11 @@ impl<'a> Stage<'a> {
 impl Drop for Stage<'_> {
     fn drop(&mut self) {
         drop(self.file.take());
-        let removed = match fs::remove_file(&self.partial) {
-            Ok(()) => true,
-            Err(error) => error.kind() == io::ErrorKind::NotFound,
-        };
+        let removed = !self.created
+            || match fs::remove_file(&self.partial) {
+                Ok(()) => true,
+                Err(error) => error.kind() == io::ErrorKind::NotFound,
+            };
         // A file that is still there keeps its record for the next start.
         if let (true, true, Some(staging)) = (removed, self.recorded, self.staging) {
             staging.forget(&WirePath::from_path(&self.partial));
