@@ -264,7 +264,11 @@ pub fn raw_decode(source: &Path, stream: u32, clip: &Clip) -> Result<Vec<u8>, Bo
     }
     let y4m = output.stdout;
     let sample_bytes = if clip.depth() > 8 { 2 } else { 1 };
-    let frame_bytes: usize = clip.planes().iter().map(|&(w, h)| w * h * sample_bytes).sum();
+    let frame_bytes: usize = clip
+        .planes()
+        .iter()
+        .map(|&(w, h)| w * h * sample_bytes)
+        .sum();
     let after_line = |from: usize| {
         y4m[from..]
             .iter()
@@ -279,7 +283,9 @@ pub fn raw_decode(source: &Path, stream: u32, clip: &Clip) -> Result<Vec<u8>, Bo
             return Err(format!("no Y4M frame header at byte {at}").into());
         }
         at = after_line(at)?;
-        let frame = y4m.get(at..at + frame_bytes).ok_or("a Y4M frame is truncated")?;
+        let frame = y4m
+            .get(at..at + frame_bytes)
+            .ok_or("a Y4M frame is truncated")?;
         raw.extend_from_slice(frame);
         at += frame_bytes;
     }
