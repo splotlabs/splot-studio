@@ -488,15 +488,16 @@ fn multi_track_inventory_selection_and_acknowledgement() -> TestResult {
         .map(|t| (t.stream, t.width, t.height, t.attached_picture))
         .collect();
     // The PNG cover's size comes from its decoder; the bundled build has
-    // none (it needs zlib), so the size is unknown there and reads 0x0. An
-    // attached picture is never encoded and the app never shows its size.
+    // none (it needs zlib), so ffprobe reports 0x0 there: the size is
+    // unknown. An attached picture is never encoded and the app never shows
+    // its size.
     assert!(
         matches!(
             tracks.as_slice(),
             [
-                (0, 32, 16, false),
-                (1, 16, 8, false),
-                (5, 8, 8, true) | (5, 0, 0, true)
+                (0, Some(32), Some(16), false),
+                (1, Some(16), Some(8), false),
+                (5, Some(8), Some(8), true) | (5, None, None, true)
             ]
         ),
         "{tracks:?}"

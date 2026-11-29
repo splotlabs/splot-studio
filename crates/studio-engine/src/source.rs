@@ -227,8 +227,8 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
         video_tracks: vec![VideoTrack {
             stream: 0,
             codec: "y4m".to_owned(),
-            width: header.width,
-            height: header.height,
+            width: Some(header.width),
+            height: Some(header.height),
             attached_picture: false,
         }],
         omissions: Omissions::default(),
