@@ -97,7 +97,8 @@ pub struct EncodeProvenance {
     /// The size of the published file in bytes.
     pub bytes: u64,
     /// The published file as the engine read it. Absent for a job of an
-    /// older engine: then only the size and the picture count identify it.
+    /// older engine: then only the size and the picture count at the stream
+    /// default identify it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<PublishedFile>,
 }
@@ -125,14 +126,25 @@ impl EncodeProvenance {
     /// published: the same content and, at the stream default that the
     /// verification of the job decoded, the same number of pictures.
     /// Another operating point can give another number. A job that
-    /// recorded no digest can only be checked by the size.
+    /// recorded no digest is checked by the size and the picture count, so
+    /// only at the stream default; see [`Self::checkable`].
     #[must_use]
     pub fn published(&self, selection: LayerDecodeSelection, facts: &SideFacts) -> bool {
         let same = match &self.file {
             Some(file) => facts.digest.as_ref() == Some(&file.digest),
             None => facts.fingerprint.len == self.bytes,
         };
-        same && (selection != LayerDecodeSelection::Default || facts.outputs == Some(self.frames))
+        self.checkable(selection)
+            && same
+            && (selection != LayerDecodeSelection::Default || facts.outputs == Some(self.frames))
+    }
+
+    /// Whether Studio can check a file read at `selection` against this
+    /// job. The size of a job that recorded no digest identifies its file
+    /// only with the picture count of the stream default.
+    #[must_use]
+    pub fn checkable(&self, selection: LayerDecodeSelection) -> bool {
+        self.file.is_some() || selection == LayerDecodeSelection::Default
     }
 }
 
@@ -340,6 +352,13 @@ pub enum PairingRefusal {
     /// The stream is not the file its encode job published.
     #[error("The file of side {0} is not the file its encode job published.")]
     ResultChanged(Side),
+    /// The stream is read at another operating point than the stream
+    /// default, and its encode job recorded only the size of its file.
+    #[error(
+        "Side {0} comes from an older encode job. Studio cannot check the file of an older \
+         encode job at another operating point."
+    )]
+    OlderJob(Side),
     /// The engine did not count the outputs of a stream.
     #[error("The output count of side {0} is unknown.")]
     Uncounted(Side),
@@ -442,8 +461,8 @@ impl ComparisonSession {
     /// Checks the facts of both sides against the setup.
     ///
     /// # Errors
-    /// When the source or a result no longer matches its encode job, or a
-    /// stream has no output count.
+    /// When the source or a result no longer matches its encode job, Studio
+    /// cannot check a result against its job, or a stream has no output count.
     pub fn resolve(
         setup: ComparisonSetup,
         codec_revision: String,
@@ -455,6 +474,9 @@ impl ComparisonSession {
                 return Err(PairingRefusal::Uncounted(side));
             }
             match &input.encode {
+                Some(encode) if !encode.checkable(input.selection) => {
+                    Err(PairingRefusal::OlderJob(side))
+                }
                 Some(encode) if !encode.published(input.selection, facts) => {
                     Err(PairingRefusal::ResultChanged(side))
                 }
