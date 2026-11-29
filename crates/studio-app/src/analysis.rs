@@ -38,10 +38,12 @@
 //!   file until it is read again, and it is read only once it is shown
 //!   ([`Analysis::read_shown`]). Its view applies only when the new read
 //!   is of the same file ([`same_file`]); otherwise the document waits as
-//!   [`Phase::Changed`] until the user reads it as a new file. A size or
-//!   modification time that already differs is a change found without a
-//!   read. A path with nothing at it is [`Phase::Missing`] until the user
-//!   locates the file.
+//!   [`Phase::Changed`] until the user reads it as a new file. The open
+//!   sends the file that the view expects ([`Restore::expected`]): the
+//!   engine compares it before it scans, so a size or modification time
+//!   that already differs is a change found without a scan, and the window
+//!   thread reads no file metadata. A path with nothing at it is
+//!   [`Phase::Missing`] until the user locates the file.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +52,7 @@ use studio_domain::analysis::{
     AnalysisFailure, DocumentSummary, KindFilter, LayerFilter, LocateTarget, ProblemKind, Row,
     RowFilter, ScanOutcome,
 };
-use studio_domain::job::WirePath;
+use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
@@ -89,7 +91,7 @@ pub use entropy::EntropyInput;
 use evidence::{Pick, Request as EvidenceRequest, VIEW_ROWS};
 pub use layers::LayerInput;
 
-use crate::recovery::{Disk, Kind, RestoredView};
+use crate::recovery::RestoredView;
 
 /// Documents open at once: the inspect process keeps at most four.
 pub const MAX_DOCUMENTS: usize = 4;
@@ -475,31 +477,18 @@ impl Analysis {
     }
 
     /// Reads the shown document when it is not read yet; the others wait
-    /// until they are shown, so none of them delays it. With nothing at its
-    /// path on `disk` it becomes [`Phase::Missing`]. When its size or
-    /// modification time on `disk` already differ from its restored view's,
-    /// it becomes [`Phase::Changed`] without a read.
-    pub fn read_shown(&mut self, disk: &dyn Disk) -> Vec<Effect> {
+    /// until they are shown, so none of them delays it. The engine answers
+    /// [`Phase::Missing`] when nothing is at its path, and [`Phase::Changed`]
+    /// without a scan when the file is not the one its restored view expects.
+    pub fn read_shown(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         let at = self.shown;
-        let Some(doc) = self.documents.get_mut(at) else {
-            return out;
-        };
-        if doc.phase != Phase::Unread {
-            return out;
-        }
-        self.dirty = true;
-        if disk.kind(&doc.path) == Kind::Missing {
-            doc.phase = Phase::Missing;
-        } else if let Some((restore, now)) = doc
-            .restore
-            .as_ref()
-            .and_then(|r| disk.fingerprint(&doc.path).map(|now| (r, now)))
-            && !same_file(restore.fingerprint, now)
-            && !restore.needs_read(now)
+        if self
+            .documents
+            .get(at)
+            .is_some_and(|doc| doc.phase == Phase::Unread)
         {
-            doc.phase = Phase::Changed { now };
-        } else {
+            self.dirty = true;
             self.read(at, &mut out);
         }
         out
@@ -1021,13 +1010,18 @@ impl Analysis {
         let (path, origin, restore) = (old.path.clone(), old.origin.clone(), old.restore.clone());
         let output_target = old.output_target.clone();
         let source = WirePath::from_path(&path);
+        let expected = restore.as_ref().map(Restore::expected);
         let mut doc = Document::new(path, origin, restore);
         doc.output_target = output_target;
         doc.id = id;
         doc.phase = Phase::Opening;
         self.documents[at] = doc;
         self.send(id, Asked::Open, out, move |document| {
-            Command::AnalysisOpenProgressive { document, source }
+            Command::AnalysisOpenProgressive {
+                document,
+                source,
+                expected,
+            }
         });
     }
 
@@ -1169,6 +1163,7 @@ impl Analysis {
             (Asked::Open, Event::AnalysisOpened { summary, .. }) => {
                 self.opened(at, summary, out);
             }
+            (Asked::Open, Event::AnalysisChanged { found, .. }) => self.changed(at, found),
             (
                 Asked::Page { generation, first },
                 Event::AnalysisPage {
@@ -1260,6 +1255,16 @@ impl Analysis {
             }
             _ => "Studio could not confirm that the engine cleared the index cache.".into(),
         });
+    }
+
+    /// The engine found another file than the restored view expects, before
+    /// it scanned. It holds no read of the file.
+    fn changed(&mut self, at: usize, found: SourceFingerprint) {
+        let doc = &mut self.documents[at];
+        if doc.in_engine() {
+            doc.pending_batch = None;
+            doc.phase = Phase::Changed { now: found };
+        }
     }
 
     /// Apply the final summary and restore the view for this source.
@@ -1431,6 +1436,7 @@ impl Analysis {
         let doc = &mut self.documents[at];
         match asked {
             Asked::Open => match code {
+                Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
                 Some(AnalysisFailure::Cancelled) => doc.fail(
                     "Reading was cancelled before anything was read.".to_owned(),
                     ReadEnd::Cancel,
@@ -1993,6 +1999,7 @@ fn page_fits(first: u64, total: u64, len: usize) -> bool {
 fn reply_document(event: &Event) -> Option<u64> {
     match event {
         Event::AnalysisOpened { document: d, .. }
+        | Event::AnalysisChanged { document: d, .. }
         | Event::AnalysisOpenProgress { document: d, .. }
         | Event::AnalysisPage { document: d, .. }
         | Event::AnalysisLocated { document: d, .. }

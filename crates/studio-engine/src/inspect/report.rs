@@ -114,6 +114,7 @@ fn failure_reason(code: AnalysisFailure) -> &'static str {
         AnalysisFailure::Unsupported => "The worker cannot validate this source.",
         AnalysisFailure::SourceChanged => "The source changed during processing.",
         AnalysisFailure::Io => "The worker could not read the source.",
+        AnalysisFailure::Missing => "The source is missing.",
         AnalysisFailure::Cancelled => "Validation was interrupted before a report was available.",
         AnalysisFailure::LimitReached => "The worker reached a resource limit.",
     }

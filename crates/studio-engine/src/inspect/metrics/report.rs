@@ -245,6 +245,7 @@ const fn failure_reason(code: AnalysisFailure) -> &'static str {
         }
         AnalysisFailure::SourceChanged => "An input changed. Its rows were dropped.",
         AnalysisFailure::Io => "The engine could not read an input.",
+        AnalysisFailure::Missing => "An input is missing.",
         AnalysisFailure::Cancelled => "The measurement was stopped.",
         AnalysisFailure::LimitReached => "The engine reached a resource limit.",
     }

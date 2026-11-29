@@ -21,7 +21,7 @@ use crate::compare::pictures::{Mode, SavedView};
 use crate::compare::{Compare, SavedComparison};
 use crate::decisions::Decisions;
 use crate::journal::{JournalDocument, JournalOrigin, JournalRead, JournalView, JournalWorkspace};
-use crate::recovery::{Disk, Kind, RestoredView};
+use crate::recovery::RestoredView;
 use crate::testing::{Scratch, abs};
 use crate::workspace::Workspace;
 
@@ -771,20 +771,21 @@ fn the_record_is_bounded_and_knows_what_no_file_holds() {
     assert!(!Investigation::restored(Record::default()).unsaved());
 }
 
-/// A disk where `gone.ivf` is missing and each other file has 90 bytes.
-struct Moved;
-
-impl Disk for Moved {
-    fn kind(&self, path: &Path) -> Kind {
-        if path.ends_with("gone.ivf") {
-            Kind::Missing
-        } else {
-            Kind::File
+/// The engine's answer to the open of `path`: `gone.ivf` is missing and
+/// each other file has 90 bytes.
+fn moved(document: u64, path: &Path) -> studio_domain::protocol::Event {
+    use studio_domain::protocol::Event;
+    if path.ends_with("gone.ivf") {
+        Event::AnalysisFailed {
+            document,
+            code: studio_domain::analysis::AnalysisFailure::Missing,
+            message: "nothing is at the path".into(),
         }
-    }
-
-    fn fingerprint(&self, _path: &Path) -> Option<SourceFingerprint> {
-        Some(fingerprint(90))
+    } else {
+        Event::AnalysisChanged {
+            document,
+            found: fingerprint(90),
+        }
     }
 }
 
@@ -830,7 +831,17 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
     // The first two are shown and looked at. The third is never shown.
     for at in 0..2 {
         let _ = analysis.input(analysis::Input::Show(at));
-        assert_eq!(analysis.read_shown(&Moved), []);
+        let [open] = &analysis.read_shown()[..] else {
+            unreachable!("one open")
+        };
+        let studio_domain::protocol::Command::AnalysisOpenProgressive {
+            document, source, ..
+        } = &open.command
+        else {
+            unreachable!("{open:?}")
+        };
+        let path = source.to_path_buf().unwrap_or_default();
+        assert_eq!(analysis.event(open.request_id, moved(*document, &path)), []);
     }
     let compare = Compare::restored(Some(comparison(
         &folder.join("a.ivf"),

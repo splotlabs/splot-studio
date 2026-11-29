@@ -387,7 +387,7 @@ impl Session {
     /// shown, and a restored comparison once Compare is shown.
     fn read_if_shown(&mut self) {
         if self.state.workspace() == Workspace::Analyze {
-            let effects = self.analysis.read_shown(&RealDisk);
+            let effects = self.analysis.read_shown();
             self.send_inspect(effects);
         }
         self.read_compare_if_shown();

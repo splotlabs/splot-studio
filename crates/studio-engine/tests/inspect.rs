@@ -28,7 +28,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio};
 
 use common::{Clip, TestResult, run_job, spec};
 use studio_domain::analysis::{
-    AnalysisFailure, DocumentSummary, Element, Framing, KindFilter, LocateTarget,
+    AnalysisFailure, DocumentSummary, Element, ExpectedFile, Framing, KindFilter, LocateTarget,
     MAX_PAGE_ELEMENTS, ObuFact, ProblemKind, Row, RowFilter, ScanOutcome, Span,
 };
 use studio_domain::identity::{IdentityCompletion, IdentityKind};
@@ -113,6 +113,7 @@ impl Inspect {
         match self.ask(Command::AnalysisOpen {
             document,
             source: WirePath::from_path(path),
+            expected: None,
         })? {
             Event::AnalysisOpened {
                 document: d,
@@ -607,6 +608,7 @@ fn progressive_open_serves_pages_before_its_terminal_reply() -> TestResult {
         Command::AnalysisOpenProgressive {
             document: 1,
             source: WirePath::from_path(&path),
+            expected: None,
         },
         Command::AnalysisPage {
             document: 1,
@@ -699,6 +701,7 @@ fn a_cancel_and_the_open_it_cancels_agree() -> TestResult {
         Command::AnalysisOpen {
             document: 1,
             source: source.clone(),
+            expected: None,
         },
         Command::AnalysisCancel { document: 1 },
     ])?;
@@ -749,6 +752,7 @@ fn a_cancel_and_the_open_it_cancels_agree() -> TestResult {
     let reused = inspect.ask(Command::AnalysisOpen {
         document: 1,
         source: source.clone(),
+        expected: None,
     })?;
     assert_eq!(failure(&reused), Some(AnalysisFailure::InvalidRequest));
     let summary = inspect.open(2, &path)?;
@@ -837,6 +841,7 @@ fn versions_foreign_commands_and_the_document_limit() -> TestResult {
     let fifth = inspect.ask(Command::AnalysisOpen {
         document: 5,
         source: WirePath::from_path(&path),
+        expected: None,
     })?;
     assert_eq!(failure(&fifth), Some(AnalysisFailure::LimitReached));
     assert!(matches!(
@@ -853,8 +858,29 @@ fn versions_foreign_commands_and_the_document_limit() -> TestResult {
     let refused = inspect.ask(Command::AnalysisOpen {
         document: 7,
         source: WirePath::from_path(&empty),
+        expected: None,
     })?;
     assert_eq!(failure(&refused), Some(AnalysisFailure::Unsupported));
+    // The expected file is compared before the scan: the empty file is not
+    // read, so its framing is not refused.
+    let other = inspect.ask(Command::AnalysisOpen {
+        document: 8,
+        source: WirePath::from_path(&empty),
+        expected: Some(ExpectedFile::Size { len: 1 }),
+    })?;
+    assert_eq!(
+        other,
+        Event::AnalysisChanged {
+            document: 8,
+            found: common::fingerprint(&empty),
+        }
+    );
+    let gone = inspect.ask(Command::AnalysisOpen {
+        document: 9,
+        source: WirePath::from_path(&dir.path().join("gone.ivf")),
+        expected: None,
+    })?;
+    assert_eq!(failure(&gone), Some(AnalysisFailure::Missing));
     Ok(())
 }
 
@@ -871,10 +897,12 @@ fn cancelling_one_open_leaves_another_alone() -> TestResult {
         Command::AnalysisOpen {
             document: 1,
             source: source.clone(),
+            expected: None,
         },
         Command::AnalysisOpen {
             document: 2,
             source,
+            expected: None,
         },
         Command::AnalysisCancel { document: 2 },
     ])?;
@@ -1004,10 +1032,12 @@ fn a_cancel_does_not_hide_why_an_open_failed() -> TestResult {
         Command::AnalysisOpen {
             document: 4,
             source: WirePath::from_path(&long),
+            expected: None,
         },
         Command::AnalysisOpen {
             document: 5,
             source: WirePath::from_path(&small),
+            expected: None,
         },
         Command::AnalysisCancel { document: 5 },
     ])?;
@@ -1061,11 +1091,13 @@ fn a_document_closed_while_read_frees_its_slot() -> TestResult {
         Command::AnalysisOpen {
             document: 4,
             source: WirePath::from_path(&long),
+            expected: None,
         },
         Command::AnalysisClose { document: 4 },
         Command::AnalysisOpen {
             document: 5,
             source: WirePath::from_path(&small),
+            expected: None,
         },
     ])?;
     let mut answers = std::collections::HashMap::new();

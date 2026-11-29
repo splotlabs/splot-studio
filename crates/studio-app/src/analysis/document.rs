@@ -7,7 +7,10 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use studio_domain::analysis::{DocumentSummary, Element, Row, RowFilter, SourceDigest, Span};
+pub use studio_domain::analysis::same_file;
+use studio_domain::analysis::{
+    DocumentSummary, Element, ExpectedFile, Row, RowFilter, SourceDigest, Span,
+};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, PictureSurface};
@@ -60,7 +63,7 @@ pub enum Phase {
         /// The file as it is now.
         now: SourceFingerprint,
     },
-    /// Restored, and nothing is at its path now.
+    /// Nothing is at its path.
     Missing,
     /// It has no facts: why, for the user.
     Failed {
@@ -124,13 +127,6 @@ pub struct Saved {
     pub restore: Option<Restore>,
 }
 
-/// Whether two readings are of the same file. A file system that reports
-/// no modification time cannot tell, so that is never the same.
-#[must_use]
-pub fn same_file(a: SourceFingerprint, b: SourceFingerprint) -> bool {
-    a.len == b.len && a.modified.is_some() && a.modified == b.modified
-}
-
 /// The digest of `summary` when the read hashed the whole file.
 #[must_use]
 pub fn whole_digest(summary: &DocumentSummary) -> Option<&SourceDigest> {
@@ -152,11 +148,19 @@ impl Restore {
         }
     }
 
-    /// Whether only a read can tell if the file that is `now` at the path
-    /// is the file this view was made on.
+    /// What the next read must find at the path before it scans. With a
+    /// digest, only the content can tell, so only another size is a change
+    /// before the scan.
     #[must_use]
-    pub fn needs_read(&self, now: SourceFingerprint) -> bool {
-        self.digest.is_some() && self.fingerprint.len == now.len
+    pub const fn expected(&self) -> ExpectedFile {
+        match self.digest {
+            Some(_) => ExpectedFile::Size {
+                len: self.fingerprint.len,
+            },
+            None => ExpectedFile::Same {
+                fingerprint: self.fingerprint,
+            },
+        }
     }
 }
 

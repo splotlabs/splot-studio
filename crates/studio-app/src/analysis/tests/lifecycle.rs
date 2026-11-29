@@ -5,33 +5,11 @@
 //! the same file, kept with their view when a read is cancelled, fails or
 //! loses its engine.
 
-use studio_domain::analysis::Problem;
+use studio_domain::analysis::{ExpectedFile, Problem, SourceDigest};
 
 use crate::recovery::RestoredView;
 
 use super::*;
-
-/// A disk where every path is `kind`.
-struct Everything(Kind);
-
-impl Disk for Everything {
-    fn kind(&self, _: &std::path::Path) -> Kind {
-        self.0
-    }
-}
-
-/// A disk where every path is a file with this size and modification time.
-struct Stat(SourceFingerprint);
-
-impl Disk for Stat {
-    fn kind(&self, _: &std::path::Path) -> Kind {
-        Kind::File
-    }
-
-    fn fingerprint(&self, _: &std::path::Path) -> Option<SourceFingerprint> {
-        Some(self.0)
-    }
-}
 
 const PATH: &str = "/media/clip.obu";
 
@@ -103,7 +81,7 @@ fn a_restored_document_shows_nothing_until_it_is_read_again_from_the_same_file()
         [saved(Some(restore(200, Some(151), type_7())))]
     );
 
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     assert_eq!(opens(&effects), [1]);
     assert!(analysis.needs_engine());
     engine.settle(&mut analysis, effects);
@@ -114,17 +92,37 @@ fn a_restored_document_shows_nothing_until_it_is_read_again_from_the_same_file()
     // OBU 151 is type 7, row 75 of the type-7 rows.
     assert_eq!(selected(&analysis), Some((151, Position::Row(75))));
     // Read once: a second call reads nothing.
-    assert_eq!(analysis.read_shown(&Everything(Kind::File)).len(), 0);
+    assert_eq!(analysis.read_shown().len(), 0);
 }
 
 #[test]
 fn a_changed_file_waits_until_it_is_read_as_new() {
     let engine = Engine { rows: stream(200) };
-    // Recorded at another length: not the same file.
-    let old = restore(120, Some(3), type_7());
+    // The same size and time, but the content of the view differs: only a
+    // scan can tell.
+    let old = Restore {
+        digest: Some(SourceDigest {
+            sha256: "0".repeat(64),
+            bytes: fingerprint(200).len,
+        }),
+        ..restore(200, Some(3), type_7())
+    };
+    let changed = DocumentSummary {
+        digest: Some(Box::new(SourceDigest {
+            sha256: "1".repeat(64),
+            bytes: fingerprint(200).len,
+        })),
+        ..summary(200)
+    };
     let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
-    let after_open = engine.answer(&mut analysis, effects);
+    let effects = analysis.read_shown();
+    let after_open = analysis.event(
+        effects[0].request_id,
+        Event::AnalysisOpened {
+            document: 1,
+            summary: changed,
+        },
+    );
     // Nothing of the new read is asked for or shown: the engine gives it
     // back.
     assert!(
@@ -160,39 +158,111 @@ fn a_changed_file_waits_until_it_is_read_as_new() {
     );
 }
 
-/// A size or modification time that already differs shows the change
-/// without a read of the file; Read as New then reads it.
+/// The open of a restored view sends the file that the view expects. A size
+/// or modification time that already differs is a change that the engine
+/// answers before it scans; Read as New then reads the file.
 #[test]
-fn a_changed_size_or_time_waits_without_a_read() {
+fn a_changed_size_or_time_waits_without_a_scan() {
     let engine = Engine { rows: stream(200) };
-    let old = restore(200, Some(3), type_7());
-    let later = SourceFingerprint {
+    let earlier = SourceFingerprint {
         modified: Some((1, 0)),
         ..fingerprint(200)
     };
-    for now in [fingerprint(120), later] {
+    for then in [fingerprint(120), earlier] {
+        let old = Restore {
+            fingerprint: then,
+            ..restore(200, Some(3), type_7())
+        };
         let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-        assert_eq!(analysis.read_shown(&Stat(now)), []);
+        let effects = analysis.read_shown();
+        assert!(
+            matches!(
+                commands(&effects)[..],
+                [Command::AnalysisOpenProgressive {
+                    expected: Some(ExpectedFile::Same { fingerprint }),
+                    ..
+                }] if *fingerprint == then
+            ),
+            "{effects:?}"
+        );
+        assert_eq!(engine.answer(&mut analysis, effects), []);
+        let now = fingerprint(200);
         assert_eq!(*doc(&analysis).phase(), Phase::Changed { now });
         assert!(!analysis.needs_engine());
         assert_eq!(analysis.saved().0, [saved(Some(old.clone()))]);
         // Closing it has no read to close.
         let mut closed = restored(vec![saved(Some(old.clone()))], 0, 0);
-        closed.read_shown(&Stat(now));
+        let effects = closed.read_shown();
+        engine.settle(&mut closed, effects);
         assert_eq!(closed.input(Input::Close), []);
 
         let effects = analysis.input(Input::Resolve);
-        assert_eq!(opens(&effects), [1]);
+        assert!(
+            matches!(
+                commands(&effects)[..],
+                [Command::AnalysisOpenProgressive { expected: None, .. }]
+            ),
+            "{effects:?}"
+        );
         engine.settle(&mut analysis, effects);
         assert!(doc(&analysis).summary().is_some());
         assert_eq!(doc(&analysis).filter(), RowFilter::default());
         assert!(doc(&analysis).selected().is_none());
     }
     // The same size and time: it is read, and the engine's reading decides.
-    let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-    let effects = analysis.read_shown(&Stat(fingerprint(200)));
+    let mut analysis = restored(vec![saved(Some(restore(200, Some(3), type_7())))], 0, 0);
+    let effects = analysis.read_shown();
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis).map(|s| s.0), Some(3));
+}
+
+/// A view with a digest expects only its size before the scan: the content
+/// decides after it.
+#[test]
+fn a_view_with_a_digest_expects_only_its_size() {
+    let view = Restore {
+        digest: Some(SourceDigest {
+            sha256: "0".repeat(64),
+            bytes: fingerprint(200).len,
+        }),
+        ..restore(200, None, RowFilter::default())
+    };
+    assert_eq!(
+        view.expected(),
+        ExpectedFile::Size {
+            len: fingerprint(200).len
+        }
+    );
+    let mut analysis = restored(vec![saved(Some(view))], 0, 0);
+    let effects = analysis.read_shown();
+    assert!(
+        matches!(
+            commands(&effects)[..],
+            [Command::AnalysisOpenProgressive {
+                expected: Some(ExpectedFile::Size { len }),
+                ..
+            }] if *len == fingerprint(200).len
+        ),
+        "{effects:?}"
+    );
+}
+
+/// The window thread decides nothing from the disk: a restored document
+/// at a path that does not exist on this computer is sent to the engine,
+/// which reads the metadata.
+#[test]
+fn a_restored_read_reads_no_metadata_on_the_window_thread() {
+    let mut analysis = restored(
+        vec![Saved {
+            path: PathBuf::from("/no such folder/r86 clip.obu"),
+            ..saved(Some(restore(200, Some(3), type_7())))
+        }],
+        0,
+        0,
+    );
+    let effects = analysis.read_shown();
+    assert_eq!(opens(&effects), [1]);
+    assert_eq!(*doc(&analysis).phase(), Phase::Opening);
 }
 
 /// Only the shown document is read; another one is read when it is shown,
@@ -205,17 +275,17 @@ fn only_the_shown_document_is_read() {
         ..saved(Some(restore(20, Some(2), RowFilter::default())))
     };
     let mut analysis = restored(vec![at("/a"), at("/b"), at("/c")], 1, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     assert_eq!(opens(&effects), [1]);
     let phases: Vec<_> = analysis.documents().iter().map(Document::phase).collect();
     assert_eq!(phases, [&Phase::Unread, &Phase::Opening, &Phase::Unread]);
     engine.settle(&mut analysis, effects);
     assert_eq!(selected(&analysis).map(|s| s.0), Some(2));
     // Reading again reads nothing.
-    assert_eq!(analysis.read_shown(&Everything(Kind::File)), []);
+    assert_eq!(analysis.read_shown(), []);
     // Shown: read.
     analysis.input(Input::Show(2));
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     assert_eq!(opens(&effects), [2]);
     assert_eq!(*analysis.documents()[0].phase(), Phase::Unread);
 }
@@ -230,11 +300,11 @@ fn closing_the_shown_document_reads_the_next_one() {
         ..saved(None)
     };
     let mut analysis = restored(vec![at("/a"), at("/b"), at("/c")], 0, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     engine.settle(&mut analysis, effects);
     analysis.input(Input::Close);
     assert_eq!(doc(&analysis).path(), std::path::Path::new("/b"));
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     assert_eq!(opens(&effects), [2]);
     assert_eq!(*analysis.documents()[1].phase(), Phase::Unread);
 }
@@ -247,11 +317,11 @@ fn an_engine_stop_ends_only_the_reads_it_held() {
     let engine = Engine { rows: stream(10) };
     let changed = saved(Some(restore(99, None, type_7())));
     let mut analysis = restored(vec![changed.clone()], 0, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     engine.settle(&mut analysis, effects);
     // Closing it has no read to close.
     let mut closed = restored(vec![changed], 0, 0);
-    let effects = closed.read_shown(&Everything(Kind::File));
+    let effects = closed.read_shown();
     engine.settle(&mut closed, effects);
     assert_eq!(closed.input(Input::Close), []);
 
@@ -291,19 +361,32 @@ fn no_modification_time_is_never_the_same_file() {
 fn a_missing_file_waits_for_its_new_place_and_is_checked_there() {
     let engine = Engine { rows: stream(200) };
     let mut analysis = restored(vec![saved(Some(restore(200, Some(8), type_7())))], 0, 0);
-    // Nothing at the path: no process is needed and nothing is read.
-    let effects = analysis.read_shown(&Everything(Kind::Missing));
-    assert_eq!(effects.len(), 0);
+    // Nothing at the path: the engine says so, and nothing is read.
+    let effects = analysis.read_shown();
+    assert_eq!(opens(&effects), [1]);
+    let next = analysis.event(
+        effects[0].request_id,
+        Event::AnalysisFailed {
+            document: 1,
+            code: AnalysisFailure::Missing,
+            message: "nothing is at the path".into(),
+        },
+    );
+    assert_eq!(next, []);
     assert_eq!(*doc(&analysis).phase(), Phase::Missing);
     assert!(!analysis.needs_engine());
+    assert_eq!(
+        analysis.saved().0,
+        [saved(Some(restore(200, Some(8), type_7())))]
+    );
     // The file located there is checked as a restored one is.
     let effects = analysis.input(Input::Relink {
         missing: PathBuf::from(PATH),
         to: PathBuf::from("/moved/clip.obu"),
     });
     assert_eq!(effects.len(), 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
-    assert_eq!(opens(&effects), [1]);
+    let effects = analysis.read_shown();
+    assert_eq!(opens(&effects), [2]);
     engine.settle(&mut analysis, effects);
     assert_eq!(
         doc(&analysis).path(),
@@ -440,7 +523,7 @@ fn a_restored_view_the_file_does_not_offer_is_not_applied() {
         layer: None,
     };
     let mut analysis = restored(vec![saved(Some(restore(20, Some(20), odd)))], 0, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     let next = engine.answer(&mut analysis, effects);
     // No locate for an element past the end.
     assert!(
@@ -540,7 +623,7 @@ fn jobs_list_each_read_with_its_own_state() {
     );
     assert_eq!(states(&analysis), []);
     analysis.documents[1].phase = Phase::Missing;
-    let first = analysis.read_shown(&Everything(Kind::File));
+    let first = analysis.read_shown();
     let second = analysis.input(Input::Open(vec![PathBuf::from("/media/b.obu")]));
     let third = analysis.input(Input::Open(vec![PathBuf::from("/media/c.obu")]));
     assert_eq!(
@@ -620,7 +703,7 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     let engine = Engine { rows: stream(200) };
     let old = restore(200, Some(151), type_7());
     let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-    let open = analysis.read_shown(&Everything(Kind::File));
+    let open = analysis.read_shown();
     // The read is cancelled after 20 OBUs, long before OBU 151.
     let next = analysis.event(
         open[0].request_id,
@@ -639,7 +722,7 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     assert_eq!(selected(&analysis).map(|s| s.0), Some(151));
     // A choice of the user's own replaces the restored view.
     let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-    let open = analysis.read_shown(&Everything(Kind::File));
+    let open = analysis.read_shown();
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
@@ -666,7 +749,7 @@ fn only_a_real_choice_replaces_the_kept_view() {
     let engine = Engine { rows: stream(200) };
     let old = restore(200, Some(151), type_7());
     let mut analysis = restored(vec![saved(Some(old.clone()))], 0, 0);
-    let open = analysis.read_shown(&Everything(Kind::File));
+    let open = analysis.read_shown();
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
@@ -744,7 +827,7 @@ fn the_tab_operating_point_grain_surface_and_zoom_apply_again_only_to_the_same_f
         kept(&analysis),
         Some((5, point, skip_u4.0, skip_u4.1, skip_u4.2))
     );
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     engine.settle(&mut analysis, effects);
     let shown = doc(&analysis);
     assert!(shown.summary().is_some());
@@ -771,7 +854,7 @@ fn the_tab_operating_point_grain_surface_and_zoom_apply_again_only_to_the_same_f
     // Another file at the path: nothing of the view applies. Read as New
     // starts from the defaults.
     let mut analysis = restored(vec![saved(Some(view(120)))], 0, 0);
-    let effects = analysis.read_shown(&Everything(Kind::File));
+    let effects = analysis.read_shown();
     let after_open = engine.answer(&mut analysis, effects);
     engine.settle(&mut analysis, after_open);
     assert!(matches!(doc(&analysis).phase(), Phase::Changed { .. }));
