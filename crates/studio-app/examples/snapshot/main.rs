@@ -100,8 +100,8 @@ fn track(stream: u32, codec: &str, width: u32, height: u32, attached_picture: bo
     VideoTrack {
         stream,
         codec: codec.into(),
-        width,
-        height,
+        width: Some(width),
+        height: Some(height),
         attached_picture,
     }
 }

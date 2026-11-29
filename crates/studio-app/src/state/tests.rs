@@ -46,8 +46,8 @@ fn track(stream: u32, attached_picture: bool) -> VideoTrack {
     VideoTrack {
         stream,
         codec: if attached_picture { "mjpeg" } else { "h264" }.into(),
-        width: 640,
-        height: 360,
+        width: Some(640),
+        height: Some(360),
         attached_picture,
     }
 }
