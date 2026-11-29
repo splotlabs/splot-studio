@@ -52,7 +52,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 38;
+pub const PROTOCOL_VERSION: u32 = 39;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -209,10 +209,12 @@ pub enum Command {
         /// The job.
         job: JobSpec,
         /// Ask for [`Event::Picture`]s of the output so far, no larger than
-        /// this box. They never delay the job: the engine sends the newest
-        /// picture it has when the app can take one and skips the rest.
-        /// An invalid box does not refuse the job: it runs without pictures
-        /// after one [`Event::PictureUnavailable`] with generation `0`.
+        /// this box, with generation `0`; [`Self::LivePictures`] can change
+        /// this while the job runs. They never delay the job: the engine
+        /// sends the newest picture it has when the app can take one and
+        /// skips the rest. An invalid box does not refuse the job: it runs
+        /// without pictures after one [`Event::PictureUnavailable`] with
+        /// generation `0`.
         live: Option<PictureBox>,
     },
     /// Starts a job that waits for confirmation of its complete policy before writing.
@@ -221,6 +223,28 @@ pub enum Command {
         job: JobSpec,
         /// Optional live picture size, as in [`Self::Start`].
         live: Option<PictureBox>,
+    },
+    /// Job worker only. Changes the live pictures of the running encode
+    /// job; use the request ID of its `Start` or `StartChecked`. The job
+    /// applies it at its next temporal unit and picture. Later pictures
+    /// carry `generation` and fit `size`; `None` stops them, and the engine
+    /// then decodes nothing for them. Pictures that start again begin at
+    /// the next random access point, so the first one can wait for the next
+    /// key frame. The output is the same whatever is asked.
+    ///
+    /// The engine sends no reply to an accepted request. It ignores a
+    /// request for a job that has ended or stops, as a request can cross
+    /// the end, and a request for a job that makes no live pictures. It
+    /// refuses a request without a job of that request ID with
+    /// [`ErrorCode::WrongState`]. It answers a generation that is not
+    /// greater than the last one, or a box outside the supported range,
+    /// with one [`Event::PictureUnavailable`] with this generation, and the
+    /// last request stays in effect.
+    LivePictures {
+        /// Chosen by the app and increasing; `0` is the request of `Start`.
+        generation: u64,
+        /// The largest picture wanted, or `None` for no pictures.
+        size: Option<PictureBox>,
     },
     /// Confirms the complete policy from [`Event::JobPolicy`] on the same request ID.
     /// The worker resumes the job without a separate acknowledgement.

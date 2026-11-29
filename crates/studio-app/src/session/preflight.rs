@@ -319,7 +319,7 @@ impl Session {
         let Some((_, job)) = self.prepared.take_if(|(current, _)| *current == id) else {
             return Outcome::nothing();
         };
-        let live = Some(self.preview.live_box());
+        let live = self.preview.start_live(id);
         if let Err(detail) = self.send_job(id, Command::StartChecked { job, live }) {
             return self.dispatch(
                 Intent::Job {
@@ -382,7 +382,7 @@ impl Session {
         self.confirming = None;
     }
 
-    fn send_job(&mut self, id: u64, command: Command) -> Result<(), String> {
+    pub(super) fn send_job(&mut self, id: u64, command: Command) -> Result<(), String> {
         let Some((_, worker)) = self.job.as_mut().filter(|(current, _)| *current == id) else {
             return Err("The job worker stopped.".into());
         };

@@ -17,8 +17,16 @@
 //! newest is converted and offered at most once per [`INTERVAL`]; the
 //! offer replaces any picture not yet written, so a slow reader only ever
 //! gets fewer pictures.
+//!
+//! The app can change its [`Request`] while the job runs. The feed and the
+//! decoder read it at each unit, and the decoder reads it again for each
+//! picture, which carries its generation and fits its box. While no
+//! pictures are wanted, the feed copies no unit and the decoder is
+//! released; when they are wanted again, decoding starts at the next random
+//! access point.
 
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use splot_core::stream_reader::is_random_access_point;
@@ -49,6 +57,15 @@ pub struct Stream {
     pub frame_count: Option<u64>,
 }
 
+/// The live pictures the app wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Request {
+    /// Echoed on each picture made for this request.
+    pub generation: u64,
+    /// The largest picture; `None` means no pictures and no decoding.
+    pub size: Option<PictureBox>,
+}
+
 /// One message to the live decoder.
 #[derive(Debug)]
 pub enum Message {
@@ -65,29 +82,59 @@ pub enum Message {
         /// Units before this one were dropped: start a new decoder.
         restart: bool,
     },
+    /// The request changed.
+    Changed,
 }
 
 /// The job's end of the queue. Never blocks.
 #[derive(Debug)]
 pub struct Feed {
     tx: SyncSender<Message>,
+    request: Arc<Mutex<Request>>,
     next: u64,
     lost: bool,
 }
 
+/// The decoder's end of the queue, for [`run`].
+#[derive(Debug)]
+pub struct Units {
+    rx: Receiver<Message>,
+    request: Arc<Mutex<Request>>,
+}
+
+fn read(request: &Mutex<Request>) -> Request {
+    *request.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Feed {
-    /// A feed and the receiver for [`run`].
+    /// A feed that starts with `request`, and the units for [`run`].
     #[must_use]
-    pub fn new() -> (Self, Receiver<Message>) {
+    pub fn new(request: Request) -> (Self, Units) {
         let (tx, rx) = mpsc::sync_channel(QUEUE_UNITS);
+        let request = Arc::new(Mutex::new(request));
         (
             Self {
                 tx,
+                request: Arc::clone(&request),
                 next: 0,
                 lost: false,
             },
-            rx,
+            Units { rx, request },
         )
+    }
+
+    /// The request in effect.
+    #[must_use]
+    pub fn request(&self) -> Request {
+        read(&self.request)
+    }
+
+    /// Replaces the request from the next unit and the next picture on.
+    pub fn change(&mut self, request: Request) {
+        *self.request.lock().unwrap_or_else(PoisonError::into_inner) = request;
+        // Lets an idle decoder release itself. A full queue needs no
+        // message: its next unit has the same effect.
+        let _ = self.tx.try_send(Message::Changed);
     }
 
     /// The stream is starting.
@@ -101,6 +148,11 @@ impl Feed {
     pub fn packet(&mut self, data: &[u8]) {
         let index = self.next;
         self.next += 1;
+        if self.request().size.is_none() {
+            // The decoder starts again at a random access point.
+            self.lost = true;
+            return;
+        }
         let random_access = is_random_access_point(data);
         if self.lost && !random_access {
             return;
@@ -118,17 +170,17 @@ impl Feed {
     }
 }
 
-/// Decodes the units from `rx` until the feed is dropped, and hands the
-/// newest picture, at most once per [`INTERVAL`] and no larger than
-/// `size`, to `offer`.
-pub fn run(rx: &Receiver<Message>, size: PictureBox, offer: &dyn Fn(PictureHeader, Vec<u8>)) {
+/// Decodes the units until the feed is dropped, and hands the newest
+/// picture, at most once per [`INTERVAL`] and as the request in effect
+/// asks, to `offer`. Decodes nothing while the request wants no pictures.
+pub fn run(units: &Units, offer: &dyn Fn(PictureHeader, Vec<u8>)) {
+    let Units { rx, request } = units;
     let mut live = Live {
         stream: None,
         decoder: None,
         waiting: true,
         held: None,
         next_offer: Instant::now(),
-        size,
     };
     loop {
         let message = if live.held.is_some() {
@@ -136,7 +188,7 @@ pub fn run(rx: &Receiver<Message>, size: PictureBox, offer: &dyn Fn(PictureHeade
             match rx.recv_timeout(wait) {
                 Ok(message) => message,
                 Err(RecvTimeoutError::Timeout) => {
-                    live.offer(offer);
+                    live.offer(read(request), offer);
                     continue;
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -149,6 +201,9 @@ pub fn run(rx: &Receiver<Message>, size: PictureBox, offer: &dyn Fn(PictureHeade
         };
         match message {
             Message::Stream(stream) => live.stream = Some(stream),
+            Message::Unit { .. } | Message::Changed if read(request).size.is_none() => {
+                live.release();
+            }
             Message::Unit {
                 data,
                 index,
@@ -157,9 +212,10 @@ pub fn run(rx: &Receiver<Message>, size: PictureBox, offer: &dyn Fn(PictureHeade
             } => {
                 live.unit(&data, index, random_access, restart);
                 if Instant::now() >= live.next_offer {
-                    live.offer(offer);
+                    live.offer(read(request), offer);
                 }
             }
+            Message::Changed => {}
         }
     }
 }
@@ -172,10 +228,16 @@ struct Live {
     /// The newest picture not yet offered.
     held: Option<Picture>,
     next_offer: Instant,
-    size: PictureBox,
 }
 
 impl Live {
+    /// No pictures are wanted: drops the decoder and its pictures.
+    fn release(&mut self) {
+        self.decoder = None;
+        self.held = None;
+        self.waiting = true;
+    }
+
     fn unit(&mut self, data: &[u8], index: u64, random_access: bool, restart: bool) {
         if restart || self.waiting {
             self.waiting = true;
@@ -210,8 +272,9 @@ impl Live {
         Ok(())
     }
 
-    fn offer(&mut self, offer: &dyn Fn(PictureHeader, Vec<u8>)) {
-        let (Some(held), Some(stream)) = (self.held.take(), self.stream) else {
+    fn offer(&mut self, request: Request, offer: &dyn Fn(PictureHeader, Vec<u8>)) {
+        let (Some(held), Some(stream), Some(size)) = (self.held.take(), self.stream, request.size)
+        else {
             return;
         };
         let Some(frame) = stream::frame(&held) else {
@@ -224,11 +287,11 @@ impl Live {
         } else {
             stream.basis
         };
-        let rendered = picture::render(&frame, basis, PictureView::Fit, self.size);
+        let rendered = picture::render(&frame, basis, PictureView::Fit, size);
         let index = held.props().user_data;
         let (num, den) = stream.frame_rate;
         let header = PictureHeader {
-            generation: 0,
+            generation: request.generation,
             origin: PictureOrigin::Live,
             output: None,
             options: studio_domain::preview::PictureOptions::default(),
@@ -249,5 +312,69 @@ impl Live {
         drop(held);
         offer(header, rendered.pixels);
         self.next_offer = Instant::now() + INTERVAL;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BOX: PictureBox = PictureBox {
+        width: 40,
+        height: 30,
+    };
+
+    fn units(units: &Units) -> Vec<Message> {
+        units.rx.try_iter().collect()
+    }
+
+    /// While no pictures are wanted the decoder gets no unit to decode; it
+    /// is woken to release itself, and starts again at a random access
+    /// point (these test units are none, so none follows).
+    #[test]
+    fn no_unit_reaches_the_decoder_while_pictures_are_off() {
+        let (mut feed, rx) = Feed::new(Request {
+            generation: 0,
+            size: None,
+        });
+        for _ in 0..5 {
+            feed.packet(b"not a key frame");
+        }
+        assert!(units(&rx).is_empty());
+        feed.change(Request {
+            generation: 1,
+            size: Some(BOX),
+        });
+        feed.packet(b"not a key frame");
+        assert!(matches!(units(&rx).as_slice(), [Message::Changed]));
+        assert_eq!(
+            feed.request(),
+            Request {
+                generation: 1,
+                size: Some(BOX)
+            }
+        );
+
+        let (mut feed, rx) = Feed::new(Request {
+            generation: 0,
+            size: Some(BOX),
+        });
+        feed.packet(b"unit");
+        feed.change(Request {
+            generation: 1,
+            size: None,
+        });
+        feed.packet(b"unit");
+        assert!(matches!(
+            units(&rx).as_slice(),
+            [
+                Message::Unit {
+                    index: 0,
+                    restart: false,
+                    ..
+                },
+                Message::Changed
+            ]
+        ));
     }
 }
