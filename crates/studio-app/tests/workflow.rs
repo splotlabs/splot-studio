@@ -396,6 +396,7 @@ fn completed(item: &JournalItem) -> (&JobSpec, &JobReport) {
 
 /// Whether `state` is not a lost job whose temporary file waits for its
 /// cleanup, which runs on another thread after the loss.
+#[cfg(unix)]
 fn cleaned(state: Option<&JournalState>) -> bool {
     !matches!(
         state,
