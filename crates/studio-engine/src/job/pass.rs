@@ -76,6 +76,7 @@ pub(super) fn generate(
         destination: job.destination.clone(),
         frames,
         bytes,
+        published: None,
         checks: vec![check()],
         disclosures: Vec::new(),
         pass_digest: Some(digest),

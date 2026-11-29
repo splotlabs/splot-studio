@@ -1538,3 +1538,92 @@ fn reference_replay_links_slots_to_coded_offsets_and_rejects_source_changes() ->
     );
     Ok(())
 }
+
+/// The published file in a job report is the file as an analysis open
+/// reads it. Only that file opens as the result: another file of the same
+/// size and modification time, a normal change and a missing file are
+/// refused before the scan.
+#[test]
+fn only_the_file_a_job_published_opens_as_its_result() -> TestResult {
+    use sha2::{Digest, Sha256};
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.y4m");
+    Clip::new(32, 32, "420", 3).write(&source)?;
+    let encoded = dir.path().join("encoded.ivf");
+    let (_, end) = run_job(spec(&source, &encoded, OutputKind::Ivf), |_, _| {});
+    let Event::Completed { report } = end else {
+        return Err(format!("{end:?}").into());
+    };
+    let published = report.published.ok_or("a published file")?;
+    let bytes = fs::read(&encoded)?;
+    let sha256: String = Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    assert_eq!(published.fingerprint, common::fingerprint(&encoded));
+    assert_eq!(published.digest.sha256, sha256);
+    assert_eq!(published.digest.bytes, report.bytes);
+    #[cfg(unix)]
+    assert!(published.file_id.is_some(), "Unix has a native identity");
+
+    let mut inspect = Inspect::spawn()?;
+    let mut open = |document| {
+        inspect.ask(Command::AnalysisOpen {
+            document,
+            source: WirePath::from_path(&encoded),
+            expected: Some(published.expected()),
+        })
+    };
+    let Event::AnalysisOpened { summary, .. } = open(1)? else {
+        return Err("the published file opens".into());
+    };
+    assert_eq!(summary.digest.as_deref(), Some(&published.digest));
+    drop(open);
+    inspect.ask(Command::AnalysisClose { document: 1 })?;
+
+    // Another file of the same size and modification time in its place.
+    let modified = fs::metadata(&encoded)?.modified()?;
+    let other = dir.path().join("other.ivf");
+    let mut changed = bytes.clone();
+    if let Some(last) = changed.last_mut() {
+        *last ^= 1;
+    }
+    fs::write(&other, &changed)?;
+    fs::File::options()
+        .write(true)
+        .open(&other)?
+        .set_times(fs::FileTimes::new().set_modified(modified))?;
+    fs::rename(&other, &encoded)?;
+    assert_eq!(common::fingerprint(&encoded), published.fingerprint);
+    let mut open = |document| {
+        inspect.ask(Command::AnalysisOpen {
+            document,
+            source: WirePath::from_path(&encoded),
+            expected: Some(published.expected()),
+        })
+    };
+    if published.file_id.is_some() {
+        assert_eq!(
+            open(2)?,
+            Event::AnalysisChanged {
+                document: 2,
+                found: published.fingerprint,
+            }
+        );
+    }
+
+    // A normal change.
+    fs::write(&encoded, b"a normal change")?;
+    assert_eq!(
+        open(3)?,
+        Event::AnalysisChanged {
+            document: 3,
+            found: common::fingerprint(&encoded),
+        }
+    );
+
+    fs::remove_file(&encoded)?;
+    assert_eq!(failure(&open(4)?), Some(AnalysisFailure::Missing));
+    Ok(())
+}

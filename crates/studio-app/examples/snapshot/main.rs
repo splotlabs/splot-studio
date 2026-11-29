@@ -267,6 +267,7 @@ fn report(destination: &str, long: bool) -> JobReport {
         destination: WirePath::Utf8(destination.into()),
         frames: 300,
         bytes: 6_302_118,
+        published: None,
         checks: vec![
             Check {
                 kind: CheckKind::Structure,

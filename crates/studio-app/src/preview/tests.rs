@@ -769,6 +769,7 @@ fn the_scene_follows_the_file_from_source_to_live_to_result() {
                     destination: destination.clone(),
                     frames: 30,
                     bytes: 1,
+                    published: None,
                     checks: Vec::new(),
                     disclosures: Vec::new(),
                 },

@@ -51,7 +51,9 @@ pub use self::pictures::{
 pub use self::position::Position;
 
 use crate::analysis::SourceDigest;
-use crate::job::{ChromaLayout, JobPurpose, JobReport, JobSpec, SourceFingerprint, WirePath};
+use crate::job::{
+    ChromaLayout, JobPurpose, JobReport, JobSpec, PublishedFile, SourceFingerprint, WirePath,
+};
 use crate::layers::LayerDecodeSelection;
 use crate::options::{EffectiveOption, OptionRequest};
 use crate::preview::{GrainPolicy, SourceRef};
@@ -94,6 +96,10 @@ pub struct EncodeProvenance {
     pub frames: u64,
     /// The size of the published file in bytes.
     pub bytes: u64,
+    /// The published file as the engine read it. Absent for a job of an
+    /// older engine: then only the size and the picture count identify it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<PublishedFile>,
 }
 
 impl EncodeProvenance {
@@ -111,14 +117,20 @@ impl EncodeProvenance {
             effective: policy.to_vec(),
             frames: report.frames,
             bytes: report.bytes,
+            file: report.published.clone(),
         })
     }
 
-    /// Whether `facts` describe the file this job published: the same size
-    /// and the same number of pictures.
+    /// Whether `facts` describe the file this job published: the same
+    /// content and the same number of pictures. A job that recorded no
+    /// digest can only be checked by the size.
     #[must_use]
     pub fn published(&self, facts: &SideFacts) -> bool {
-        facts.fingerprint.len == self.bytes && facts.outputs == Some(self.frames)
+        let same = match &self.file {
+            Some(file) => facts.digest.as_ref() == Some(&file.digest),
+            None => facts.fingerprint.len == self.bytes,
+        };
+        same && facts.outputs == Some(self.frames)
     }
 }
 

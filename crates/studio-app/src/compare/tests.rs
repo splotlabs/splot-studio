@@ -32,6 +32,7 @@ fn job(frames: u64, bytes: u64) -> EncodeProvenance {
         effective: Vec::new(),
         frames,
         bytes,
+        file: None,
     }
 }
 

@@ -23,17 +23,18 @@ use std::time::{Duration, Instant};
 
 use splot_encode::trace::DecisionTrace;
 use splot_encode::{CancelToken, Config, ContentDescription, Encoder, PixelFormat, SourceFrame};
+use studio_domain::analysis::SourceDigest;
 use studio_domain::job::{
     Check, CheckOutcome, Failure, FailureCode, JobPurpose, JobReport, JobSpec, JobTiming, Progress,
-    SourceReader, Stage, WirePath,
+    PublishedFile, SourceFingerprint, SourceReader, Stage, WirePath,
 };
 use studio_domain::options::{EffectiveOption, FieldError, OPTIONS_SCHEMA_VERSION};
 use studio_domain::protocol::{Event, OptionsIdentity};
 use studio_domain::settings::{EncoderSettings, OutputKind};
-use studio_domain::trace::{TraceIdentity, TraceRequest};
+use studio_domain::trace::{FileDigest, TraceIdentity, TraceRequest};
 use thiserror::Error;
 
-use crate::output::{self, PacketSink};
+use crate::output::{self, FileId, PacketSink};
 use crate::source::{self, Selection, Source};
 use crate::{live, options, picture, trace, verify};
 use splot_encode::y4m::Y4mHeader;
@@ -271,8 +272,9 @@ fn execute_encode(
         kind: output_kind,
         frames,
     };
-    let mut checks = timed(&mut timing.verifying_us, || {
-        checked(temp.as_file(), expected, cancel)
+    let (mut checks, digest) = timed(&mut timing.verifying_us, || {
+        let checks = checked(temp.as_file(), expected, cancel)?;
+        Ok::<_, Stop>((checks, output_digest(temp.as_file(), cancel)?))
     })?;
     let pass_digest = verified_identity
         .map(|verified| final_pass(&source, verified, &mut checks, cancel))
@@ -282,7 +284,7 @@ fn execute_encode(
         .map(|(capture, trace_temp)| {
             timed(&mut timing.trace_us, || {
                 let taken = encoder.take_decision_trace();
-                let output = (temp.as_file(), frames);
+                let output = (digest.clone(), frames);
                 write_trace(
                     job,
                     (capture, taken, trace_temp),
@@ -299,11 +301,12 @@ fn execute_encode(
     report(Event::Stage {
         stage: Stage::Publishing,
     });
-    let bytes = output::publish(temp, destination)?;
+    let (bytes, file) = output::publish_file(temp, destination)?;
     Ok(JobReport {
         destination: job.destination.clone(),
         frames,
         bytes,
+        published: published_file(&file, destination, digest),
         checks,
         disclosures: source.facts.disclosures,
         pass_digest,
@@ -361,8 +364,8 @@ fn start_trace(
     Ok(Some((*request, trace::effective(policy))))
 }
 
-/// Writes the trace file of the verified `output` of `frames` frames to its
-/// temporary file. The inner error says why the job has no trace file. It
+/// Writes the trace file of the verified output, with its `output` digest
+/// and `frames` frames, to its temporary file. The inner error says why the job has no trace file. It
 /// does not stop the job.
 fn write_trace(
     job: &JobSpec,
@@ -371,28 +374,52 @@ fn write_trace(
         Option<DecisionTrace>,
         Result<tempfile::NamedTempFile, String>,
     ),
-    (output, frames): (&File, u64),
+    (output, frames): (FileDigest, u64),
     destination: &Path,
     control: &dyn Control,
 ) -> Result<Result<trace::Pending, String>, Stop> {
-    let cancel = control.cancel_flag();
-    let digest = trace::digest(output, &|| cancel.load(Ordering::Relaxed));
-    stop_if(cancel)?;
-    let capture = digest
-        .map(|output| trace::Capture {
-            request,
-            identity: TraceIdentity {
-                output,
-                output_frames: frames,
-                source: job.fingerprint,
-                video_stream: job.video_stream,
-                settings: job.settings.clone(),
-                options: options_identity(),
-            },
-            effective,
-        })
-        .map_err(|error| format!("cannot read the output for the trace: {error}"));
-    Ok(capture.and_then(|capture| trace::prepare(taken, capture, temp?, destination)))
+    stop_if(control.cancel_flag())?;
+    let capture = trace::Capture {
+        request,
+        identity: TraceIdentity {
+            output,
+            output_frames: frames,
+            source: job.fingerprint,
+            video_stream: job.video_stream,
+            settings: job.settings.clone(),
+            options: options_identity(),
+        },
+        effective,
+    };
+    Ok(temp.and_then(|temp| trace::prepare(taken, capture, temp, destination)))
+}
+
+/// The digest of all bytes of the verified temporary file.
+fn output_digest(file: &File, cancel: &AtomicBool) -> Result<FileDigest, Stop> {
+    trace::digest(file, &|| cancel.load(Ordering::Relaxed)).map_err(|error| {
+        if cancel.load(Ordering::Relaxed) {
+            Stop::Cancelled
+        } else {
+            output::output(format!("cannot read the output again: {error}"))
+        }
+    })
+}
+
+/// The published `file` at `path` as an analysis open reads it, with the
+/// `digest` of its verified bytes. `None` when its metadata cannot be read:
+/// the file is published, so the job does not fail.
+fn published_file(file: &File, path: &Path, digest: FileDigest) -> Option<PublishedFile> {
+    let metadata = file.metadata().ok()?;
+    Some(PublishedFile {
+        fingerprint: SourceFingerprint::of(&metadata),
+        file_id: FileId::of_file(file, path)
+            .ok()
+            .and_then(|id| id.export_identity(metadata.created().ok())),
+        digest: SourceDigest {
+            sha256: digest.sha256,
+            bytes: digest.bytes,
+        },
+    })
 }
 
 fn open_output(

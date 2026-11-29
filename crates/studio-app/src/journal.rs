@@ -29,6 +29,10 @@
 //! surface and the zoom of a document view, and the picture view of the
 //! comparison.
 //! Version 16 adds the experiment and the engine timing of a job report.
+//! Version 17 adds the published file of a job report: its size,
+//! modification time, native identity and digest. The encode job of a
+//! compared or experiment stream and a converted result in Analyze keep
+//! it. A report without it identifies its file by the size only.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -60,7 +64,8 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
-    Failure, FailureCode, JobReport, JobSpec, Omissions, SourceFacts, SourceFingerprint, WirePath,
+    Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile, SourceFacts,
+    SourceFingerprint, WirePath,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
@@ -77,7 +82,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 16;
+pub const VERSION: u32 = 17;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -179,6 +184,10 @@ pub enum JournalOrigin {
         source: WirePath,
         /// Its size when the job verified it.
         bytes: u64,
+        /// The file as the engine read it after it published it, absent
+        /// before version 17.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<PublishedFile>,
     },
 }
 
@@ -431,6 +440,7 @@ pub fn view(workspace: Workspace, saved: &[Saved], shown: usize) -> JournalView 
                         item: result.item,
                         source: WirePath::from_path(&result.source),
                         bytes: result.bytes,
+                        file: result.file.clone(),
                     },
                 },
                 read: saved.restore.clone().map(|r| JournalRead {
@@ -461,11 +471,13 @@ pub fn saved(dto: &JournalDocument) -> Option<Saved> {
             item,
             source,
             bytes,
+            file,
         } => Origin::Result(ResultOf {
             item: *item,
             source: source.to_path_buf().ok()?,
             output: path.clone(),
             bytes: *bytes,
+            file: file.clone(),
         }),
     };
     Some(Saved {
@@ -1113,6 +1125,7 @@ mod tests {
             pass_digest: None,
             frames: 5,
             bytes: 82,
+            published: None,
             checks: Vec::new(),
             disclosures: Vec::new(),
         };
@@ -1185,6 +1198,7 @@ mod tests {
                             item: 1,
                             source: WirePath::from_path(&abs("/m/1.mp4")),
                             bytes: 82,
+                            file: None,
                         },
                         read: Some(JournalRead {
                             digest: Some(digest()),
@@ -1797,6 +1811,84 @@ mod tests {
             read.map(|r| (r.surface, r.zoom, r.tab, r.selected_element)),
             Some((PictureSurface::Rgb, 0, 0, Some(3)))
         );
+        Ok(())
+    }
+
+    /// A version 16 journal has no published file: its results keep their
+    /// jobs and are identified by the size, as before. Version 17 keeps the
+    /// published file of a report, a converted result and a compared job.
+    #[test]
+    fn a_version_16_journal_keeps_results_that_only_their_size_identifies() -> serde_json::Result<()>
+    {
+        use studio_domain::job::PublishedFile;
+
+        let dir = Scratch::new("migrate-16");
+        let path = dir.path(FILE_NAME);
+        let mut old = journal();
+        let mut done = old.items[0].clone();
+        done.id = 5;
+        let report = JobReport {
+            timing: None,
+            trace: None,
+            destination: job().destination,
+            pass_digest: None,
+            frames: 5,
+            bytes: 82,
+            published: None,
+            checks: Vec::new(),
+            disclosures: Vec::new(),
+        };
+        done.state = JournalState::Completed {
+            job: job(),
+            report: report.clone(),
+        };
+        old.items.push(done);
+        let mut value = serde_json::to_value(&old)?;
+        value["version"] = serde_json::json!(16);
+        assert!(value["items"][4]["state"]["report"].get("published").is_none());
+        assert!(value["view"]["documents"][1]["origin"].get("file").is_none());
+        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
+        let Loaded::Found(migrated) = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert_eq!(migrated.version, VERSION);
+        assert!(matches!(
+            &migrated.items[4].state,
+            JournalState::Completed { report: r, .. } if r.published.is_none() && r.bytes == 82
+        ));
+        let result = saved(&migrated.view.documents[1]).map(|s| s.origin);
+        assert!(
+            matches!(&result, Some(Origin::Result(r)) if r.file.is_none() && r.bytes == 82),
+            "{result:?}"
+        );
+
+        // Version 17 keeps the published file everywhere.
+        let file = PublishedFile {
+            fingerprint: SourceFingerprint {
+                len: 82,
+                modified: Some((5, 6)),
+            },
+            file_id: None,
+            digest: digest(),
+        };
+        let mut new = migrated;
+        if let JournalState::Completed { report, .. } = &mut new.items[4].state {
+            report.published = Some(file.clone());
+        }
+        if let JournalOrigin::Result { file: kept, .. } = &mut new.view.documents[1].origin {
+            *kept = Some(file.clone());
+        }
+        if let Some(encode) = new
+            .view
+            .comparison
+            .as_mut()
+            .and_then(|saved| saved.setup.b.encode.as_mut())
+        {
+            encode.file = Some(file.clone());
+        }
+        let bytes = encode(&new).unwrap_or_default();
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(new));
         Ok(())
     }
 

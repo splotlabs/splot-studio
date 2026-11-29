@@ -30,6 +30,7 @@ use studio_domain::analysis::{
     LayerId, LocateTarget, MAX_BYTE_RANGE, MAX_PAGE_ELEMENTS, ObuFact, ObuTypeCount, PacketFact,
     Problem, ProblemKind, Provenance, Row, RowFilter, ScanOutcome, SourceDigest, Span,
 };
+use studio_domain::export::ExportTempIdentity;
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::protocol::MAX_MESSAGE_BYTES;
 
@@ -102,10 +103,15 @@ fn named_metadata(path: &Path) -> Result<std::fs::Metadata, Refusal> {
     })
 }
 
-/// Refuses the opened file `found` when it is not the `expected` file.
-fn check_expected(expected: Option<ExpectedFile>, found: SourceFingerprint) -> Result<(), Refusal> {
+/// Refuses the opened file `found`, with the native identity `found_id`,
+/// when it is not the `expected` file.
+fn check_expected(
+    expected: Option<ExpectedFile>,
+    found: SourceFingerprint,
+    found_id: Option<ExportTempIdentity>,
+) -> Result<(), Refusal> {
     match expected {
-        Some(expected) if !expected.admits(found) => Err(Refusal {
+        Some(expected) if !expected.admits(found, found_id) => Err(Refusal {
             found: Some(found),
             ..Refusal::new(
                 AnalysisFailure::SourceChanged,
@@ -214,7 +220,11 @@ impl Document {
                 "The source changed during open.",
             ));
         }
-        check_expected(expected, fingerprint)?;
+        check_expected(
+            expected,
+            fingerprint,
+            id.export_identity(metadata.created().ok()),
+        )?;
         if cancelled() {
             return Err(super::cancelled_open());
         }

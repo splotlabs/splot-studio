@@ -28,6 +28,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::export::ExportTempIdentity;
 use crate::job::SourceFingerprint;
 
 /// The app passes its locked data directory to the inspection process through this variable.
@@ -392,15 +393,29 @@ pub enum ExpectedFile {
         /// File length in bytes.
         len: u64,
     },
+    /// The file that a job published: the same size and modification time,
+    /// and the same native identity when the job recorded one. A file put
+    /// in its place, also one of the same size, is another file.
+    Published {
+        /// The file as the engine read it after publication.
+        fingerprint: SourceFingerprint,
+        /// Its native identity.
+        file_id: Option<ExportTempIdentity>,
+    },
 }
 
 impl ExpectedFile {
-    /// Whether the file `found` at the path can be the expected file.
+    /// Whether the file `found`, with the native identity `found_id`, at
+    /// the path can be the expected file.
     #[must_use]
-    pub fn admits(&self, found: SourceFingerprint) -> bool {
+    pub fn admits(&self, found: SourceFingerprint, found_id: Option<ExportTempIdentity>) -> bool {
         match *self {
             Self::Same { fingerprint } => same_file(fingerprint, found),
             Self::Size { len } => found.len == len,
+            Self::Published {
+                fingerprint,
+                file_id,
+            } => fingerprint == found && file_id.is_none_or(|id| Some(id) == found_id),
         }
     }
 }

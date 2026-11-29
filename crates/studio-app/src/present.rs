@@ -640,6 +640,7 @@ mod tests {
                     destination: WirePath::Utf8("sample.splot-pass.json".into()),
                     frames: 8,
                     bytes: 32,
+                    published: None,
                     checks: Vec::new(),
                     disclosures: Vec::new(),
                     pass_digest: Some("example".into()),

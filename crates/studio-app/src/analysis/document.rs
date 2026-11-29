@@ -11,7 +11,7 @@ pub use studio_domain::analysis::same_file;
 use studio_domain::analysis::{
     DocumentSummary, Element, ExpectedFile, Row, RowFilter, SourceDigest, Span,
 };
-use studio_domain::job::SourceFingerprint;
+use studio_domain::job::{PublishedFile, SourceFingerprint};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineSelection;
@@ -32,6 +32,9 @@ pub struct ResultOf {
     pub output: PathBuf,
     /// Its size when the job verified it.
     pub bytes: u64,
+    /// The file as the engine read it after it published it. `None` for a
+    /// job of an older engine: then only [`Self::bytes`] identifies it.
+    pub file: Option<PublishedFile>,
 }
 
 /// Where a document came from.
