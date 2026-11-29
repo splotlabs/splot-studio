@@ -272,10 +272,15 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 /// The read of a long stream sends progress as it reads. Closing the input
 /// during the read stops it: the process sends no facts and exits soon.
 ///
-/// The first progress comes after a full progress interval of reading, and
-/// it must show less than a fifth of the file. So the rest of the read takes
-/// at least four progress intervals, much longer than the close takes. A
-/// machine that reads faster fails this check; it does not pass by chance.
+/// The first progress interval also holds the start of the decoder, so the
+/// premise uses the second one: the rest of the file must be at least four
+/// times the bytes read between the first and the second progress. At an
+/// equal rate, the rest of the read then takes four intervals or more, much
+/// longer than the close takes. A broken stop always fails: the read ends
+/// with facts, or the process does not exit in [`STOP_LIMIT`]. A much faster
+/// machine fails the premise. A slow or irregular runner can rarely fail a
+/// working stop, because the rate can change. Neither makes a broken stop
+/// pass.
 #[test]
 fn closing_the_input_stops_the_read_of_a_long_stream() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -301,13 +306,21 @@ fn closing_the_input_stops_the_read_of_a_long_stream() -> TestResult {
     }])?[..] else {
         return Err("one id".into());
     };
-    let first = inspect.next()?;
-    assert_eq!(first.request_id, id);
-    let Event::CompareProgress { read, total } = first.body else {
-        return Err(format!("not a progress: {:?}", first.body).into());
+    let mut progress = || -> Result<u64, Box<dyn std::error::Error>> {
+        let event = inspect.next()?;
+        assert_eq!(event.request_id, id);
+        let Event::CompareProgress { read, total } = event.body else {
+            return Err(format!("not a progress: {:?}", event.body).into());
+        };
+        assert_eq!(total, size);
+        Ok(read)
     };
-    assert_eq!(total, size);
-    assert!(read > 0 && read < size / 5, "read {read} of {size} bytes");
+    let first = progress()?;
+    let second = progress()?;
+    assert!(
+        first > 0 && second > first && size - second >= 4 * (second - first),
+        "read {first}, then {second} of {size} bytes"
+    );
 
     inspect.stdin = None;
     let (sender, events) = mpsc::channel();

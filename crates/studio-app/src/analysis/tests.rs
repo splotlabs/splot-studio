@@ -902,10 +902,14 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
 fn a_file_document_becomes_the_result_only_by_its_content() {
     let engine = Engine { rows: stream(40) };
     let (result, digest) = recorded_result();
-    for (read, becomes) in [
-        (Some(digest("ab")), true),
-        (Some(digest("cd")), false),
-        (None, false),
+    let other = "The content of clip.obu in this document is not the content that the \
+                 conversion wrote, so Studio does not show it as the converted result.";
+    let partial = "Studio did not read all of clip.obu in this document, so it cannot show it \
+                   as the converted result. Close the document, then open the result again.";
+    for (read, notice) in [
+        (Some(digest("ab")), None),
+        (Some(digest("cd")), Some(other)),
+        (None, Some(partial)),
     ] {
         let mut analysis = Analysis::new();
         let effects = analysis.input(Input::Open(vec![result.output.clone()]));
@@ -923,9 +927,9 @@ fn a_file_document_becomes_the_result_only_by_its_content() {
         analysis.input(Input::OpenResult(result.clone()));
         assert_eq!(
             matches!(doc(&analysis).origin(), Origin::Result(_)),
-            becomes
+            notice.is_none()
         );
-        assert_eq!(doc(&analysis).notice().is_some(), !becomes);
+        assert_eq!(doc(&analysis).notice(), notice);
     }
 }
 

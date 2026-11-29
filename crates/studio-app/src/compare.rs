@@ -343,14 +343,13 @@ impl Compare {
 
     /// Pairs a completed encode with the source its job recorded. When the
     /// pair is already this one and read, both files are read again to
-    /// check them: the pair keeps its policy and its position unless a file
-    /// changed. A pair that failed is read again. A pair that is read now
-    /// stays as it is.
+    /// check them: the pair keeps its policy, its operating point and its
+    /// position unless a file changed. A pair that failed is read again at
+    /// the stream default. A pair that is read now stays as it is.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
-        let current = self
-            .pair
-            .as_ref()
-            .filter(|pair| pair.setup().a == Reference::EncodeSource && pair.setup().b == result);
+        let current = self.pair.as_ref().filter(|pair| {
+            pair.setup().a == Reference::EncodeSource && pair.setup().b.same_stream(&result)
+        });
         match current {
             Some(Pair::Ready(_)) => self.check(),
             Some(Pair::Saved(_) | Pair::Reading(_) | Pair::Checking { .. }) => Vec::new(),
@@ -765,7 +764,7 @@ fn drop_other_job(input: &mut StreamInput, facts: &SideFacts) -> bool {
     let other = input
         .encode
         .as_ref()
-        .is_some_and(|encode| !encode.published(facts));
+        .is_some_and(|encode| !encode.published(input.selection, facts));
     if other {
         input.encode = None;
     }

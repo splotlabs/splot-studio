@@ -227,16 +227,22 @@ fn a_recorded_result_is_its_content_not_its_size() {
         },
         ..published.clone()
     };
-    assert!(recorded.published(&published));
-    assert!(recorded.published(&touched), "the same content");
-    assert!(!recorded.published(&same_size));
-    assert!(!recorded.published(&SideFacts {
-        digest: None,
-        ..published.clone()
-    }));
-    assert!(!recorded.published(&facts(700, 9, Clock::Absent)));
+    assert!(recorded.published(LayerDecodeSelection::Default, &published));
+    assert!(
+        recorded.published(LayerDecodeSelection::Default, &touched),
+        "the same content"
+    );
+    assert!(!recorded.published(LayerDecodeSelection::Default, &same_size));
+    assert!(!recorded.published(
+        LayerDecodeSelection::Default,
+        &SideFacts {
+            digest: None,
+            ..published.clone()
+        }
+    ));
+    assert!(!recorded.published(LayerDecodeSelection::Default, &facts(700, 9, Clock::Absent)));
     // An older job cannot tell the same size apart.
-    assert!(encode(10, 700).published(&same_size));
+    assert!(encode(10, 700).published(LayerDecodeSelection::Default, &same_size));
 
     let setup = ComparisonSetup::new(Reference::EncodeSource, stream("out.ivf", Some(recorded)));
     let (_, a, _) = encode_pair(10);
@@ -244,6 +250,66 @@ fn a_recorded_result_is_its_content_not_its_size() {
         ComparisonSession::resolve(setup, "r".into(), a, same_size).map(drop),
         Err(PairingRefusal::ResultChanged(Side::B))
     );
+}
+
+/// The verification of a job decoded the stream default, so only that
+/// selection must give the picture count of the job. Another operating point
+/// of the same content is the same published file. The frame order of the
+/// job then maps its pictures only when the count is the job's.
+#[test]
+fn another_operating_point_is_the_same_published_file() {
+    use crate::job::PublishedFile;
+    use crate::layers::LayerScope;
+
+    let point = LayerDecodeSelection::OperatingPoint {
+        scope: LayerScope::Global,
+        set: 0,
+        point: 1,
+    };
+    let published = facts(700, 10, Clock::Absent);
+    let recorded = EncodeProvenance {
+        file: Some(PublishedFile {
+            fingerprint: published.fingerprint,
+            file_id: None,
+            digest: published.digest.clone().unwrap_or_else(|| unreachable!()),
+        }),
+        ..encode(10, 700)
+    };
+    let fewer = facts(700, 6, Clock::Absent);
+    assert!(!recorded.published(LayerDecodeSelection::Default, &fewer));
+    assert!(recorded.published(point, &fewer));
+    let other_content = SideFacts {
+        digest: Some(SourceDigest {
+            sha256: "cd".repeat(32),
+            bytes: 700,
+        }),
+        ..fewer.clone()
+    };
+    assert!(!recorded.published(point, &other_content));
+
+    let result = StreamInput {
+        selection: point,
+        ..stream("out.ivf", Some(recorded))
+    };
+    assert!(result.same_stream(&StreamInput {
+        selection: LayerDecodeSelection::Default,
+        ..result.clone()
+    }));
+    assert!(!result.same_stream(&stream("out.ivf", None)));
+    let (_, a, _) = encode_pair(10);
+    let setup = ComparisonSetup::new(Reference::EncodeSource, result);
+    let session = resolved(setup.clone(), a.clone(), fewer);
+    assert_eq!(
+        session.alignment(),
+        Err(AlignmentRefusal::OtherOutputs(Side::B))
+    );
+    assert_eq!(
+        AlignmentRefusal::OtherOutputs(Side::B).to_string(),
+        "At the selected operating point, side B gives another number of pictures than its \
+         encode job encoded. The frame order of the job does not map them."
+    );
+    let session = resolved(setup, a, published);
+    assert_eq!(session.alignment().map(|mapping| mapping.matched()), Ok(10));
 }
 
 #[test]

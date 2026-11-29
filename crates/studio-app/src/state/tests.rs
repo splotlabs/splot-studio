@@ -1747,6 +1747,44 @@ fn a_completed_encode_is_comparable_with_its_recorded_job() {
     );
 }
 
+/// The job of a result is found by its published file, at any decoder
+/// selection: Compare can read a result at another operating point.
+#[test]
+fn a_result_at_another_operating_point_keeps_its_job() {
+    use studio_domain::layers::{LayerDecodeSelection, LayerScope};
+
+    let mut app = App::new();
+    app.add(&["/m/a.y4m"], ready);
+    let (a, _) = convert(&mut app);
+    app.complete(a);
+    app.apply(Intent::RowSelected(0));
+    let result = app.state.comparable().unwrap_or_else(|| unreachable!());
+    let item = app.state.publisher(&result);
+    assert!(item.is_some());
+    let point = StreamInput {
+        selection: LayerDecodeSelection::OperatingPoint {
+            scope: LayerScope::Global,
+            set: 0,
+            point: 1,
+        },
+        ..result.clone()
+    };
+    assert_eq!(app.state.publisher(&point), item);
+    // Another job or no job is not this result.
+    let mut other = point.clone();
+    if let Some(encode) = other.encode.as_deref_mut() {
+        encode.frames += 1;
+    }
+    assert_eq!(app.state.publisher(&other), None);
+    assert_eq!(
+        app.state.publisher(&StreamInput {
+            encode: None,
+            ..point
+        }),
+        None
+    );
+}
+
 /// Opening files to convert shows Encode, from any workspace.
 #[test]
 fn opening_to_convert_shows_encode() {
