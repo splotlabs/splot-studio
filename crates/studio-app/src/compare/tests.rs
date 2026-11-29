@@ -651,3 +651,203 @@ fn another_operating_point_reads_its_side_again() {
         [] as [String; 0]
     );
 }
+
+/// The declared operating points and output counts of the AVM fixture
+/// `syn-msdo-ops-random-access.obu` (`studio-engine/tests/preview/fixtures`):
+/// 12 pictures at the stream default, 6 at global set 0, point 1. No Studio
+/// encode declares more than one operating point, so a test job claims the
+/// fixture as its published file.
+fn fixture_points() -> [LayerDecodeSelection; 4] {
+    use studio_domain::layers::LayerScope;
+
+    let point = |scope, set, point| LayerDecodeSelection::OperatingPoint { scope, set, point };
+    [
+        point(LayerScope::Global, 0, 0),
+        point(LayerScope::Global, 0, 1),
+        point(LayerScope::Global, 1, 0),
+        point(LayerScope::Extended { id: 3 }, 2, 0),
+    ]
+}
+
+/// A job that recorded the fixture as its published file: the digest of
+/// `layered(700, _, "bb", _)` and the 12 pictures of the stream default.
+fn fixture_job() -> EncodeProvenance {
+    EncodeProvenance {
+        file: Some(studio_domain::job::PublishedFile {
+            fingerprint: fingerprint(700),
+            file_id: None,
+            digest: SourceDigest {
+                sha256: "bb".repeat(32),
+                bytes: 700,
+            },
+        }),
+        ..job(12, 700)
+    }
+}
+
+/// Another operating point of a result is the same published file. A
+/// picked pair keeps the job of its result, and the job needs the picture
+/// count of the job only at the stream default.
+#[test]
+fn another_operating_point_keeps_the_encode_job_of_a_result() {
+    let points = fixture_points();
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("layers-a.obu", None));
+    let [a, b] = requests(&compare.pick(Side::B, stream("clip.obu", Some(fixture_job()))));
+    compare.event(a, layered(600, 12, "aa", &points));
+    compare.event(b, layered(700, 12, "bb", &points));
+    assert!(ready(&compare).setup.b.encode.is_some());
+
+    let sent = match compare.select(Side::B, points[1]).as_slice() {
+        [Effect::Read(sent)] => sent[0].0,
+        other => unreachable!("{other:?}"),
+    };
+    compare.event(sent, layered(700, 6, "bb", &points));
+    let session = ready(&compare);
+    assert_eq!(session.setup.b.selection, points[1]);
+    assert_eq!(session.setup.b.encode.as_deref(), Some(&fixture_job()));
+    assert_eq!(compare.notice(), None, "the job is not dropped");
+    let view = crate::present::compare::view(&compare);
+    for line in [
+        "The content (SHA-256) matches the encode job.",
+        "The selected operating point gives 6 pictures. The job encoded 12 pictures.",
+    ] {
+        assert!(view.b.lines.iter().any(|l| l == line), "{:?}", view.b.lines);
+    }
+
+    // The stream default must still give the pictures of the job.
+    let sent = match compare
+        .select(Side::B, LayerDecodeSelection::Default)
+        .as_slice()
+    {
+        [Effect::Read(sent)] => sent[0].0,
+        other => unreachable!("{other:?}"),
+    };
+    compare.event(sent, layered(700, 6, "bb", &points));
+    assert_eq!(ready(&compare).setup.b.encode, None);
+    assert!(
+        compare
+            .notice()
+            .is_some_and(|n| n.starts_with("The file of side B is not the file"))
+    );
+}
+
+/// Compare with Source on the shown result at another operating point
+/// checks the pair at that point: the selection and the session stay. While
+/// the check runs, the operating point lists are disabled with a reason, and
+/// a choice changes nothing. The frame order of the job does not map the
+/// pictures of another count.
+#[test]
+fn compare_with_source_keeps_the_operating_point_and_a_check_locks_it() {
+    let points = fixture_points();
+    let result = || stream("clip.obu", Some(fixture_job()));
+    let mut compare = Compare::default();
+    let [a, b] = requests(&compare.pair_encode(result()));
+    compare.event(a, facts(9_000, 12, "aa"));
+    compare.event(b, layered(700, 12, "bb", &points));
+    let sent = match compare.select(Side::B, points[1]).as_slice() {
+        [Effect::Read(sent)] => sent[0].0,
+        other => unreachable!("{other:?}"),
+    };
+    compare.event(sent, layered(700, 6, "bb", &points));
+    let session = ready(&compare).clone();
+    assert_eq!(session.setup.b.selection, points[1]);
+    let view = crate::present::compare::view(&compare);
+    assert!(view.alignment_problem);
+    assert!(
+        view.alignment.starts_with(
+            "At the selected operating point, side B gives another number of pictures than \
+             its encode job encoded."
+        ),
+        "{}",
+        view.alignment
+    );
+
+    let effects = compare.pair_encode(result());
+    let [a, b] = requests(&effects);
+    assert!(matches!(
+        &effects[..],
+        [Effect::Read(sent)] if matches!(
+            sent[1].1,
+            DescribeInput::Stream { selection, .. } if selection == points[1]
+        )
+    ));
+    assert!(compare.checking());
+    let view = crate::present::compare::view(&compare);
+    assert!(!view.b.can_choose_point);
+    assert_eq!(
+        view.b.point_reason,
+        "Studio checks the files again. Choose an operating point when the check is done."
+    );
+    assert_eq!(view.b.point, 2, "the list shows the point in use");
+    assert_eq!(compare.select(Side::B, points[0]), []);
+    assert_eq!(compare.event(a, facts(9_000, 12, "aa")), []);
+    assert_eq!(
+        compare.event(b, layered(700, 6, "bb", &points)),
+        [Effect::Stop, Effect::Checked]
+    );
+    assert_eq!(ready(&compare), &session);
+    let view = crate::present::compare::view(&compare);
+    assert!(view.b.can_choose_point && view.b.point_reason.is_empty());
+}
+
+/// A saved selection that the stream does not declare shows the list, with
+/// a reason, and the stream default can always be chosen again: with no
+/// declared point and with one.
+#[test]
+fn a_saved_point_that_the_stream_does_not_declare_can_go_back_to_the_default() {
+    let points = fixture_points();
+    let saved = |name| StreamInput {
+        selection: points[1],
+        ..stream(name, None)
+    };
+    let reason = "The stream does not declare the selected operating point. Choose Stream \
+                  default to decode the stream.";
+    for declared in [&[][..], &points[..1]] {
+        let mut compare = Compare::default();
+        compare.pick(Side::A, stream("one.obu", None));
+        let [a, b] = requests(&compare.pick(Side::B, saved("two.obu")));
+        compare.event(a, layered(500, 12, "aa", &points[..1]));
+        compare.event(b, layered(600, 12, "bb", declared));
+        let view = crate::present::compare::view(&compare);
+        let mut shown = vec!["Stream default".to_owned()];
+        shown.extend(
+            declared
+                .iter()
+                .map(|point| crate::analysis::layers::selection_name(*point)),
+        );
+        shown.push("Global scope · Set 0, point 1".to_owned());
+        assert_eq!(view.b.points, shown);
+        assert_eq!(view.b.point, shown.len() - 1, "the saved point");
+        assert!(view.b.can_choose_point);
+        assert_eq!(view.b.point_reason, reason);
+        // Side A uses the default: its one point gives no choice.
+        assert!(!view.a.can_choose_point);
+        assert_eq!(
+            view.a.point_reason,
+            "The stream declares one operating point. The default decodes it too."
+        );
+
+        assert_eq!(
+            crate::present::compare::point_at(&compare, Side::B, 0),
+            Some(LayerDecodeSelection::Default)
+        );
+        let sent = match compare
+            .select(Side::B, LayerDecodeSelection::Default)
+            .as_slice()
+        {
+            [Effect::Read(sent)] => sent[0].0,
+            other => unreachable!("{other:?}"),
+        };
+        compare.event(sent, layered(600, 12, "bb", declared));
+        assert_eq!(
+            ready(&compare).setup.b.selection,
+            LayerDecodeSelection::Default
+        );
+        let view = crate::present::compare::view(&compare);
+        // No declared point: no list. One: the list without a choice.
+        let left = if declared.is_empty() { 0 } else { 2 };
+        assert_eq!(view.b.points.len(), left);
+        assert!(!view.b.can_choose_point);
+    }
+}

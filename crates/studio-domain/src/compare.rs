@@ -121,16 +121,18 @@ impl EncodeProvenance {
         })
     }
 
-    /// Whether `facts` describe the file this job published: the same
-    /// content and the same number of pictures. A job that recorded no
-    /// digest can only be checked by the size.
+    /// Whether `facts`, read at `selection`, describe the file this job
+    /// published: the same content and, at the stream default that the
+    /// verification of the job decoded, the same number of pictures.
+    /// Another operating point can give another number. A job that
+    /// recorded no digest can only be checked by the size.
     #[must_use]
-    pub fn published(&self, facts: &SideFacts) -> bool {
+    pub fn published(&self, selection: LayerDecodeSelection, facts: &SideFacts) -> bool {
         let same = match &self.file {
             Some(file) => facts.digest.as_ref() == Some(&file.digest),
             None => facts.fingerprint.len == self.bytes,
         };
-        same && facts.outputs == Some(self.frames)
+        same && (selection != LayerDecodeSelection::Default || facts.outputs == Some(self.frames))
     }
 }
 
@@ -145,6 +147,15 @@ pub struct StreamInput {
     /// The encode job that published this file, when one is known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encode: Option<Box<EncodeProvenance>>,
+}
+
+impl StreamInput {
+    /// Whether `other` names the same file with the same encode job. The
+    /// decoder selection does not change which file a job published.
+    #[must_use]
+    pub fn same_stream(&self, other: &Self) -> bool {
+        self.path == other.path && self.encode == other.encode
+    }
 }
 
 /// Side A of a comparison.
@@ -439,20 +450,20 @@ impl ComparisonSession {
         a: SideFacts,
         b: SideFacts,
     ) -> Result<Self, PairingRefusal> {
-        let published = |side, facts: &SideFacts| {
+        let published = |side, input: &StreamInput, facts: &SideFacts| {
             if facts.outputs.is_none() {
                 return Err(PairingRefusal::Uncounted(side));
             }
-            match setup.encode(side) {
-                Some(encode) if !encode.published(facts) => {
+            match &input.encode {
+                Some(encode) if !encode.published(input.selection, facts) => {
                     Err(PairingRefusal::ResultChanged(side))
                 }
                 _ => Ok(()),
             }
         };
-        published(Side::B, &b)?;
+        published(Side::B, &setup.b, &b)?;
         match &setup.a {
-            Reference::Stream(_) => published(Side::A, &a)?,
+            Reference::Stream(input) => published(Side::A, input, &a)?,
             Reference::EncodeSource => {
                 let encode = setup.b.encode.as_ref().ok_or(PairingRefusal::NoEncode)?;
                 // A source that counts its frames must still hold the frames the job read.
@@ -580,7 +591,16 @@ impl ComparisonSession {
             AlignmentBasis::Provenance if self.setup.common_source().is_none() => {
                 Err(AlignmentRefusal::NoProvenance)
             }
-            AlignmentBasis::Provenance => Ok(align_by_offset(a.outputs, b.outputs, 0)),
+            // The frame order of the job maps only the pictures that the job
+            // encoded. Another operating point can give other pictures.
+            AlignmentBasis::Provenance => match [Side::A, Side::B].into_iter().find(|side| {
+                self.setup
+                    .encode(*side)
+                    .is_some_and(|encode| self.facts(*side).outputs != Some(encode.frames))
+            }) {
+                Some(side) => Err(AlignmentRefusal::OtherOutputs(side)),
+                None => Ok(align_by_offset(a.outputs, b.outputs, 0)),
+            },
             AlignmentBasis::Timestamps => align_by_timestamps(a, b),
             AlignmentBasis::AssumedOffset { offset } => {
                 Ok(align_by_offset(a.outputs, b.outputs, offset))

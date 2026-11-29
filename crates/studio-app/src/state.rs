@@ -873,7 +873,8 @@ impl AppState {
     }
 
     /// The item of the list whose completed encode published `input`, with
-    /// the job that `input` records. The newest one wins.
+    /// the job that `input` records, at any decoder selection. The newest
+    /// one wins.
     #[must_use]
     pub fn publisher(&self, input: &StreamInput) -> Option<ItemId> {
         input.encode.as_ref()?;
@@ -881,7 +882,7 @@ impl AppState {
             .iter()
             .rev()
             .filter(|item| encode_report(item).is_some_and(|r| r.destination == input.path))
-            .find(|item| published(item).as_ref() == Some(input))
+            .find(|item| published(item).is_some_and(|stream| stream.same_stream(input)))
             .map(|item| item.id)
     }
 

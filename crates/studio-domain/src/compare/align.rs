@@ -302,6 +302,13 @@ pub enum AlignmentRefusal {
     /// The sides do not come from one recorded source.
     #[error("No encode job links the two sides to one source.")]
     NoProvenance,
+    /// At its operating point, a side gives another number of pictures than
+    /// its encode job encoded.
+    #[error(
+        "At the selected operating point, side {0} gives another number of pictures than its \
+         encode job encoded. The frame order of the job does not map them."
+    )]
+    OtherOutputs(Side),
     /// A side has no presentation timestamps.
     #[error("Side {0} has no presentation timestamps.")]
     NoTimestamps(Side),

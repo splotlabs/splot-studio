@@ -979,17 +979,13 @@ impl Analysis {
         if let Some(at) = self.document_of(&path) {
             let doc = &mut self.documents[at];
             if doc.origin == Origin::File && matches!(origin, Origin::Result(_)) {
-                if proven(&origin, doc.summary()) {
+                if let Some(why) = unproven(&origin, doc.summary(), &path) {
+                    doc.notice = Some(why);
+                } else {
                     doc.origin = origin;
                     if let Some(summary) = doc.summary() {
                         doc.caution = result_caution(&doc.origin, summary);
                     }
-                } else {
-                    doc.notice = Some(format!(
-                        "Studio did not read all of {} in this document, so it cannot show it as \
-                         the converted result. Close the document, then open the result again.",
-                        crate::present::file_name(&path)
-                    ));
                 }
             }
             self.show_document(at, out);
@@ -1985,18 +1981,28 @@ fn result_caution(origin: &Origin, summary: &DocumentSummary) -> Option<String> 
     }
 }
 
-/// Whether `summary`, a read without the expected file, is a read of the
-/// converted result of `origin`: only a read of the whole file with its
-/// digest can tell. A result of an older engine is checked by its size
-/// later.
-fn proven(origin: &Origin, summary: Option<&DocumentSummary>) -> bool {
-    match origin {
-        Origin::Result(ResultOf {
-            file: Some(file), ..
-        }) => summary
-            .and_then(whole_digest)
-            .is_some_and(|digest| *digest == file.digest),
-        _ => true,
+/// Why `summary`, a read without the expected file, is not a read of the
+/// converted result of `origin` at `path`: only a read of the whole file
+/// with its digest can tell. A result of an older engine is checked by its
+/// size later.
+fn unproven(origin: &Origin, summary: Option<&DocumentSummary>, path: &Path) -> Option<String> {
+    let Origin::Result(ResultOf {
+        file: Some(file), ..
+    }) = origin
+    else {
+        return None;
+    };
+    let name = crate::present::file_name(path);
+    match summary.and_then(whole_digest) {
+        Some(digest) if *digest == file.digest => None,
+        Some(_) => Some(format!(
+            "The content of {name} in this document is not the content that the conversion \
+             wrote, so Studio does not show it as the converted result."
+        )),
+        None => Some(format!(
+            "Studio did not read all of {name} in this document, so it cannot show it as the \
+             converted result. Close the document, then open the result again."
+        )),
     }
 }
 

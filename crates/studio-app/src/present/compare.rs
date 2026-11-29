@@ -286,15 +286,27 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
             lines.push(format!("{} bytes", digest.bytes));
             exact.push(format!("SHA-256 {}", digest.sha256));
         }
-        match input.encode.as_deref().map(|job| job.file.is_some()) {
-            Some(true) => lines
-                .push("The content (SHA-256) and the picture count match the encode job.".into()),
-            Some(false) => lines.push(
-                "The size and the picture count match the encode job. The job recorded only \
-                 the size of its file."
-                    .into(),
-            ),
-            None => {}
+        if let Some(job) = input.encode.as_deref() {
+            // Only the stream default must give the pictures of the job.
+            let count = if outputs == job.frames {
+                " and the picture count match"
+            } else {
+                " matches"
+            };
+            lines.push(if job.file.is_some() {
+                format!("The content (SHA-256){count} the encode job.")
+            } else {
+                format!(
+                    "The size{count} the encode job. The job recorded only the size of its file."
+                )
+            });
+            if outputs != job.frames {
+                lines.push(format!(
+                    "The selected operating point gives {}. The job encoded {}.",
+                    pictures(outputs),
+                    pictures(job.frames)
+                ));
+            }
         }
     }
     lines.push(input.encode.as_deref().map_or_else(
@@ -314,13 +326,21 @@ fn stream_side(input: &StreamInput, facts: Option<(&SideFacts, u64)>) -> SideTex
             .position(|choice| *choice == input.selection)
             .unwrap_or(0);
         side.points = choices.into_iter().map(selection_name).collect();
-        side.can_choose_point = facts.operating_points.len() > 1;
-        if !side.can_choose_point {
-            "The stream declares one operating point. The default decodes it too."
-                .clone_into(&mut side.point_reason);
-        } else if facts.operating_points.len() == MAX_OPERATING_POINTS {
+        // A saved selection that the stream does not declare also shows the
+        // list, so that the stream default can always be chosen again.
+        let undeclared = input.selection != LayerDecodeSelection::Default
+            && !facts.operating_points.contains(&input.selection);
+        side.can_choose_point = facts.operating_points.len() > 1 || undeclared;
+        if facts.operating_points.len() == MAX_OPERATING_POINTS {
             side.point_reason =
                 format!("Studio lists the first {MAX_OPERATING_POINTS} operating points.");
+        } else if undeclared {
+            "The stream does not declare the selected operating point. Choose Stream default \
+             to decode the stream."
+                .clone_into(&mut side.point_reason);
+        } else if !side.can_choose_point {
+            "The stream declares one operating point. The default decodes it too."
+                .clone_into(&mut side.point_reason);
         }
     }
     side
@@ -858,6 +878,17 @@ pub fn view(compare: &Compare) -> View {
         Status::Ready(session) => {
             view.state = State::Ready;
             (view.a, view.b) = sides(&session.setup, Some(session));
+            // The check reads the files at their selections: a choice now
+            // would not apply to the read that is under way.
+            if compare.checking() {
+                for side in [&mut view.a, &mut view.b] {
+                    if side.can_choose_point {
+                        side.can_choose_point = false;
+                        "Studio checks the files again. Choose an operating point when the check is done."
+                            .clone_into(&mut side.point_reason);
+                    }
+                }
+            }
             (view.verdict, view.verdict_problem, view.verdict_details) = verdict(session);
             let bases = bases(&session.setup);
             view.basis_index = bases
