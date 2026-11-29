@@ -132,16 +132,15 @@ pub fn reader(facts: &SourceFacts) -> String {
     }
 }
 
-/// One entry of the Video track picker: `Stream 1 · H.264 · 1920 × 1080`.
+/// One entry of the Video track picker: `Stream 1 · H.264 · 1920 × 1080`,
+/// or `size unknown` when the reader does not report the size.
 #[must_use]
 pub fn track(track: &VideoTrack) -> String {
-    format!(
-        "Stream {} · {} · {} × {}",
-        track.stream,
-        codec(&track.codec),
-        track.width,
-        track.height
-    )
+    let size = match (track.width, track.height) {
+        (Some(width), Some(height)) => format!("{width} × {height}"),
+        _ => "size unknown".to_owned(),
+    };
+    format!("Stream {} · {} · {size}", track.stream, codec(&track.codec))
 }
 
 /// The note under the Video track picker about attached pictures.
@@ -907,8 +906,8 @@ mod tests {
         let track = VideoTrack {
             stream: 1,
             codec: "h264".into(),
-            width: 1920,
-            height: 1080,
+            width: Some(1920),
+            height: Some(1080),
             attached_picture: false,
         };
         let f = SourceFacts {
@@ -932,6 +931,14 @@ mod tests {
         };
         assert_eq!(reader(&f), "H.264, read with FFmpeg");
         assert_eq!(super::track(&track), "Stream 1 · H.264 · 1920 × 1080");
+        let unsized_track = VideoTrack {
+            height: None,
+            ..track.clone()
+        };
+        assert_eq!(
+            super::track(&unsized_track),
+            "Stream 1 · H.264 · size unknown"
+        );
         assert_eq!(codec("theora"), "theora");
         let other = SourceFacts {
             video_stream: 9,
@@ -945,8 +952,8 @@ mod tests {
         let picture = |stream| VideoTrack {
             stream,
             codec: "mjpeg".into(),
-            width: 600,
-            height: 600,
+            width: Some(600),
+            height: Some(600),
             attached_picture: true,
         };
         assert_eq!(attached_note(&[]), "");

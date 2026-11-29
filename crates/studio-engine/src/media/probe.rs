@@ -269,8 +269,9 @@ fn accept(
                 .chars()
                 .take(MAX_CODEC_CHARS)
                 .collect(),
-            width: s.width.unwrap_or(0),
-            height: s.height.unwrap_or(0),
+            // `ffprobe` reports 0 when no decoder states the size.
+            width: s.width.filter(|&w| w > 0),
+            height: s.height.filter(|&h| h > 0),
             attached_picture: s.disposition.attached_pic != 0,
         })
         .collect();
@@ -906,6 +907,30 @@ mod tests {
         assert_eq!(
             code(accept(&report(only_cover), FINGERPRINT, None, "")),
             Some(FailureCode::UnsupportedSource)
+        );
+    }
+
+    /// A video track whose size `ffprobe` leaves out, or reports as 0, has
+    /// an unknown size, not 0 × 0.
+    #[test]
+    fn an_unreported_track_size_is_unknown() {
+        let json = format!(
+            r#"{{"streams":[{VIDEO},{{"index":2,"codec_type":"video","codec_name":"theora"}},
+            {{"index":3,"codec_type":"video","codec_name":"png","width":0,"height":0}}]}}"#
+        );
+        let probed = accept(&report(&json), FINGERPRINT, None, "");
+        let Ok(probed) = probed else {
+            unreachable!("{probed:?}");
+        };
+        let sizes: Vec<_> = probed
+            .facts
+            .video_tracks
+            .iter()
+            .map(|t| (t.stream, t.width, t.height))
+            .collect();
+        assert_eq!(
+            sizes,
+            [(1, Some(64), Some(48)), (2, None, None), (3, None, None)]
         );
     }
 

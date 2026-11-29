@@ -34,7 +34,8 @@
 //! compared or experiment stream and a converted result in Analyze keep
 //! it. A report without it identifies its file by the size only.
 //! Version 18 adds the temporary files of report and export writers that
-//! were not removed yet.
+//! were not removed yet. Version 19 stores the size of a video track that
+//! the reader does not report as null, not as 0.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -85,7 +86,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 18;
+pub const VERSION: u32 = 19;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -866,6 +867,18 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
             }
         }
     }
+    if journal.version < 19 {
+        // Older probes stored an unreported track size as 0.
+        let tracks = journal
+            .items
+            .iter_mut()
+            .filter_map(|item| item.facts.as_mut())
+            .flat_map(|facts| &mut facts.video_tracks);
+        for track in tracks {
+            track.width = track.width.filter(|&w| w > 0);
+            track.height = track.height.filter(|&h| h > 0);
+        }
+    }
     journal.version = VERSION;
     journal
 }
@@ -1591,7 +1604,10 @@ mod tests {
             "reader": "ffmpeg",
             "fingerprint": {"len": 4096, "modified": [1_795_352_441, 421_141_523]},
             "video_stream": 1,
-            "video_tracks": [],
+            "video_tracks": [
+                {"stream": 1, "codec": "h264", "width": 64, "height": 36, "attached_picture": false},
+                {"stream": 2, "codec": "png", "width": 0, "height": 0, "attached_picture": true}
+            ],
             "omissions": {"other_video": 0, "audio": 2, "subtitles": 1, "attachments": 0, "other": 0, "chapters": 3},
             "width": 64,
             "height": 36,
@@ -1606,7 +1622,9 @@ mod tests {
         with_color["id"] = json!(7);
         with_color["facts"]["color"] = json!({});
         legacy["items"] = json!([waiting, with_color]);
-        for version in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, VERSION] {
+        for version in [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 18, VERSION,
+        ] {
             legacy["version"] = json!(version);
             assert!(fs::write(&path, serde_json::to_vec(&legacy)?).is_ok());
             let Loaded::Found(loaded) = load(&path) else {
@@ -1628,6 +1646,19 @@ mod tests {
             assert!(first.acknowledgement.is_some());
             assert_eq!(first.acknowledgement, second.acknowledgement);
             assert_eq!(first.facts, second.facts);
+            let sizes: Vec<_> = first
+                .facts
+                .iter()
+                .flat_map(|facts| &facts.video_tracks)
+                .map(|track| (track.width, track.height))
+                .collect();
+            // Before version 19, 0 meant unreported. Version 19 is read as written.
+            let unreported = if version < 19 { None } else { Some(0) };
+            assert_eq!(
+                sizes,
+                [(Some(64), Some(36)), (unreported, unreported)],
+                "{version}"
+            );
             assert_eq!(loaded.settings, INITIAL_SETTINGS.into());
             let restored = crate::recovery::recover(loaded, &crate::recovery::RealDisk);
             assert_eq!(
