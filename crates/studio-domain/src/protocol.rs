@@ -361,8 +361,11 @@ pub enum Command {
     },
     /// Inspect process only. Opens a read-only document and scans its framing.
     /// If the scan continues after the first slice, the engine sends
-    /// [`Event::AnalysisOpenProgress`]. Page, locate, byte and syntax requests
-    /// can use the document after that event. The final reply is [`Event::AnalysisOpened`],
+    /// [`Event::AnalysisOpenProgress`], and sends it again at intervals while
+    /// the scan continues. Page, locate, byte and syntax requests can use the
+    /// document after the first such event. The engine answers them between
+    /// scan slices, in the order they arrive, so more progress events can come
+    /// before an answer. The final reply is [`Event::AnalysisOpened`],
     /// [`Event::AnalysisChanged`] or [`Event::AnalysisFailed`].
     AnalysisOpenProgressive {
         /// A document ID greater than each previously accepted ID.
