@@ -1446,21 +1446,24 @@ impl Session {
     }
 
     /// Submits the journal if it differs from the last one submitted.
-    fn persist(&mut self) {
+    /// Returns false when the journal could not be encoded, so nothing was
+    /// submitted.
+    fn persist(&mut self) -> bool {
         let view = self.view();
         let Some(writer) = &self.journal else {
-            return;
+            return true;
         };
         let journal = self.journal_snapshot(view.clone());
         self.saved_view = Some(view);
         self.saved_staged.clone_from(&journal.staged);
         let Ok(bytes) = journal::encode(&journal) else {
-            return;
+            return false;
         };
         if self.saved.as_ref() != Some(&bytes) {
             writer.submit(journal);
             self.saved = Some(bytes);
         }
+        true
     }
 
     /// The temporary files that the inspect processes announced for the

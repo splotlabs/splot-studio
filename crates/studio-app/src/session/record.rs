@@ -52,14 +52,28 @@ pub(super) fn announced(delivery: &Delivery) -> Option<(u64, WirePath)> {
 impl Session {
     /// Answers the announcement of `partial` by the process of `route` once
     /// a journal that holds it is on disk. Call it after the delivery of the
-    /// announcement. A file that the state did not take gets no answer: the
-    /// process writes nothing to it and waits until it is cancelled.
+    /// announcement. A file that the state did not take gets a failure: the
+    /// process removes it and ends the job or the report.
     pub(super) fn acknowledge_temp(&mut self, route: Route, request: u64, partial: WirePath) {
+        if !self.announcer_current(route) {
+            return;
+        }
         if !self.holds_temp(route, &partial) {
+            let failure = "Studio did not take the announced temporary file.".to_owned();
+            self.send_recorded(route, request, partial, Some(failure));
+            return;
+        }
+        if self.journal.is_none() {
+            self.send_recorded(route, request, partial, None);
+            return;
+        }
+        // Submits the state that holds the file, unless it is already submitted.
+        if !self.persist() {
+            let failure = "Studio could not encode the journal.".to_owned();
+            self.send_recorded(route, request, partial, Some(failure));
             return;
         }
         let Some(writer) = &self.journal else {
-            self.send_recorded(route, request, partial, None);
             return;
         };
         let key = self.records_made;
@@ -88,13 +102,27 @@ impl Session {
                 partial,
                 ..
             } = self.records.swap_remove(at);
-            // A file that the state let go of, or a process that ended,
-            // waits for nothing.
-            if self.holds_temp(route, &partial) {
-                self.send_recorded(route, request, partial, result.err());
+            // A process that ended waits for nothing. A worker ignores the
+            // answer to a job that ended meanwhile.
+            if self.announcer_current(route) {
+                let failure = if self.holds_temp(route, &partial) {
+                    result.err()
+                } else {
+                    Some("Studio let go of the temporary file before its record was saved.".into())
+                };
+                self.send_recorded(route, request, partial, failure);
             }
         }
         Outcome::nothing()
+    }
+
+    fn announcer_current(&self, route: Route) -> bool {
+        match route {
+            Route::Job(id) => current(self.job.as_ref(), id),
+            Route::Batch(spawn) => current(self.batch_worker.as_ref(), spawn),
+            Route::Metrics(spawn) => current(self.metrics_worker.as_ref(), spawn),
+            _ => false,
+        }
     }
 
     fn holds_temp(&self, route: Route, partial: &WirePath) -> bool {
@@ -103,13 +131,9 @@ impl Session {
         };
         let named = |held: Option<(&Path, &Path)>| held.is_some_and(|(file, _)| file == path);
         match route {
-            Route::Job(id) => current(self.job.as_ref(), id) && self.state.holds_partial(id, &path),
-            Route::Batch(spawn) => {
-                current(self.batch_worker.as_ref(), spawn) && named(self.batch.partial())
-            }
-            Route::Metrics(spawn) => {
-                current(self.metrics_worker.as_ref(), spawn) && named(self.metrics.partial())
-            }
+            Route::Job(id) => self.state.holds_partial(id, &path),
+            Route::Batch(_) => named(self.batch.partial()),
+            Route::Metrics(_) => named(self.metrics.partial()),
             _ => false,
         }
     }

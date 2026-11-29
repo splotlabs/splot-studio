@@ -684,6 +684,7 @@ fn a_forced_stop_after_the_record_answer_leaves_a_file_that_the_next_start_remov
                 seen.store(true, Ordering::SeqCst);
             }
         },
+        // The session sends the answer during that delivery.
         |_| answered.load(Ordering::SeqCst),
     );
     let partial = partial_of(&h, 0).unwrap_or_default();
