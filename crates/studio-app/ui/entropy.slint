@@ -135,22 +135,26 @@ export component EntropyPane inherits ScrollView {
 
     VerticalLayout {
         width: parent.content-width;
-        spacing: Tokens.space-2;
-        padding: Tokens.space-1;
+        spacing: Tokens.space-1 + 2px;
+        padding: 2px;
 
-        if EntropyView.scope != "": Caption {
-            text: EntropyView.scope;
-            wrap: word-wrap;
-        }
+        VerticalLayout {
+            spacing: 2px;
 
-        Caption {
-            text: EntropyView.status;
-            wrap: word-wrap;
-            accessible-live-region: polite;
+            if EntropyView.scope != "": Caption {
+                text: EntropyView.scope;
+                wrap: word-wrap;
+            }
+
+            Caption {
+                text: EntropyView.status;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
         }
 
         HorizontalLayout {
-            spacing: Tokens.space-2;
+            spacing: Tokens.space-1 + 2px;
             if EntropyView.can-read: ActionButton {
                 compact: true;
                 primary: true;
@@ -175,21 +179,18 @@ export component EntropyPane inherits ScrollView {
                 description: "Stop entropy capture.";
                 clicked => { EntropyView.stop(); }
             }
-            Rectangle { horizontal-stretch: 1; }
-        }
-
-        if EntropyView.copied-capture != "": HorizontalLayout {
-            spacing: Tokens.space-2;
-            LineEdit {
+            if EntropyView.copied-capture == "": Rectangle { horizontal-stretch: 1; }
+            if EntropyView.copied-capture != "": LineEdit {
                 horizontal-stretch: 1;
+                min-width: 96px;
                 text <=> EntropyView.query;
                 placeholder-text: "Search symbols";
                 accessible-label: "Search captured symbols";
                 accessible-description: "Search by syntax name, ordinal or decoded value.";
                 edited(value) => { EntropyView.search(value); }
             }
-            ComboBox {
-                width: 124px;
+            if EntropyView.copied-capture != "": ComboBox {
+                width: 112px;
                 model: ["All kinds", "CDF-coded", "Bypass", "Unary"];
                 current-index <=> EntropyView.kind;
                 accessible-label: "Symbol coding kind";
@@ -198,7 +199,7 @@ export component EntropyPane inherits ScrollView {
         }
 
         if EntropyView.rows.length > 0: Rectangle {
-            height: 24px;
+            height: 20px;
             border-radius: 3px;
             background: Tokens.raised;
             border-width: 1px;

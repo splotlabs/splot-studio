@@ -1320,7 +1320,10 @@ export component AnalyzeView inherits VerticalLayout {
     out property <length> playback-height: clamp(round(self.stage-width * 9 / 16 / 1px) * 1px, 168px, 210px);
 
     spacing: Tokens.space-2;
-    padding: Tokens.space-3;
+    padding-left: Tokens.space-3;
+    padding-right: Tokens.space-3;
+    padding-top: Tokens.space-2;
+    padding-bottom: Tokens.space-2;
     accessible-role: main;
     accessible-label: "Analyze";
 
@@ -1373,9 +1376,9 @@ export component AnalyzeView inherits VerticalLayout {
         VerticalLayout {
             padding-left: Tokens.space-3;
             padding-right: Tokens.space-3;
-            padding-top: Tokens.space-2;
-            padding-bottom: Tokens.space-2;
-            spacing: Tokens.space-2;
+            padding-top: Tokens.space-1 + 2px;
+            padding-bottom: Tokens.space-1 + 2px;
+            spacing: Tokens.space-1 + 2px;
 
             HorizontalLayout {
                 spacing: Tokens.space-2;
@@ -1676,8 +1679,8 @@ export component AnalyzeView inherits VerticalLayout {
                     min-height: 140px;
 
                     VerticalLayout {
-                        padding: Tokens.space-2;
-                        spacing: Tokens.space-2;
+                        padding: Tokens.space-1 + 2px;
+                        spacing: Tokens.space-1 + 2px;
 
                         InspectorTabs {
                             options: ["Properties", "Syntax", "Findings", "Layers", "References", "Blocks", "Stages", "Entropy"];
@@ -1787,7 +1790,7 @@ export component AnalyzeView inherits VerticalLayout {
                     max-height: Analysis.bytes-shown ? 9999px : 0px;
 
                     VerticalLayout {
-                        padding: Tokens.space-2;
+                        padding: Tokens.space-1 + 2px;
                         spacing: Tokens.space-1;
 
                         HorizontalLayout {
@@ -1843,7 +1846,7 @@ export component AnalyzeView inherits VerticalLayout {
                             border-color: Tokens.border-subtle;
 
                             HorizontalLayout {
-                                padding: Tokens.space-1;
+                                padding: 2px;
 
                                 byte-view := ByteView {
                                     enabled: Analysis.bytes-shown;
