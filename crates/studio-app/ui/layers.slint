@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct LayerDetail {
@@ -44,10 +44,9 @@ export component LayerPanel inherits VerticalLayout {
             text: Layers.request;
             vertical-alignment: center;
         }
-        if Layers.can-reset: LinkButton {
-            min-height: 20px;
+        if Layers.can-reset: ActionButton {
+            compact: true;
             text: "Use Stream Default";
-            quiet: true;
             description: "Request the default decoder operating point";
             clicked => { Layers.reset-point(); }
         }
@@ -61,8 +60,8 @@ export component LayerPanel inherits VerticalLayout {
     if Layers.rows.length > 0: scroller := ScrollView {
         property <string> page-key: Layers.status + Layers.page;
         changed page-key => { self.content-y = 0px; }
-        min-height: 178px;
-        preferred-height: 222px;
+        vertical-stretch: 1;
+        min-height: 140px;
         accessible-role: list;
         accessible-label: "Layer and metadata records";
 
@@ -75,71 +74,75 @@ export component LayerPanel inherits VerticalLayout {
         }
         VerticalLayout {
             width: parent.width;
-            padding-left: Tokens.space-2;
-            padding-right: Tokens.space-3;
+            padding: Tokens.space-1;
             spacing: Tokens.space-2;
-            for row[index] in Layers.rows: entry := VerticalLayout {
-                spacing: Tokens.space-1;
+            for row[index] in Layers.rows: entry := Rectangle {
+                border-radius: Tokens.radius-small;
+                background: Tokens.raised;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
                 accessible-role: list-item;
                 accessible-label: row.label + ". " + row.value + ". " + row.context;
 
-                Text {
-                    text: row.label;
-                    color: Tokens.text;
-                    font-size: Tokens.type-body * 1rem;
-                    font-weight: Tokens.weight-semibold;
-                    wrap: word-wrap;
-                }
-                Caption { text: row.value; color: Tokens.text; }
-                if row.context != "": Caption { text: row.context; }
-                actions := HorizontalLayout {
-                    alignment: start;
-                    spacing: Tokens.space-3;
-                    if row.origin != "": LinkButton {
-                        min-height: 20px;
-                        text: row.origin;
-                        quiet: true;
-                        description: "Open the source OBU in Syntax";
-                        changed has-focus => {
-                            if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
-                        }
-                        clicked => { Layers.open-origin(index); }
+                VerticalLayout {
+                    padding: Tokens.space-2;
+                    spacing: Tokens.space-1;
+
+                    Text {
+                        text: row.label;
+                        color: Tokens.text;
+                        font-size: Tokens.type-body * 1rem;
+                        font-weight: Tokens.weight-semibold;
+                        wrap: word-wrap;
                     }
-                    if row.can-request: LinkButton {
-                        min-height: 20px;
-                        text: "Request Point";
-                        quiet: true;
-                        description: "Request this operating point for playback";
-                        changed has-focus => {
-                            if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
+                    Caption { text: row.value; color: Tokens.text; }
+                    if row.context != "": Caption { text: row.context; }
+                    actions := HorizontalLayout {
+                        alignment: start;
+                        spacing: Tokens.space-2;
+                        if row.origin != "": ActionButton {
+                            compact: true;
+                            text: row.origin;
+                            description: "Open the source OBU in Syntax";
+                            changed has-focus => {
+                                if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
+                            }
+                            clicked => { Layers.open-origin(index); }
                         }
-                        clicked => { Layers.request-point(index); }
+                        if row.can-request: ActionButton {
+                            compact: true;
+                            primary: true;
+                            text: "Request Point";
+                            description: "Request this operating point for playback";
+                            changed has-focus => {
+                                if self.has-focus { scroller.reveal(entry.y + actions.y, actions.height); }
+                            }
+                            clicked => { Layers.request-point(index); }
+                        }
                     }
                 }
-                Rectangle { height: 1px; background: Tokens.border; }
             }
         }
     }
 
     if Layers.page != "": HorizontalLayout {
         spacing: Tokens.space-2;
-        if Layers.has-previous || Layers.has-next: LinkButton {
-            min-height: 20px;
+        if Layers.has-previous || Layers.has-next: ActionButton {
+            compact: true;
             text: "Previous";
-            quiet: true;
             description: "Show the previous layer records";
             enabled: Layers.has-previous;
             clicked => { Layers.move-page(-1); }
         }
         Caption {
             horizontal-stretch: 1;
+            horizontal-alignment: center;
             text: Layers.page;
             vertical-alignment: center;
         }
-        if Layers.has-previous || Layers.has-next: LinkButton {
-            min-height: 20px;
+        if Layers.has-previous || Layers.has-next: ActionButton {
+            compact: true;
             text: "Next";
-            quiet: true;
             description: "Show the next layer records";
             enabled: Layers.has-next;
             clicked => { Layers.move-page(1); }

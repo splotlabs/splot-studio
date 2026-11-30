@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ScrollView } from "std-widgets.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct BlockTableRow {
@@ -40,12 +40,15 @@ export component BlockPane inherits VerticalLayout {
             wrap: word-wrap;
             accessible-live-region: polite;
         }
-        if Blocks.can-inspect: LinkButton {
+        if Blocks.can-inspect: ActionButton {
+            compact: true;
+            primary: true;
             text: "Inspect";
             description: "Read decoder block records for the selected coded frame.";
             clicked => { Blocks.inspect(); }
         }
-        if Blocks.busy: LinkButton {
+        if Blocks.busy: ActionButton {
+            compact: true;
             enabled: !Blocks.stopping;
             text: "Stop";
             description: "Stop block inspection.";
@@ -59,14 +62,24 @@ export component BlockPane inherits VerticalLayout {
     }
 
     if Blocks.rows.length > 0: VerticalLayout {
+        vertical-stretch: 1;
         spacing: Tokens.space-1;
-        HorizontalLayout {
-            padding-right: Tokens.space-2;
-            spacing: Tokens.space-2;
-            Caption { width: 74px; text: "Tile and tree"; }
-            Caption { horizontal-stretch: 1; text: "Geometry"; }
-            Caption { horizontal-stretch: 1; text: "Prediction"; }
-            Caption { width: 66px; text: "Quantizer"; }
+        Rectangle {
+            height: 24px;
+            border-radius: 3px;
+            background: Tokens.raised;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
+                spacing: Tokens.space-2;
+                Caption { width: 74px; text: "Tile and tree"; font-weight: Tokens.weight-semibold; vertical-alignment: center; }
+                Caption { horizontal-stretch: 1; text: "Geometry"; font-weight: Tokens.weight-semibold; vertical-alignment: center; }
+                Caption { horizontal-stretch: 1; text: "Prediction"; font-weight: Tokens.weight-semibold; vertical-alignment: center; }
+                Caption { width: 66px; text: "Quantizer"; font-weight: Tokens.weight-semibold; vertical-alignment: center; }
+            }
         }
 
         ScrollView {
@@ -75,21 +88,26 @@ export component BlockPane inherits VerticalLayout {
 
             VerticalLayout {
                 width: parent.content-width;
-                padding-right: Tokens.space-2;
-                spacing: Tokens.space-1;
+                spacing: 0px;
                 accessible-role: list;
                 accessible-label: "Decoder block records";
                 for row[index] in Blocks.rows: Rectangle {
-                    background: Tokens.surface;
+                    background: Math.mod(index, 2) == 1 ? Tokens.zebra : Tokens.surface;
                     accessible-role: list-item;
                     accessible-label: row.identity + ". Geometry. " + row.geometry
                         + ". Prediction. " + row.prediction + ". Quantizer. " + row.quantizer;
                     accessible-item-index: index;
                     accessible-item-count: Blocks.rows.length;
 
+                    Rectangle {
+                        y: parent.height - 1px;
+                        height: 1px;
+                        width: parent.width;
+                        background: Tokens.border-subtle;
+                    }
+
                     HorizontalLayout {
-                        padding-top: Tokens.space-1;
-                        padding-bottom: Tokens.space-1;
+                        padding: Tokens.space-2;
                         spacing: Tokens.space-2;
                         Cell { width: 74px; text: row.identity; }
                         Cell { horizontal-stretch: 1; text: row.geometry; }

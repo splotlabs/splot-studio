@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -53,24 +53,27 @@ export component CoefficientsPane inherits VerticalLayout {
     spacing: Tokens.space-2;
 
     HorizontalLayout {
-        spacing: Tokens.space-3;
+        spacing: Tokens.space-2;
         alignment: start;
 
-        LinkButton {
+        ActionButton {
+            compact: true;
             text: CoefficientView.active ? "Read Again" : "Read Coefficients";
             description: "Decode the coefficient grid for the selected transform.";
             enabled: CoefficientView.can-read;
             clicked => { CoefficientView.read(); }
         }
 
-        if CoefficientView.active: LinkButton {
+        if CoefficientView.active: ActionButton {
+            compact: true;
             text: "Copy Coefficients";
             description: "Copy exact values and decoder metadata as JSON.";
             enabled: CoefficientView.report != "";
             clicked => { root.copy(CoefficientView.report); }
         }
 
-        if CoefficientView.active: LinkButton {
+        if CoefficientView.active: ActionButton {
+            compact: true;
             text: "Save Coefficients…";
             description: "Save exact values and decoder metadata as JSON.";
             enabled: CoefficientView.report != "" && !CoefficientView.exporting;
@@ -175,15 +178,17 @@ export component CoefficientsPane inherits VerticalLayout {
         }
 
         HorizontalLayout {
-            spacing: Tokens.space-3;
+            spacing: Tokens.space-2;
             alignment: start;
-            LinkButton {
+            ActionButton {
+                compact: true;
                 text: "Previous";
                 description: "Select the previous coefficient page.";
                 enabled: CoefficientView.rows.length > 0 && CoefficientView.rows[0].index > 0;
                 clicked => { CoefficientView.move(-6); }
             }
-            LinkButton {
+            ActionButton {
+                compact: true;
                 text: "Next";
                 description: "Select the next coefficient page.";
                 enabled: CoefficientView.rows.length > 0

@@ -1,15 +1,40 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-// Small controls shared by the shell and the workspaces: text styles, the
-// quiet link action and the workspace switch.
+// Shared desktop UI primitives: typography, buttons, segmented switches,
+// status badges, progress indicators, and workbench panel containers.
 
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
+
+// Semantic tone shared by notices, checks, jobs, and status indicators.
+export enum Tone { neutral, success, warning, error }
+
+export global Tones {
+    public pure function color(tone: Tone) -> color {
+        return tone == Tone.success ? Tokens.success
+            : tone == Tone.warning ? Tokens.warning
+            : tone == Tone.error ? Tokens.error
+            : Tokens.text-disabled;
+    }
+
+    public pure function subtle(tone: Tone) -> color {
+        return tone == Tone.success ? Tokens.success-subtle
+            : tone == Tone.warning ? Tokens.warning-subtle
+            : tone == Tone.error ? Tokens.error-subtle
+            : Tokens.track;
+    }
+}
 
 export component Caption inherits Text {
     color: Tokens.text-secondary;
     font-size: Tokens.type-caption * 1rem;
+    wrap: word-wrap;
+}
+
+export component MicroText inherits Text {
+    color: Tokens.text-secondary;
+    font-size: Tokens.type-micro * 1rem;
     wrap: word-wrap;
 }
 
@@ -21,23 +46,97 @@ export component Label inherits Text {
 
 export component SectionTitle inherits Text {
     color: Tokens.text-secondary;
-    font-size: Tokens.type-caption * 1rem;
+    font-size: Tokens.type-micro * 1rem;
     font-weight: Tokens.weight-semibold;
+    letter-spacing: 0.04rem;
     accessible-role: none;
 }
 
-// A quiet text action ("Change…", "Advanced"). Enter or Space activates it.
-// `quiet` makes it smaller and grey until pointed at, for the many rows of
-// the file list.
+export component StatusDot inherits Rectangle {
+    in property <Tone> tone;
+    width: 8px;
+    height: 8px;
+    border-radius: 4px;
+    background: Tones.color(root.tone);
+    accessible-role: none;
+}
+
+export component StatusBadge inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+
+    height: 22px;
+    min-width: row.preferred-width;
+    horizontal-stretch: 0;
+    border-radius: 11px;
+    background: Tones.subtle(root.tone);
+    border-width: 1px;
+    border-color: root.tone == Tone.neutral ? Tokens.border : Tones.color(root.tone).transparentize(0.65);
+    accessible-role: AccessibleRole.text;
+    accessible-label: root.text;
+
+    row := HorizontalLayout {
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-1 + 2px;
+
+        Rectangle {
+            width: 6px;
+            height: 6px;
+            y: (parent.height - self.height) / 2;
+            border-radius: 3px;
+            background: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);
+            font-size: Tokens.type-micro * 1rem;
+            font-weight: Tokens.weight-semibold;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+}
+
+// Static desktop adaptation of the Splot wordmark (docs/assets/hero.svg in
+// Splot, PolyForm Noncommercial 1.0.0, same owner): gradient "splot" in the OS
+// font, followed by the product word.
+export component Wordmark inherits HorizontalLayout {
+    in property <length> size: Tokens.type-subtitle * 1rem;
+    spacing: 0.28 * root.size;
+    accessible-role: text;
+    accessible-label: "Splot Studio";
+
+    Text {
+        text: "splot";
+        color: Tokens.brand;
+        font-size: root.size;
+        font-weight: Tokens.weight-bold;
+        accessible-role: none;
+        vertical-alignment: center;
+    }
+
+    Text {
+        text: "studio";
+        color: Tokens.text-secondary;
+        font-size: root.size;
+        font-weight: Tokens.weight-regular;
+        accessible-role: none;
+        vertical-alignment: center;
+    }
+}
+
+// A quiet text action ("Change…", inline jumps). Enter or Space activates it.
 export component LinkButton inherits KeyboardFocus {
     in property <string> text;
     in property <string> description;
     in property <bool> quiet;
-    // A quiet action in the accent colour: the selected row's.
     in property <bool> highlighted;
     callback clicked();
 
-    min-height: Tokens.control-height;
+    min-height: Tokens.compact-control-height;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
@@ -66,6 +165,9 @@ export component LinkButton inherits KeyboardFocus {
     }
 
     HorizontalLayout {
+        padding-left: Tokens.space-1;
+        padding-right: Tokens.space-1;
+
         Text {
             text: root.text;
             color: !root.enabled ? Tokens.text-disabled
@@ -88,18 +190,344 @@ export component LinkButton inherits KeyboardFocus {
     }
 }
 
-// The shell's workspace switch: the workspaces as caption-sized tabs, read
-// as a radio group. One Tab stop; Left and Right (Home, End) choose. The
-// shown workspace is bold with an accent bar under it, so it does not rest
-// on colour. It is no taller than a caption line, so the workspace below
-// starts where it did without a switch.
-export component WorkspaceSwitch inherits KeyboardFocus {
+// A tactile bordered desktop button for toolbars and secondary actions.
+export component ActionButton inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> description;
+    in property <bool> compact: false;
+    in property <bool> active: false;
+    in property <bool> primary: false;
+    // Optional 16x16 SVG path.
+    in property <string> icon;
+    callback clicked();
+
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    min-width: content-row.preferred-width;
+    horizontal-stretch: 0;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small + 1px;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled ? Tokens.track
+            : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+            : root.active ? Tokens.accent-subtle
+            : touch.pressed ? Tokens.control-pressed
+            : touch.has-hover ? Tokens.control-hover
+            : Tokens.control-bg;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : root.primary ? Tokens.accent
+            : root.active ? Tokens.accent.transparentize(0.3)
+            : touch.has-hover ? Tokens.border-strong
+            : Tokens.border;
+        animate background { duration: Tokens.motion-short; }
+        animate border-color { duration: Tokens.motion-short; }
+
+        content-row := HorizontalLayout {
+            padding-left: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+            padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+            spacing: Tokens.space-1 + 2px;
+
+            if root.icon != "": Path {
+                width: 14px;
+                height: 14px;
+                y: (parent.height - self.height) / 2;
+                viewbox-width: 16;
+                viewbox-height: 16;
+                commands: root.icon;
+                fill: !root.enabled ? Tokens.text-disabled
+                    : root.primary ? Tokens.on-accent
+                    : root.active ? Tokens.accent
+                    : Tokens.text;
+                accessible-role: none;
+            }
+
+            Text {
+                text: root.text;
+                color: !root.enabled ? Tokens.text-disabled
+                    : root.primary ? Tokens.on-accent
+                    : root.active ? Tokens.accent
+                    : Tokens.text;
+                font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                font-weight: Tokens.weight-semibold;
+                vertical-alignment: center;
+                horizontal-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// The one accent-filled primary action. Enter or Space activates it.
+export component PrimaryButton inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> description;
+    callback clicked();
+
+    min-height: Tokens.primary-height;
+    min-width: max(120px, label.preferred-width + 2 * Tokens.space-4);
+    horizontal-stretch: 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: !root.enabled ? Tokens.track
+            : touch.pressed ? Tokens.accent.darker(0.1)
+            : touch.has-hover ? Tokens.accent-hover
+            : Tokens.accent;
+        border-width: root.enabled ? 0px : 1px;
+        border-color: Tokens.border;
+        animate background { duration: Tokens.motion-short; }
+
+        label := Text {
+            text: root.text;
+            color: root.enabled ? Tokens.on-accent : Tokens.text-disabled;
+            font-size: Tokens.type-body * 1rem;
+            font-weight: Tokens.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A row of mutually exclusive steps, read as a radio group. Arrow keys,
+// Home and End move the selection; `selected` -1 means no step matches.
+export component Segmented inherits PressFocus {
     in property <[string]> options;
     in property <int> selected;
-    in property <length> tab-spacing: Tokens.space-3;
+    in property <string> label;
     callback chosen(int);
 
     property <int> count: root.options.length;
+    min-height: Tokens.control-height + 4px;
+    accessible-role: radio-group;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    key-pressed(event) => {
+        if !root.enabled || root.count == 0 {
+            return reject;
+        }
+        if event.text == Key.RightArrow {
+            root.keyboard-used();
+            root.chosen(root.selected < 0 ? 0 : min(root.count - 1, root.selected + 1));
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            root.keyboard-used();
+            root.chosen(root.selected < 0 ? root.count - 1 : max(0, root.selected - 1));
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.keyboard-used();
+            root.chosen(0);
+            return accept;
+        }
+        if event.text == Key.End {
+            root.keyboard-used();
+            root.chosen(root.count - 1);
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: Tokens.track;
+        border-width: 1px;
+        border-color: Tokens.border;
+
+        HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+
+            for option[i] in root.options: Rectangle {
+                property <bool> on: i == root.selected;
+                horizontal-stretch: 1;
+                border-radius: Tokens.radius-medium - 2px;
+                background: self.on ? Tokens.selected : touch.has-hover && root.enabled ? Tokens.control-hover.transparentize(0.35) : transparent;
+                drop-shadow-blur: self.on ? 3px : 0px;
+                drop-shadow-offset-y: self.on ? 1px : 0px;
+                drop-shadow-color: #00000026;
+                accessible-role: radio-button;
+                accessible-label: option;
+                accessible-checkable: true;
+                accessible-checked: self.on;
+                accessible-enabled: root.enabled;
+                accessible-item-index: i;
+                accessible-item-count: root.count;
+                accessible-action-default => {
+                    if root.enabled {
+                        root.chosen(i);
+                    }
+                }
+                animate background { duration: Tokens.motion-short; }
+
+                if self.on: Rectangle {
+                    y: parent.height - 5px;
+                    height: 2px;
+                    width: 18px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 1px;
+                    background: root.enabled ? Tokens.accent : Tokens.text-disabled;
+                }
+
+                Text {
+                    text: option;
+                    color: !root.enabled ? Tokens.text-disabled : parent.on ? Tokens.text : Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+
+                touch := TouchArea {
+                    enabled: root.enabled;
+                    mouse-cursor: root.enabled ? pointer : default;
+                    clicked => {
+                        root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+                        root.chosen(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Real progress: a filled share when the total is known, otherwise a moving
+// segment that never claims a share.
+export component Bar inherits Rectangle {
+    in property <bool> known;
+    in property <float> fraction;
+    in property <string> value-text;
+
+    height: 6px;
+    border-radius: 3px;
+    background: Tokens.track;
+    border-width: 1px;
+    border-color: Tokens.border;
+    clip: true;
+    accessible-role: progress-indicator;
+    accessible-label: "Conversion progress";
+    accessible-value: root.known ? round(root.fraction * 100) / 100 : "";
+    accessible-description: root.value-text;
+    accessible-value-minimum: 0;
+    accessible-value-maximum: 1;
+
+    if root.known: Rectangle {
+        x: 0;
+        width: parent.width * max(0, min(1, root.fraction));
+        height: parent.height;
+        border-radius: 3px;
+        background: Tokens.accent;
+        animate width { duration: Tokens.motion-medium; }
+    }
+
+    if !root.known: Rectangle {
+        property <bool> started;
+        width: parent.width * 0.3;
+        height: parent.height;
+        border-radius: 3px;
+        background: Tokens.accent;
+        x: self.started ? parent.width * 0.7 : 0;
+        init => {
+            self.started = true;
+        }
+        animate x {
+            duration: 1100ms;
+            easing: ease-in-out;
+            iteration-count: -1;
+            direction: alternate;
+        }
+    }
+}
+
+// The shell's workspace switch: Apple-like segmented pill switcher in the top
+// chrome bar. One Tab stop; Left and Right (Home, End) choose.
+export component WorkspaceSwitch inherits KeyboardFocus {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <length> tab-spacing: 2px;
+    callback chosen(int);
+
+    property <int> count: root.options.length;
+    min-height: 30px;
+    horizontal-stretch: 0;
     accessible-role: tab-list;
     accessible-label: "Workspace";
     key-pressed(event) => {
@@ -129,13 +557,134 @@ export component WorkspaceSwitch inherits KeyboardFocus {
         reject
     }
 
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: Tokens.track;
+        border-width: 1px;
+        border-color: Tokens.border;
+
+        HorizontalLayout {
+            padding: 2px;
+            spacing: root.tab-spacing;
+
+            for option[i] in root.options: Rectangle {
+                property <bool> on: i == root.selected;
+                horizontal-stretch: 0;
+                min-width: max(84px, label.preferred-width + 2 * Tokens.space-3);
+                border-radius: Tokens.radius-small + 1px;
+                background: self.on ? Tokens.selected : touch.has-hover ? Tokens.control-hover.transparentize(0.45) : transparent;
+                drop-shadow-blur: self.on ? 3px : 0px;
+                drop-shadow-offset-y: self.on ? 1px : 0px;
+                drop-shadow-color: #00000026;
+                accessible-role: tab;
+                accessible-label: option;
+                accessible-item-selectable: true;
+                accessible-item-selected: self.on;
+                accessible-item-index: i;
+                accessible-item-count: root.count;
+                accessible-action-default => {
+                    root.chosen(i);
+                }
+                animate background { duration: Tokens.motion-short; }
+
+                if self.on: Rectangle {
+                    y: parent.height - 4px;
+                    height: 2px;
+                    width: 18px;
+                    x: (parent.width - self.width) / 2;
+                    border-radius: 1px;
+                    background: Tokens.accent;
+                }
+
+                label := Text {
+                    text: option;
+                    color: parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
+                    horizontal-alignment: center;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.focus();
+                        root.chosen(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Horizontal tab bar for sub-inspectors (e.g. the 8 Analyze inspector tabs).
+// One Tab stop; Left/Right/Home/End switch tabs.
+export component InspectorTabs inherits KeyboardFocus {
+    in property <[string]> options;
+    in property <int> selected;
+    in property <string> label: "Inspector views";
+    callback chosen(int);
+
+    property <int> count: root.options.length;
+    min-height: 32px;
+    accessible-role: tab-list;
+    accessible-label: root.label;
+    key-pressed(event) => {
+        if root.count == 0 {
+            return reject;
+        }
+        if event.text == Key.RightArrow {
+            root.keyboard-used();
+            root.chosen(min(root.count - 1, root.selected + 1));
+            return accept;
+        }
+        if event.text == Key.LeftArrow {
+            root.keyboard-used();
+            root.chosen(max(0, root.selected - 1));
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.keyboard-used();
+            root.chosen(0);
+            return accept;
+        }
+        if event.text == Key.End {
+            root.keyboard-used();
+            root.chosen(root.count - 1);
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -2px;
+        y: -2px;
+        width: root.width + 4px;
+        height: root.height + 4px;
+        radius: Tokens.radius-small;
+    }
+
     HorizontalLayout {
-        spacing: root.tab-spacing;
+        spacing: 2px;
 
         for option[i] in root.options: Rectangle {
             property <bool> on: i == root.selected;
-            horizontal-stretch: 0;
-            min-width: label.preferred-width;
+            horizontal-stretch: 1;
+            min-width: label.preferred-width + Tokens.space-1;
+            height: 30px;
+            border-radius: Tokens.radius-small;
+            background: self.on ? Tokens.accent-subtle : touch.has-hover ? Tokens.row-hover : transparent;
             accessible-role: tab;
             accessible-label: option;
             accessible-item-selectable: true;
@@ -145,21 +694,24 @@ export component WorkspaceSwitch inherits KeyboardFocus {
             accessible-action-default => {
                 root.chosen(i);
             }
+            animate background { duration: Tokens.motion-short; }
 
             label := Text {
                 text: option;
-                color: parent.on ? Tokens.text : touch.has-hover ? Tokens.accent-hover : Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                color: parent.on ? Tokens.text : touch.has-hover ? Tokens.text : Tokens.text-secondary;
+                font-size: Tokens.type-micro * 1rem;
                 font-weight: parent.on ? Tokens.weight-semibold : Tokens.weight-regular;
+                horizontal-alignment: center;
                 vertical-alignment: center;
+                overflow: elide;
                 accessible-role: none;
             }
 
-            // Below the text, inside the gap under the toolbar.
             if self.on: Rectangle {
-                y: parent.height + 1px;
+                y: parent.height - 2px;
                 height: 2px;
-                width: parent.width;
+                width: max(12px, parent.width - Tokens.space-2);
+                x: (parent.width - self.width) / 2;
                 border-radius: 1px;
                 background: Tokens.accent;
             }
@@ -171,15 +723,17 @@ export component WorkspaceSwitch inherits KeyboardFocus {
                     root.chosen(i);
                 }
             }
-
-            FocusRing {
-                shown: root.ring && parent.on;
-                x: -4px;
-                y: -2px;
-                width: parent.width + 8px;
-                height: parent.height + 4px;
-                radius: Tokens.radius-small - 2px;
-            }
         }
     }
+}
+
+// Consistent surface card container for desktop panes.
+export component PanelCard inherits Rectangle {
+    border-radius: Tokens.radius-medium;
+    background: Tokens.surface;
+    border-width: 1px;
+    border-color: Tokens.border;
+    clip: true;
+
+    @children
 }

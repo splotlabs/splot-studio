@@ -267,7 +267,6 @@ fn long_jobs(rig: &Rig) -> Result<(), Box<dyn Error>> {
         })
         .collect::<Vec<_>>();
     let folder = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from);
-    window.set_max_window_width(640.0);
     press(Key::Escape);
     for (scheme, scale, label) in [
         (ColorScheme::Light, 1.0, "jobs-keyboard-light-1x.ppm"),

@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-// The Analyze workspace: a navigator of the document's elements, the
-// selected element's properties and the bytes around it. Rust owns every
-// value through the `Analysis` global, including the selection, the
-// visible rows and the byte window; every callback is an input that Rust
-// answers by setting the global again. Only the visible rows and one byte
-// window exist here, however large the file. Nothing here reads files.
+// The Analyze workspace: StreamEye/Zond/VQ-Analyzer style workbench combining
+// a stream header strip, docked bit-distribution timeline, picture/overlay stage,
+// bitstream navigator, deep multi-tab inspector, and linked hex byte window.
+// Rust owns all state through `Analysis`. Nothing here reads files.
 
 import { TimelinePane, TimelineUi } from "timeline.slint";
-import { Button, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { LayerPanel, Layers } from "layers.slint";
 import { Tokens } from "tokens.slint";
 import { BlockPane } from "blocks.slint";
@@ -19,7 +17,16 @@ import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel } from "block-overlay
 import { ReferencePane } from "references.slint";
 import { DecodeExport, ExportPurpose } from "export-setup.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
-import { Caption, LinkButton, WorkspaceSwitch } from "controls.slint";
+import {
+    ActionButton,
+    Caption,
+    InspectorTabs,
+    MicroText,
+    PanelCard,
+    PrimaryButton,
+    StatusBadge,
+    Tone,
+} from "controls.slint";
 import { IconButton, Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
 
 // What the shown document is doing; `empty` when none is open.
@@ -262,9 +269,12 @@ component Navigator inherits KeyboardFocus {
     for row[i] in Analysis.rows: Rectangle {
         x: 0;
         y: i * root.row-height;
-        width: root.width - 10px;
+        width: max(0px, root.width - 10px);
         height: root.row-height;
-        background: row.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+        background: row.selected ? Tokens.row-selected
+            : touch.has-hover ? Tokens.row-hover
+            : Math.mod(Analysis.top-row + i, 2) == 1 ? Tokens.zebra
+            : transparent;
         accessible-role: list-item;
         accessible-label: row.accessible;
         accessible-item-selectable: row.loaded;
@@ -293,7 +303,7 @@ component Navigator inherits KeyboardFocus {
         }
 
         HorizontalLayout {
-            padding-left: Tokens.space-2 + row.depth * Tokens.space-4;
+            padding-left: Tokens.space-2 + row.depth * Tokens.space-3;
             padding-right: Tokens.space-2;
             spacing: Tokens.space-2;
 
@@ -308,11 +318,11 @@ component Navigator inherits KeyboardFocus {
                 accessible-role: none;
             }
 
-            Text {
+            if row.detail != "": Text {
                 horizontal-stretch: 0;
                 text: row.detail;
                 color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                font-size: Tokens.type-micro * 1rem;
                 vertical-alignment: center;
                 accessible-role: none;
             }
@@ -323,7 +333,7 @@ component Navigator inherits KeyboardFocus {
                 width: max(48px, self.preferred-width);
                 text: row.offset;
                 color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                font-size: Tokens.type-micro * 1rem;
                 font-family: "monospace";
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -334,18 +344,18 @@ component Navigator inherits KeyboardFocus {
 
     // Where the visible rows are among all of them; drag or click to move.
     if Analysis.total-rows > root.visible-rows: Rectangle {
-        x: root.width - 6px;
-        width: 6px;
+        x: root.width - 7px;
+        width: 7px;
         height: root.track;
-        border-radius: 3px;
+        border-radius: 3.5px;
         background: Tokens.track;
 
         Rectangle {
             y: (root.track - root.thumb) * Analysis.top-row / max(1, Analysis.total-rows - root.visible-rows);
             width: parent.width;
             height: root.thumb;
-            border-radius: 3px;
-            background: Tokens.border-strong;
+            border-radius: 3.5px;
+            background: bar.pressed ? Tokens.text-secondary : Tokens.border-strong;
         }
 
         bar := TouchArea {
@@ -405,62 +415,81 @@ component Inspector inherits KeyboardFocus {
 
     ScrollView {
         VerticalLayout {
-        alignment: start;
+            alignment: start;
+            spacing: 0px;
 
-        for property[i] in Analysis.properties: HorizontalLayout {
-            padding-left: Tokens.space-2;
-            padding-right: Tokens.space-2;
-            padding-top: 2px;
-            padding-bottom: 2px;
-            spacing: Tokens.space-2;
-            accessible-role: list-item;
-            accessible-label: property.label + ": " + property.value + (property.note != "" ? ". " + property.note : "");
-            accessible-item-selectable: true;
-            accessible-item-selected: i == root.current;
-            accessible-item-index: i;
-            accessible-item-count: root.count;
+            for property[i] in Analysis.properties: Rectangle {
+                background: i == root.current && root.has-focus ? Tokens.row-selected
+                    : prop-hit.has-hover ? Tokens.row-hover
+                    : Math.mod(i, 2) == 1 ? Tokens.zebra
+                    : transparent;
+                accessible-role: list-item;
+                accessible-label: property.label + ": " + property.value + (property.note != "" ? ". " + property.note : "");
+                accessible-item-selectable: true;
+                accessible-item-selected: i == root.current;
+                accessible-item-index: i;
+                accessible-item-count: root.count;
 
-            Rectangle {
-                width: 3px;
-                background: root.has-focus && i == root.current ? Tokens.accent : transparent;
-            }
-
-            Text {
-                width: 92px;
-                text: property.label;
-                color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
-                accessible-role: none;
-            }
-
-            VerticalLayout {
-                horizontal-stretch: 1;
-
-                Text {
-                    text: property.value;
-                    color: Tokens.text;
-                    font-size: Tokens.type-caption * 1rem;
-                    font-weight: i == root.current && root.has-focus ? Tokens.weight-semibold : Tokens.weight-regular;
-                    wrap: word-wrap;
-                    accessible-role: none;
+                prop-hit := TouchArea {
+                    clicked => {
+                        root.focus();
+                        root.current = i;
+                    }
                 }
 
-                if property.note != "": Text {
-                    text: property.note;
-                    color: Tokens.text-secondary;
-                    font-size: Tokens.type-caption * 0.9rem;
-                    wrap: word-wrap;
-                    accessible-role: none;
+                Rectangle {
+                    y: parent.height - 1px;
+                    height: 1px;
+                    width: parent.width;
+                    background: Tokens.border-subtle;
                 }
-            }
 
-            TouchArea {
-                clicked => {
-                    root.focus();
-                    root.current = i;
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    spacing: Tokens.space-2;
+
+                    Rectangle {
+                        width: 3px;
+                        border-radius: 1.5px;
+                        background: root.has-focus && i == root.current ? Tokens.accent : transparent;
+                    }
+
+                    Text {
+                        width: 112px;
+                        text: property.label;
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-caption * 1rem;
+                        vertical-alignment: top;
+                        wrap: word-wrap;
+                        accessible-role: none;
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+
+                        Text {
+                            text: property.value;
+                            color: Tokens.text;
+                            font-size: Tokens.type-caption * 1rem;
+                            font-weight: i == root.current && root.has-focus ? Tokens.weight-semibold : Tokens.weight-regular;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+
+                        if property.note != "": Text {
+                            text: property.note;
+                            color: Tokens.text-secondary;
+                            font-size: Tokens.type-micro * 1rem;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
                 }
             }
-        }
         }
     }
 }
@@ -469,7 +498,7 @@ component Inspector inherits KeyboardFocus {
 component EvidenceList inherits KeyboardFocus {
     callback copy(string);
 
-    height: max(24px, Analysis.evidence-rows.length * 24px);
+    height: max(26px, Analysis.evidence-rows.length * 26px);
     accessible-role: list;
     accessible-label: Analysis.evidence-tab == 1 ? "Syntax observations" : "Validation findings";
     accessible-description: Analysis.evidence-page-label + ". Use the arrow keys to choose a row.";
@@ -498,10 +527,14 @@ component EvidenceList inherits KeyboardFocus {
 
     for row[i] in Analysis.evidence-rows: Rectangle {
         x: 0;
-        y: i * 24px;
-        height: 24px;
+        y: i * 26px;
+        height: 26px;
         width: root.width;
-        background: row.selected ? Tokens.row-selected : hit.has-hover ? Tokens.row-hover : transparent;
+        border-radius: 3px;
+        background: row.selected ? Tokens.row-selected
+            : hit.has-hover ? Tokens.row-hover
+            : Math.mod(i, 2) == 1 ? Tokens.zebra
+            : transparent;
         accessible-role: list-item;
         accessible-label: row.accessible;
         accessible-item-selectable: true;
@@ -536,10 +569,10 @@ component EvidenceList inherits KeyboardFocus {
             }
 
             if row.detail != "": Text {
-                max-width: 128px;
+                max-width: 140px;
                 text: row.detail;
                 color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                font-size: Tokens.type-micro * 1rem;
                 vertical-alignment: center;
                 overflow: elide;
                 accessible-role: none;
@@ -559,7 +592,7 @@ component EvidenceList inherits KeyboardFocus {
 component EvidencePane inherits VerticalLayout {
     callback copy(string);
     property <bool> findings: Analysis.evidence-tab == 2;
-    spacing: Tokens.space-1;
+    spacing: Tokens.space-2;
 
     HorizontalLayout {
         spacing: Tokens.space-2;
@@ -575,7 +608,9 @@ component EvidencePane inherits VerticalLayout {
             }
         }
 
-        if root.findings: LinkButton {
+        if root.findings: ActionButton {
+            compact: true;
+            primary: !Analysis.validation-running;
             enabled: !Analysis.reading;
             text: Analysis.validation-running ? "Cancel" : "Validate";
             description: Analysis.validation-running ? "Stop stream validation." : "Run validation on this stream.";
@@ -593,7 +628,7 @@ component EvidencePane inherits VerticalLayout {
         spacing: Tokens.space-2;
 
         ComboBox {
-            width: 108px;
+            width: 112px;
             model: ["All levels", "Errors", "Warnings", "Info"];
             current-index <=> Analysis.severity-index;
             accessible-label: "Severity filter";
@@ -603,7 +638,7 @@ component EvidencePane inherits VerticalLayout {
         }
 
         ComboBox {
-            width: 100px;
+            width: 104px;
             model: Analysis.finding-layers;
             current-index <=> Analysis.finding-layer-index;
             accessible-label: "Finding layer filter";
@@ -631,18 +666,28 @@ component EvidencePane inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
-    if Analysis.evidence-rows.length > 0: EvidenceList {
-        copy(text) => {
-            root.copy(text);
+    ScrollView {
+        vertical-stretch: 1;
+        min-height: 96px;
+
+        VerticalLayout {
+            alignment: start;
+
+            if Analysis.evidence-rows.length > 0: EvidenceList {
+                copy(text) => {
+                    root.copy(text);
+                }
+            }
         }
     }
 
     if Analysis.evidence-page-label != "" || Analysis.evidence-can-prev || Analysis.evidence-can-next: HorizontalLayout {
         spacing: Tokens.space-2;
 
-        LinkButton {
-            text: "Previous Page";
-            quiet: true;
+        ActionButton {
+            compact: true;
+            text: "Prev Page";
+            description: "Previous page of items";
             enabled: Analysis.evidence-can-prev;
             clicked => {
                 Analysis.evidence-page(-1);
@@ -652,12 +697,14 @@ component EvidencePane inherits VerticalLayout {
         Caption {
             text: Analysis.evidence-page-label;
             horizontal-stretch: 1;
+            horizontal-alignment: center;
             vertical-alignment: center;
         }
 
-        LinkButton {
+        ActionButton {
+            compact: true;
             text: "Next Page";
-            quiet: true;
+            description: "Next page of items";
             enabled: Analysis.evidence-can-next;
             clicked => {
                 Analysis.evidence-page(1);
@@ -668,18 +715,20 @@ component EvidencePane inherits VerticalLayout {
     if root.findings || Analysis.evidence-copy != "": HorizontalLayout {
         spacing: Tokens.space-2;
 
-        if root.findings: LinkButton {
-            text: "Previous Finding";
-            quiet: true;
+        if root.findings: ActionButton {
+            compact: true;
+            text: "Prev Finding";
+            description: "Jump to the previous finding";
             enabled: Analysis.finding-can-prev;
             clicked => {
                 Analysis.finding-step(-1);
             }
         }
 
-        if root.findings: LinkButton {
+        if root.findings: ActionButton {
+            compact: true;
             text: "Next Finding";
-            quiet: true;
+            description: "Jump to the next finding";
             enabled: Analysis.finding-can-next;
             clicked => {
                 Analysis.finding-step(1);
@@ -688,9 +737,9 @@ component EvidencePane inherits VerticalLayout {
 
         Rectangle { horizontal-stretch: 1; }
 
-        if Analysis.evidence-copy != "": LinkButton {
+        if Analysis.evidence-copy != "": ActionButton {
+            compact: true;
             text: "Copy Evidence";
-            quiet: true;
             description: "Copy the selected syntax observation or finding.";
             clicked => {
                 root.copy(Analysis.evidence-copy);
@@ -698,23 +747,31 @@ component EvidencePane inherits VerticalLayout {
         }
     }
 
-    if Analysis.evidence-detail != "" || Analysis.evidence-note != "": ScrollView {
-        min-height: 64px;
-        preferred-height: 80px;
-        max-height: 104px;
-        VerticalLayout {
-            alignment: start;
-            spacing: Tokens.space-1;
-            Text {
-                text: Analysis.evidence-detail;
-                color: Tokens.text;
-                font-size: Tokens.type-caption * 1rem;
-                wrap: word-wrap;
-            }
+    if Analysis.evidence-detail != "" || Analysis.evidence-note != "": Rectangle {
+        border-radius: Tokens.radius-small;
+        background: Tokens.raised;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
+        min-height: 54px;
+        max-height: 112px;
 
-            if Analysis.evidence-note != "": Caption {
-                text: Analysis.evidence-note;
-                accessible-live-region: polite;
+        ScrollView {
+            VerticalLayout {
+                alignment: start;
+                padding: Tokens.space-2;
+                spacing: Tokens.space-1;
+
+                Text {
+                    text: Analysis.evidence-detail;
+                    color: Tokens.text;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                }
+
+                if Analysis.evidence-note != "": Caption {
+                    text: Analysis.evidence-note;
+                    accessible-live-region: polite;
+                }
             }
         }
     }
@@ -769,7 +826,7 @@ component ByteView inherits KeyboardFocus {
                 width: max(64px, self.preferred-width);
                 text: line.offset;
                 color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                font-size: Tokens.type-micro * 1rem;
                 font-family: "monospace";
                 horizontal-alignment: right;
                 vertical-alignment: center;
@@ -794,7 +851,7 @@ component ByteView inherits KeyboardFocus {
                     Text {
                         text: cell.text;
                         color: Tokens.text;
-                        font-size: Tokens.type-caption * 1rem;
+                        font-size: Tokens.type-micro * 1rem;
                         font-family: "monospace";
                         // Bytes of the selection are bold, so they do not rest on the tint.
                         font-weight: cell.region != ByteRegion.outside ? Tokens.weight-bold : Tokens.weight-regular;
@@ -816,7 +873,7 @@ component ByteView inherits KeyboardFocus {
             Text {
                 text: line.ascii;
                 color: Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
+                font-size: Tokens.type-micro * 1rem;
                 font-family: "monospace";
                 vertical-alignment: center;
                 accessible-role: none;
@@ -825,8 +882,7 @@ component ByteView inherits KeyboardFocus {
     }
 }
 
-// A quiet card for the empty, opening and failed states.
-component StateCard inherits Rectangle {
+component StateCard inherits PanelCard {
     in property <string> heading;
     in property <string> text;
     in property <bool> problem;
@@ -836,16 +892,14 @@ component StateCard inherits Rectangle {
     callback act();
     callback second-act();
 
-    border-radius: Tokens.radius-medium + 2px;
-    background: Tokens.track;
-    border-width: 1px;
-    border-color: Tokens.border-strong;
+    background: Tokens.raised;
+    border-color: root.problem ? Tokens.error.transparentize(0.5) : Tokens.border;
     accessible-role: region;
     accessible-label: root.heading;
 
     VerticalLayout {
         alignment: center;
-        spacing: Tokens.space-2;
+        spacing: Tokens.space-3;
         padding: Tokens.space-6;
 
         Text {
@@ -860,26 +914,28 @@ component StateCard inherits Rectangle {
         Text {
             text: root.text;
             color: root.problem ? Tokens.error : Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
+            font-size: Tokens.type-body * 1rem;
             horizontal-alignment: center;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
 
-        HorizontalLayout {
+        if root.action != "" || root.second != "": HorizontalLayout {
             alignment: center;
             spacing: Tokens.space-3;
             padding-top: Tokens.space-1;
 
-            if root.action != "": Button {
+            if root.action != "": PrimaryButton {
+                horizontal-stretch: 0;
+                min-width: 140px;
                 text: root.action;
-                accessible-description: root.action-description;
+                description: root.action-description;
                 clicked => {
                     root.act();
                 }
             }
 
-            if root.second != "": Button {
+            if root.second != "": ActionButton {
                 text: root.second;
                 clicked => {
                     root.second-act();
@@ -889,411 +945,255 @@ component StateCard inherits Rectangle {
     }
 }
 
-// The whole workspace.
-export component AnalyzeView inherits VerticalLayout {
-    in property <string> open-shortcut;
-    in property <bool> timeline-active: true;
-    property <length> navigator-width: 320px;
-    property <length> detail-width: 380px;
-    out property <length> full-width: root.navigator-width + Tokens.space-4 + root.detail-width;
-    out property <length> playback-height: 240px;
-
-    min-width: root.full-width;
-    preferred-width: root.full-width;
-    spacing: Tokens.space-2;
-    accessible-role: main;
-    accessible-label: "Analyze";
-
-    // The window copies `text` to the clipboard.
+// Picture Viewer & Overlay Card.
+component PicturePane inherits PanelCard {
+    in property <length> picture-height;
     callback copy(string);
     callback reveal-bytes();
+    callback focus-history-back();
+    callback focus-byte-view();
 
-    if Analysis.state == AnalysisState.empty: StateCard {
-        height: 220px;
-        heading: "Open an AV2 stream to analyze it";
-        text: Analysis.message;
-        action: "Open…";
-        action-description: "Choose an IVF or Annex B file (" + root.open-shortcut + ")";
-        act => {
-            Analysis.open();
-        }
-    }
-
-    // The documents and what reading the shown one found.
-    HorizontalLayout {
+    VerticalLayout {
+        padding: Tokens.space-2;
         spacing: Tokens.space-2;
-
-        if Analysis.documents.length > 0: ComboBox {
-            width: root.navigator-width;
-            model: Analysis.documents;
-            current-index <=> Analysis.document-index;
-            accessible-label: "Document";
-            selected => {
-                Analysis.show(self.current-index);
-            }
-        }
-
-        Caption {
-            horizontal-stretch: 1;
-            text: Analysis.state == AnalysisState.open ? Analysis.summary-line : "";
-            vertical-alignment: center;
-            wrap: no-wrap;
-            overflow: elide;
-        }
-
-        LinkButton {
-            text: Analysis.clearing-cache ? "Clearing Index Cache…" : "Clear Index Cache";
-            description: "Remove saved indexes from Studio's cache";
-            enabled: !Analysis.clearing-cache;
-            clicked => {
-                Analysis.clear-cache();
-            }
-        }
-
-        if Analysis.documents.length > 0: LinkButton {
-            text: "Open…";
-            description: "Open an AV2 IVF or Annex B stream to analyze (" + root.open-shortcut + ")";
-            clicked => {
-                Analysis.open();
-            }
-        }
-
-        if Analysis.documents.length > 0: LinkButton {
-            text: "Close";
-            description: "Close the shown document; the file is not touched";
-            clicked => {
-                Analysis.close();
-            }
-        }
-    }
-
-    if Analysis.notice != "": Text {
-        text: Analysis.notice;
-        color: Tokens.warning;
-        font-size: Tokens.type-caption * 1rem;
-        font-weight: Tokens.weight-semibold;
-        wrap: word-wrap;
-        accessible-live-region: polite;
-    }
-
-    if Analysis.state == AnalysisState.opening: StateCard {
-        height: 220px;
-        heading: "Reading the stream…";
-        text: Analysis.message;
-        action: Analysis.can-cancel-read ? "Cancel" : "";
-        action-description: "Stop reading this file";
-        act => {
-            Analysis.cancel();
-        }
-    }
-
-    if Analysis.state == AnalysisState.failed: StateCard {
-        height: 220px;
-        heading: "This stream cannot be shown";
-        text: Analysis.message;
-        problem: true;
-        action: "Reopen";
-        action-description: "Read the file again";
-        second: "Close";
-        act => {
-            Analysis.reopen();
-        }
-        second-act => {
-            Analysis.close();
-        }
-    }
-
-    if Analysis.state == AnalysisState.attention: StateCard {
-        height: 220px;
-        heading: Analysis.heading;
-        text: Analysis.message;
-        action: Analysis.action;
-        action-description: Analysis.action-description;
-        second: "Close";
-        act => {
-            Analysis.resolve();
-        }
-        second-act => {
-            Analysis.close();
-        }
-    }
-
-    if Analysis.state == AnalysisState.open: VerticalLayout {
-        spacing: Tokens.space-2;
-
-        if TimelineUi.available: TimelinePane {
-            active: root.visible && root.timeline-active;
-            copy(text) => { root.copy(text); }
-        }
 
         HorizontalLayout {
+            vertical-stretch: 0;
             spacing: Tokens.space-2;
 
-            Text {
-                horizontal-stretch: 1;
-                text: Analysis.outcome-line;
-                color: Analysis.outcome-problem ? Tokens.warning : Tokens.text-secondary;
-                font-size: Tokens.type-caption * 1rem;
-                font-weight: Analysis.outcome-problem ? Tokens.weight-semibold : Tokens.weight-regular;
-                wrap: word-wrap;
-                // Read out when a document is shown, as where reading stopped
-                // matters before anything in it is chosen.
-                accessible-live-region: polite;
+            ComboBox {
+                width: 120px;
+                model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
+                current-index <=> Playback.surface;
+                accessible-label: "Picture surface";
+                selected => { Playback.choose-surface(self.current-index); }
             }
 
-            LinkButton {
-                min-height: 0;
-                text: Playback.state == StageState.none ? "Show Playback" : "Hide Playback";
-                description: Analysis.can-playback ? "Show or hide AV2 playback." : "Read the file again to verify the source bytes for playback.";
-                enabled: Analysis.can-playback;
-                accessible-expandable: true;
-                accessible-expanded: Playback.state != StageState.none;
-                clicked => {
-                    Analysis.toggle-playback();
-                }
+            ComboBox {
+                width: 88px;
+                model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
+                current-index <=> Playback.zoom;
+                accessible-label: "Picture zoom";
+                accessible-description: "Fit uses interpolation. Other levels use nearest-neighbor scaling.";
+                selected => { Playback.choose-zoom(self.current-index); }
             }
 
-            if Analysis.can-cancel-read: LinkButton {
-                min-height: 0;
-                text: "Cancel Scan";
-                description: "Stop reading this file";
-                clicked => {
-                    Analysis.cancel();
-                }
+            ToggleChip {
+                text: "Grain";
+                label: "Apply film grain";
+                description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
+                checked: Playback.grain;
+                toggled => { Playback.toggle-grain(!Playback.grain); }
             }
 
-            if Analysis.can-read-again: LinkButton {
-                min-height: 0;
-                text: "Read Again";
-                description: "Read the whole file; the selection is kept";
-                clicked => {
-                    Analysis.reopen();
-                }
-            }
+            BlockOverlayMenu { }
+
+            Rectangle { horizontal-stretch: 1; }
         }
 
-        HorizontalLayout {
-            spacing: Tokens.space-3;
-            alignment: start;
-
-            LinkButton {
-                min-height: 20px;
-                text: "Export Decoded Video…";
-                description: "Export native decoded samples from the open streams.";
-                enabled: DecodeExport.can-start;
-                clicked => { DecodeExport.open(ExportPurpose.video); }
-            }
-
-            LinkButton {
-                min-height: 20px;
-                text: "Export Frame…";
-                description: "Export the displayed output picture. Pause playback to select a picture.";
-                enabled: DecodeExport.can-frame;
-                clicked => { DecodeExport.open(ExportPurpose.frame); }
-            }
-
-            LinkButton {
-                min-height: 20px;
-                text: "Frame Hashes…";
-                description: "Export a SHA-256 report for decoded samples.";
-                enabled: DecodeExport.can-start;
-                clicked => { DecodeExport.open(ExportPurpose.hashes); }
-            }
+        PlaybackPanel {
+            vertical-stretch: 0;
+            document: true;
+            picture-height: root.picture-height;
         }
 
-        if Analysis.can-playback && Playback.state != StageState.none: VerticalLayout {
-            spacing: Tokens.space-1;
+        ScrollView {
+            vertical-stretch: 1;
+            min-height: 96px;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: pic-details.preferred-height;
 
-            HorizontalLayout {
+            pic-details := VerticalLayout {
+                width: parent.visible-width;
+                padding: 3px;
                 spacing: Tokens.space-2;
+                alignment: start;
 
-                ComboBox {
-                    width: 150px;
-                    model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
-                    current-index <=> Playback.surface;
-                    accessible-label: "Picture surface";
-                    selected => { Playback.choose-surface(self.current-index); }
+                if BlockOverlay.mode != 0: BlockOverlayPanel {
+                    copy(text) => { root.copy(text); }
+                    followed => { root.focus-history-back(); }
                 }
 
-                ComboBox {
-                    width: 110px;
-                    model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
-                    current-index <=> Playback.zoom;
-                    accessible-label: "Picture zoom";
-                    accessible-description: "Fit uses interpolation. Other levels use nearest-neighbor scaling.";
-                    selected => { Playback.choose-zoom(self.current-index); }
-                }
+                if Playback.viewer-geometry != "" || Playback.viewer-policy != "": VerticalLayout {
+                    spacing: 2px;
 
-                ToggleChip {
-                    text: "Film Grain";
-                    label: "Apply film grain";
-                    description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
-                    checked: Playback.grain;
-                    toggled => { Playback.toggle-grain(!Playback.grain); }
-                }
-
-                BlockOverlayMenu { }
-
-                Rectangle { horizontal-stretch: 1; }
-            }
-
-            PlaybackPanel {
-                document: true;
-                picture-height: root.playback-height;
-            }
-
-            if BlockOverlay.mode != 0: BlockOverlayPanel {
-                copy(text) => { root.copy(text); }
-                followed => { history-back.focus(); }
-            }
-
-            if Playback.viewer-geometry != "": Caption {
-                text: Playback.viewer-geometry;
-                wrap: word-wrap;
-            }
-
-            if Playback.viewer-policy != "": Caption {
-                text: Playback.viewer-policy;
-                wrap: word-wrap;
-            }
-
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-                Caption {
-                    text: Playback.sample-plane + " sample";
-                    vertical-alignment: center;
-                }
-
-                Caption {
-                    text: "X";
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-
-                sample-x := LineEdit {
-                    width: 72px;
-                    property <string> selected-coordinate: Playback.sample-x;
-                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                    changed selected-coordinate => {
-                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                    if Playback.viewer-geometry != "": MicroText {
+                        text: Playback.viewer-geometry;
+                        wrap: word-wrap;
                     }
-                    enabled: Playback.can-sample;
-                    accessible-label: Playback.sample-plane + " column X";
-                    accessible-description: "Column in the visible plane. The first column is zero.";
-                    accepted(text) => { Playback.read-sample(text, sample-y.text); }
-                }
 
-                Caption {
-                    text: "Y";
-                    vertical-alignment: center;
-                    accessible-role: none;
-                }
-
-                sample-y := LineEdit {
-                    width: 72px;
-                    property <string> selected-coordinate: Playback.sample-y;
-                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                    changed selected-coordinate => {
-                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
-                    }
-                    enabled: Playback.can-sample;
-                    accessible-label: Playback.sample-plane + " row Y";
-                    accessible-description: "Row in the visible plane. The first row is zero.";
-                    accepted(text) => { Playback.read-sample(sample-x.text, text); }
-                }
-
-                LinkButton {
-                    text: "Read Sample";
-                    description: "Read the decoded sample at the entered coordinates.";
-                    enabled: Playback.can-sample;
-                    clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
-                }
-
-                Caption {
-                    horizontal-stretch: 1;
-                    text: Playback.sample-text;
-                    vertical-alignment: center;
-                    accessible-live-region: polite;
-                }
-
-                if Playback.sample-copy != "": LinkButton {
-                    text: "Copy Value";
-                    description: "Copy the decoded sample value.";
-                    clicked => { root.copy(Playback.sample-copy); }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-
-                LineEdit {
-                    width: 150px;
-                    placeholder-text: "Go to output…";
-                    accessible-label: "Go to output number";
-                    accessible-description: "Enter a positive output number.";
-                    enabled: Playback.navigable;
-                    accepted(text) => {
-                        Playback.seek-output(text);
+                    if Playback.viewer-policy != "": MicroText {
+                        text: Playback.viewer-policy;
+                        wrap: word-wrap;
                     }
                 }
 
-                if Playback.decode-work != "": LinkButton {
-                    text: "Cancel Decode";
-                    description: "Stop reading or decoding this picture.";
-                    clicked => {
-                        Playback.cancel-decode();
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Tokens.space-1;
+
+                    Caption {
+                        text: Playback.sample-plane;
+                        vertical-alignment: center;
+                    }
+
+                    MicroText {
+                        text: "X";
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        sample-x := LineEdit {
+                            width: 54px;
+                            property <string> selected-coordinate: Playback.sample-x;
+                            text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                            changed selected-coordinate => {
+                                self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                            }
+                            enabled: Playback.can-sample;
+                            accessible-label: Playback.sample-plane + " column X";
+                            accessible-description: "Column in the visible plane. The first column is zero.";
+                            accepted(text) => { Playback.read-sample(text, sample-y.text); }
+                        }
+                    }
+
+                    MicroText {
+                        text: "Y";
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+
+                        sample-y := LineEdit {
+                            width: 54px;
+                            property <string> selected-coordinate: Playback.sample-y;
+                            text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                            changed selected-coordinate => {
+                                self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                            }
+                            enabled: Playback.can-sample;
+                            accessible-label: Playback.sample-plane + " row Y";
+                            accessible-description: "Row in the visible plane. The first row is zero.";
+                            accepted(text) => { Playback.read-sample(sample-x.text, text); }
+                        }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        text: "Sample";
+                        description: "Read the decoded sample at the entered coordinates.";
+                        enabled: Playback.can-sample;
+                        clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
+                    }
+
+                    if Playback.sample-copy != "": ActionButton {
+                        compact: true;
+                        text: "Copy";
+                        description: "Copy the decoded sample value.";
+                        clicked => { root.copy(Playback.sample-copy); }
+                    }
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+
+                        LineEdit {
+                            min-width: 88px;
+                            placeholder-text: "Go to output…";
+                            accessible-label: "Go to output number";
+                            accessible-description: "Enter a positive output number.";
+                            enabled: Playback.navigable;
+                            accepted(text) => {
+                                Playback.seek-output(text);
+                            }
+                        }
+                    }
+
+                    if Playback.decode-work != "": ActionButton {
+                        compact: true;
+                        text: "Cancel";
+                        description: "Stop reading or decoding this picture.";
+                        clicked => {
+                            Playback.cancel-decode();
+                        }
                     }
                 }
 
-                Caption {
-                    horizontal-stretch: 1;
-                    text: Playback.state == StageState.loading ? "" : Playback.decode-work;
-                    vertical-alignment: center;
-                    accessible-live-region: polite;
+                if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
+                    spacing: 2px;
+
+                    if Playback.sample-text != "": Caption {
+                        text: Playback.sample-text;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
+                        text: Playback.decode-work;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
+
+                    if Playback.seek-error != "": Caption {
+                        text: Playback.seek-error;
+                        color: Tokens.warning;
+                        wrap: word-wrap;
+                        accessible-live-region: polite;
+                    }
                 }
-            }
 
-            if Playback.seek-error != "": Caption {
-                text: Playback.seek-error;
-                color: Tokens.warning;
-                accessible-live-region: polite;
-            }
+                if Playback.output-unit != "": HorizontalLayout {
+                    spacing: Tokens.space-1;
 
-            if Playback.output-unit != "": HorizontalLayout {
-                spacing: Tokens.space-2;
+                    MicroText {
+                        horizontal-stretch: 1;
+                        text: Playback.output-layers;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
 
-                Caption {
-                    text: Playback.output-layers;
-                    vertical-alignment: center;
-                }
-
-                Rectangle { horizontal-stretch: 1; }
-
-                for link[index] in [
-                    { label: "Temporal Unit", value: Playback.output-unit },
-                    { label: "Coded Frame", value: Playback.output-coded },
-                    { label: "Showing Frame", value: Playback.output-showing },
-                    { label: "Sequence Header", value: Playback.output-sequence }
-                ]: LinkButton {
-                    visible: link.value != "";
-                    min-height: 20px;
-                    quiet: true;
-                    text: link.label;
-                    description: "Show " + link.label + " at " + link.value;
-                    clicked => {
-                        Playback.show-bytes(index);
-                        root.reveal-bytes();
-                        if Analysis.bytes-shown {
-                            byte-view.focus();
+                    for link[index] in [
+                        { label: "Temporal Unit", value: Playback.output-unit },
+                        { label: "Coded Frame", value: Playback.output-coded },
+                        { label: "Showing Frame", value: Playback.output-showing },
+                        { label: "Sequence Header", value: Playback.output-sequence }
+                    ]: ActionButton {
+                        compact: true;
+                        visible: link.value != "";
+                        text: link.label;
+                        description: "Show " + link.label + " at " + link.value;
+                        clicked => {
+                            Playback.show-bytes(index);
+                            root.reveal-bytes();
+                            root.focus-byte-view();
                         }
                     }
                 }
             }
         }
+    }
+}
 
-        // History, filters and go to offset.
+// Bitstream Navigator Card.
+component NavigatorPane inherits PanelCard {
+    public function focus-back() {
+        history-back.focus();
+    }
+
+    VerticalLayout {
+        padding: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        // Navigator filter toolbar row 1: history & filters.
         HorizontalLayout {
-            spacing: Tokens.space-2;
+            vertical-stretch: 0;
+            spacing: Tokens.space-1;
 
             history-back := IconButton {
                 label: "Back";
@@ -1316,7 +1216,8 @@ export component AnalyzeView inherits VerticalLayout {
             }
 
             ComboBox {
-                width: 220px;
+                horizontal-stretch: 1;
+                min-width: 110px;
                 model: Analysis.type-labels;
                 current-index <=> Analysis.type-index;
                 accessible-label: "Type filter";
@@ -1326,7 +1227,7 @@ export component AnalyzeView inherits VerticalLayout {
             }
 
             ComboBox {
-                width: 180px;
+                width: 100px;
                 model: Analysis.layer-labels;
                 current-index <=> Analysis.layer-index;
                 accessible-label: "Visible layers";
@@ -1334,8 +1235,26 @@ export component AnalyzeView inherits VerticalLayout {
                     Analysis.layer-filter(self.current-index);
                 }
             }
+        }
 
-            if Analysis.filtered: LinkButton {
+        // Navigator filter toolbar row 2: offset jump, row summary & Clear.
+        HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Tokens.space-2;
+
+            Text {
+                horizontal-stretch: 1;
+                text: Analysis.rows-line;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-caption * 1rem;
+                font-weight: Tokens.weight-semibold;
+                vertical-alignment: center;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            if Analysis.filtered: ActionButton {
+                compact: true;
                 text: "Clear";
                 description: "Show every element again";
                 clicked => {
@@ -1343,156 +1262,219 @@ export component AnalyzeView inherits VerticalLayout {
                 }
             }
 
-            Rectangle {
-                horizontal-stretch: 1;
-            }
+            VerticalLayout {
+                alignment: center;
 
-            goto := LineEdit {
-                width: 150px;
-                placeholder-text: "Go to byte…";
-                accessible-label: "Go to byte offset";
-                accessible-description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
-                accepted(text) => {
-                    Analysis.go-to(text);
+                goto := LineEdit {
+                    width: 124px;
+                    placeholder-text: "Go to byte…";
+                    accessible-label: "Go to byte offset";
+                    accessible-description: "A decimal offset, or hexadecimal after 0x. Enter selects the element there.";
+                    accepted(text) => {
+                        Analysis.go-to(text);
+                    }
                 }
             }
         }
 
-        // The navigator and the selected element's properties side by
-        // side; the bytes under both, so the view fits a window 800
-        // pixels wide.
+        if Analysis.hidden-note != "": Caption {
+            vertical-stretch: 0;
+            text: Analysis.hidden-note;
+            color: Tokens.text;
+            accessible-live-region: polite;
+        }
+
+        Rectangle {
+            vertical-stretch: 0;
+            height: 1px;
+            background: Tokens.border-subtle;
+        }
+
+        Rectangle {
+            vertical-stretch: 1;
+            min-height: 96px;
+
+            Navigator {
+                x: 0px;
+                y: 0px;
+                width: parent.width;
+            }
+        }
+    }
+}
+
+// The whole workspace.
+export component AnalyzeView inherits VerticalLayout {
+    in property <string> open-shortcut;
+    in property <bool> timeline-active: true;
+    out property <length> min-content-width: 780px;
+    property <bool> playback-open: Analysis.can-playback && Playback.state != StageState.none;
+    property <bool> three-column: root.width >= 1120px && self.playback-open;
+    out property <length> stage-width: self.three-column
+        ? max(300px, round(((root.width - 4 * Tokens.space-3) * 0.31 - 2 * Tokens.space-2) / 1px) * 1px)
+        : max(300px, round(((root.width - 3 * Tokens.space-3) * 0.44 - 2 * Tokens.space-2) / 1px) * 1px);
+    out property <length> playback-height: clamp(round(self.stage-width * 9 / 16 / 1px) * 1px, 168px, 210px);
+
+    spacing: Tokens.space-2;
+    padding: Tokens.space-3;
+    accessible-role: main;
+    accessible-label: "Analyze";
+
+    // The window copies `text` to the clipboard.
+    callback copy(string);
+    callback reveal-bytes();
+
+    // Empty state: clean centered onboarding card, Open… first in Tab order.
+    if Analysis.state == AnalysisState.empty: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+        spacing: Tokens.space-3;
+
         HorizontalLayout {
-            spacing: Tokens.space-4;
-            alignment: start;
+            alignment: center;
 
-            VerticalLayout {
-                width: root.navigator-width;
-                alignment: start;
-                spacing: Tokens.space-1;
-
-                // The list's description says this already. `accessible-role:
-                // none` hides only a plain `Text`: on an instance of a text
-                // component (`SectionTitle`, `Caption`) Slint 1.19 keeps the
-                // element and gives it an unknown role.
-                Text {
-                    text: Analysis.rows-line;
-                    color: Tokens.text-secondary;
-                    font-size: Tokens.type-caption * 1rem;
-                    font-weight: Tokens.weight-semibold;
-                    accessible-role: none;
+            StateCard {
+                max-width: 540px;
+                horizontal-stretch: 1;
+                heading: "Open an AV2 stream to analyze it";
+                text: Analysis.message != "" ? Analysis.message
+                    : "Inspect OBU structure, frame timeline, syntax fields, conformance findings, block predictions, transforms, and entropy coding.";
+                action: "Open…";
+                action-description: "Choose an IVF or Annex B file (" + root.open-shortcut + ")";
+                act => {
+                    Analysis.open();
                 }
-
-                if Analysis.hidden-note != "": Caption {
-                    text: Analysis.hidden-note;
-                    color: Tokens.text;
-                    accessible-live-region: polite;
-                }
-
-                Navigator { }
-            }
-
-            VerticalLayout {
-                width: root.detail-width;
-                spacing: Tokens.space-1;
-
-                WorkspaceSwitch {
-                    options: ["Properties", "Syntax", "Findings", "Layers", "References", "Blocks", "Stages", "Entropy"];
-                    accessible-label: "Inspector views";
-                    tab-spacing: Tokens.space-1;
-                    selected: Layers.shown ? 3 : Analysis.evidence-tab;
-                    chosen(index) => {
-                        Analysis.evidence-view(index);
-                    }
-                }
-
-                if !Layers.shown && Analysis.evidence-tab == 0: VerticalLayout {
-                    spacing: Tokens.space-1;
-
-                    HorizontalLayout {
-                        spacing: Tokens.space-2;
-
-                        Text {
-                            horizontal-stretch: 1;
-                            text: Analysis.inspector-title;
-                            color: Tokens.text;
-                            font-size: Tokens.type-body * 1rem;
-                            font-weight: Tokens.weight-semibold;
-                            vertical-alignment: center;
-                            overflow: elide;
-                        }
-
-                        LinkButton {
-                            min-height: 20px;
-                            text: "Copy Value";
-                            quiet: true;
-                            description: "Copy the chosen property's value";
-                            enabled: Analysis.properties.length > 0;
-                            clicked => {
-                                root.copy(Analysis.properties[min(inspector.current, Analysis.properties.length - 1)].value);
-                            }
-                        }
-
-                        LinkButton {
-                            min-height: 20px;
-                            text: "Copy Row";
-                            quiet: true;
-                            description: "Copy the selected element's row";
-                            enabled: Analysis.selected-line != "";
-                            clicked => {
-                                root.copy(Analysis.selected-line);
-                            }
-                        }
-
-                        LinkButton {
-                            min-height: 20px;
-                            text: "Copy Offset";
-                            quiet: true;
-                            description: "Copy the selected element's first byte offset";
-                            enabled: Analysis.selected-offset != "";
-                            clicked => {
-                                root.copy(Analysis.selected-offset);
-                            }
-                        }
-                    }
-
-                    inspector := Inspector {
-                        vertical-stretch: 1;
-                        min-height: 96px;
-                        copy(text) => {
-                            root.copy(text);
-                        }
-                    }
-                }
-
-                if !Layers.shown && Analysis.evidence-tab == 4: ReferencePane { }
-                if !Layers.shown && Analysis.evidence-tab == 5: BlockPane { }
-                if !Layers.shown && Analysis.evidence-tab == 6: StageControls {
-                    copy(text) => { root.copy(text); }
-                }
-                if !Layers.shown && Analysis.evidence-tab == 7: EntropyPane {
-                    copy(text) => { root.copy(text); }
-                }
-
-                if !Layers.shown && (Analysis.evidence-tab == 1 || Analysis.evidence-tab == 2): EvidencePane {
-                    copy(text) => {
-                        root.copy(text);
-                    }
-                }
-
-                if Layers.shown: LayerPanel { }
             }
         }
+
+        HorizontalLayout {
+            alignment: center;
+
+            ActionButton {
+                compact: true;
+                text: Analysis.clearing-cache ? "Clearing Index Cache…" : "Clear Index Cache";
+                description: "Remove saved indexes from Studio's cache";
+                enabled: !Analysis.clearing-cache;
+                clicked => {
+                    Analysis.clear-cache();
+                }
+            }
+        }
+    }
+
+    // Stream Header Strip (when documents are open or opening/failed/attention).
+    if Analysis.state != AnalysisState.empty: PanelCard {
+        background: Tokens.raised;
 
         VerticalLayout {
-            spacing: Analysis.bytes-shown ? Tokens.space-1 : 0px;
+            padding-left: Tokens.space-3;
+            padding-right: Tokens.space-3;
+            padding-top: Tokens.space-2;
+            padding-bottom: Tokens.space-2;
+            spacing: Tokens.space-2;
 
             HorizontalLayout {
                 spacing: Tokens.space-2;
 
-                LinkButton {
-                    min-height: 20px;
-                    text: Analysis.bytes-shown ? "Hide Bytes" : "Show Bytes";
-                    quiet: true;
+                if Analysis.documents.length > 0: ComboBox {
+                    min-width: 180px;
+                    max-width: 280px;
+                    horizontal-stretch: 1;
+                    model: Analysis.documents;
+                    current-index <=> Analysis.document-index;
+                    accessible-label: "Document";
+                    selected => {
+                        Analysis.show(self.current-index);
+                    }
+                }
+
+                Caption {
+                    horizontal-stretch: 1;
+                    text: Analysis.state == AnalysisState.open ? Analysis.summary-line : "";
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+
+                if Analysis.documents.length > 0: ActionButton {
+                    compact: true;
+                    text: "Open…";
+                    description: "Open an AV2 IVF or Annex B stream to analyze (" + root.open-shortcut + ")";
+                    clicked => {
+                        Analysis.open();
+                    }
+                }
+
+                if Analysis.documents.length > 0: ActionButton {
+                    compact: true;
+                    text: "Close";
+                    description: "Close the shown document; the file is not touched";
+                    clicked => {
+                        Analysis.close();
+                    }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: Analysis.clearing-cache ? "Clearing Cache…" : "Clear Cache";
+                    description: "Remove saved indexes from Studio's cache";
+                    enabled: !Analysis.clearing-cache;
+                    clicked => {
+                        Analysis.clear-cache();
+                    }
+                }
+            }
+
+            if Analysis.state == AnalysisState.open: HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: Analysis.outcome-line;
+                    color: Analysis.outcome-problem ? Tokens.warning : Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: Analysis.outcome-problem ? Tokens.weight-semibold : Tokens.weight-regular;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                    overflow: elide;
+                    accessible-live-region: polite;
+                }
+
+                if Analysis.can-cancel-read: ActionButton {
+                    compact: true;
+                    text: "Cancel Scan";
+                    description: "Stop reading this file";
+                    clicked => {
+                        Analysis.cancel();
+                    }
+                }
+
+                if Analysis.can-read-again: ActionButton {
+                    compact: true;
+                    text: "Read Again";
+                    description: "Read the whole file; the selection is kept";
+                    clicked => {
+                        Analysis.reopen();
+                    }
+                }
+
+                ActionButton {
+                    compact: true;
+                    active: Playback.state != StageState.none;
+                    text: Playback.state == StageState.none ? "Playback" : "Hide Playback";
+                    description: Analysis.can-playback ? "Show or hide AV2 playback." : "Read the file again to verify the source bytes for playback.";
+                    enabled: Analysis.can-playback;
+                    accessible-expandable: true;
+                    accessible-expanded: Playback.state != StageState.none;
+                    clicked => {
+                        Analysis.toggle-playback();
+                    }
+                }
+
+                ActionButton {
+                    compact: true;
+                    active: Analysis.bytes-shown;
+                    text: Analysis.bytes-shown ? "Hide Bytes" : "Bytes";
                     description: "The file's bytes around the selection";
                     accessible-expandable: true;
                     accessible-expanded: Analysis.bytes-shown;
@@ -1501,59 +1483,378 @@ export component AnalyzeView inherits VerticalLayout {
                     }
                 }
 
-                Caption {
-                    horizontal-stretch: 1;
-                    text: Analysis.bytes-title;
-                    vertical-alignment: center;
-                    wrap: no-wrap;
-                    overflow: elide;
+                ActionButton {
+                    compact: true;
+                    text: "Export Video…";
+                    description: "Export native decoded samples from the open streams.";
+                    enabled: DecodeExport.can-start;
+                    clicked => { DecodeExport.open(ExportPurpose.video); }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Frame…";
+                    description: "Export the displayed output picture. Pause playback to select a picture.";
+                    enabled: DecodeExport.can-frame;
+                    clicked => { DecodeExport.open(ExportPurpose.frame); }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Hashes…";
+                    description: "Export a SHA-256 report for decoded samples.";
+                    enabled: DecodeExport.can-start;
+                    clicked => { DecodeExport.open(ExportPurpose.hashes); }
+                }
+            }
+        }
+    }
+
+    if Analysis.notice != "": StatusBadge {
+        tone: Tone.warning;
+        text: Analysis.notice;
+    }
+
+    if Analysis.state == AnalysisState.opening: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            StateCard {
+                max-width: 520px;
+                horizontal-stretch: 1;
+                heading: "Reading the stream…";
+                text: Analysis.message;
+                action: Analysis.can-cancel-read ? "Cancel" : "";
+                action-description: "Stop reading this file";
+                act => {
+                    Analysis.cancel();
+                }
+            }
+        }
+    }
+
+    if Analysis.state == AnalysisState.failed: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            StateCard {
+                max-width: 520px;
+                horizontal-stretch: 1;
+                heading: "This stream cannot be shown";
+                text: Analysis.message;
+                problem: true;
+                action: "Reopen";
+                action-description: "Read the file again";
+                second: "Close";
+                act => {
+                    Analysis.reopen();
+                }
+                second-act => {
+                    Analysis.close();
+                }
+            }
+        }
+    }
+
+    if Analysis.state == AnalysisState.attention: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: center;
+
+        HorizontalLayout {
+            alignment: center;
+
+            StateCard {
+                max-width: 520px;
+                horizontal-stretch: 1;
+                heading: Analysis.heading;
+                text: Analysis.message;
+                action: Analysis.action;
+                action-description: Analysis.action-description;
+                second: "Close";
+                act => {
+                    Analysis.resolve();
+                }
+                second-act => {
+                    Analysis.close();
+                }
+            }
+        }
+    }
+
+    // Open Stream Workbench: docked timeline strip + split Picture/Navigator (left) and Deep Inspector/Bytes (right).
+    if Analysis.state == AnalysisState.open: VerticalLayout {
+        vertical-stretch: 1;
+        spacing: Tokens.space-2;
+
+        // Docked full-width frame timeline strip (StreamEye style).
+        if TimelineUi.available: TimelinePane {
+            active: root.visible && root.timeline-active;
+            copy(text) => { root.copy(text); }
+        }
+
+        // Main Split Workbench: 3-column when Picture & Overlay is open on
+        // desktop (>= 1120px), 2-column otherwise without outer overflow.
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Tokens.space-3;
+
+            // Wide Desktop (>= 1120px) + Playback open: StreamEye / VQ-Analyzer 3-column layout.
+            if root.three-column: HorizontalLayout {
+                min-width: 644px;
+                horizontal-stretch: 1.8;
+                vertical-stretch: 1;
+                spacing: Tokens.space-3;
+
+                PicturePane {
+                    min-width: 332px;
+                    horizontal-stretch: 0.95;
+                    vertical-stretch: 1;
+                    picture-height: root.playback-height;
+                    copy(text) => { root.copy(text); }
+                    reveal-bytes => { root.reveal-bytes(); }
+                    focus-history-back => { nav-wide.focus-back(); }
+                    focus-byte-view => {
+                        if Analysis.bytes-shown {
+                            byte-view.focus();
+                        }
+                    }
+                }
+
+                nav-wide := NavigatorPane {
+                    min-width: 300px;
+                    horizontal-stretch: 0.85;
+                    vertical-stretch: 1;
+                    min-height: 200px;
                 }
             }
 
-            HorizontalLayout {
-                spacing: Tokens.space-4;
-                alignment: start;
-                visible: Analysis.bytes-shown;
-                min-height: Analysis.bytes-shown ? self.preferred-height : 0px;
-                max-height: self.min-height;
+            // Narrower window (< 1120px) or Playback closed: 2-column layout without an outer ScrollView trapping ComboBox focus.
+            if !root.three-column: VerticalLayout {
+                min-width: 320px;
+                horizontal-stretch: 0.92;
+                vertical-stretch: 1;
+                spacing: Tokens.space-2;
 
-                byte-view := ByteView {
-                    enabled: Analysis.bytes-shown;
-                }
-
-                // Which part each tint is, and the byte under the cursor in
-                // words: the parts do not rest on the tints alone.
-                VerticalLayout {
-                    spacing: Tokens.space-1;
-                    alignment: start;
-
-                    for item in Analysis.legend: HorizontalLayout {
-                        spacing: Tokens.space-1;
-
-                        Rectangle {
-                            width: 12px;
-                            height: 12px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 2px;
-                            background: Analysis.tint(item.region);
-                            border-width: 1px;
-                            border-color: Tokens.border;
-                        }
-
-                        Caption {
-                            text: item.label;
-                            wrap: no-wrap;
+                if root.playback-open: PicturePane {
+                    vertical-stretch: 0;
+                    max-height: 290px;
+                    picture-height: 136px;
+                    copy(text) => { root.copy(text); }
+                    reveal-bytes => { root.reveal-bytes(); }
+                    focus-history-back => { nav-col.focus-back(); }
+                    focus-byte-view => {
+                        if Analysis.bytes-shown {
+                            byte-view.focus();
                         }
                     }
+                }
 
-                    // The byte view's value says this already (see the
-                    // element count above for why a plain `Text`).
-                    Text {
-                        text: Analysis.cursor-line;
-                        color: Tokens.text;
-                        font-size: Tokens.type-caption * 1rem;
-                        wrap: word-wrap;
-                        accessible-role: none;
+                nav-col := NavigatorPane {
+                    vertical-stretch: 1;
+                    min-height: 160px;
+                }
+            }
+
+            // Right Column: Deep 8-Tab Inspector + Linked Hex Byte Window.
+            VerticalLayout {
+                min-width: 428px;
+                horizontal-stretch: 1.15;
+                spacing: Tokens.space-2;
+
+                // Deep Inspector Card.
+                PanelCard {
+                    vertical-stretch: 1;
+                    min-height: 140px;
+
+                    VerticalLayout {
+                        padding: Tokens.space-2;
+                        spacing: Tokens.space-2;
+
+                        InspectorTabs {
+                            options: ["Properties", "Syntax", "Findings", "Layers", "References", "Blocks", "Stages", "Entropy"];
+                            label: "Inspector views";
+                            selected: Layers.shown ? 3 : Analysis.evidence-tab;
+                            chosen(index) => {
+                                Analysis.evidence-view(index);
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Tokens.border-subtle;
+                        }
+
+                        if !Layers.shown && Analysis.evidence-tab == 0: VerticalLayout {
+                            vertical-stretch: 1;
+                            spacing: Tokens.space-2;
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: Analysis.inspector-title;
+                                    color: Tokens.text;
+                                    font-size: Tokens.type-body * 1rem;
+                                    font-weight: Tokens.weight-semibold;
+                                    vertical-alignment: center;
+                                    overflow: elide;
+                                }
+
+                                ActionButton {
+                                    compact: true;
+                                    text: "Copy Value";
+                                    description: "Copy the chosen property's value";
+                                    enabled: Analysis.properties.length > 0;
+                                    clicked => {
+                                        root.copy(Analysis.properties[min(inspector.current, Analysis.properties.length - 1)].value);
+                                    }
+                                }
+
+                                ActionButton {
+                                    compact: true;
+                                    text: "Copy Row";
+                                    description: "Copy the selected element's row";
+                                    enabled: Analysis.selected-line != "";
+                                    clicked => {
+                                        root.copy(Analysis.selected-line);
+                                    }
+                                }
+
+                                ActionButton {
+                                    compact: true;
+                                    text: "Copy Offset";
+                                    description: "Copy the selected element's first byte offset";
+                                    enabled: Analysis.selected-offset != "";
+                                    clicked => {
+                                        root.copy(Analysis.selected-offset);
+                                    }
+                                }
+                            }
+
+                            inspector := Inspector {
+                                vertical-stretch: 1;
+                                min-height: 96px;
+                                copy(text) => {
+                                    root.copy(text);
+                                }
+                            }
+                        }
+
+                        if !Layers.shown && Analysis.evidence-tab == 4: ReferencePane {
+                            vertical-stretch: 1;
+                        }
+                        if !Layers.shown && Analysis.evidence-tab == 5: BlockPane {
+                            vertical-stretch: 1;
+                        }
+                        if !Layers.shown && Analysis.evidence-tab == 6: StageControls {
+                            vertical-stretch: 1;
+                            copy(text) => { root.copy(text); }
+                        }
+                        if !Layers.shown && Analysis.evidence-tab == 7: EntropyPane {
+                            vertical-stretch: 1;
+                            copy(text) => { root.copy(text); }
+                        }
+
+                        if !Layers.shown && (Analysis.evidence-tab == 1 || Analysis.evidence-tab == 2): EvidencePane {
+                            vertical-stretch: 1;
+                            copy(text) => {
+                                root.copy(text);
+                            }
+                        }
+
+                        if Layers.shown: LayerPanel {
+                            vertical-stretch: 1;
+                        }
+                    }
+                }
+
+                // Linked Byte Window Card.
+                PanelCard {
+                    vertical-stretch: 0;
+                    background: Tokens.raised;
+                    visible: Analysis.bytes-shown;
+                    min-height: Analysis.bytes-shown ? self.preferred-height : 0px;
+                    max-height: Analysis.bytes-shown ? 9999px : 0px;
+
+                    VerticalLayout {
+                        padding: Tokens.space-2;
+                        spacing: Tokens.space-1;
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+
+                            ActionButton {
+                                compact: true;
+                                text: "Hide Bytes";
+                                description: "The file's bytes around the selection";
+                                enabled: Analysis.bytes-shown;
+                                accessible-expandable: true;
+                                accessible-expanded: Analysis.bytes-shown;
+                                clicked => {
+                                    Analysis.toggle-bytes();
+                                }
+                            }
+
+                            Caption {
+                                horizontal-stretch: 1;
+                                text: Analysis.bytes-title;
+                                font-weight: Tokens.weight-semibold;
+                                color: Tokens.text;
+                                vertical-alignment: center;
+                                wrap: no-wrap;
+                                overflow: elide;
+                            }
+
+                            for item in Analysis.legend: HorizontalLayout {
+                                spacing: Tokens.space-1;
+
+                                Rectangle {
+                                    width: 10px;
+                                    height: 10px;
+                                    y: (parent.height - self.height) / 2;
+                                    border-radius: 2px;
+                                    background: Analysis.tint(item.region);
+                                    border-width: 1px;
+                                    border-color: Tokens.border;
+                                }
+
+                                MicroText {
+                                    text: item.label;
+                                    vertical-alignment: center;
+                                    wrap: no-wrap;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            border-radius: Tokens.radius-small;
+                            background: Tokens.surface;
+                            border-width: 1px;
+                            border-color: Tokens.border-subtle;
+
+                            HorizontalLayout {
+                                padding: Tokens.space-1;
+
+                                byte-view := ByteView {
+                                    enabled: Analysis.bytes-shown;
+                                }
+                            }
+                        }
+
+                        if Analysis.cursor-line != "": Text {
+                            text: Analysis.cursor-line;
+                            color: Tokens.text;
+                            font-size: Tokens.type-micro * 1rem;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
                     }
                 }
             }

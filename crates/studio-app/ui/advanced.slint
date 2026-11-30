@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -45,7 +45,10 @@ component SettingRow inherits KeyboardFocus {
     }
 
     words := VerticalLayout {
-        padding: Tokens.space-1;
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        padding-top: Tokens.space-1;
+        padding-bottom: Tokens.space-1;
 
         Text {
             text: root.item.label + (root.item.modified ? " •" : "");
@@ -59,7 +62,7 @@ component SettingRow inherits KeyboardFocus {
         Text {
             text: root.item.key;
             color: Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
+            font-size: Tokens.type-micro * 1rem;
             wrap: char-wrap;
             accessible-role: none;
         }
@@ -235,24 +238,24 @@ export component AdvancedEditor inherits VerticalLayout {
             vertical-alignment: center;
         }
 
-        LinkButton {
-            quiet: true;
+        ActionButton {
+            compact: true;
             text: "Undo";
             description: "Undo the last configuration change";
             enabled: root.editable && root.can-undo;
             clicked => { root.undo(); }
         }
 
-        LinkButton {
-            quiet: true;
+        ActionButton {
+            compact: true;
             text: "Redo";
             description: "Redo the last configuration change";
             enabled: root.editable && root.can-redo;
             clicked => { root.redo(); }
         }
 
-        LinkButton {
-            quiet: true;
+        ActionButton {
+            compact: true;
             text: "Reset all";
             description: "Remove all explicit overrides";
             enabled: root.editable;
@@ -261,19 +264,19 @@ export component AdvancedEditor inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        spacing: Tokens.space-4;
+        spacing: Tokens.space-2;
         alignment: start;
 
-        LinkButton {
-            quiet: true;
+        ActionButton {
+            compact: true;
             text: "Save preset…";
             description: "Save reusable encoder settings to a new file";
             enabled: root.preset-files-ready;
             clicked => { root.save-preset(); }
         }
 
-        LinkButton {
-            quiet: true;
+        ActionButton {
+            compact: true;
             text: "Import preset…";
             description: "Review a preset file before applying its settings";
             enabled: root.editable && root.preset-files-ready;
@@ -339,7 +342,7 @@ export component AdvancedEditor inherits VerticalLayout {
             content-height: differences.preferred-height;
 
             differences := Caption {
-                width: preview-scroll.visible-width - Tokens.space-6;
+                width: preview-scroll.visible-width - Tokens.space-4;
                 text: root.preset-preview;
                 wrap: char-wrap;
             }
@@ -347,20 +350,23 @@ export component AdvancedEditor inherits VerticalLayout {
     }
 
     HorizontalLayout {
-        height: 348px;
+        height: 336px;
         spacing: Tokens.space-2;
 
         Rectangle {
-            width: 164px;
-            background: Tokens.surface;
+            width: 184px;
+            background: Tokens.track;
+            border-width: 1px;
+            border-color: Tokens.border;
             border-radius: Tokens.radius-medium;
+            clip: true;
 
             index-scroll := ScrollView {
                 horizontal-scrollbar-policy: always-off;
                 content-width: self.visible-width;
                 content-height: index-layout.preferred-height;
                 index-layout := VerticalLayout {
-                    width: index-scroll.visible-width - Tokens.space-4;
+                    width: index-scroll.visible-width - Tokens.space-2;
                     height: self.preferred-height;
                     alignment: start;
                     padding: Tokens.space-2;
@@ -388,73 +394,82 @@ export component AdvancedEditor inherits VerticalLayout {
             }
         }
 
-        detail-scroll := ScrollView {
+        Rectangle {
             horizontal-stretch: 1;
-            horizontal-scrollbar-policy: always-off;
-            content-width: self.visible-width;
-            content-height: detail.preferred-height;
+            background: Tokens.track;
+            border-width: 1px;
+            border-color: Tokens.border;
+            border-radius: Tokens.radius-medium;
+            clip: true;
 
-            detail := VerticalLayout {
-                width: detail-scroll.visible-width - Tokens.space-6;
-                height: self.preferred-height;
-                alignment: start;
-                spacing: Tokens.space-2;
+            detail-scroll := ScrollView {
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: detail.preferred-height;
 
-                if root.selected == "": Caption {
-                    text: "Select an option to review or edit its value.";
-                }
+                detail := VerticalLayout {
+                    width: detail-scroll.visible-width - Tokens.space-3;
+                    height: self.preferred-height;
+                    alignment: start;
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-2;
 
-                if root.selected != "": VerticalLayout {
-                    spacing: Tokens.space-1;
-                    Label {
-                        text: root.label;
-                        wrap: word-wrap;
+                    if root.selected == "": Caption {
+                        text: "Select an option to review or edit its value.";
                     }
-                    Caption {
-                        text: root.selected;
-                        wrap: char-wrap;
-                    }
-                    if root.help != "": Caption { text: root.help; }
-                    if root.error != "": Caption {
-                        text: root.error;
-                        color: Tokens.error;
-                        accessible-label: "Error. " + root.error;
-                    }
-                    if root.effective != "": Caption { text: "Effective  " + root.effective; }
-                    if root.origin != "": Caption { text: "Origin  " + root.origin; }
-                    if root.screen != "": Caption { text: "Screen content  " + root.screen; }
-                    HorizontalLayout {
-                        spacing: Tokens.space-2;
-                        alignment: start;
-                        LinkButton {
-                            property <int> focus-trigger: root.focus-field == "@reset" ? root.focus-request : 0;
-                            changed focus-trigger => {
-                                if self.focus-trigger > 0 && self.enabled { self.focus(); }
+
+                    if root.selected != "": VerticalLayout {
+                        spacing: Tokens.space-1;
+                        Label {
+                            text: root.label;
+                            wrap: word-wrap;
+                        }
+                        Caption {
+                            text: root.selected;
+                            wrap: char-wrap;
+                        }
+                        if root.help != "": Caption { text: root.help; }
+                        if root.error != "": Caption {
+                            text: root.error;
+                            color: Tokens.error;
+                            accessible-label: "Error. " + root.error;
+                        }
+                        if root.effective != "": Caption { text: "Effective  " + root.effective; }
+                        if root.origin != "": Caption { text: "Origin  " + root.origin; }
+                        if root.screen != "": Caption { text: "Screen content  " + root.screen; }
+                        HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+                            ActionButton {
+                                compact: true;
+                                property <int> focus-trigger: root.focus-field == "@reset" ? root.focus-request : 0;
+                                changed focus-trigger => {
+                                    if self.focus-trigger > 0 && self.enabled { self.focus(); }
+                                }
+                                text: "Reset option";
+                                description: "Remove this option's explicit override";
+                                enabled: root.editable;
+                                clicked => { root.reset("selected"); }
                             }
-                            text: "Reset option";
-                            quiet: true;
-                            description: "Remove this option's explicit override";
-                            enabled: root.editable;
-                            clicked => { root.reset("selected"); }
-                        }
-                        LinkButton {
-                            text: "Reset group";
-                            quiet: true;
-                            description: "Remove explicit overrides in this group";
-                            enabled: root.editable;
-                            clicked => { root.reset("group"); }
+                            ActionButton {
+                                compact: true;
+                                text: "Reset group";
+                                description: "Remove explicit overrides in this group";
+                                enabled: root.editable;
+                                clicked => { root.reset("group"); }
+                            }
                         }
                     }
-                }
 
-                for field[i] in root.fields: SettingField {
-                    item: field;
-                    option-key: root.selected;
-                    editable: root.editable;
-                    draft-reset: root.draft-reset;
-                    focus-request: (root.focus-field == "" ? i == 0 : field.id == root.focus-field) ? root.focus-request : 0;
-                    committed(value) => { root.edit(field.id, value); }
-                    draft-edited(value) => { root.draft-edited(field.id, value); }
+                    for field[i] in root.fields: SettingField {
+                        item: field;
+                        option-key: root.selected;
+                        editable: root.editable;
+                        draft-reset: root.draft-reset;
+                        focus-request: (root.focus-field == "" ? i == 0 : field.id == root.focus-field) ? root.focus-request : 0;
+                        committed(value) => { root.edit(field.id, value); }
+                        draft-edited(value) => { root.draft-edited(field.id, value); }
+                    }
                 }
             }
         }

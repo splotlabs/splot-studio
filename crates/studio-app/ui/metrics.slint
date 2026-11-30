@@ -6,7 +6,7 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, SectionTitle } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -153,8 +153,10 @@ export component MetricsSection inherits VerticalLayout {
         spacing: Tokens.space-4;
 
         // One control starts and stops: the keyboard focus stays on it.
-        LinkButton {
+        ActionButton {
+            compact: true;
             property <bool> stops: QualityMetrics.running;
+            primary: !self.stops && QualityMetrics.can-measure;
             text: self.stops ? "Stop Measurement" : QualityMetrics.measured ? "Measure Again" : "Measure";
             description: self.stops
                 ? "Stop the measurement. The pairs measured before the stop stay as a partial result."
@@ -169,7 +171,8 @@ export component MetricsSection inherits VerticalLayout {
             }
         }
 
-        if QualityMetrics.can-export: LinkButton {
+        if QualityMetrics.can-export: ActionButton {
+            compact: true;
             text: "Export JSON…";
             description: "Save the policy, the coverage and the value of each measured pair as a JSON report. The report holds file names, not folders.";
             clicked => {
@@ -177,7 +180,8 @@ export component MetricsSection inherits VerticalLayout {
             }
         }
 
-        if QualityMetrics.can-export: LinkButton {
+        if QualityMetrics.can-export: ActionButton {
+            compact: true;
             text: "Export CSV…";
             description: "Save the policy, the coverage and the value of each measured pair as a CSV report. The report holds file names, not folders.";
             clicked => {
@@ -388,8 +392,8 @@ export component MetricsSection inherits VerticalLayout {
             vertical-alignment: center;
         }
 
-        if QualityMetrics.earlier || QualityMetrics.later: LinkButton {
-            quiet: true;
+        if QualityMetrics.earlier || QualityMetrics.later: ActionButton {
+            compact: true;
             text: "Earlier Rows";
             description: "Show the pairs before this page";
             enabled: QualityMetrics.earlier;
@@ -398,8 +402,8 @@ export component MetricsSection inherits VerticalLayout {
             }
         }
 
-        if QualityMetrics.earlier || QualityMetrics.later: LinkButton {
-            quiet: true;
+        if QualityMetrics.earlier || QualityMetrics.later: ActionButton {
+            compact: true;
             text: "Later Rows";
             description: "Show the pairs after this page";
             enabled: QualityMetrics.later;

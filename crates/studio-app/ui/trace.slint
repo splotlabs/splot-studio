@@ -7,7 +7,7 @@
 // properties back.
 
 import { CheckBox, LineEdit } from "std-widgets.slint";
-import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
 
@@ -259,9 +259,11 @@ export component TraceResult inherits VerticalLayout {
 
     HorizontalLayout {
         alignment: start;
+        spacing: Tokens.space-2;
 
         // Disabled, not removed, while a check runs: the keyboard focus stays.
-        LinkButton {
+        ActionButton {
+            compact: true;
             enabled: DecisionTraces.can-verify;
             text: "Verify Trace";
             description: "Read the trace file, the output and the source again. Check the output digest, the source size and its modification time if the file system reports one, the settings and the codec.";
@@ -270,7 +272,9 @@ export component TraceResult inherits VerticalLayout {
             }
         }
 
-        if EncoderDecisions.can-open: LinkButton {
+        if EncoderDecisions.can-open: ActionButton {
+            compact: true;
+            primary: true;
             text: "Explore Decisions";
             description: "Show the frame codings, superblock searches and block events of the verified trace";
             clicked => {

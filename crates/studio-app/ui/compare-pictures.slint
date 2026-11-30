@@ -8,7 +8,7 @@
 // subtracts. Nothing here animates.
 
 import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
-import { Caption, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, SectionTitle } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
@@ -585,7 +585,7 @@ export component ComparePicturesPanel inherits VerticalLayout {
     }
 
     PictureArea {
-        height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading ? root.width * 9 / 16 : 4 * Tokens.space-6;
+        height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading ? clamp(root.width * 9 / 16, 220px, 460px) : 4 * Tokens.space-6;
     }
 
     if ComparePictures.arrangement == CompareArrangement.wipe && ComparePictures.state == StageState.picture: HorizontalLayout {
@@ -703,7 +703,8 @@ export component ComparePicturesPanel inherits VerticalLayout {
                 }
             }
 
-            LinkButton {
+            ActionButton {
+                compact: true;
                 text: "Read Sample";
                 description: "Read the exact values of both sides at this coordinate";
                 clicked => {
@@ -711,7 +712,8 @@ export component ComparePicturesPanel inherits VerticalLayout {
                 }
             }
 
-            if ComparePictures.sample-copy != "": LinkButton {
+            if ComparePictures.sample-copy != "": ActionButton {
+                compact: true;
                 text: "Copy Values";
                 description: "Copy the coordinate and the exact values as text";
                 clicked => {
@@ -719,8 +721,8 @@ export component ComparePicturesPanel inherits VerticalLayout {
                 }
             }
 
-            if ComparePictures.sample-lines.length > 0: LinkButton {
-                quiet: true;
+            if ComparePictures.sample-lines.length > 0: ActionButton {
+                compact: true;
                 text: "Clear";
                 description: "Remove the sample";
                 clicked => {

@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -88,7 +88,11 @@ component SymbolTable inherits PressFocus {
         y: index * 24px;
         width: root.width;
         height: 24px;
-        background: row.selected ? Tokens.row-selected : hit.has-hover ? Tokens.row-hover : Tokens.surface;
+        border-radius: 3px;
+        background: row.selected ? Tokens.row-selected
+            : hit.has-hover ? Tokens.row-hover
+            : Math.mod(index, 2) == 1 ? Tokens.zebra
+            : transparent;
         accessible-role: list-item;
         accessible-label: row.accessible;
         accessible-item-selectable: true;
@@ -97,12 +101,19 @@ component SymbolTable inherits PressFocus {
         accessible-item-count: EntropyView.count;
         accessible-action-default => { EntropyView.pick(EntropyView.first + index); }
 
+        if row.selected: Rectangle {
+            x: 0;
+            width: 3px;
+            height: parent.height;
+            background: Tokens.accent;
+        }
+
         HorizontalLayout {
-            padding-left: Tokens.space-1;
+            padding-left: Tokens.space-2;
             padding-right: Tokens.space-1;
             spacing: Tokens.space-2;
             Cell { width: 48px; text: row.ordinal; }
-            Cell { horizontal-stretch: 1; text: row.operation; }
+            Cell { horizontal-stretch: 1; text: row.operation; color: Tokens.text; }
             Cell { width: 54px; text: row.value; }
             Cell { width: 70px; text: row.cost; }
         }
@@ -140,25 +151,31 @@ export component EntropyPane inherits ScrollView {
 
         HorizontalLayout {
             spacing: Tokens.space-2;
-            if EntropyView.can-read: LinkButton {
+            if EntropyView.can-read: ActionButton {
+                compact: true;
+                primary: true;
                 text: EntropyView.read-label;
                 clicked => { EntropyView.read(); }
             }
-            if EntropyView.can-read-block: LinkButton {
+            if EntropyView.can-read-block: ActionButton {
+                compact: true;
                 text: "Read Parent Block";
                 clicked => { EntropyView.read-block(); }
             }
-            if EntropyView.can-read-next: LinkButton {
+            if EntropyView.can-read-next: ActionButton {
+                compact: true;
                 text: "Read Next Symbols";
                 description: "Read the symbols of this scope after the last shown symbol.";
                 clicked => { EntropyView.read-next(); }
             }
-            if EntropyView.busy: LinkButton {
+            if EntropyView.busy: ActionButton {
+                compact: true;
                 enabled: !EntropyView.stopping;
                 text: "Stop";
                 description: "Stop entropy capture.";
                 clicked => { EntropyView.stop(); }
             }
+            Rectangle { horizontal-stretch: 1; }
         }
 
         if EntropyView.copied-capture != "": HorizontalLayout {
@@ -180,14 +197,22 @@ export component EntropyPane inherits ScrollView {
             }
         }
 
-        if EntropyView.rows.length > 0: HorizontalLayout {
-            padding-left: Tokens.space-1;
-            padding-right: Tokens.space-1;
-            spacing: Tokens.space-2;
-            Cell { width: 48px; text: "Ordinal"; }
-            Cell { horizontal-stretch: 1; text: "Operation"; }
-            Cell { width: 54px; text: "Value"; }
-            Cell { width: 70px; text: "Est. bits"; }
+        if EntropyView.rows.length > 0: Rectangle {
+            height: 24px;
+            border-radius: 3px;
+            background: Tokens.raised;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-1;
+                spacing: Tokens.space-2;
+                Cell { width: 48px; text: "Ordinal"; font-weight: Tokens.weight-semibold; }
+                Cell { horizontal-stretch: 1; text: "Operation"; font-weight: Tokens.weight-semibold; }
+                Cell { width: 54px; text: "Value"; font-weight: Tokens.weight-semibold; }
+                Cell { width: 70px; text: "Est. bits"; font-weight: Tokens.weight-semibold; }
+            }
         }
 
         if EntropyView.rows.length > 0: SymbolTable {
@@ -196,45 +221,58 @@ export component EntropyPane inherits ScrollView {
 
         if EntropyView.count > EntropyView.page-size: HorizontalLayout {
             spacing: Tokens.space-2;
-            LinkButton {
-                quiet: true;
+            ActionButton {
+                compact: true;
                 enabled: EntropyView.first > 0;
-                text: "Previous Page";
+                text: "Prev Page";
                 clicked => { EntropyView.move(-EntropyView.page-size); }
             }
             Caption {
                 horizontal-stretch: 1;
+                horizontal-alignment: center;
                 text: (EntropyView.first + 1) + "–" + (EntropyView.first + EntropyView.rows.length) + " of " + EntropyView.count;
                 vertical-alignment: center;
             }
-            LinkButton {
-                quiet: true;
+            ActionButton {
+                compact: true;
                 enabled: EntropyView.first + EntropyView.page-size < EntropyView.count;
                 text: "Next Page";
                 clicked => { EntropyView.move(EntropyView.page-size); }
             }
         }
 
-        if EntropyView.detail != "": Caption {
-            text: EntropyView.detail;
-            wrap: word-wrap;
-            accessible-live-region: polite;
+        if EntropyView.detail != "": Rectangle {
+            border-radius: Tokens.radius-small;
+            background: Tokens.raised;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+
+            VerticalLayout {
+                padding: Tokens.space-2;
+                Caption {
+                    text: EntropyView.detail;
+                    color: Tokens.text;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+            }
         }
 
         if EntropyView.copied-capture != "": HorizontalLayout {
             spacing: Tokens.space-2;
-            if EntropyView.can-read-transform: LinkButton {
+            if EntropyView.can-read-transform: ActionButton {
+                compact: true;
                 text: "Read Owning Transform";
                 clicked => { EntropyView.read-transform(); }
             }
-            if EntropyView.copied-symbol != "": LinkButton {
+            if EntropyView.copied-symbol != "": ActionButton {
+                compact: true;
                 text: "Copy Symbol";
-                quiet: true;
                 clicked => { root.copy(EntropyView.copied-symbol); }
             }
-            LinkButton {
+            ActionButton {
+                compact: true;
                 text: "Copy Capture";
-                quiet: true;
                 description: "Copy all captured symbols with scope and coverage.";
                 clicked => { root.copy(EntropyView.copied-capture); }
             }

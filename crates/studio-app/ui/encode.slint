@@ -1,0 +1,1995 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// The Encode workspace: responsive two-column desktop workbench (preview stage
+// and queue on the left; encoding controls, job status/verification, and
+// collapsible Advanced options on the right). Collapses cleanly into one
+// scrollable column below 910px so narrow windows and split-screen layouts
+// stay fully usable without clipping.
+
+import { Button, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { FocusRing, PressFocus } from "focus.slint";
+import {
+    ActionButton, Bar, Caption, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
+    SectionTitle, Segmented, StatusBadge, StatusDot, Tone, Tones, Wordmark
+} from "controls.slint";
+import { Playback, PlaybackPanel, StageState } from "stage.slint";
+import { AdvancedEditor, AdvancedOptionRow, FieldRow } from "advanced.slint";
+import { DecisionTraces, TraceResult, TraceSetup } from "trace.slint";
+import { JobAction } from "jobs-panel.slint";
+
+// What the engine said about the chosen source.
+export enum SourceView { none, probing, ready, unreadable }
+
+// Where the current or last job is. `none` shows the Convert button.
+export enum JobView { none, running, cancelling, completed, cancelled, failed, lost, interrupted }
+
+// How the queue is shown: the empty state, the one-file card, or a list.
+export enum ViewMode { empty, single, list }
+
+// A row's state, for its icon; `state-text` always says it in words.
+export enum RowState { probing, waiting, unreadable, converting, done, failed, cancelled, interrupted }
+
+// One file of the list.
+export struct QueueRow {
+    name: string,
+    line: string,
+    state: RowState,
+    state-text: string,
+    action: string,
+    action-description: string,
+    progress-known: bool,
+    progress: float,
+    accessible: string,
+}
+
+// A one-line notice under the wordmark.
+export struct Notice {
+    text: string,
+    tone: Tone,
+}
+
+// One fact the engine read from the source header.
+export struct Fact {
+    label: string,
+    value: string,
+}
+
+// One verification check of a finished job.
+export struct CheckRow {
+    name: string,
+    outcome: string,
+    detail: string,
+    tone: Tone,
+}
+
+component ResultReuse inherits VerticalLayout {
+    in property <bool> enabled;
+    in property <string> reason;
+    callback action(JobAction);
+
+    spacing: Tokens.space-1;
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-2;
+
+        ActionButton {
+            compact: true;
+            text: "Clone settings";
+            enabled: root.enabled;
+            description: "Check the settings of this encode. Then add its source to the list as a new file with these settings. The job stays as it is.";
+            clicked => { root.action(JobAction.clone-settings); }
+        }
+
+        ActionButton {
+            compact: true;
+            text: "Re-encode";
+            enabled: root.enabled;
+            description: "Check a new encode with the settings of this encode. The old job and its file stay as they are.";
+            clicked => { root.action(JobAction.reencode); }
+        }
+    }
+
+    if !root.enabled && root.reason != "": Caption {
+        text: root.reason;
+    }
+}
+
+component FactRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Tokens.space-2;
+    accessible-role: text;
+    accessible-label: root.label + ": " + root.value;
+
+    Text {
+        width: 96px;
+        text: root.label;
+        color: Tokens.text-secondary;
+        font-size: Tokens.type-caption * 1rem;
+        accessible-role: none;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: Tokens.text;
+        font-size: Tokens.type-caption * 1rem;
+        wrap: word-wrap;
+        accessible-role: none;
+    }
+}
+
+component StateIcon inherits Rectangle {
+    in property <RowState> state;
+    property <color> ink: state == RowState.done ? Tokens.success
+        : state == RowState.failed || state == RowState.unreadable ? Tokens.error
+        : state == RowState.interrupted ? Tokens.warning
+        : state == RowState.converting ? Tokens.accent
+        : Tokens.text-secondary;
+    property <bool> filled: state == RowState.done || state == RowState.failed || state == RowState.interrupted;
+    width: 16px;
+    height: 16px;
+    border-radius: 8px;
+    background: self.filled ? self.ink : transparent;
+    border-width: self.filled ? 0px : 1.5px;
+    border-color: state == RowState.probing ? Tokens.text-disabled : self.ink;
+    accessible-role: none;
+
+    if root.state == RowState.converting: Rectangle {
+        width: 8px;
+        height: 8px;
+        border-radius: 4px;
+        background: root.ink;
+    }
+
+    if root.state == RowState.done: Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 4.5 8.3 L 7 10.8 L 11.6 5.6";
+        stroke: Tokens.on-accent;
+        stroke-width: 1.8px;
+        fill: transparent;
+    }
+
+    if root.state == RowState.failed || root.state == RowState.unreadable: Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 5.4 5.4 L 10.6 10.6 M 10.6 5.4 L 5.4 10.6";
+        stroke: root.state == RowState.failed ? Tokens.on-accent : root.ink;
+        stroke-width: 1.7px;
+        fill: transparent;
+    }
+
+    if root.state == RowState.interrupted: Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 8 4.4 L 8 9 M 8 11.2 L 8 11.9";
+        stroke: Tokens.on-accent;
+        stroke-width: 1.8px;
+        fill: transparent;
+    }
+
+    if root.state == RowState.cancelled: Path {
+        width: 16px;
+        height: 16px;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        commands: "M 5 8 L 11 8";
+        stroke: root.ink;
+        stroke-width: 1.6px;
+        fill: transparent;
+    }
+}
+
+component FileRow inherits Rectangle {
+    in property <QueueRow> file;
+    in property <image> thumb;
+    in property <bool> selected;
+    in property <bool> ring;
+    in property <bool> last;
+    in property <int> index;
+    in property <int> count;
+    in property <bool> actions-enabled;
+    callback select(length, length);
+    callback act();
+
+    background: root.selected ? Tokens.row-selected : touch.has-hover ? Tokens.row-hover : transparent;
+    animate background { duration: Tokens.motion-short; }
+    accessible-role: list-item;
+    accessible-label: root.file.accessible;
+    accessible-item-selectable: true;
+    accessible-item-selected: root.selected;
+    accessible-item-index: root.index;
+    accessible-item-count: root.count;
+    accessible-action-default => {
+        root.select(root.absolute-position.x + root.width / 2, root.absolute-position.y + root.height / 2);
+    }
+
+    touch := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.select(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-2;
+        spacing: Tokens.space-3;
+
+        Rectangle {
+            width: 64px;
+            height: 36px;
+            y: (parent.height - self.height) / 2;
+            border-radius: Tokens.radius-small;
+            background: Tokens.stage;
+            accessible-role: none;
+
+            Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.thumb;
+                image-fit: contain;
+                accessible-role: none;
+            }
+
+            Rectangle {
+                x: parent.width - 15px;
+                y: parent.height - 15px;
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                background: root.background == transparent ? Tokens.surface : root.background;
+
+                StateIcon {
+                    state: root.file.state;
+                }
+            }
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.file.name;
+                color: Tokens.text;
+                font-size: Tokens.type-body * 1rem;
+                font-weight: Tokens.weight-semibold;
+                overflow: elide;
+                accessible-role: none;
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                if root.file.line != "": Text {
+                    horizontal-stretch: 0;
+                    text: root.file.line + "  •";
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    accessible-role: none;
+                }
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.file.state-text;
+                    color: root.file.state == RowState.failed || root.file.state == RowState.unreadable ? Tokens.error
+                        : root.file.state == RowState.interrupted ? Tokens.warning
+                        : root.file.state == RowState.done ? Tokens.success
+                        : Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: root.file.state == RowState.failed || root.file.state == RowState.unreadable || root.file.state == RowState.interrupted ? Tokens.weight-semibold : Tokens.weight-regular;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        if root.file.action != "": LinkButton {
+            text: root.file.action;
+            quiet: true;
+            highlighted: root.selected;
+            description: root.file.action-description + " (" + root.file.name + ")";
+            enabled: root.actions-enabled;
+            focus-on-tab-navigation: false;
+            clicked => {
+                root.act();
+            }
+        }
+    }
+
+    if root.file.state == RowState.converting: Rectangle {
+        x: Tokens.space-3;
+        y: parent.height - 4px;
+        width: parent.width - 2 * Tokens.space-3;
+        height: 2px;
+        border-radius: 1px;
+        background: Tokens.border;
+        clip: true;
+
+        if root.file.progress-known: Rectangle {
+            x: 0;
+            width: parent.width * max(0, min(1, root.file.progress));
+            height: parent.height;
+            background: Tokens.accent;
+            animate width { duration: Tokens.motion-medium; }
+        }
+
+        if !root.file.progress-known: Rectangle {
+            property <bool> started;
+            width: parent.width * 0.3;
+            height: parent.height;
+            background: Tokens.accent;
+            x: self.started ? parent.width * 0.7 : 0;
+            init => {
+                self.started = true;
+            }
+            animate x {
+                duration: 1100ms;
+                easing: ease-in-out;
+                iteration-count: -1;
+                direction: alternate;
+            }
+        }
+    }
+
+    if !root.last && root.file.state != RowState.converting: Rectangle {
+        x: Tokens.space-3 + 64px + Tokens.space-3;
+        y: parent.height - 1px;
+        width: parent.width - self.x;
+        height: 1px;
+        background: Tokens.border-subtle;
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: 2px;
+        y: 2px;
+        width: root.width - 4px;
+        height: root.height - 4px;
+        radius: Tokens.radius-small;
+    }
+}
+
+component FileList inherits PressFocus {
+    in property <[QueueRow]> rows;
+    in property <[image]> thumbs;
+    in property <int> selected;
+    in property <bool> actions-enabled;
+    in property <int> visible-rows: 5;
+    callback row-selected(int);
+    callback row-action(int);
+    callback remove-requested(int);
+
+    property <length> row-height: 48px;
+    property <int> count: root.rows.length;
+    height: min(root.count, root.visible-rows) * root.row-height;
+    accessible-role: list;
+    accessible-label: "Files";
+    accessible-description: "Up and Down choose a file. Enter: " + (root.selected >= 0 && root.selected < root.count ? root.rows[root.selected].action : "") + ". Delete removes a file that has not converted.";
+
+    function reveal(i: int) {
+        if i * root.row-height < -scroll.content-y {
+            scroll.content-y = -i * root.row-height;
+        } else if (i + 1) * root.row-height > -scroll.content-y + scroll.visible-height {
+            scroll.content-y = -((i + 1) * root.row-height - scroll.visible-height);
+        }
+    }
+
+    function choose(i: int) {
+        root.keyboard-used();
+        root.row-selected(i);
+        root.reveal(i);
+    }
+
+    changed selected => {
+        if root.selected >= 0 {
+            root.reveal(root.selected);
+        }
+    }
+
+    key-pressed(event) => {
+        if root.count == 0 {
+            return reject;
+        }
+        if event.text == Key.DownArrow {
+            root.choose(root.selected < 0 ? 0 : min(root.count - 1, root.selected + 1));
+            return accept;
+        }
+        if event.text == Key.UpArrow {
+            root.choose(root.selected < 0 ? 0 : max(0, root.selected - 1));
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.choose(0);
+            return accept;
+        }
+        if event.text == Key.End {
+            root.choose(root.count - 1);
+            return accept;
+        }
+        if root.selected >= 0 && (event.text == Key.Return || event.text == " ") {
+            root.keyboard-used();
+            if root.actions-enabled {
+                root.row-action(root.selected);
+            }
+            return accept;
+        }
+        if root.selected >= 0 && (event.text == Key.Delete || event.text == Key.Backspace) {
+            root.keyboard-used();
+            if root.actions-enabled {
+                root.remove-requested(root.selected);
+            }
+            return accept;
+        }
+        reject
+    }
+
+    scroll := ScrollView {
+        width: root.width;
+        height: root.height;
+        content-width: self.visible-width;
+        content-height: root.count * root.row-height;
+
+        for row[i] in root.rows: FileRow {
+            x: 0;
+            y: i * root.row-height;
+            width: scroll.visible-width;
+            height: root.row-height;
+            file: row;
+            thumb: root.thumbs[i];
+            index: i;
+            count: root.count;
+            last: i == root.count - 1;
+            selected: i == root.selected;
+            ring: root.ring && i == root.selected;
+            actions-enabled: root.actions-enabled;
+            select(x, y) => {
+                root.focus-at(x, y);
+                root.row-selected(i);
+            }
+            act => {
+                root.row-action(i);
+            }
+        }
+    }
+}
+
+component SourcePane inherits VerticalLayout {
+    in property <bool> has-source;
+    in property <ViewMode> view-mode;
+    in property <SourceView> source-view;
+    in property <string> source-name;
+    in property <string> source-path;
+    in property <string> source-line;
+    in property <string> source-problem;
+    in property <Tone> source-problem-tone;
+    in property <string> omission-summary;
+    in property <string> empty-caption;
+    in property <string> open-shortcut;
+    in property <[Notice]> notices;
+    in property <[QueueRow]> rows;
+    in property <[image]> row-thumbs;
+    in property <int> selected-row;
+    in property <string> list-title;
+    in property <bool> can-add;
+    in property <bool> card-replaces;
+    in property <bool> sheet-open;
+    in property <length> stage-height;
+    in property <int> list-visible-rows: 3;
+
+    callback open-requested();
+    callback change-requested();
+    callback row-selected(int);
+    callback row-action(int);
+    callback remove-requested(int);
+
+    spacing: Tokens.space-3;
+    alignment: start;
+
+    if root.notices.length > 0: Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: Tokens.surface;
+        border-width: 1px;
+        border-color: Tokens.border;
+
+        VerticalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-1;
+
+            for notice in root.notices: Text {
+                text: notice.text;
+                color: notice.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(notice.tone);
+                font-size: Tokens.type-caption * 1rem;
+                font-weight: notice.tone == Tone.neutral ? Tokens.weight-regular : Tokens.weight-semibold;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+        }
+    }
+
+    if !root.has-source: PanelCard {
+        min-height: 220px;
+        vertical-stretch: 1;
+
+        zone := TouchArea {
+            enabled: root.can-add;
+            mouse-cursor: pointer;
+            clicked => {
+                root.open-requested();
+            }
+        }
+
+        VerticalLayout {
+            alignment: center;
+            spacing: Tokens.space-3;
+            padding: Tokens.space-6;
+
+            HorizontalLayout {
+                alignment: center;
+                Wordmark { size: Tokens.type-display * 1rem; }
+            }
+
+            Text {
+                text: "Open a video to begin";
+                color: Tokens.text;
+                font-size: Tokens.type-title * 1rem;
+                font-weight: Tokens.weight-semibold;
+                horizontal-alignment: center;
+            }
+
+            Caption {
+                text: root.empty-caption;
+                horizontal-alignment: center;
+            }
+
+            HorizontalLayout {
+                alignment: center;
+                padding-top: Tokens.space-1;
+
+                Button {
+                    text: "Open…";
+                    enabled: root.can-add;
+                    accessible-description: "Choose a video file (" + root.open-shortcut + ")";
+                    clicked => {
+                        root.open-requested();
+                    }
+                }
+            }
+        }
+    }
+
+    if root.has-source && Playback.state != StageState.none: PanelCard {
+        VerticalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+
+            PlaybackPanel {
+                picture-height: root.stage-height;
+            }
+        }
+    }
+
+    if root.view-mode == ViewMode.single: PanelCard {
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Tokens.space-1;
+                    accessible-role: text;
+                    accessible-label: "Source: " + root.source-name + (root.source-line != "" ? ", " + root.source-line : "") + ". Full path: " + root.source-path;
+
+                    Text {
+                        text: root.source-name;
+                        color: Tokens.text;
+                        font-size: Tokens.type-subtitle * 1rem;
+                        font-weight: Tokens.weight-semibold;
+                        overflow: elide;
+                        accessible-role: none;
+                    }
+
+                    if root.source-line != "": Caption {
+                        text: root.source-line;
+                        accessible-role: none;
+                    }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: root.card-replaces ? "Change…" : "Add…";
+                    enabled: root.can-add;
+                    description: root.card-replaces ? "Choose another video" : "Add videos to convert after this one (" + root.open-shortcut + ")";
+                    clicked => {
+                        if root.card-replaces {
+                            root.change-requested();
+                        } else {
+                            root.open-requested();
+                        }
+                    }
+                }
+            }
+
+            if root.source-view == SourceView.probing: Caption {
+                text: "Reading the file header…";
+            }
+
+            if root.source-view == SourceView.unreadable: Text {
+                text: root.source-problem;
+                color: Tones.color(root.source-problem-tone);
+                font-size: Tokens.type-caption * 1rem;
+                wrap: word-wrap;
+                accessible-label: "Cannot be converted: " + root.source-problem;
+            }
+
+            if root.omission-summary != "" && root.source-view != SourceView.unreadable: Caption {
+                text: root.omission-summary;
+                color: Tokens.text;
+            }
+        }
+    }
+
+    if root.view-mode == ViewMode.list: PanelCard {
+        VerticalLayout {
+            HorizontalLayout {
+                padding-left: Tokens.space-3;
+                padding-right: Tokens.space-2;
+                padding-top: Tokens.space-2;
+                padding-bottom: Tokens.space-2;
+                spacing: Tokens.space-3;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.list-title;
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Add…";
+                    enabled: root.can-add;
+                    description: "Add videos to the list (" + root.open-shortcut + ")";
+                    clicked => {
+                        root.open-requested();
+                    }
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Tokens.border;
+            }
+
+            FileList {
+                rows: root.rows;
+                thumbs: root.row-thumbs;
+                visible-rows: root.list-visible-rows;
+                selected: root.selected-row;
+                actions-enabled: !root.sheet-open;
+                row-selected(i) => { root.row-selected(i); }
+                row-action(i) => { root.row-action(i); }
+                remove-requested(i) => { root.remove-requested(i); }
+            }
+
+            if root.omission-summary != "" && root.source-view != SourceView.unreadable: Rectangle {
+                background: Tokens.chrome;
+
+                HorizontalLayout {
+                    padding: Tokens.space-2;
+                    Caption {
+                        text: root.omission-summary;
+                        color: Tokens.text;
+                    }
+                }
+            }
+        }
+    }
+}
+
+component InspectorPane inherits VerticalLayout {
+    in property <ViewMode> view-mode;
+    in property <SourceView> source-view;
+    in property <bool> sheet-open;
+    in property <bool> show-settings;
+    in property <bool> job-active;
+    in property <bool> compact-advanced;
+
+    in property <bool> has-track-picker;
+    in property <[string]> track-labels;
+    in-out property <int> track-index;
+    in property <string> track-note;
+
+    in property <[string]> quality-labels;
+    in property <int> quality-index;
+    in property <bool> rate-overridden;
+    in property <[string]> priority-labels;
+    in property <int> priority-index;
+    in property <string> priority-caption;
+
+    in property <bool> has-destination;
+    in property <string> destination-line;
+    in property <string> destination-path;
+    in property <string> destination-help;
+    in property <string> destination-warning;
+
+    in property <[string]> output-labels;
+    in-out property <int> output-index;
+    in property <int> preset-min;
+    in property <int> preset-max;
+    in-out property <int> preset;
+    in property <int> crf-min;
+    in property <int> crf-max;
+    in-out property <int> crf;
+
+    in property <bool> locked;
+    in property <bool> can-encode;
+    in property <string> encode-status;
+    in property <Tone> encode-status-tone;
+    in property <string> primary-text;
+    in property <bool> show-primary;
+    in property <string> run-position;
+    in property <string> summary-text;
+    in property <bool> can-clear-finished;
+    in property <string> settings-note;
+    in property <bool> destination-editable;
+    in property <string> detail-headline;
+    in property <Tone> detail-tone;
+    in property <string> detail-text;
+    in property <[CheckRow]> detail-checks;
+    in property <[Fact]> source-facts;
+    in property <[string]> source-disclosures;
+    in property <bool> has-source-facts;
+
+    in property <JobView> job-view;
+    in property <string> job-headline;
+    in property <Tone> job-tone;
+    in property <string> job-detail;
+    in property <bool> progress-known;
+    in property <float> progress-fraction;
+    in property <string> progress-text;
+    in property <string> progress-line;
+    in property <string> elapsed-text;
+    in property <[CheckRow]> job-checks;
+    in property <string> reveal-error;
+    in property <bool> can-analyze-result;
+    in property <bool> can-compare-result;
+    in property <bool> job-actions-enabled;
+    in property <string> job-actions-reason;
+
+    in property <string> preview-note;
+    in property <string> engine-identity;
+    in property <string> media-tool-line;
+
+    in-out property <bool> advanced-open;
+    in property <[AdvancedOptionRow]> advanced-options;
+    in property <[FieldRow]> advanced-fields;
+    in property <string> advanced-selected;
+    in property <string> advanced-label;
+    in property <string> advanced-help;
+    in property <string> advanced-effective;
+    in property <string> advanced-screen;
+    in property <string> advanced-origin;
+    in property <string> advanced-error;
+    in property <string> advanced-status;
+    in property <string> advanced-preset-preview;
+    in property <bool> advanced-imported-preview;
+    in property <bool> advanced-preset-files-ready;
+    in property <bool> advanced-preset-file-error;
+    in property <string> advanced-preset-file-status;
+    in property <bool> advanced-can-undo;
+    in property <bool> advanced-can-redo;
+    in property <bool> advanced-can-apply-preset;
+    in property <bool> advanced-custom;
+    in-out property <string> advanced-query;
+    in-out property <bool> advanced-modified-only;
+    in-out property <bool> advanced-expert-enabled;
+    in property <int> advanced-focus-request;
+    in property <string> advanced-focus-field;
+    in-out property <int> advanced-preset-candidate;
+    in property <int> advanced-draft-reset;
+
+    callback clear-finished();
+    callback quality-selected(int);
+    callback priority-selected(int);
+    callback output-selected(int);
+    callback track-selected(int);
+    callback preset-edited(int);
+    callback crf-edited(int);
+    callback choose-destination-requested();
+    callback encode-requested();
+    callback cancel-requested();
+    callback reveal-requested();
+    callback reset-requested();
+    callback analyze-result-requested();
+    callback compare-result-requested();
+    callback result-action(JobAction);
+    callback advanced-search(string);
+    callback advanced-modified(bool);
+    callback advanced-expert(bool);
+    callback advanced-select(string);
+    callback advanced-edit(string, string);
+    callback advanced-draft-edited(string, string);
+    callback advanced-reset(string);
+    callback advanced-undo();
+    callback advanced-redo();
+    callback advanced-preview-preset(int);
+    callback advanced-apply-preset();
+    callback advanced-save-preset();
+    callback advanced-import-preset();
+
+    spacing: Tokens.space-4;
+    alignment: start;
+
+    if !root.compact-advanced: VerticalLayout {
+        spacing: Tokens.space-4;
+
+        if root.settings-note != "": Caption {
+            text: root.settings-note;
+        }
+
+        if root.show-settings: VerticalLayout {
+            spacing: Tokens.space-3;
+
+            SectionTitle {
+                text: "ENCODING PRESET";
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                Label {
+                    width: 68px;
+                    height: Tokens.control-height + 4px;
+                    text: "Quality";
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Tokens.space-1;
+
+                    Segmented {
+                        options: root.quality-labels;
+                        selected: root.quality-index;
+                        enabled: !root.locked;
+                        label: root.rate-overridden ? "Quality: custom rate control" : root.quality-index < 0 ? "Quality: custom, rate factor " + root.crf : "Quality";
+                        chosen(i) => { root.quality-selected(i); }
+                    }
+
+                    if root.quality-index < 0: Caption {
+                        text: root.rate-overridden ? "Custom rate control (set in Advanced)" : "Custom · rate factor " + root.crf + " (set in Advanced)";
+                        wrap: no-wrap;
+                    }
+
+                    if root.quality-index >= 0: HorizontalLayout {
+                        MicroText {
+                            text: "Smaller file";
+                            horizontal-stretch: 1;
+                            wrap: no-wrap;
+                        }
+
+                        MicroText {
+                            text: "Closer to the source";
+                            horizontal-alignment: right;
+                            wrap: no-wrap;
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: Tokens.space-3;
+
+                Label {
+                    width: 68px;
+                    height: Tokens.control-height + 4px;
+                    text: "Priority";
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    spacing: Tokens.space-1;
+
+                    Segmented {
+                        options: root.priority-labels;
+                        selected: root.priority-index;
+                        enabled: !root.locked;
+                        label: root.priority-index < 0 ? "Priority: custom, speed preset " + root.preset : "Priority";
+                        accessible-description: root.priority-caption;
+                        chosen(i) => { root.priority-selected(i); }
+                    }
+
+                    MicroText {
+                        text: root.priority-index < 0 ? "Custom · speed preset " + root.preset + ". " + root.priority-caption : root.priority-caption;
+                    }
+                }
+            }
+        }
+
+        VerticalLayout {
+            spacing: Tokens.space-2;
+
+            if root.job-view == JobView.cancelled || root.job-view == JobView.failed || root.job-view == JobView.lost || root.job-view == JobView.interrupted: Rectangle {
+                border-radius: Tokens.radius-medium;
+                background: Tokens.track;
+                border-width: 1px;
+                border-color: root.job-view == JobView.cancelled ? Tokens.border : root.job-view == JobView.interrupted ? Tokens.warning : Tokens.error;
+
+                VerticalLayout {
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-1;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+
+                        StatusDot {
+                            tone: root.job-tone;
+                            y: (parent.height - self.height) / 2;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.job-headline;
+                            color: Tokens.text;
+                            font-size: Tokens.type-body * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            overflow: elide;
+                            accessible-live-region: polite;
+                        }
+                    }
+
+                    Text {
+                        text: root.job-detail;
+                        color: Tokens.text;
+                        font-size: Tokens.type-caption * 1rem;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if !root.job-active && root.job-view != JobView.completed: VerticalLayout {
+                spacing: Tokens.space-2;
+
+                if root.summary-text != "": HorizontalLayout {
+                    spacing: Tokens.space-3;
+
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.summary-text;
+                        color: Tokens.text;
+                        font-size: Tokens.type-body * 1rem;
+                        font-weight: Tokens.weight-semibold;
+                        vertical-alignment: center;
+                        overflow: elide;
+                        accessible-live-region: polite;
+                    }
+
+                    if root.can-clear-finished: ActionButton {
+                        compact: true;
+                        text: "Clear Finished";
+                        enabled: !root.sheet-open;
+                        description: "Remove the converted files from the list. The files themselves stay.";
+                        clicked => { root.clear-finished(); }
+                    }
+                }
+
+                if root.destination-line != "": Caption {
+                    text: root.destination-line;
+                    wrap: no-wrap;
+                    overflow: elide;
+                }
+
+                if root.show-primary: PrimaryButton {
+                    text: root.primary-text;
+                    enabled: root.can-encode;
+                    description: root.encode-status;
+                    clicked => { root.encode-requested(); }
+                }
+
+                if !root.can-encode && root.encode-status != "": Caption {
+                    text: root.encode-status;
+                    color: root.encode-status-tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.encode-status-tone);
+                    font-weight: root.encode-status-tone == Tone.error ? Tokens.weight-semibold : Tokens.weight-regular;
+                    horizontal-alignment: center;
+                    accessible-live-region: polite;
+                }
+            }
+
+            if root.job-active: Rectangle {
+                border-radius: Tokens.radius-medium;
+                background: Tokens.track;
+                border-width: 1px;
+                border-color: Tokens.border;
+
+                VerticalLayout {
+                    padding: Tokens.space-3;
+                    spacing: Tokens.space-2;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-3;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.job-headline;
+                            color: Tokens.text;
+                            font-size: Tokens.type-body * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            overflow: elide;
+                            accessible-live-region: polite;
+                        }
+
+                        if root.run-position != "": Text {
+                            text: root.run-position;
+                            color: Tokens.text-secondary;
+                            font-size: Tokens.type-caption * 1rem;
+                            accessible-label: "File " + root.run-position;
+                        }
+
+                        Text {
+                            text: root.elapsed-text;
+                            color: Tokens.text-secondary;
+                            font-size: Tokens.type-caption * 1rem;
+                            accessible-label: "Elapsed " + root.elapsed-text;
+                        }
+                    }
+
+                    Bar {
+                        known: root.progress-known;
+                        fraction: root.progress-fraction;
+                        value-text: root.progress-text;
+                    }
+
+                    Caption {
+                        text: root.progress-line;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-3;
+
+                        Caption {
+                            horizontal-stretch: 1;
+                            text: root.job-detail;
+                            vertical-alignment: center;
+                        }
+
+                        Button {
+                            text: root.job-view == JobView.cancelling ? "Cancelling…" : "Cancel";
+                            enabled: root.job-view == JobView.running;
+                            accessible-description: "Stop converting. Nothing is published.";
+                            clicked => { root.cancel-requested(); }
+                        }
+                    }
+                }
+            }
+
+            if root.job-view == JobView.completed: VerticalLayout {
+                spacing: Tokens.space-3;
+
+                VerticalLayout {
+                    spacing: Tokens.space-1;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-2;
+
+                        StatusDot {
+                            tone: root.job-tone;
+                            y: (parent.height - self.height) / 2;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.job-headline;
+                            color: Tokens.text;
+                            font-size: Tokens.type-body * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            overflow: elide;
+                            accessible-live-region: polite;
+                        }
+                    }
+
+                    Caption {
+                        text: root.job-detail;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: Tokens.space-1;
+
+                    for check in root.job-checks: HorizontalLayout {
+                        spacing: Tokens.space-2;
+                        accessible-role: text;
+                        accessible-label: check.name + ": " + check.outcome + (check.detail != "" ? ". " + check.detail : "");
+
+                        Text {
+                            width: 60px;
+                            text: check.outcome;
+                            color: Tones.color(check.tone);
+                            font-size: Tokens.type-caption * 1rem;
+                            font-weight: Tokens.weight-bold;
+                            accessible-role: none;
+                        }
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: check.name + (check.detail != "" ? " — " + check.detail : "");
+                            color: Tokens.text-secondary;
+                            font-size: Tokens.type-caption * 1rem;
+                            wrap: word-wrap;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                if DecisionTraces.shown: TraceResult { }
+
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+
+                    PrimaryButton {
+                        text: "Show in Folder";
+                        description: "Show the converted file in the file manager";
+                        clicked => { root.reveal-requested(); }
+                    }
+
+                    Button {
+                        text: "Convert Another";
+                        accessible-description: "Clear this result and choose another video";
+                        clicked => { root.reset-requested(); }
+                    }
+                }
+
+                if root.can-analyze-result: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+
+                    ActionButton {
+                        compact: true;
+                        text: "Open in Analyze";
+                        description: "Inspect the converted file's OBUs and bytes, without reading it in again as a source";
+                        clicked => { root.analyze-result-requested(); }
+                    }
+
+                    if root.can-compare-result: ActionButton {
+                        compact: true;
+                        text: "Compare with Source";
+                        description: "Pair the converted file with the source that its job read. Studio checks the size and time of the source and the size and picture count of the result.";
+                        clicked => { root.compare-result-requested(); }
+                    }
+                }
+
+                if root.can-analyze-result: ResultReuse {
+                    enabled: root.job-actions-enabled;
+                    reason: root.job-actions-reason;
+                    action(kind) => { root.result-action(kind); }
+                }
+
+                if root.reveal-error != "": Text {
+                    text: root.reveal-error;
+                    color: Tokens.error;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                    accessible-live-region: polite;
+                }
+            }
+        }
+
+        if root.advanced-custom && root.show-settings: Caption {
+            text: "Custom — based on speed preset " + root.preset;
+        }
+
+        Rectangle {
+            height: 1px;
+            background: Tokens.border-subtle;
+        }
+
+        HorizontalLayout {
+            alignment: start;
+
+            ActionButton {
+                compact: true;
+                active: root.advanced-open;
+                text: root.advanced-open ? "Hide Advanced  ‹" : "Advanced  ›";
+                description: "Encoder options, output destination, and source details";
+                accessible-expandable: true;
+                accessible-expanded: root.advanced-open;
+                clicked => { root.advanced-open = !root.advanced-open; }
+            }
+        }
+    }
+
+    if root.advanced-open: VerticalLayout {
+        spacing: Tokens.space-3;
+        alignment: start;
+        accessible-role: groupbox;
+        accessible-label: "Advanced";
+
+        if root.compact-advanced: HorizontalLayout {
+            alignment: start;
+            ActionButton {
+                compact: true;
+                text: "‹ Simple";
+                description: "Return to Simple. Keep the current configuration.";
+                clicked => { root.advanced-open = false; }
+            }
+        }
+
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            Label { text: "Output format"; }
+            ComboBox {
+                model: root.output-labels;
+                current-index <=> root.output-index;
+                enabled: !root.locked && root.advanced-open;
+                accessible-label: "Output format";
+                selected => { root.output-selected(self.current-index); }
+            }
+            Caption { text: "Video only; audio and subtitles are not written."; }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.space-4;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Tokens.space-1;
+                Label { text: "Rate factor"; }
+                SpinBox {
+                    minimum: root.crf-min;
+                    maximum: root.crf-max;
+                    value <=> root.crf;
+                    enabled: !root.locked && root.advanced-open;
+                    accessible-label: "Rate factor";
+                    accessible-description: root.crf-min + " to " + root.crf-max + ". Higher means fewer bits.";
+                    edited(value) => { root.crf-edited(value); }
+                }
+                Caption {
+                    text: root.rate-overridden ? "Used when rate control inherits from Simple." : root.crf-min + "–" + root.crf-max + ", higher is smaller";
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: Tokens.space-1;
+                Label { text: "Speed preset"; }
+                SpinBox {
+                    minimum: root.preset-min;
+                    maximum: root.preset-max;
+                    value <=> root.advanced-preset-candidate;
+                    enabled: !root.locked && root.advanced-open;
+                    accessible-label: "Preview a speed preset";
+                    accessible-description: root.preset-min + " to " + root.preset-max + ". Higher is faster.";
+                    edited(value) => { root.advanced-preview-preset(value); }
+                }
+                Caption {
+                    text: root.preset-min + "–" + root.preset-max + ", higher is faster";
+                }
+            }
+        }
+
+        AdvancedEditor {
+            options: root.advanced-options;
+            fields: root.advanced-fields;
+            selected: root.advanced-selected;
+            label: root.advanced-label;
+            help: root.advanced-help;
+            effective: root.advanced-effective;
+            screen: root.advanced-screen;
+            origin: root.advanced-origin;
+            error: root.advanced-error;
+            status: root.advanced-status;
+            preset-preview: root.advanced-preset-preview;
+            imported-preview: root.advanced-imported-preview;
+            preset-files-ready: root.advanced-preset-files-ready;
+            preset-file-error: root.advanced-preset-file-error;
+            preset-file-status: root.advanced-preset-file-status;
+            can-undo: root.advanced-can-undo;
+            can-redo: root.advanced-can-redo;
+            can-apply-preset: root.advanced-can-apply-preset;
+            editable: !root.locked && root.advanced-open;
+            focus-request: root.advanced-focus-request;
+            focus-field: root.advanced-focus-field;
+            draft-reset: root.advanced-draft-reset;
+            query <=> root.advanced-query;
+            modified-only <=> root.advanced-modified-only;
+            expert <=> root.advanced-expert-enabled;
+            search(query) => { root.advanced-search(query); }
+            modified(only) => { root.advanced-modified(only); }
+            show-expert(on) => { root.advanced-expert(on); }
+            select(key) => { root.advanced-select(key); }
+            edit(field, value) => { root.advanced-edit(field, value); }
+            draft-edited(field, value) => { root.advanced-draft-edited(field, value); }
+            reset(scope) => { root.advanced-reset(scope); }
+            undo => { root.advanced-undo(); }
+            redo => { root.advanced-redo(); }
+            apply-preset => { root.advanced-apply-preset(); }
+            save-preset => { root.advanced-save-preset(); }
+            import-preset => { root.advanced-import-preset(); }
+            cancel-preset => {
+                root.advanced-preset-candidate = root.preset;
+                root.advanced-preview-preset(root.preset);
+            }
+        }
+
+        if root.advanced-expert-enabled || DecisionTraces.enabled: TraceSetup { }
+
+        VerticalLayout {
+            spacing: Tokens.space-1;
+
+            HorizontalLayout {
+                Label {
+                    text: "Output file";
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Choose…";
+                    enabled: root.has-destination && root.destination-editable && root.advanced-open && !root.sheet-open;
+                    description: "Choose where to save the converted file";
+                    clicked => { root.choose-destination-requested(); }
+                }
+            }
+
+            Text {
+                text: root.has-destination ? root.destination-path : "Open a video first.";
+                color: root.has-destination ? Tokens.text : Tokens.text-secondary;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: char-wrap;
+                accessible-label: root.has-destination ? "Output file: " + root.destination-path : "No output file yet";
+            }
+
+            if root.destination-warning != "": Text {
+                text: root.destination-warning;
+                color: Tokens.warning;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: word-wrap;
+            }
+
+            Caption { text: root.destination-help; }
+        }
+
+        if root.detail-headline != "": VerticalLayout {
+            spacing: Tokens.space-1;
+            SectionTitle { text: "RESULT"; }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                StatusDot {
+                    tone: root.detail-tone;
+                    y: (parent.height - self.height) / 2;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.detail-headline;
+                    color: Tokens.text;
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    wrap: word-wrap;
+                }
+            }
+            if root.detail-text != "": Text {
+                text: root.detail-text;
+                color: Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: word-wrap;
+            }
+            for check in root.detail-checks: HorizontalLayout {
+                spacing: Tokens.space-2;
+                accessible-role: text;
+                accessible-label: check.name + ": " + check.outcome + (check.detail != "" ? ". " + check.detail : "");
+                Text {
+                    width: 60px;
+                    text: check.outcome;
+                    color: Tones.color(check.tone);
+                    font-size: Tokens.type-caption * 1rem;
+                    font-weight: Tokens.weight-bold;
+                    accessible-role: none;
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: check.name + (check.detail != "" ? " — " + check.detail : "");
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                    accessible-role: none;
+                }
+            }
+            if DecisionTraces.shown && root.view-mode == ViewMode.list: TraceResult { }
+            if root.can-analyze-result && root.view-mode == ViewMode.list: HorizontalLayout {
+                alignment: start;
+                spacing: Tokens.space-2;
+                ActionButton {
+                    compact: true;
+                    text: "Open in Analyze";
+                    description: "Inspect the converted file's OBUs and bytes, without reading it in again as a source";
+                    clicked => { root.analyze-result-requested(); }
+                }
+                if root.can-compare-result: ActionButton {
+                    compact: true;
+                    text: "Compare with Source";
+                    description: "Pair the converted file with the source that its job read. Studio checks the size and time of the source and the size and picture count of the result.";
+                    clicked => { root.compare-result-requested(); }
+                }
+            }
+            if root.can-analyze-result && root.view-mode == ViewMode.list: ResultReuse {
+                enabled: root.job-actions-enabled;
+                reason: root.job-actions-reason;
+                action(kind) => { root.result-action(kind); }
+            }
+        }
+
+        if root.has-track-picker: VerticalLayout {
+            spacing: Tokens.space-1;
+            Label { text: "Video track"; }
+            ComboBox {
+                model: root.track-labels;
+                current-index <=> root.track-index;
+                enabled: root.destination-editable && root.advanced-open && root.source-view != SourceView.probing;
+                accessible-label: "Video track";
+                accessible-description: "The one video track that is converted";
+                selected => { root.track-selected(self.current-index); }
+            }
+            if root.track-note != "": Caption { text: root.track-note; }
+        }
+
+        if root.has-source-facts: VerticalLayout {
+            spacing: Tokens.space-1;
+            SectionTitle { text: "SOURCE"; }
+            for fact in root.source-facts: FactRow {
+                label: fact.label;
+                value: fact.value;
+            }
+            for disclosure in root.source-disclosures: Text {
+                text: disclosure;
+                color: Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: word-wrap;
+            }
+        }
+
+        VerticalLayout {
+            spacing: Tokens.space-1;
+            if root.preview-note != "": MicroText { text: root.preview-note; }
+            MicroText { text: "Engine: " + root.engine-identity; }
+            MicroText { text: root.media-tool-line; }
+        }
+    }
+}
+
+export component EncodeView inherits Rectangle {
+    in property <string> workspace-title;
+    in property <SourceView> source-view;
+    in property <string> source-name;
+    in property <string> source-path;
+    in property <string> source-line;
+    in property <[Fact]> source-facts;
+    in property <[string]> source-disclosures;
+    in property <bool> has-source-facts;
+    in property <string> source-problem;
+    in property <Tone> source-problem-tone;
+    in property <string> omission-summary;
+    in property <string> empty-caption;
+    in property <string> open-shortcut;
+
+    in property <ViewMode> view-mode;
+    in property <[QueueRow]> rows;
+    in property <[image]> row-thumbs;
+    in property <int> selected-row;
+    in property <string> list-title;
+    in property <bool> can-add;
+    in property <bool> card-replaces;
+    in property <bool> sheet-open;
+    in property <[Notice]> notices;
+
+    in property <bool> has-track-picker;
+    in property <[string]> track-labels;
+    in-out property <int> track-index;
+    in property <string> track-note;
+
+    in property <[string]> quality-labels;
+    in property <int> quality-index;
+    in property <bool> rate-overridden;
+    in property <[string]> priority-labels;
+    in property <int> priority-index;
+    in property <string> priority-caption;
+
+    in property <bool> has-destination;
+    in property <string> destination-line;
+    in property <string> destination-path;
+    in property <string> destination-help;
+    in property <string> destination-warning;
+
+    in property <[string]> output-labels;
+    in-out property <int> output-index;
+    in property <int> preset-min;
+    in property <int> preset-max;
+    in-out property <int> preset;
+    in property <int> crf-min;
+    in property <int> crf-max;
+    in-out property <int> crf;
+
+    in property <bool> locked;
+    in property <bool> can-encode;
+    in property <string> encode-status;
+    in property <Tone> encode-status-tone;
+    in property <string> primary-text;
+    in property <bool> show-primary;
+    in property <string> run-position;
+    in property <string> summary-text;
+    in property <bool> can-clear-finished;
+    in property <string> settings-note;
+    in property <bool> destination-editable;
+    in property <string> detail-headline;
+    in property <Tone> detail-tone;
+    in property <string> detail-text;
+    in property <[CheckRow]> detail-checks;
+
+    in property <JobView> job-view;
+    in property <string> job-headline;
+    in property <Tone> job-tone;
+    in property <string> job-detail;
+    in property <bool> progress-known;
+    in property <float> progress-fraction;
+    in property <string> progress-text;
+    in property <string> progress-line;
+    in property <string> elapsed-text;
+    in property <[CheckRow]> job-checks;
+    in property <string> reveal-error;
+    in property <bool> can-analyze-result;
+    in property <bool> can-compare-result;
+    in property <bool> job-actions-enabled;
+    in property <string> job-actions-reason;
+
+    in property <string> preview-note;
+    in property <string> engine-identity;
+    in property <string> media-tool-line;
+
+    in-out property <bool> advanced-open;
+    in property <[AdvancedOptionRow]> advanced-options;
+    in property <[FieldRow]> advanced-fields;
+    in property <string> advanced-selected;
+    in property <string> advanced-label;
+    in property <string> advanced-help;
+    in property <string> advanced-effective;
+    in property <string> advanced-screen;
+    in property <string> advanced-origin;
+    in property <string> advanced-error;
+    in property <string> advanced-status;
+    in property <string> advanced-preset-preview;
+    in property <bool> advanced-imported-preview;
+    in property <bool> advanced-preset-files-ready;
+    in property <bool> advanced-preset-file-error;
+    in property <string> advanced-preset-file-status;
+    in property <bool> advanced-can-undo;
+    in property <bool> advanced-can-redo;
+    in property <bool> advanced-can-apply-preset;
+    in property <bool> advanced-custom;
+    in-out property <string> advanced-query;
+    in-out property <bool> advanced-modified-only;
+    in-out property <bool> advanced-expert-enabled;
+    in property <int> advanced-focus-request;
+    in property <string> advanced-focus-field;
+    in-out property <int> advanced-preset-candidate;
+    in property <int> advanced-draft-reset;
+    in property <bool> compact-advanced;
+
+    callback open-requested();
+    callback change-requested();
+    callback row-selected(int);
+    callback row-action(int);
+    callback remove-requested(int);
+    callback clear-finished();
+    callback quality-selected(int);
+    callback priority-selected(int);
+    callback output-selected(int);
+    callback track-selected(int);
+    callback preset-edited(int);
+    callback crf-edited(int);
+    callback choose-destination-requested();
+    callback encode-requested();
+    callback cancel-requested();
+    callback reveal-requested();
+    callback reset-requested();
+    callback analyze-result-requested();
+    callback compare-result-requested();
+    callback result-action(JobAction);
+    callback advanced-search(string);
+    callback advanced-modified(bool);
+    callback advanced-expert(bool);
+    callback advanced-select(string);
+    callback advanced-edit(string, string);
+    callback advanced-draft-edited(string, string);
+    callback advanced-reset(string);
+    callback advanced-undo();
+    callback advanced-redo();
+    callback advanced-preview-preset(int);
+    callback advanced-apply-preset();
+    callback advanced-save-preset();
+    callback advanced-import-preset();
+
+    property <bool> has-source: root.view-mode != ViewMode.empty;
+    property <bool> job-active: root.job-view == JobView.running || root.job-view == JobView.cancelling;
+    property <bool> show-settings: !(root.view-mode == ViewMode.single && root.job-view == JobView.completed);
+    property <bool> wide-layout: root.width >= 910px;
+
+    out property <length> stage-width: root.has-source && Playback.state != StageState.none
+        ? (root.wide-layout ? max(360px, (root.width - 3 * Tokens.space-4) * 0.52) : max(280px, root.width - 2 * Tokens.space-4))
+        : 440px;
+    out property <length> stage-height: min(360px, root.stage-width * 9 / 16);
+
+    background: Tokens.background;
+    accessible-role: main;
+    accessible-label: root.workspace-title;
+
+    if root.wide-layout: HorizontalLayout {
+        padding: Tokens.space-4;
+        spacing: Tokens.space-4;
+
+        left-scroll := ScrollView {
+            horizontal-stretch: 1.1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            content-height: left-pane.preferred-height;
+
+            left-pane := SourcePane {
+                width: left-scroll.visible-width;
+                has-source: root.has-source;
+                view-mode: root.view-mode;
+                source-view: root.source-view;
+                source-name: root.source-name;
+                source-path: root.source-path;
+                source-line: root.source-line;
+                source-problem: root.source-problem;
+                source-problem-tone: root.source-problem-tone;
+                omission-summary: root.omission-summary;
+                empty-caption: root.empty-caption;
+                open-shortcut: root.open-shortcut;
+                notices: root.notices;
+                rows: root.rows;
+                row-thumbs: root.row-thumbs;
+                selected-row: root.selected-row;
+                list-title: root.list-title;
+                can-add: root.can-add;
+                card-replaces: root.card-replaces;
+                sheet-open: root.sheet-open;
+                stage-height: root.stage-height;
+                list-visible-rows: 6;
+                open-requested => { root.open-requested(); }
+                change-requested => { root.change-requested(); }
+                row-selected(i) => { root.row-selected(i); }
+                row-action(i) => { root.row-action(i); }
+                remove-requested(i) => { root.remove-requested(i); }
+            }
+        }
+
+        PanelCard {
+            horizontal-stretch: 1.0;
+            min-width: 416px;
+
+            right-scroll := ScrollView {
+                width: parent.width;
+                height: parent.height;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: right-col.preferred-height;
+
+                right-col := InspectorPane {
+                    width: right-scroll.visible-width;
+                    padding: Tokens.space-4;
+                    view-mode: root.view-mode;
+                    source-view: root.source-view;
+                    sheet-open: root.sheet-open;
+                    show-settings: root.show-settings;
+                    job-active: root.job-active;
+                    compact-advanced: false;
+                    has-track-picker: root.has-track-picker;
+                    track-labels: root.track-labels;
+                    track-index <=> root.track-index;
+                    track-note: root.track-note;
+                    quality-labels: root.quality-labels;
+                    quality-index: root.quality-index;
+                    rate-overridden: root.rate-overridden;
+                    priority-labels: root.priority-labels;
+                    priority-index: root.priority-index;
+                    priority-caption: root.priority-caption;
+                    has-destination: root.has-destination;
+                    destination-line: root.destination-line;
+                    destination-path: root.destination-path;
+                    destination-help: root.destination-help;
+                    destination-warning: root.destination-warning;
+                    output-labels: root.output-labels;
+                    output-index <=> root.output-index;
+                    preset-min: root.preset-min;
+                    preset-max: root.preset-max;
+                    preset <=> root.preset;
+                    crf-min: root.crf-min;
+                    crf-max: root.crf-max;
+                    crf <=> root.crf;
+                    locked: root.locked;
+                    can-encode: root.can-encode;
+                    encode-status: root.encode-status;
+                    encode-status-tone: root.encode-status-tone;
+                    primary-text: root.primary-text;
+                    show-primary: root.show-primary;
+                    run-position: root.run-position;
+                    summary-text: root.summary-text;
+                    can-clear-finished: root.can-clear-finished;
+                    settings-note: root.settings-note;
+                    destination-editable: root.destination-editable;
+                    detail-headline: root.detail-headline;
+                    detail-tone: root.detail-tone;
+                    detail-text: root.detail-text;
+                    detail-checks: root.detail-checks;
+                    source-facts: root.source-facts;
+                    source-disclosures: root.source-disclosures;
+                    has-source-facts: root.has-source-facts;
+                    job-view: root.job-view;
+                    job-headline: root.job-headline;
+                    job-tone: root.job-tone;
+                    job-detail: root.job-detail;
+                    progress-known: root.progress-known;
+                    progress-fraction: root.progress-fraction;
+                    progress-text: root.progress-text;
+                    progress-line: root.progress-line;
+                    elapsed-text: root.elapsed-text;
+                    job-checks: root.job-checks;
+                    reveal-error: root.reveal-error;
+                    can-analyze-result: root.can-analyze-result;
+                    can-compare-result: root.can-compare-result;
+                    job-actions-enabled: root.job-actions-enabled;
+                    job-actions-reason: root.job-actions-reason;
+                    preview-note: root.preview-note;
+                    engine-identity: root.engine-identity;
+                    media-tool-line: root.media-tool-line;
+                    advanced-open <=> root.advanced-open;
+                    advanced-options: root.advanced-options;
+                    advanced-fields: root.advanced-fields;
+                    advanced-selected: root.advanced-selected;
+                    advanced-label: root.advanced-label;
+                    advanced-help: root.advanced-help;
+                    advanced-effective: root.advanced-effective;
+                    advanced-screen: root.advanced-screen;
+                    advanced-origin: root.advanced-origin;
+                    advanced-error: root.advanced-error;
+                    advanced-status: root.advanced-status;
+                    advanced-preset-preview: root.advanced-preset-preview;
+                    advanced-imported-preview: root.advanced-imported-preview;
+                    advanced-preset-files-ready: root.advanced-preset-files-ready;
+                    advanced-preset-file-error: root.advanced-preset-file-error;
+                    advanced-preset-file-status: root.advanced-preset-file-status;
+                    advanced-can-undo: root.advanced-can-undo;
+                    advanced-can-redo: root.advanced-can-redo;
+                    advanced-can-apply-preset: root.advanced-can-apply-preset;
+                    advanced-custom: root.advanced-custom;
+                    advanced-query <=> root.advanced-query;
+                    advanced-modified-only <=> root.advanced-modified-only;
+                    advanced-expert-enabled <=> root.advanced-expert-enabled;
+                    advanced-focus-request: root.advanced-focus-request;
+                    advanced-focus-field: root.advanced-focus-field;
+                    advanced-preset-candidate <=> root.advanced-preset-candidate;
+                    advanced-draft-reset: root.advanced-draft-reset;
+                    clear-finished => { root.clear-finished(); }
+                    quality-selected(i) => { root.quality-selected(i); }
+                    priority-selected(i) => { root.priority-selected(i); }
+                    output-selected(i) => { root.output-selected(i); }
+                    track-selected(i) => { root.track-selected(i); }
+                    preset-edited(v) => { root.preset-edited(v); }
+                    crf-edited(v) => { root.crf-edited(v); }
+                    choose-destination-requested => { root.choose-destination-requested(); }
+                    encode-requested => { root.encode-requested(); }
+                    cancel-requested => { root.cancel-requested(); }
+                    reveal-requested => { root.reveal-requested(); }
+                    reset-requested => { root.reset-requested(); }
+                    analyze-result-requested => { root.analyze-result-requested(); }
+                    compare-result-requested => { root.compare-result-requested(); }
+                    result-action(kind) => { root.result-action(kind); }
+                    advanced-search(q) => { root.advanced-search(q); }
+                    advanced-modified(m) => { root.advanced-modified(m); }
+                    advanced-expert(e) => { root.advanced-expert(e); }
+                    advanced-select(k) => { root.advanced-select(k); }
+                    advanced-edit(f, v) => { root.advanced-edit(f, v); }
+                    advanced-draft-edited(f, v) => { root.advanced-draft-edited(f, v); }
+                    advanced-reset(s) => { root.advanced-reset(s); }
+                    advanced-undo => { root.advanced-undo(); }
+                    advanced-redo => { root.advanced-redo(); }
+                    advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
+                    advanced-apply-preset => { root.advanced-apply-preset(); }
+                    advanced-save-preset => { root.advanced-save-preset(); }
+                    advanced-import-preset => { root.advanced-import-preset(); }
+                }
+            }
+        }
+    }
+
+    if !root.wide-layout: narrow-scroll := ScrollView {
+        width: root.width;
+        height: root.height;
+        horizontal-scrollbar-policy: always-off;
+        content-width: self.visible-width;
+        content-height: narrow-col.preferred-height;
+
+        narrow-col := VerticalLayout {
+            width: narrow-scroll.visible-width;
+            height: self.preferred-height;
+            padding: Tokens.space-4;
+            spacing: Tokens.space-4;
+            alignment: start;
+
+            if !root.compact-advanced: SourcePane {
+                has-source: root.has-source;
+                view-mode: root.view-mode;
+                source-view: root.source-view;
+                source-name: root.source-name;
+                source-path: root.source-path;
+                source-line: root.source-line;
+                source-problem: root.source-problem;
+                source-problem-tone: root.source-problem-tone;
+                omission-summary: root.omission-summary;
+                empty-caption: root.empty-caption;
+                open-shortcut: root.open-shortcut;
+                notices: root.notices;
+                rows: root.rows;
+                row-thumbs: root.row-thumbs;
+                selected-row: root.selected-row;
+                list-title: root.list-title;
+                can-add: root.can-add;
+                card-replaces: root.card-replaces;
+                sheet-open: root.sheet-open;
+                stage-height: root.stage-height;
+                list-visible-rows: 3;
+                open-requested => { root.open-requested(); }
+                change-requested => { root.change-requested(); }
+                row-selected(i) => { root.row-selected(i); }
+                row-action(i) => { root.row-action(i); }
+                remove-requested(i) => { root.remove-requested(i); }
+            }
+
+            InspectorPane {
+                view-mode: root.view-mode;
+                source-view: root.source-view;
+                sheet-open: root.sheet-open;
+                show-settings: root.show-settings;
+                job-active: root.job-active;
+                compact-advanced: root.compact-advanced;
+                has-track-picker: root.has-track-picker;
+                track-labels: root.track-labels;
+                track-index <=> root.track-index;
+                track-note: root.track-note;
+                quality-labels: root.quality-labels;
+                quality-index: root.quality-index;
+                rate-overridden: root.rate-overridden;
+                priority-labels: root.priority-labels;
+                priority-index: root.priority-index;
+                priority-caption: root.priority-caption;
+                has-destination: root.has-destination;
+                destination-line: root.destination-line;
+                destination-path: root.destination-path;
+                destination-help: root.destination-help;
+                destination-warning: root.destination-warning;
+                output-labels: root.output-labels;
+                output-index <=> root.output-index;
+                preset-min: root.preset-min;
+                preset-max: root.preset-max;
+                preset <=> root.preset;
+                crf-min: root.crf-min;
+                crf-max: root.crf-max;
+                crf <=> root.crf;
+                locked: root.locked;
+                can-encode: root.can-encode;
+                encode-status: root.encode-status;
+                encode-status-tone: root.encode-status-tone;
+                primary-text: root.primary-text;
+                show-primary: root.show-primary;
+                run-position: root.run-position;
+                summary-text: root.summary-text;
+                can-clear-finished: root.can-clear-finished;
+                settings-note: root.settings-note;
+                destination-editable: root.destination-editable;
+                detail-headline: root.detail-headline;
+                detail-tone: root.detail-tone;
+                detail-text: root.detail-text;
+                detail-checks: root.detail-checks;
+                source-facts: root.source-facts;
+                source-disclosures: root.source-disclosures;
+                has-source-facts: root.has-source-facts;
+                job-view: root.job-view;
+                job-headline: root.job-headline;
+                job-tone: root.job-tone;
+                job-detail: root.job-detail;
+                progress-known: root.progress-known;
+                progress-fraction: root.progress-fraction;
+                progress-text: root.progress-text;
+                progress-line: root.progress-line;
+                elapsed-text: root.elapsed-text;
+                job-checks: root.job-checks;
+                reveal-error: root.reveal-error;
+                can-analyze-result: root.can-analyze-result;
+                can-compare-result: root.can-compare-result;
+                job-actions-enabled: root.job-actions-enabled;
+                job-actions-reason: root.job-actions-reason;
+                preview-note: root.preview-note;
+                engine-identity: root.engine-identity;
+                media-tool-line: root.media-tool-line;
+                advanced-open <=> root.advanced-open;
+                advanced-options: root.advanced-options;
+                advanced-fields: root.advanced-fields;
+                advanced-selected: root.advanced-selected;
+                advanced-label: root.advanced-label;
+                advanced-help: root.advanced-help;
+                advanced-effective: root.advanced-effective;
+                advanced-screen: root.advanced-screen;
+                advanced-origin: root.advanced-origin;
+                advanced-error: root.advanced-error;
+                advanced-status: root.advanced-status;
+                advanced-preset-preview: root.advanced-preset-preview;
+                advanced-imported-preview: root.advanced-imported-preview;
+                advanced-preset-files-ready: root.advanced-preset-files-ready;
+                advanced-preset-file-error: root.advanced-preset-file-error;
+                advanced-preset-file-status: root.advanced-preset-file-status;
+                advanced-can-undo: root.advanced-can-undo;
+                advanced-can-redo: root.advanced-can-redo;
+                advanced-can-apply-preset: root.advanced-can-apply-preset;
+                advanced-custom: root.advanced-custom;
+                advanced-query <=> root.advanced-query;
+                advanced-modified-only <=> root.advanced-modified-only;
+                advanced-expert-enabled <=> root.advanced-expert-enabled;
+                advanced-focus-request: root.advanced-focus-request;
+                advanced-focus-field: root.advanced-focus-field;
+                advanced-preset-candidate <=> root.advanced-preset-candidate;
+                advanced-draft-reset: root.advanced-draft-reset;
+                clear-finished => { root.clear-finished(); }
+                quality-selected(i) => { root.quality-selected(i); }
+                priority-selected(i) => { root.priority-selected(i); }
+                output-selected(i) => { root.output-selected(i); }
+                track-selected(i) => { root.track-selected(i); }
+                preset-edited(v) => { root.preset-edited(v); }
+                crf-edited(v) => { root.crf-edited(v); }
+                choose-destination-requested => { root.choose-destination-requested(); }
+                encode-requested => { root.encode-requested(); }
+                cancel-requested => { root.cancel-requested(); }
+                reveal-requested => { root.reveal-requested(); }
+                reset-requested => { root.reset-requested(); }
+                analyze-result-requested => { root.analyze-result-requested(); }
+                compare-result-requested => { root.compare-result-requested(); }
+                result-action(kind) => { root.result-action(kind); }
+                advanced-search(q) => { root.advanced-search(q); }
+                advanced-modified(m) => { root.advanced-modified(m); }
+                advanced-expert(e) => { root.advanced-expert(e); }
+                advanced-select(k) => { root.advanced-select(k); }
+                advanced-edit(f, v) => { root.advanced-edit(f, v); }
+                advanced-draft-edited(f, v) => { root.advanced-draft-edited(f, v); }
+                advanced-reset(s) => { root.advanced-reset(s); }
+                advanced-undo => { root.advanced-undo(); }
+                advanced-redo => { root.advanced-redo(); }
+                advanced-preview-preset(v) => { root.advanced-preview-preset(v); }
+                advanced-apply-preset => { root.advanced-apply-preset(); }
+                advanced-save-preset => { root.advanced-save-preset(); }
+                advanced-import-preset => { root.advanced-import-preset(); }
+            }
+        }
+    }
+}

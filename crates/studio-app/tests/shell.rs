@@ -277,11 +277,17 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
         "the hidden Encode took a key"
     );
 
+    let mut state = assert_scrolled_round_trip(&platform, &window);
+
+    clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
+}
+
+fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {
     // Encode with a scrolled file list, then Analyze and back: the same
     // pixels, so its scroll position and view state survived.
     let mut state = eight_files();
-    studio_app::render(&window, &state, Instant::now());
-    let top = pixels(&platform, &window);
+    studio_app::render(window, &state, Instant::now());
+    let top = pixels(platform, window);
     // The wheel over the second visible row of the file list.
     let scroll = WindowEvent::PointerScrolled {
         position: LogicalPosition::new(150.0, 160.0),
@@ -296,18 +302,36 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     window.window().dispatch_event(WindowEvent::PointerMoved {
         position: LogicalPosition::new(890.0, 670.0),
     });
-    let scrolled = pixels(&platform, &window);
+    let scrolled = pixels(platform, window);
     assert!(top != scrolled, "the file list did not scroll");
+    let initial_size = window.window().size();
     workspace(&mut state, Workspace::Analyze);
-    studio_app::render(&window, &state, Instant::now());
-    let analyze = pixels(&platform, &window);
+    studio_app::render(window, &state, Instant::now());
+    let analyze = pixels(platform, window);
     assert!(analyze != scrolled, "Analyze is not shown");
+    assert_eq!(
+        window.window().size(),
+        initial_size,
+        "Analyze changed the window size"
+    );
+    workspace(&mut state, Workspace::Compare);
+    studio_app::render(window, &state, Instant::now());
+    let _ = pixels(platform, window);
+    assert_eq!(
+        window.window().size(),
+        initial_size,
+        "Compare changed the window size"
+    );
     workspace(&mut state, Workspace::Encode);
-    studio_app::render(&window, &state, Instant::now());
-    let back = pixels(&platform, &window);
+    studio_app::render(window, &state, Instant::now());
+    let back = pixels(platform, window);
     assert!(back == scrolled, "Encode changed across a workspace switch");
-
-    clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
+    assert_eq!(
+        window.window().size(),
+        initial_size,
+        "Encode changed the window size"
+    );
+    state
 }
 
 /// Notices above the list make the page taller than the window, so it

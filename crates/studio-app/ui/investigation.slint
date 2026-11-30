@@ -6,7 +6,7 @@
 // The window shows the panel in a popup over the shown workspace.
 
 import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 // One bookmark. `state` says in words if Studio verified its file, so the
@@ -120,9 +120,11 @@ export component InvestigationPanel inherits Rectangle {
 
                         HorizontalLayout {
                             alignment: start;
-                            spacing: Tokens.space-3;
+                            spacing: Tokens.space-2;
 
-                            LinkButton {
+                            ActionButton {
+                                compact: true;
+                                primary: true;
                                 text: "Replace and Open…";
                                 description: "Choose an investigation file. It can replace the current notes, bookmarks and experiment results.";
                                 clicked => {
@@ -130,7 +132,8 @@ export component InvestigationPanel inherits Rectangle {
                                 }
                             }
 
-                            LinkButton {
+                            ActionButton {
+                                compact: true;
                                 text: "Keep";
                                 description: "Keep the current notes, bookmarks and experiment results";
                                 init => {
@@ -167,8 +170,8 @@ export component InvestigationPanel inherits Rectangle {
                             horizontal-stretch: 1;
                         }
 
-                        LinkButton {
-                            min-height: 0;
+                        ActionButton {
+                            compact: true;
                             text: "Add Bookmark";
                             description: Investigation.can-bookmark
                                 ? "Bookmark the element that is selected in Analyze"
@@ -214,10 +217,10 @@ export component InvestigationPanel inherits Rectangle {
 
                         HorizontalLayout {
                             alignment: start;
-                            spacing: Tokens.space-3;
+                            spacing: Tokens.space-2;
 
-                            LinkButton {
-                                min-height: 0;
+                            ActionButton {
+                                compact: true;
                                 text: "Go to";
                                 description: mark.usable
                                     ? "Show bookmark " + (i + 1) + " in Analyze"
@@ -229,8 +232,8 @@ export component InvestigationPanel inherits Rectangle {
                                 }
                             }
 
-                            LinkButton {
-                                min-height: 0;
+                            ActionButton {
+                                compact: true;
                                 text: "Remove";
                                 description: "Remove bookmark " + (i + 1) + " and its note";
                                 clicked => {
