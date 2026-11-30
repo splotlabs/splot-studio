@@ -131,7 +131,11 @@ impl Scenario {
         if mode.is_some()
             || matches!(
                 name,
-                "analyze-playback" | "analyze-sample" | "analyze-export-setup"
+                "analyze-playback"
+                    | "analyze-sample"
+                    | "analyze-export-setup"
+                    | "analyze-focus-viewer"
+                    | "analyze-statistics"
             )
         {
             window.show()?;
@@ -171,6 +175,13 @@ impl Scenario {
                     );
                 }
             }
+            if name == "analyze-focus-viewer" {
+                self.input(Input::SetFocusViewer(true));
+            }
+            if name == "analyze-statistics" {
+                self.input(Input::ChooseTask(2));
+                self.settle()?;
+            }
             if name == "analyze-export-setup" {
                 studio_app::export_setup::Draft::new(
                     studio_app::ExportPurpose::Frame,
@@ -193,6 +204,7 @@ impl Scenario {
                     thumbs: false,
                 },
             );
+            studio_app::render_filmstrip(window, self.session.preview());
         }
         Ok(())
     }
@@ -202,8 +214,37 @@ impl Scenario {
             .map(PathBuf::from)
             .ok_or("Set STUDIO_PLAYBACK_FIXTURE to an AV2 file.")?;
         let path = path.canonicalize().map_err(|e| e.to_string())?;
+        self.session.preview_input(preview::Input::Resized {
+            stage,
+            thumb: PictureBox::clamped(64, 36),
+        });
+        self.session
+            .filmstrip_input(preview::FilmstripInput::SetViewport {
+                first: 0,
+                visible: 8,
+            });
         self.input(Input::Open(vec![path]));
-        self.settle()?;
+        self.wait_until(|session| {
+            let preview_done = matches!(
+                session.preview().view().state,
+                StageState::Picture | StageState::Unavailable
+            );
+            let timeline_done = session
+                .analysis()
+                .shown()
+                .is_some_and(|doc| doc.timeline().page().is_some_and(|page| page.complete));
+            let strip = session.preview().filmstrip();
+            let strip_done = !strip.available
+                || (!strip.items.is_empty()
+                    && strip.items.iter().all(|cell| {
+                        !matches!(
+                            cell.state,
+                            preview::FilmstripCellState::Queued
+                                | preview::FilmstripCellState::Decoding
+                        )
+                    }));
+            preview_done && timeline_done && strip_done && !session.analysis().waiting()
+        })?;
         if self
             .session
             .analysis()
@@ -213,27 +254,19 @@ impl Scenario {
         {
             return Err("The inspection engine could not verify the file for playback.".into());
         }
-        self.session.preview_input(preview::Input::Resized {
-            stage,
-            thumb: PictureBox::clamped(64, 36),
-        });
-        self.input(Input::TogglePlayback);
-        if inspect_sample {
-            self.session
-                .preview_input(preview::Input::Surface(PictureSurface::Y));
-            self.session.preview_input(preview::Input::Zoom(4));
-        }
-        self.wait_until(|session| {
-            matches!(
-                session.preview().view().state,
-                StageState::Picture | StageState::Unavailable
-            )
-        })?;
         let view = self.session.preview().view();
         if view.state != StageState::Picture {
             return Err(view.message);
         }
         if inspect_sample {
+            self.session
+                .preview_input(preview::Input::Surface(PictureSurface::Y));
+            self.session.preview_input(preview::Input::Zoom(4));
+            self.wait_until(|session| {
+                session.preview().view().picture.is_some_and(|picture| {
+                    matches!(picture.header.view, PictureView::Zoom { factor: 4, .. })
+                }) || session.preview().view().state == StageState::Unavailable
+            })?;
             return self.sample();
         }
         Ok(())
@@ -293,6 +326,7 @@ fn restored(path: PathBuf) -> AppState {
     AppState::new(Startup {
         recovered: Some(Recovered {
             exports: studio_app::export_jobs::ExportJobs::default(),
+            workbench: None,
             items: Vec::new(),
             next_id: 1,
             settings: INITIAL_SETTINGS.into(),
@@ -319,6 +353,7 @@ fn restored(path: PathBuf) -> AppState {
 }
 
 /// The Analyze state of `name`, `Ok(None)` when it is no Analyze scenario.
+#[allow(clippy::too_many_lines)]
 pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     if !name.starts_with("analyze-") {
         return Ok(None);
@@ -355,7 +390,12 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         Instant::now(),
     );
     match name {
-        "analyze-empty" | "analyze-playback" | "analyze-sample" | "analyze-export-setup" => {}
+        "analyze-empty"
+        | "analyze-playback"
+        | "analyze-sample"
+        | "analyze-export-setup"
+        | "analyze-focus-viewer"
+        | "analyze-statistics" => {}
         name if overlay_mode(name).is_some() => {}
         "analyze-layers" => layer_evidence(&mut scenario)?,
         "analyze-blocks-8bit" | "analyze-blocks-10bit" => block_evidence(&mut scenario, name)?,
@@ -368,6 +408,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             let path = scenario.file("park walk.ivf", &ivf())?;
             scenario.input(Input::Open(vec![path]));
             scenario.settle()?;
+            scenario.input(Input::ChooseTask(1));
             scenario.input(Input::RowClicked(7));
             scenario.settle()?;
             if name == "analyze-filtered" {
@@ -390,6 +431,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
             let path = scenario.file("cut short.obu", &TRUNCATED)?;
             scenario.input(Input::Open(vec![path]));
             scenario.settle()?;
+            scenario.input(Input::ChooseTask(1));
             scenario.input(Input::RowClicked(2));
             scenario.settle()?;
         }
@@ -476,6 +518,9 @@ fn linked_evidence(scenario: &mut Scenario, syntax: bool) -> Result<(), String> 
     scenario.settle()?;
     if syntax {
         scenario.input(Input::EvidenceView(1));
+        scenario.settle()?;
+    } else {
+        scenario.input(Input::EvidenceView(2));
         scenario.settle()?;
     }
     Ok(())

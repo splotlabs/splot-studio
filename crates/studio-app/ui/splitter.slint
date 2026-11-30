@@ -1,0 +1,173 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// Accessible pointer and keyboard pane splitters for the Analyze workbench.
+
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+// A vertical divider between side-by-side panes (drag left/right).
+export component VerticalSplitter inherits KeyboardFocus {
+    in property <string> label: "Resize pane";
+    in property <string> description: "Drag left or right, or press Left and Right arrow keys to resize.";
+    callback resize-delta(length);
+    callback reset();
+
+    property <length> press-x;
+    property <bool> dragging;
+
+    width: 8px;
+    horizontal-stretch: 0;
+    vertical-stretch: 1;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-description: root.description;
+
+    key-pressed(event) => {
+        if event.text == Key.LeftArrow {
+            root.keyboard-used();
+            root.resize-delta(-24px);
+            return accept;
+        }
+        if event.text == Key.RightArrow {
+            root.keyboard-used();
+            root.resize-delta(24px);
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.keyboard-used();
+            root.reset();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: 0px;
+        y: 2px;
+        width: root.width;
+        height: max(0px, root.height - 4px);
+        radius: 3px;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: Tokens.space-2;
+        width: touch.has-hover || root.dragging || root.has-focus ? 3px : 1px;
+        height: max(0px, parent.height - 2 * Tokens.space-2);
+        border-radius: 1.5px;
+        background: root.dragging || root.has-focus ? Tokens.accent
+            : touch.has-hover ? Tokens.border-strong
+            : Tokens.border-subtle;
+        animate background { duration: Tokens.motion-short; }
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ew-resize;
+        changed pressed => {
+            if self.pressed {
+                root.focus();
+                root.press-x = self.mouse-x;
+                root.dragging = true;
+            } else {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed {
+                let delta = self.mouse-x - root.press-x;
+                if abs(delta) >= 1px {
+                    root.resize-delta(delta);
+                }
+            }
+        }
+        double-clicked => {
+            root.reset();
+        }
+    }
+}
+
+// A horizontal divider between stacked panes (drag up/down).
+export component HorizontalSplitter inherits KeyboardFocus {
+    in property <string> label: "Resize bottom dock";
+    in property <string> description: "Drag up or down, or press Up and Down arrow keys to resize.";
+    callback resize-delta(length);
+    callback reset();
+
+    property <length> press-y;
+    property <bool> dragging;
+
+    height: 8px;
+    horizontal-stretch: 1;
+    vertical-stretch: 0;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-description: root.description;
+
+    key-pressed(event) => {
+        if event.text == Key.UpArrow {
+            root.keyboard-used();
+            root.resize-delta(-24px);
+            return accept;
+        }
+        if event.text == Key.DownArrow {
+            root.keyboard-used();
+            root.resize-delta(24px);
+            return accept;
+        }
+        if event.text == Key.Home {
+            root.keyboard-used();
+            root.reset();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: 2px;
+        y: 0px;
+        width: max(0px, root.width - 4px);
+        height: root.height;
+        radius: 3px;
+    }
+
+    Rectangle {
+        x: Tokens.space-2;
+        y: (parent.height - self.height) / 2;
+        width: max(0px, parent.width - 2 * Tokens.space-2);
+        height: touch.has-hover || root.dragging || root.has-focus ? 3px : 1px;
+        border-radius: 1.5px;
+        background: root.dragging || root.has-focus ? Tokens.accent
+            : touch.has-hover ? Tokens.border-strong
+            : Tokens.border-subtle;
+        animate background { duration: Tokens.motion-short; }
+        accessible-role: none;
+    }
+
+    touch := TouchArea {
+        mouse-cursor: ns-resize;
+        changed pressed => {
+            if self.pressed {
+                root.focus();
+                root.press-y = self.mouse-y;
+                root.dragging = true;
+            } else {
+                root.dragging = false;
+            }
+        }
+        moved => {
+            if self.pressed {
+                let delta = self.mouse-y - root.press-y;
+                if abs(delta) >= 1px {
+                    root.resize-delta(delta);
+                }
+            }
+        }
+        double-clicked => {
+            root.reset();
+        }
+    }
+}

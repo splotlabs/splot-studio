@@ -487,6 +487,14 @@ impl Controller {
         });
         // The first size needs no settling.
         self.preview_input(geometry(window));
+        let weak = Rc::downgrade(self);
+        crate::bind_filmstrip(window, move |input| {
+            with(&weak, |ctl| {
+                ctl.check_visible();
+                let outcome = ctl.session.borrow_mut().filmstrip_input(input);
+                ctl.handle(outcome);
+            });
+        });
     }
 
     fn wire_viewer(self: &Rc<Self>, playback: &crate::Playback<'_>) {
@@ -502,6 +510,12 @@ impl Controller {
             with(&ctl, |ctl| ctl.preview_input(Input::Surface(surface)));
         });
         let ctl = Rc::downgrade(self);
+        playback.on_choose_tool(move |index| {
+            with(&ctl, |ctl| {
+                ctl.preview_input(Input::Tool(crate::preview::ViewerTool::from_index(index)));
+            });
+        });
+        let ctl = Rc::downgrade(self);
         playback.on_choose_zoom(move |index| {
             if let Some(&zoom) = usize::try_from(index)
                 .ok()
@@ -509,6 +523,30 @@ impl Controller {
             {
                 with(&ctl, |ctl| ctl.preview_input(Input::Zoom(zoom)));
             }
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_zoom_step(move |delta| {
+            with(&ctl, |ctl| ctl.preview_input(Input::ZoomStep(delta)));
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_zoom_at(move |step, x, y, width, height| {
+            with(&ctl, |ctl| {
+                ctl.preview_input(Input::ZoomAt {
+                    step,
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+            });
+        });
+        let ctl = Rc::downgrade(self);
+        playback.on_zoom_selection(move || {
+            with(&ctl, |ctl| {
+                ctl.check_visible();
+                let outcome = ctl.session.borrow_mut().zoom_selection();
+                ctl.handle(outcome);
+            });
         });
         let ctl = Rc::downgrade(self);
         playback.on_toggle_grain(move |apply| {

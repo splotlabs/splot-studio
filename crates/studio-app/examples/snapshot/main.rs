@@ -491,6 +491,7 @@ fn restored_scenario(now: Instant) -> AppState {
         exports: studio_app::export_jobs::ExportJobs::default(),
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
+        workbench: None,
         view: studio_app::journal::JournalView::default(),
         version: studio_app::journal::VERSION,
         next_id: 4,
@@ -776,6 +777,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         studio_app::render(&window, analyze.session.state(), now);
         analyze.render_picture(&window, name)?;
         studio_app::render_analysis(&window, analyze.session.analysis());
+        studio_app::render_filmstrip(&window, analyze.session.preview());
         if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
             let blocks = window.global::<studio_app::Blocks>();
             if blocks.get_rows().row_count() == 0 {

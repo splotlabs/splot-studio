@@ -342,9 +342,8 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     let redraw_without_evidence = redraw_time(rig);
     let capture = Instant::now();
     view(rig).invoke_choose(3);
-    settle(rig, "bounded quantizer map");
+    settle(rig, "bounded spatial refinement quantizer map");
     let capture_elapsed = capture.elapsed();
-    assert!(view(rig).get_status().contains("Capture limit reached"));
     assert!(
         view(rig)
             .get_rows()
@@ -353,7 +352,10 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     );
     let outlined = view(rig).get_outlines().row_count();
     let max_records = MAX_BLOCK_RECORDS as usize;
-    assert!((1..=max_records).contains(&outlined));
+    assert!(
+        outlined > max_records,
+        "expected spatial refinement to exceed single-query limit {max_records}, got {outlined}"
+    );
     let redraw_with_evidence = redraw_time(rig);
     eprintln!(
         "Dense overlay. {outlined} outlines. Capture {capture_elapsed:?}. Median software redraw off {redraw_without_evidence:?}, on {redraw_with_evidence:?}."
@@ -361,7 +363,7 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     view(rig).invoke_choose_plane(2);
     settle(rig, "the dense chroma quantizer map");
     let chroma_outlines = view(rig).get_outlines().row_count();
-    assert!((1..=max_records).contains(&chroma_outlines));
+    assert!(chroma_outlines > 0);
     eprintln!(
         "Dense chroma overlay. {chroma_outlines} outlines. Median software redraw {:?}.",
         redraw_time(rig)
@@ -370,14 +372,13 @@ fn inspect_dense(rig: &mut Rig, scratch: &Scratch, settle: &impl Fn(&mut Rig, &s
     view(rig).invoke_choose_plane(1);
     view(rig).invoke_pick(172, 24, 200, 100);
     view(rig).invoke_choose_plane(2);
-    settle(rig, "the plane change cancelled the old point");
+    settle(rig, "the plane change cleared the old selection");
     assert!(view(rig).get_rows().iter().all(|row| !row.selected));
 
     view(rig).invoke_choose_plane(1);
     view(rig).invoke_pick(172, 24, 200, 100);
-    settle(rig, "a point in the uncovered part of the dense map");
+    settle(rig, "a far-right Tile 1 block on the dense map");
     assert!(view(rig).get_picked().contains("Tile 1"));
-    assert!(view(rig).get_outlines().row_count() <= 2 * max_records);
 
     rig.session.block_overlay_input(BlockOverlayInput::Mode(2));
     rig.session.block_overlay_input(BlockOverlayInput::Stop);

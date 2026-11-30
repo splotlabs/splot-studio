@@ -3,6 +3,8 @@
 
 //! Scoped block selection for the current Analyze picture.
 
+use std::collections::VecDeque;
+
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::blocks::{
@@ -14,6 +16,10 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{SamplePlane, SampleRect};
 use studio_domain::protocol::Command;
 
+use super::block_cache::{
+    CacheScope, FrameBlockCache, MAX_REFINEMENT_QUERIES_PER_VIEW, intersect_rect,
+    rect_contains_point, split_rect,
+};
 use super::coefficients::CoefficientCapture;
 use super::{Analysis, Asked, Effect};
 use crate::preview::{BlockPicture, HistoryView};
@@ -48,6 +54,8 @@ pub enum BlockOverlayInput {
     SelectCoefficient(i32),
     /// Move the coefficient selection by a signed step.
     MoveCoefficient(i32),
+    /// Select the immediate parent partition or owning block of the current selection.
+    SelectParent,
     /// Cancel the current capture.
     Stop,
 }
@@ -193,7 +201,7 @@ impl SavedBlock {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
-    View,
+    Region(BlockRect),
     Point(u32, u32, Option<HistoryView>),
     Details(BlockTransformId),
     Coefficients(BlockTransformId),
@@ -206,9 +214,10 @@ pub(crate) struct Overlay {
     pub(crate) plane: Option<SamplePlane>,
     pub(crate) tool: i32,
     pub(crate) picture: Option<BlockPicture>,
-    pub(crate) viewport: Option<Box<BlockEvidence>>,
-    captured_document: Option<u64>,
-    point: Option<Box<BlockEvidence>>,
+    pub(crate) cache: FrameBlockCache,
+    refinement_queue: VecDeque<BlockRect>,
+    refinement_queries_used: usize,
+    pub(crate) refinement_budget_hit: bool,
     pub(crate) details: Option<Box<BlockEvidence>>,
     coefficient_reply: Option<Box<CoefficientCapture>>,
     pub(crate) coefficient_index: usize,
@@ -222,9 +231,20 @@ impl Overlay {
         self.pending.is_some()
     }
 
+    pub(crate) fn has_evidence(&self) -> bool {
+        !self.cache.is_empty()
+    }
+
     pub(crate) fn active_plane(&self) -> Option<SamplePlane> {
         self.plane
             .or(self.picture.map(|picture| picture.viewport.plane()))
+    }
+
+    pub(crate) fn uncovered_in_viewport(&self) -> Vec<BlockRect> {
+        let Some(region) = self.picture.and_then(|p| p.viewport.region()) else {
+            return Vec::new();
+        };
+        self.cache.uncovered_rects(block_rect(region))
     }
 
     pub(crate) fn records(&self) -> Vec<(&BlockRecord, Key)> {
@@ -235,21 +255,33 @@ impl Overlay {
         let Some(picture) = self.picture else {
             return records;
         };
-        for evidence in [&self.viewport, &self.point].into_iter().flatten() {
-            for record in &evidence.records {
-                if let Some(key) = Key::of(record)
-                    && eligible(self.mode, plane, record)
-                    && record
-                        .visible
-                        .and_then(|rect| picture.viewport.project(sample_rect(rect)))
-                        .is_some()
-                    && !records.iter().any(|(_, seen)| *seen == key)
-                {
-                    records.push((record, key));
-                }
+        for record in self.cache.records() {
+            if let Some(key) = Key::of(record)
+                && eligible(self.mode, plane, record)
+                && record
+                    .visible
+                    .and_then(|rect| picture.viewport.project(sample_rect(rect)))
+                    .is_some()
+            {
+                records.push((record, key));
             }
         }
         records
+    }
+
+    pub(crate) fn can_select_parent(&self) -> bool {
+        self.parent_key().is_some()
+    }
+
+    fn parent_key(&self) -> Option<(Key, BlockRect)> {
+        let record = self.selected_record()?;
+        let parent_id = record.parent?;
+        let candidate = Key::Partition(parent_id);
+        let records = self.records();
+        records
+            .into_iter()
+            .find(|(_, key)| *key == candidate)
+            .map(|(rec, key)| (key, geometry(rec)))
     }
 
     fn hit(&self, x: u32, y: u32) -> Option<Key> {
@@ -288,10 +320,15 @@ impl Overlay {
         let Key::Coding(block) = selected.key else {
             return None;
         };
-        [&self.point, &self.viewport, &self.details]
-            .into_iter()
-            .flatten()
+        if let Some(motion) = self.cache.motion_for(block)
+            && self.cache.frame() == Some(selected.frame)
+        {
+            return Some(motion);
+        }
+        self.details
+            .as_deref()
             .filter(|evidence| evidence.frame == Some(selected.frame))
+            .into_iter()
             .flat_map(|evidence| &evidence.records)
             .find_map(|record| match record.data {
                 BlockData::Motion { motion } if record.id == block => Some(motion),
@@ -345,9 +382,10 @@ impl Overlay {
 
     fn clear_picture(&mut self) {
         self.picture = None;
-        self.viewport = None;
-        self.captured_document = None;
-        self.point = None;
+        self.cache.clear();
+        self.refinement_queue.clear();
+        self.refinement_queries_used = 0;
+        self.refinement_budget_hit = false;
         self.details = None;
         self.clear_coefficients();
         self.notice = None;
@@ -363,6 +401,17 @@ impl Overlay {
 impl Analysis {
     pub(crate) fn overlay(&self) -> &Overlay {
         &self.overlay
+    }
+
+    /// The coded luma rectangle of the currently selected block, partition, or transform.
+    #[must_use]
+    pub fn selected_block_rect(&self) -> Option<SampleRect> {
+        let selected = self.overlay.selected?;
+        if self.shown()?.id() != selected.document {
+            return None;
+        }
+        let record = self.overlay.selected_record()?;
+        Some(sample_rect(geometry(record)))
     }
 
     /// The selected decoder block of the shown document: the file offset of
@@ -460,6 +509,9 @@ impl Analysis {
             return out;
         }
         self.cancel_overlay(&mut out);
+        self.overlay.refinement_queue.clear();
+        self.overlay.refinement_queries_used = 0;
+        self.overlay.refinement_budget_hit = false;
         self.overlay.picture = picture;
         self.overlay.notice = None;
         self.dirty = true;
@@ -472,33 +524,24 @@ impl Analysis {
                 self.overlay.selected = None;
                 self.overlay.clear_coefficients();
             }
-            let covered = self.overlay.captured_document == Some(picture.document)
-                && self.overlay.viewport.as_deref().is_some_and(|evidence| {
-                    let region = picture.viewport.region().map(block_rect);
-                    evidence.coverage == BlockCoverage::Complete
-                        && evidence.query.selection == picture.selection
-                        && evidence.query.kind == self.overlay.mode.kind()
-                        && evidence
-                            .frame
-                            .is_some_and(|frame| matches_picture(picture, frame))
-                        && evidence
-                            .query
-                            .region
-                            .zip(region)
-                            .is_some_and(|(outer, inner)| {
-                                contains(outer, inner.x, inner.y)
-                                    && contains(
-                                        outer,
-                                        inner.x + inner.width - 1,
-                                        inner.y + inner.height - 1,
-                                    )
-                            })
+            if let (Some(coded_offset), Some(sequence_offset)) =
+                (picture.output.coded_offset, picture.output.sequence_offset)
+            {
+                self.overlay.cache.ensure_scope(CacheScope {
+                    document: picture.document,
+                    coded_offset,
+                    sequence_offset,
+                    selection: picture.selection,
+                    kind: self.overlay.mode.kind(),
                 });
-            if !covered {
-                self.overlay.viewport = None;
-                self.overlay.point = None;
+            } else {
+                self.overlay.cache.clear();
+            }
+            let uncovered = self.overlay.uncovered_in_viewport();
+            if !uncovered.is_empty() {
                 self.overlay.details = None;
-                self.request_overlay(Capture::View, &mut out);
+                self.enqueue_refinements(uncovered);
+                self.dispatch_next_refinement(&mut out);
             } else if self.overlay.details.is_none()
                 && let Some(History {
                     key: Key::Transform(id),
@@ -514,6 +557,7 @@ impl Analysis {
         out
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(crate) fn change_overlay(
         &mut self,
         input: BlockOverlayInput,
@@ -525,11 +569,18 @@ impl Analysis {
         match input {
             BlockOverlayInput::Mode(index) => {
                 let mode = Mode::from_index(index);
+                if mode != Mode::Off {
+                    self.workbench.task = super::AnalyzeTask::Inspect;
+                    if self.workbench.inspect_detail != super::InspectDetail::Entropy {
+                        self.workbench.inspect_detail = super::InspectDetail::Summary;
+                    }
+                    self.workbench.inspector_open = true;
+                }
                 if self.overlay.mode != mode {
                     let replace = self.overlay.mode == Mode::Off
                         || mode == Mode::Off
                         || self.overlay.mode.kind() != mode.kind()
-                        || (self.overlay.viewport.is_none() && !self.overlay.busy());
+                        || (self.overlay.cache.is_empty() && !self.overlay.busy());
                     self.overlay.mode = mode;
                     self.overlay.selected = None;
                     self.overlay.details = None;
@@ -555,7 +606,7 @@ impl Analysis {
                 if self
                     .overlay
                     .pending
-                    .is_some_and(|(_, capture)| capture != Capture::View)
+                    .is_some_and(|(_, capture)| !matches!(capture, Capture::Region(_)))
                 {
                     self.cancel_overlay(&mut out);
                 }
@@ -608,8 +659,18 @@ impl Analysis {
                         .min(values.quantized.len() - 1);
                 }
             }
+            BlockOverlayInput::SelectParent => {
+                if let Some((parent_key, parent_rect)) = self.overlay.parent_key() {
+                    let point = self
+                        .overlay
+                        .selected
+                        .map_or((parent_rect.x, parent_rect.y), |s| s.point);
+                    self.select_overlay(parent_key, point, view, &mut out);
+                }
+            }
             BlockOverlayInput::Stop => {
                 self.cancel_overlay(&mut out);
+                self.overlay.refinement_queue.clear();
                 self.overlay.notice = Some("Block capture stopped.".to_owned());
             }
         }
@@ -627,14 +688,10 @@ impl Analysis {
         if self.overlay.picture == picture
             && let Some((x, y)) = point
         {
+            let covered = self.overlay.cache.is_point_covered(x, y);
             let selected = self.overlay.hit(x, y);
-            let needs_point = self
-                .overlay
-                .viewport
-                .as_deref()
-                .is_none_or(|e| e.coverage != BlockCoverage::Complete)
-                && selected.is_none_or(|key| matches!(key, Key::Partition(_)));
-            if needs_point {
+            if !covered {
+                self.overlay.refinement_queue.clear();
                 self.overlay.selected = None;
                 self.overlay.details = None;
                 self.overlay.clear_coefficients();
@@ -677,13 +734,7 @@ impl Analysis {
         let Some(picture) = self.overlay.picture else {
             return;
         };
-        let Some(frame) = self
-            .overlay
-            .viewport
-            .as_ref()
-            .and_then(|e| e.frame)
-            .or_else(|| self.overlay.point.as_ref().and_then(|e| e.frame))
-        else {
+        let Some(frame) = self.overlay.cache.frame() else {
             return;
         };
         if self
@@ -713,6 +764,42 @@ impl Analysis {
         self.overlay.details = None;
         self.overlay.clear_coefficients();
         self.request_selected_details(out);
+    }
+
+    fn enqueue_refinements(&mut self, rects: Vec<BlockRect>) {
+        let focus = self.overlay.selected.map(|s| s.point);
+        for rect in rects {
+            if focus.is_some_and(|(x, y)| rect_contains_point(rect, x, y)) {
+                self.overlay.refinement_queue.push_front(rect);
+            } else {
+                self.overlay.refinement_queue.push_back(rect);
+            }
+        }
+    }
+
+    fn dispatch_next_refinement(&mut self, out: &mut Vec<Effect>) -> bool {
+        let viewport = self
+            .overlay
+            .picture
+            .and_then(|p| p.viewport.region())
+            .map(block_rect);
+        while let Some(next) = self.overlay.refinement_queue.pop_front() {
+            let Some(clipped) = viewport.and_then(|vp| intersect_rect(next, vp)) else {
+                continue;
+            };
+            if self.overlay.cache.is_rect_covered(clipped) {
+                continue;
+            }
+            if self.overlay.refinement_queries_used >= MAX_REFINEMENT_QUERIES_PER_VIEW {
+                self.overlay.refinement_queue.push_front(clipped);
+                self.overlay.refinement_budget_hit = true;
+                return false;
+            }
+            self.overlay.refinement_queries_used += 1;
+            self.request_overlay(Capture::Region(clipped), out);
+            return true;
+        }
+        false
     }
 
     fn request_selected_details(&mut self, out: &mut Vec<Effect>) {
@@ -750,14 +837,7 @@ impl Analysis {
             return;
         };
         let region = match capture {
-            Capture::View => {
-                self.overlay.captured_document =
-                    self.overlay.picture.map(|picture| picture.document);
-                let Some(region) = picture.viewport.region() else {
-                    return;
-                };
-                Some(block_rect(region))
-            }
+            Capture::Region(rect) => Some(rect),
             Capture::Point(x, y, _) | Capture::Motion(_, x, y) => Some(BlockRect {
                 x,
                 y,
@@ -809,6 +889,7 @@ impl Analysis {
         }
     }
 
+    #[allow(clippy::too_many_lines)]
     pub(super) fn accept_overlay(
         &mut self,
         request: u64,
@@ -835,16 +916,36 @@ impl Analysis {
             return;
         }
         match capture {
-            Capture::View => {
-                self.overlay.viewport = Some(evidence);
-                if let Some(selected) = self.overlay.selected {
+            Capture::Region(rect) => {
+                self.overlay.cache.insert(rect, &evidence);
+                if evidence.coverage == BlockCoverage::Truncated {
+                    let viewport = self
+                        .overlay
+                        .picture
+                        .and_then(|p| p.viewport.region())
+                        .map(block_rect);
+                    let min_split = viewport
+                        .filter(|vp| vp.width <= 64 && vp.height <= 64)
+                        .map_or(16, |_| 8);
+                    if let Some([first, second]) = split_rect(rect, min_split) {
+                        let pieces = [first, second]
+                            .into_iter()
+                            .filter_map(|piece| viewport.and_then(|vp| intersect_rect(piece, vp)))
+                            .collect();
+                        self.enqueue_refinements(pieces);
+                    }
+                }
+                if !self.dispatch_next_refinement(out)
+                    && let Some(selected) = self.overlay.selected
+                {
                     if self.overlay.selected_record().is_none() {
                         let (x, y) = selected.point;
-                        if self
-                            .overlay
-                            .picture
-                            .and_then(|p| p.viewport.region())
-                            .is_some_and(|region| contains(block_rect(region), x, y))
+                        if !self.overlay.cache.is_point_covered(x, y)
+                            && self
+                                .overlay
+                                .picture
+                                .and_then(|p| p.viewport.region())
+                                .is_some_and(|region| contains(block_rect(region), x, y))
                         {
                             self.request_overlay(Capture::Point(x, y, selected.view), out);
                         }
@@ -854,7 +955,15 @@ impl Analysis {
                 }
             }
             Capture::Point(x, y, view) => {
-                self.overlay.point = Some(evidence);
+                self.overlay.cache.insert(
+                    BlockRect {
+                        x,
+                        y,
+                        width: 1,
+                        height: 1,
+                    },
+                    &evidence,
+                );
                 if self.overlay.selected.is_some() {
                     if self.overlay.selected_record().is_some() {
                         self.request_selected_details(out);
@@ -915,6 +1024,7 @@ impl Analysis {
             .is_some_and(|pending| pending.0 == request)
         {
             self.overlay.pending = None;
+            self.overlay.refinement_queue.clear();
             self.overlay.notice = Some(if code == Some(AnalysisFailure::Cancelled) {
                 "Block capture stopped.".to_owned()
             } else {

@@ -58,6 +58,7 @@ use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 mod batch;
+pub(crate) mod block_cache;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
@@ -162,6 +163,145 @@ pub struct Layout {
     pub timeline_table: bool,
 }
 
+/// Primary task subviews inside the Analyze workspace.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum AnalyzeTask {
+    /// Picture-first visual inspection with contextual inspector and navigation dock.
+    #[default]
+    Inspect = 0,
+    /// Structural OBU/packet navigator, Properties/Syntax, and linked hex bytes.
+    Bitstream = 1,
+    /// Full frame-size graphs, exact frame tables, and byte distribution accounting.
+    Statistics = 2,
+    /// Stream validation controls, filters, findings list, and linked byte evidence.
+    Findings = 3,
+}
+
+impl AnalyzeTask {
+    /// Converts a Slint integer task index into an [`AnalyzeTask`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Bitstream,
+            2 => Self::Statistics,
+            3 => Self::Findings,
+            _ => Self::Inspect,
+        }
+    }
+
+    /// The Slint integer index.
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Contextual detail destination inside the right-hand inspector of `Inspect`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum InspectDetail {
+    /// Unified selection summary: sample readout, block/partition overlay details, motion, coefficients, and quick links.
+    #[default]
+    Summary = 0,
+    /// Layers & operating point provenance.
+    Layers = 3,
+    /// Direct frame reference slots and follow links.
+    References = 4,
+    /// Bounded frame block records table.
+    Blocks = 5,
+    /// Native decoder pipeline stages comparison.
+    Stages = 6,
+    /// Arithmetic/entropy symbol capture.
+    Entropy = 7,
+}
+
+impl InspectDetail {
+    /// Converts a Slint detail index into an [`InspectDetail`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            3 => Self::Layers,
+            4 => Self::References,
+            5 => Self::Blocks,
+            6 => Self::Stages,
+            7 => Self::Entropy,
+            _ => Self::Summary,
+        }
+    }
+
+    /// The Slint integer index.
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        self as i32
+    }
+}
+
+/// Resizable pane visibility and dimensions for the Analyze workbench.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct WorkbenchLayout {
+    /// Active primary Analyze task subview.
+    pub task: AnalyzeTask,
+    /// Active contextual detail view inside Inspect's right-hand inspector.
+    pub inspect_detail: InspectDetail,
+    /// Whether the optional left structural navigator is visible in Inspect.
+    pub navigator_open: bool,
+    /// Whether the right contextual inspector is visible in Inspect.
+    pub inspector_open: bool,
+    /// Whether the bottom filmstrip/timeline navigation dock is visible in Inspect.
+    pub dock_open: bool,
+    /// Whether the optional hex byte drawer is open inside Inspect.
+    pub inspect_bytes_open: bool,
+    /// Logical width of the left structural navigator pane (`180..=420`).
+    pub navigator_width: u16,
+    /// Logical width of the right contextual inspector pane (`260..=560`).
+    pub inspector_width: u16,
+    /// Logical height of the bottom navigation dock (`132..=320`).
+    pub dock_height: u16,
+    /// Transient Focus Viewer mode (hides surrounding panes; Escape restores them).
+    pub focus_viewer: bool,
+}
+
+impl Default for WorkbenchLayout {
+    fn default() -> Self {
+        Self {
+            task: AnalyzeTask::Inspect,
+            inspect_detail: InspectDetail::Summary,
+            navigator_open: false,
+            inspector_open: true,
+            dock_open: true,
+            inspect_bytes_open: false,
+            navigator_width: 220,
+            inspector_width: 320,
+            dock_height: 188,
+            focus_viewer: false,
+        }
+    }
+}
+
+impl WorkbenchLayout {
+    /// Minimum and maximum clamped bounds for each resizable pane.
+    pub const NAV_RANGE: (u16, u16) = (180, 420);
+    /// Minimum and maximum clamped width for the contextual inspector.
+    pub const INSPECTOR_RANGE: (u16, u16) = (260, 560);
+    /// Minimum and maximum clamped height for the bottom navigation dock.
+    pub const DOCK_RANGE: (u16, u16) = (132, 320);
+
+    /// Clamps pane sizes into safe desktop bounds.
+    #[must_use]
+    pub fn clamped(mut self) -> Self {
+        self.navigator_width = self
+            .navigator_width
+            .clamp(Self::NAV_RANGE.0, Self::NAV_RANGE.1);
+        self.inspector_width = self
+            .inspector_width
+            .clamp(Self::INSPECTOR_RANGE.0, Self::INSPECTOR_RANGE.1);
+        self.dock_height = self
+            .dock_height
+            .clamp(Self::DOCK_RANGE.0, Self::DOCK_RANGE.1);
+        self
+    }
+}
+
 /// What the user did in the Analyze workspace.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -232,6 +372,28 @@ pub enum Input {
     ClearFilters,
     /// Show Properties, Syntax, Findings or Layers.
     EvidenceView(i32),
+    /// Switch the primary Analyze task subview (`Inspect`, `Bitstream`, `Statistics`, `Findings`).
+    ChooseTask(i32),
+    /// Switch the contextual detail destination in Inspect (`Summary`, `Layers`, `References`, `Blocks`, `Stages`, `Entropy`).
+    ChooseInspectDetail(i32),
+    /// Toggle the optional left structural navigator in Inspect.
+    SetNavigatorOpen(bool),
+    /// Toggle the right contextual inspector in Inspect.
+    SetInspectorOpen(bool),
+    /// Toggle the bottom navigation dock in Inspect.
+    SetDockOpen(bool),
+    /// Toggle the optional hex byte drawer inside Inspect.
+    SetInspectBytesOpen(bool),
+    /// Adjust left navigator width by a signed logical pixel delta.
+    ResizeNavigator(i32),
+    /// Adjust right inspector width by a signed logical pixel delta.
+    ResizeInspector(i32),
+    /// Adjust bottom dock height by a signed logical pixel delta.
+    ResizeDock(i32),
+    /// Enter or exit Focus Viewer mode.
+    SetFocusViewer(bool),
+    /// Reset all resizable workbench panes and exit Focus Viewer.
+    ResetLayout,
     /// Operate the layer inspector.
     Layer(LayerInput),
     /// Search the open evidence view.
@@ -353,6 +515,7 @@ pub struct Analysis {
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
     layout: Layout,
+    workbench: WorkbenchLayout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
     storage: Option<String>,
@@ -448,6 +611,19 @@ impl Analysis {
     #[must_use]
     pub const fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// The Analyze workbench task and pane layout.
+    #[must_use]
+    pub const fn workbench(&self) -> WorkbenchLayout {
+        self.workbench
+    }
+
+    /// Applies a persisted workbench layout (clamped to valid bounds, transient Focus Viewer off).
+    pub fn set_workbench(&mut self, mut workbench: WorkbenchLayout) {
+        workbench.focus_viewer = false;
+        self.workbench = workbench.clamped();
+        self.dirty = true;
     }
 
     /// The picture view of document `document` uses `grain`, `surface` and
@@ -594,6 +770,7 @@ impl Analysis {
     }
 
     /// The user did something.
+    #[allow(clippy::too_many_lines)]
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         let mut out = Vec::new();
         self.dirty = true;
@@ -617,7 +794,71 @@ impl Analysis {
                 }
             }
             Input::Close => self.close(&mut out),
-            Input::TimelineLayout(layout) => self.layout = layout,
+            Input::TimelineLayout(layout) => {
+                self.layout = layout;
+                if layout.timeline {
+                    self.workbench.task = AnalyzeTask::Statistics;
+                    self.workbench.focus_viewer = false;
+                } else if self.workbench.task == AnalyzeTask::Statistics {
+                    self.workbench.task = AnalyzeTask::Inspect;
+                }
+            }
+            Input::ChooseTask(index) => self.choose_task(AnalyzeTask::from_index(index), &mut out),
+            Input::ChooseInspectDetail(index) => {
+                self.choose_inspect_detail(InspectDetail::from_index(index), &mut out);
+            }
+            Input::SetNavigatorOpen(open) => {
+                self.workbench.navigator_open = open;
+                self.workbench.focus_viewer = false;
+            }
+            Input::SetInspectorOpen(open) => {
+                self.workbench.inspector_open = open;
+                self.workbench.focus_viewer = false;
+            }
+            Input::SetDockOpen(open) => {
+                self.workbench.dock_open = open;
+                self.workbench.focus_viewer = false;
+            }
+            Input::SetInspectBytesOpen(open) => {
+                self.workbench.inspect_bytes_open = open;
+                if open && let Some(at) = self.open_index() {
+                    self.documents[at].bytes.shown = true;
+                    self.fetch_bytes(at, &mut out);
+                }
+            }
+            Input::ResizeNavigator(delta) => {
+                let width = i32::from(self.workbench.navigator_width).saturating_add(delta);
+                self.workbench.navigator_width = u16::try_from(width.max(0))
+                    .unwrap_or(u16::MAX)
+                    .clamp(WorkbenchLayout::NAV_RANGE.0, WorkbenchLayout::NAV_RANGE.1);
+            }
+            Input::ResizeInspector(delta) => {
+                let width = i32::from(self.workbench.inspector_width).saturating_add(delta);
+                self.workbench.inspector_width =
+                    u16::try_from(width.max(0)).unwrap_or(u16::MAX).clamp(
+                        WorkbenchLayout::INSPECTOR_RANGE.0,
+                        WorkbenchLayout::INSPECTOR_RANGE.1,
+                    );
+            }
+            Input::ResizeDock(delta) => {
+                let height = i32::from(self.workbench.dock_height).saturating_add(delta);
+                self.workbench.dock_height = u16::try_from(height.max(0))
+                    .unwrap_or(u16::MAX)
+                    .clamp(WorkbenchLayout::DOCK_RANGE.0, WorkbenchLayout::DOCK_RANGE.1);
+            }
+            Input::SetFocusViewer(on) => {
+                if on {
+                    self.workbench.task = AnalyzeTask::Inspect;
+                }
+                self.workbench.focus_viewer = on;
+            }
+            Input::ResetLayout => {
+                let task = self.workbench.task;
+                self.workbench = WorkbenchLayout {
+                    task,
+                    ..WorkbenchLayout::default()
+                };
+            }
             Input::Reopen => self.reopen(&mut out),
             Input::Cancel => self.cancel(self.shown, &mut out),
             Input::CancelDocument(index) => {
@@ -656,7 +897,10 @@ impl Analysis {
                     && doc.len().is_some_and(|len| offset < len)
                 {
                     doc.notice = None;
+                    doc.user_selected = true;
                     doc.bytes.shown = true;
+                    self.workbench.inspect_bytes_open = true;
+                    self.workbench.focus_viewer = false;
                     self.select_byte_at(self.shown, offset, &mut out);
                 }
             }
@@ -717,6 +961,19 @@ impl Analysis {
     #[allow(clippy::too_many_lines)] // Most lines name each input: the match stays exhaustive.
     fn document_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
         self.cancel_timeline_if_selection_changes(at, &input);
+        if matches!(
+            input,
+            Input::RowClicked(_)
+                | Input::Move(_)
+                | Input::ByteClicked(_)
+                | Input::SelectAtCursor
+                | Input::GoTo(_)
+                | Input::TimelineSelect(_)
+                | Input::TimelineStep(_)
+                | Input::FollowReference(_)
+        ) {
+            self.documents[at].user_selected = true;
+        }
         // A problem stays in view until the user does something else here.
         self.documents[at].notice = None;
         match input {
@@ -809,6 +1066,17 @@ impl Analysis {
             | Input::Show(_)
             | Input::Close
             | Input::TimelineLayout(_)
+            | Input::ChooseTask(_)
+            | Input::ChooseInspectDetail(_)
+            | Input::SetNavigatorOpen(_)
+            | Input::SetInspectorOpen(_)
+            | Input::SetDockOpen(_)
+            | Input::SetInspectBytesOpen(_)
+            | Input::ResizeNavigator(_)
+            | Input::ResizeInspector(_)
+            | Input::ResizeDock(_)
+            | Input::SetFocusViewer(_)
+            | Input::ResetLayout
             | Input::Reopen
             | Input::Cancel
             | Input::CancelDocument(_)
@@ -841,6 +1109,72 @@ impl Analysis {
         self.scroll_navigator(at, top, out);
     }
 
+    fn choose_task(&mut self, task: AnalyzeTask, out: &mut Vec<Effect>) {
+        self.workbench.task = task;
+        self.workbench.focus_viewer = false;
+        let Some(at) = self.open_index() else {
+            return;
+        };
+        match task {
+            AnalyzeTask::Inspect => {}
+            AnalyzeTask::Bitstream => {
+                self.documents[at].layers.shown = false;
+                if self.documents[at].evidence.tab > 1 {
+                    self.documents[at].evidence.tab = 0;
+                }
+                self.documents[at].bytes.shown = true;
+                self.fetch_bytes(at, out);
+                self.ensure_syntax(at, out);
+            }
+            AnalyzeTask::Statistics => {
+                self.layout.timeline = true;
+                self.layout.timeline_table = true;
+                if !self.documents[at].timeline.shown() && !self.documents[at].timeline.busy() {
+                    self.timeline_input(at, &Input::TimelineBuild, out);
+                }
+            }
+            AnalyzeTask::Findings => {
+                self.documents[at].layers.shown = false;
+                self.documents[at].evidence.tab = 2;
+                self.documents[at].evidence.first = 0;
+                self.documents[at].evidence.reveal_selection();
+                self.documents[at].bytes.shown = true;
+                self.fetch_bytes(at, out);
+            }
+        }
+    }
+
+    fn choose_inspect_detail(&mut self, detail: InspectDetail, out: &mut Vec<Effect>) {
+        self.workbench.task = AnalyzeTask::Inspect;
+        self.workbench.inspect_detail = detail;
+        self.workbench.inspector_open = true;
+        self.workbench.focus_viewer = false;
+        let Some(at) = self.open_index() else {
+            return;
+        };
+        match detail {
+            InspectDetail::Summary => {
+                self.documents[at].layers.shown = false;
+                if self.documents[at].evidence.tab == references::TAB {
+                    self.cancel_references(at, out);
+                }
+                if self.documents[at].evidence.tab == stages::TAB {
+                    self.cancel_stages(at, out);
+                }
+                if self.documents[at].evidence.tab == blocks::TAB {
+                    self.cancel_blocks(at, out);
+                }
+            }
+            InspectDetail::Layers
+            | InspectDetail::References
+            | InspectDetail::Blocks
+            | InspectDetail::Stages
+            | InspectDetail::Entropy => {
+                self.evidence_input(at, Input::EvidenceView(detail.as_index()), out);
+            }
+        }
+    }
+
     fn evidence_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
         match input {
             Input::EvidenceView(tab) => {
@@ -852,6 +1186,23 @@ impl Analysis {
                 }
                 if tab != blocks::TAB && self.documents[at].evidence.tab == blocks::TAB {
                     self.cancel_blocks(at, out);
+                }
+                match tab {
+                    0 | 1 => {
+                        self.workbench.task = AnalyzeTask::Bitstream;
+                        self.workbench.focus_viewer = false;
+                    }
+                    2 => {
+                        self.workbench.task = AnalyzeTask::Findings;
+                        self.workbench.focus_viewer = false;
+                    }
+                    3..=7 => {
+                        self.workbench.task = AnalyzeTask::Inspect;
+                        self.workbench.inspect_detail = InspectDetail::from_index(tab);
+                        self.workbench.inspector_open = true;
+                        self.workbench.focus_viewer = false;
+                    }
+                    _ => {}
                 }
                 self.documents[at].layers.shown = tab == layers::TAB;
                 if tab == layers::TAB {
@@ -912,11 +1263,15 @@ impl Analysis {
             Input::FindingStep(direction) => {
                 self.move_evidence(at, if direction < 0 { Step::Up } else { Step::Down }, out);
             }
-            Input::Validate => self.start_validation(
-                at,
-                studio_domain::validation::ValidationSettings::default(),
-                out,
-            ),
+            Input::Validate => {
+                self.workbench.task = AnalyzeTask::Findings;
+                self.workbench.focus_viewer = false;
+                self.start_validation(
+                    at,
+                    studio_domain::validation::ValidationSettings::default(),
+                    out,
+                );
+            }
             Input::CancelValidation => self.stop_validation(at, out),
             _ => {}
         }
@@ -1075,6 +1430,11 @@ impl Analysis {
         }
         self.shown = self.shown.min(self.documents.len().saturating_sub(1));
         self.notice = None;
+        if self.documents.is_empty() {
+            self.workbench.task = AnalyzeTask::Inspect;
+            self.workbench.inspect_detail = InspectDetail::Summary;
+            self.workbench.focus_viewer = false;
+        }
     }
 
     fn release(&mut self, document: u64, validation: Option<u64>, out: &mut Vec<Effect>) {
@@ -1339,6 +1699,41 @@ impl Analysis {
                 }
             }
         }
+    }
+
+    /// Starts the frame timeline once per fresh read when a playable AV2
+    /// summary (with a verified digest, sequence header, and coded frame) is
+    /// shown in Analyze at the default operating point.
+    ///
+    /// Returns the initialized document id and inspect commands to send, or
+    /// `None` if already initialized or not yet playable.
+    pub(crate) fn auto_init_shown(&mut self) -> Option<(u64, Vec<Effect>)> {
+        let at = self.open_index()?;
+        let doc = &mut self.documents[at];
+        if doc.auto_initialized {
+            return None;
+        }
+        let summary = doc.summary()?;
+        let playable = summary.digest.is_some()
+            && summary.obu_types.iter().any(|t| t.obu_type == 1)
+            && summary
+                .obu_types
+                .iter()
+                .any(|t| matches!(t.obu_type, 4 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 14 | 19 | 21));
+        if !playable {
+            return None;
+        }
+        let document_id = doc.id;
+        doc.auto_initialized = true;
+        let mut out = Vec::new();
+        if doc.layer_decode_selection() == studio_domain::layers::LayerDecodeSelection::Default
+            && !doc.timeline.shown()
+            && !doc.timeline.busy()
+        {
+            self.timeline_input(at, &Input::TimelineBuild, &mut out);
+        }
+        self.dirty = true;
+        Some((document_id, out))
     }
 
     /// A page answered the request for `(generation, first)`.

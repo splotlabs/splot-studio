@@ -17,6 +17,7 @@ pub(super) enum Purpose {
     Stage,
     Thumbnail,
     Reference,
+    Filmstrip,
 }
 
 /// The request in flight.
@@ -77,7 +78,7 @@ impl Preview {
                 if referenced(&self.scene, &key.target) {
                     self.cache.put(key.clone(), picture.clone());
                 }
-                if purpose == Purpose::Thumbnail {
+                if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
                     self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     if let Some(count) = picture.header.frame_count {
@@ -150,6 +151,11 @@ impl Preview {
                     self.reference_failed(code, message);
                 } else if purpose == Purpose::Thumbnail {
                     self.thumb_failures.push(key);
+                } else if purpose == Purpose::Filmstrip {
+                    if !self.filmstrip.failures.contains(&key) {
+                        self.filmstrip.failures.push(key);
+                    }
+                    self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     self.reject_layer_decode(&key.target, code, message);
                     self.stage_failed(key, code, message);
@@ -274,10 +280,18 @@ impl Preview {
     /// The preview process is gone. Unless it speaks another protocol or
     /// died too often, the next request starts a new one.
     pub fn process_ended(&mut self, why: &str, incompatible: bool) -> Vec<Effect> {
+        let inflight = self.inflight.take();
         let reference = matches!(
-            self.inflight.take(),
+            inflight,
             Some(Sent::Picture {
                 purpose: Purpose::Reference,
+                ..
+            })
+        );
+        let filmstrip = matches!(
+            inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Filmstrip,
                 ..
             })
         );
@@ -294,6 +308,10 @@ impl Preview {
         }
         if reference {
             self.set_reference_error(text::stopped(why));
+            return self.pump();
+        }
+        if filmstrip {
+            self.dirty.thumbs = true;
             return self.pump();
         }
         if self.document_id().is_some() {
@@ -377,6 +395,7 @@ impl Preview {
     }
 
     /// Sends what is wanted next, if the process is free for it.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn pump(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.broken.is_some() || !self.sized {
@@ -474,7 +493,19 @@ impl Preview {
                 self.send_picture(key, Purpose::Reference, &mut out);
             } else if let Some(key) = self.next_thumb() {
                 self.send_picture(key, Purpose::Thumbnail, &mut out);
+            } else if let Some(key) = self.next_filmstrip() {
+                self.send_picture(key, Purpose::Filmstrip, &mut out);
             }
+        } else if matches!(
+            self.inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Filmstrip,
+                ..
+            })
+        ) && let Some(key) = self.next_reference()
+        {
+            out.extend(self.cancel_sample());
+            self.send_picture(key, Purpose::Reference, &mut out);
         }
         out
     }
@@ -516,6 +547,8 @@ impl Preview {
             if matches!(key.target, PictureTarget::Document { .. }) {
                 self.start_document_request();
             }
+        } else if purpose == Purpose::Filmstrip {
+            self.dirty.thumbs = true;
         }
         out.push(Effect {
             request_id: generation,

@@ -34,6 +34,7 @@ use studio_app::compare::pictures::{self, Input as PictureInput};
 use studio_app::compare::{Input, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
+use studio_app::preview::ViewerTool;
 use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
 use studio_app::state::{AppState, Intent, Startup};
@@ -847,9 +848,25 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::Return),
         [PictureInput::Show(Side::A)]
     );
+    // Focus Viewer toggle chip, 1:1 chip, zoom-in (+), Zoom combo (Fit and −
+    // are disabled at Fit), Pan chip, Select chip, Surface combo, Mode combo.
+    assert_eq!(rig.back_to_pictures(Key::UpArrow), []);
+    assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::Zoom(1)]);
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::ZoomStep(1)]
+    );
     assert_eq!(
         rig.back_to_pictures(Key::DownArrow),
         [PictureInput::Zoom(1)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::Tool(ViewerTool::Pan)]
+    );
+    assert_eq!(
+        rig.back_to_pictures(Key::Return),
+        [PictureInput::Tool(ViewerTool::Select)]
     );
     assert_eq!(
         rig.back_to_pictures(Key::DownArrow),
@@ -868,6 +885,11 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
     assert_eq!(rig.sent(), [] as [PictureInput; 0]);
+    // Focus Viewer toggles on and Escape restores the surrounding compare chrome.
+    rig.area().set_focus_viewer(true);
+    assert!(rig.area().get_focus_viewer());
+    rig.press(Key::Escape);
+    assert!(!rig.area().get_focus_viewer());
     let a = rig.global().get_a_actions();
     assert!(!a.can_analyze && !a.can_reuse && !a.reason.is_empty());
     rig.inputs.borrow_mut().clear();
@@ -941,8 +963,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             .any(|input| matches!(input, PictureInput::Wipe(at) if (495..=505).contains(at))),
         "{dragged:?}"
     );
-    // At 16:1 the picture is larger than its area: drag and scroll pan it.
-    let zoomed = rig.pictured("the zoomed wipe", &[PictureInput::Zoom(5)]);
+    // At 16:1 the picture is larger than its area: left drag in Pan mode,
+    // middle drag in Select mode, and scroll pan it.
+    let zoomed = rig.pictured(
+        "the zoomed wipe in Pan mode",
+        &[PictureInput::Zoom(5), PictureInput::Tool(ViewerTool::Pan)],
+    );
     assert_eq!(zoomed.magnification, 16);
     rig.pointer(right, inside, Some(true));
     rig.pointer(right - 40.0, inside + 20.0, None);
@@ -956,7 +982,29 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             delta_y: -30.0,
         });
     assert_eq!(rig.sent(), [PictureInput::Pan(0, 30)]);
-    // A click reads the sample under the pointer: 16 pixels are one sample.
+    // Back in Select mode: middle-drag temporarily pans, and left-click reads
+    // the sample under the pointer (16 pixels are one sample).
+    rig.pictured("Select tool", &[PictureInput::Tool(ViewerTool::Select)]);
+    let middle_start = LogicalPosition::new(right, inside);
+    let middle_end = LogicalPosition::new(right - 20.0, inside + 10.0);
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerPressed {
+            position: middle_start,
+            button: PointerEventButton::Middle,
+        });
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved {
+            position: middle_end,
+        });
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: middle_end,
+            button: PointerEventButton::Middle,
+        });
+    assert_eq!(rig.sent(), [PictureInput::Pan(20, -10)]);
     rig.pointer(right, inside, Some(true));
     rig.pointer(right, inside, Some(false));
     let click = rig.sent();
@@ -1349,7 +1397,7 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
     // File of side B, then the operating point of side B. Down selects the
     // next point. The inputs are not sent to the session.
     let mut answers = Vec::new();
-    for _ in 0..24 {
+    for _ in 0..40 {
         rig.press(Key::Tab);
         rig.press(Key::DownArrow);
         answers.push(rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>());

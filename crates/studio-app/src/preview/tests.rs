@@ -1156,7 +1156,7 @@ fn rapid_document_seeks_and_cancel_discard_old_work() {
     assert_eq!(preview.output_byte(1), Some((7, 15)));
     assert_eq!(preview.output_byte(2), Some((7, 22)));
     assert_eq!(preview.view().frame_text, "Output 1");
-    assert_eq!(preview.cached_bytes(), 0);
+    assert!(preview.cached_bytes() > 0);
 
     let old = only(&preview.input(Input::SeekOutput(27))).request_id;
     preview.progress(old, PictureStage::Replay, 9, Some(26));
@@ -1478,4 +1478,102 @@ fn playback_continues_when_a_new_frame_requires_a_smaller_crop_origin() {
     let view = preview.view();
     assert_eq!(view.position, 1);
     assert!(view.playing);
+}
+
+#[test]
+fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    assert!(preview.cached_bytes() > 0);
+
+    // Enable filmstrip viewport for 4 outputs starting at ordinal 0.
+    let start = preview.sync_filmstrip_timeline(7, Some(4), Vec::new());
+    let first = only(&start);
+    assert!(matches!(
+        first.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            view: PictureView::Fit,
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Decoding
+    );
+
+    // Answer ordinals 0, 1, 2 in strictly ascending order; ordinal 1 fails and is never retried.
+    let next1 = preview.picture(output_picture(first.request_id, 0, None));
+    let req1 = only(&next1);
+    assert!(matches!(
+        req1.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 1 },
+            ..
+        }
+    ));
+    let next2 = preview.unavailable(req1.request_id, PictureFailure::Unreadable, "bad frame");
+    let req2 = only(&next2);
+    assert!(matches!(
+        req2.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 2 },
+            ..
+        }
+    ));
+    let next3 = preview.picture(output_picture(req2.request_id, 2, None));
+    let req3 = only(&next3);
+    assert!(matches!(
+        req3.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 3 },
+            ..
+        }
+    ));
+    none(preview.picture(output_picture(req3.request_id, 3, None)));
+
+    let strip = preview.filmstrip();
+    assert_eq!(strip.items.len(), 4);
+    assert_eq!(strip.items[0].state, FilmstripCellState::Picture);
+    assert!(strip.items[0].committed);
+    assert_eq!(strip.items[1].state, FilmstripCellState::Unavailable);
+    assert_eq!(strip.items[2].state, FilmstripCellState::Picture);
+    assert_eq!(strip.items[3].state, FilmstripCellState::Picture);
+
+    // Scrolling away and back reuses cached thumbnails with zero new decode requests.
+    none(preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 3,
+    }));
+    none(preview.filmstrip_input(FilmstripInput::ScrollBy(1)));
+    assert!(!preview.filmstrip().following);
+    none(preview.filmstrip_input(FilmstripInput::CenterCurrent));
+    assert!(preview.filmstrip().following);
+}
+
+#[test]
+fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = only(&preview.sync_filmstrip_timeline(7, Some(3), Vec::new())).request_id;
+    assert_eq!(preview.document_request_generation(), None);
+
+    // Foreground stage seek preempts in-flight filmstrip decode immediately.
+    let seek = only(&preview.input(Input::SeekOutput(2))).request_id;
+    assert_ne!(seek, first);
+    assert_eq!(preview.document_request_generation(), Some(seek));
+    // Stale filmstrip picture is ignored.
+    none(preview.picture(output_picture(first, 0, None)));
+    // Once stage settles, background filmstrip resumes.
+    let resumed = preview.picture(output_picture(seek, 1, None));
+    assert_eq!(resumed.len(), 1);
+
+    // Changing grain policy triggers stage decode under the new policy and drops old filmstrip failures.
+    let grain = only(&preview.input(Input::Grain(GrainPolicy::Skip))).request_id;
+    assert_ne!(grain, seek);
+
+    // Closing the document evicts all cached document pictures.
+    let _ = preview.sync(Scene::default());
+    assert_eq!(preview.cached_bytes(), 0);
+    assert!(!preview.filmstrip().available);
 }

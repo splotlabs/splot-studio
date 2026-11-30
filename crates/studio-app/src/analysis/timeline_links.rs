@@ -341,9 +341,14 @@ impl Analysis {
                 self.request_timeline_target(at, target, out);
             }
             Input::TimelineLinkFindings => {
+                self.workbench.task = super::AnalyzeTask::Findings;
+                self.workbench.focus_viewer = false;
+                doc.layers.shown = false;
                 doc.evidence.tab = 2;
                 doc.evidence.first = 0;
+                doc.bytes.shown = true;
                 self.link_timeline_finding(at);
+                self.fetch_bytes(at, out);
             }
             _ => {}
         }

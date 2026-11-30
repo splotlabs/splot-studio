@@ -116,7 +116,7 @@ impl Preview {
             Some(
                 Sent::Play { stopping: true, .. }
                     | Sent::Picture {
-                        purpose: super::Purpose::Reference,
+                        purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
                         ..
                     }
             )

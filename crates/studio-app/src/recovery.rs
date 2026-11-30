@@ -241,6 +241,8 @@ pub struct Recovered {
     pub view: RestoredView,
     /// Export jobs and their recovery status.
     pub exports: crate::export_jobs::ExportJobs,
+    /// Restored Analyze workbench layout preferences, clamped on load.
+    pub workbench: Option<crate::analysis::WorkbenchLayout>,
 }
 
 /// The view the journal recorded. Its documents are only where to read
@@ -359,6 +361,7 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
             _ => None,
         })
         .collect();
+    let workbench = journal.workbench.map(journal::WorkbenchPrefs::into_layout);
     Recovered {
         items,
         next_id,
@@ -369,6 +372,7 @@ pub fn recover(journal: Journal, disk: &dyn Disk) -> Recovered {
         dropped,
         view,
         exports,
+        workbench,
     }
 }
 
@@ -652,6 +656,7 @@ mod tests {
         Journal {
             earlier_metrics: Vec::new(),
             staged: Vec::new(),
+            workbench: None,
             version: VERSION,
             next_id: 2,
             exports: crate::export_jobs::ExportJobs::default(),

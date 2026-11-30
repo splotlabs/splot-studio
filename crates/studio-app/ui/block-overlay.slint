@@ -27,15 +27,25 @@ export struct OverlayRow {
     selected: bool,
 }
 
+export struct UncoveredBox {
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+}
+
 export global BlockOverlay {
     in-out property <int> mode;
     in-out property <int> plane;
     in-out property <int> tool;
     in property <bool> can-pick;
     in property <bool> busy;
+    in property <bool> has-selected;
+    in property <bool> can-select-parent;
     in property <int> sample-width: 1;
     in property <int> sample-height: 1;
     in property <[BlockOutline]> outlines;
+    in property <[UncoveredBox]> uncovered;
     in property <[OverlayRow]> rows;
     in property <int> first-row;
     in property <int> row-count;
@@ -48,6 +58,7 @@ export global BlockOverlay {
     callback pick(int, int, int, int);
     callback select(int);
     callback move(int);
+    callback select-parent();
     callback stop();
 }
 
@@ -115,7 +126,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
             accessible-description: "Use Up or Down to select a region. Use Page Up or Page Down to move by a page.";
             key-pressed(event) => {
                 let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                    : event.text == Key.PageUp ? -6 : event.text == Key.PageDown ? 6
+                    : event.text == Key.PageUp ? -10 : event.text == Key.PageDown ? 10
                     : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
                 if step == 0 {
                     return reject;
@@ -157,7 +168,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
                         if event.delta-y == 0 {
                             return reject;
                         }
-                        BlockOverlay.move(event.delta-y < 0 ? 6 : -6);
+                        BlockOverlay.move(event.delta-y < 0 ? 10 : -10);
                         accept
                     }
                 }
@@ -201,6 +212,19 @@ export component BlockOverlayPanel inherits VerticalLayout {
                 accessible-live-region: polite;
             }
 
+            if BlockOverlay.can-select-parent: HorizontalLayout {
+                alignment: start;
+
+                ActionButton {
+                    compact: true;
+                    text: "Select Parent Partition";
+                    description: "Move selection up to the enclosing partition node.";
+                    clicked => {
+                        BlockOverlay.select-parent();
+                    }
+                }
+            }
+
             if EncoderDecisions.block-selected: HorizontalLayout {
                 alignment: start;
 
@@ -237,6 +261,18 @@ export component BlockOverlayPanel inherits VerticalLayout {
 export component BlockDrawing inherits Rectangle {
     clip: true;
     accessible-role: none;
+
+    // Subtle visual distinction for regions still unrefined beyond the refinement budget.
+    for gap in BlockOverlay.uncovered: Rectangle {
+        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
+        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
+        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
+        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
+        background: #10101552;
+        border-width: 1phx;
+        border-color: #ffffff44;
+        accessible-role: none;
+    }
 
     // Rust supplies only records in the bounded query that meet this crop.
     for outline in BlockOverlay.outlines: Rectangle {

@@ -246,6 +246,9 @@ pub struct Session {
     preview: Preview,
     /// The open inspection read whose playback panel is visible.
     playback_document: Option<u64>,
+    /// True when playback was opened automatically on first Analyze open rather
+    /// than by an explicit `TogglePlayback` action.
+    playback_auto_started: bool,
     /// The preview process, started on first need, with its spawn number.
     previewer: Option<(u64, Worker)>,
     previewers_started: u64,
@@ -298,6 +301,8 @@ pub struct Session {
     saved: Option<Vec<u8>>,
     /// The view record in them.
     saved_view: Option<JournalView>,
+    /// The top-level workbench preferences in them.
+    saved_workbench: Option<journal::WorkbenchPrefs>,
     /// The temporary report files of the inspect processes in them.
     saved_staged: Vec<journal::StagedFile>,
     /// The disk that destination checks, source size reads and temporary
@@ -334,6 +339,11 @@ impl Session {
         let record = std::mem::take(&mut view.investigation);
         let experiment = view.experiment.take();
         let exports = state.take_restored_exports();
+        let restored_workbench = state.take_restored_workbench();
+        let mut analysis = Analysis::restored(view);
+        if let Some(workbench) = restored_workbench {
+            analysis.set_workbench(workbench);
+        }
         let mut session = Self {
             state,
             engine,
@@ -351,9 +361,10 @@ impl Session {
             records_made: 0,
             preview: Preview::new(),
             playback_document: None,
+            playback_auto_started: false,
             previewer: None,
             previewers_started: 0,
-            analysis: Analysis::restored(view),
+            analysis,
             batch: crate::batch::Batch::default(),
             exports,
             export: None,
@@ -388,6 +399,7 @@ impl Session {
             journal,
             saved: None,
             saved_view: None,
+            saved_workbench: None,
             saved_staged: Vec::new(),
             disk: Arc::new(RealDisk),
             shut_down: false,
@@ -552,6 +564,7 @@ impl Session {
         }
         if self.state.workspace() != workspace {
             self.read_if_shown();
+            self.auto_init_analyze();
             outcome.analysis |= self.analysis.take_dirty();
             outcome.compare |= self.compare.take_dirty();
             outcome.pictures |= self.sync_compare_pictures();
@@ -585,10 +598,12 @@ impl Session {
     fn sync_preview(&mut self) {
         let scene = if self.state.workspace() == Workspace::Encode {
             self.playback_document = None;
+            self.playback_auto_started = false;
             preview::scene(&self.state)
         } else if self.state.workspace() == Workspace::Compare {
             // Compare shows no picture.
             self.playback_document = None;
+            self.playback_auto_started = false;
             preview::Scene {
                 stage: None,
                 thumbs: Vec::new(),
@@ -601,6 +616,7 @@ impl Session {
                 .and_then(document_subject);
             if stage.is_none() {
                 self.playback_document = None;
+                self.playback_auto_started = false;
             }
             preview::Scene {
                 stage,
@@ -608,6 +624,7 @@ impl Session {
             }
         };
         let mut effects = self.preview.sync(scene);
+        effects.extend(self.sync_filmstrip_timeline());
         self.sync_live();
         if let Some(doc) = self
             .analysis
@@ -658,10 +675,65 @@ impl Session {
         self.send_preview(effects);
     }
 
+    fn auto_init_analyze(&mut self) {
+        if self.state.workspace() != Workspace::Analyze {
+            return;
+        }
+        if let Some((document_id, effects)) = self.analysis.auto_init_shown() {
+            self.send_inspect(effects);
+            if self.playback_document.is_none() {
+                self.playback_document = Some(document_id);
+                self.playback_auto_started = true;
+            }
+        }
+    }
+
+    fn sync_filmstrip_timeline(&mut self) -> Vec<preview::Effect> {
+        let Some(doc) = self
+            .analysis
+            .shown()
+            .filter(|doc| Some(doc.id()) == self.playback_document)
+        else {
+            return Vec::new();
+        };
+        let Some(page) = doc.timeline().page() else {
+            return Vec::new();
+        };
+        let total_outputs = if page.view == studio_domain::timeline::TimelineView::Output {
+            Some(page.total)
+        } else {
+            page.buckets
+                .iter()
+                .filter_map(|bucket| bucket.entry.and_then(|entry| entry.output_ordinal))
+                .max()
+                .and_then(|max_ordinal| max_ordinal.checked_add(1))
+        };
+        let meta = page
+            .buckets
+            .iter()
+            .filter_map(|bucket| {
+                let entry = bucket.entry?;
+                let ordinal = entry.output_ordinal?;
+                let time_text = entry.time.and_then(format_filmstrip_time);
+                Some(preview::FilmstripMeta {
+                    ordinal,
+                    rap: entry.random_access,
+                    redisplay: entry.showing_offset.is_some()
+                        && entry.showing_offset != Some(entry.coded_offset),
+                    time_text,
+                })
+            })
+            .collect();
+        self.preview
+            .sync_filmstrip_timeline(doc.id(), total_outputs, meta)
+    }
+
     fn sync_analysis_preview(&mut self) {
+        self.auto_init_analyze();
         let navigation = self.analysis.take_timeline_picture();
         if let Some((document, output)) = navigation {
             self.playback_document = output.map(|_| document);
+            self.playback_auto_started = false;
         }
         self.sync_preview();
         if let Some((document, view)) = self.analysis.take_reference_view() {
@@ -700,6 +772,10 @@ impl Session {
         if self.shut_down || self.state.workspace() != Workspace::Analyze {
             return Outcome::nothing();
         }
+        if matches!(input, analysis::BlockOverlayInput::Pick { .. }) {
+            let pause = self.preview.pause_document();
+            self.send_preview(pause);
+        }
         let picture = self.preview.block_picture();
         let view = picture.and_then(|picture| self.preview.history_view(picture.document));
         let point = if let analysis::BlockOverlayInput::Pick {
@@ -719,6 +795,54 @@ impl Session {
         self.preview_outcome()
     }
 
+    /// Zooms the Analyze viewer onto the selected decoder block/transform, or
+    /// onto the active sample coordinate when no block is selected.
+    pub fn zoom_selection(&mut self) -> Outcome {
+        if self.shut_down || self.state.workspace() != Workspace::Analyze {
+            return Outcome::nothing();
+        }
+        if let Some(rect) = self.analysis.selected_block_rect() {
+            return self.preview_input(preview::Input::ZoomToRect(rect));
+        }
+        self.preview_input(preview::Input::ZoomToSample)
+    }
+
+    /// Handles a user action on the Analyze thumbnail filmstrip.
+    pub fn filmstrip_input(&mut self, input: preview::FilmstripInput) -> Outcome {
+        if self.shut_down || self.state.workspace() != Workspace::Analyze {
+            return Outcome::nothing();
+        }
+        let navigating = matches!(
+            input,
+            preview::FilmstripInput::Pick(_)
+                | preview::FilmstripInput::Step(_)
+                | preview::FilmstripInput::JumpEnd(_)
+        );
+        if navigating {
+            self.playback_auto_started = false;
+        }
+        let effects = self.preview.filmstrip_input(input);
+        self.send_preview(effects);
+        if navigating
+            && self
+                .analysis
+                .shown()
+                .is_some_and(|doc| doc.timeline().shown())
+            && let Some(ordinal) = self.preview.active_output_ordinal()
+        {
+            let effects = self.analysis.input(analysis::Input::TimelineSelect(
+                studio_domain::timeline::TimelineTarget::Output { index: ordinal },
+            ));
+            self.send_inspect(effects);
+        }
+        self.sync_block_overlay();
+        Outcome {
+            analysis: self.analysis.take_dirty(),
+            preview: self.preview.take_dirty(),
+            ..Outcome::nothing()
+        }
+    }
+
     /// Selects a byte range linked to the displayed output.
     pub fn preview_show_bytes(&mut self, link: i32) -> Outcome {
         if let Some((document, offset)) = self.preview.output_byte(link) {
@@ -736,13 +860,31 @@ impl Session {
             return outcome;
         }
         if input == analysis::Input::TogglePlayback {
-            self.playback_document = if self.playback_document.is_some() {
-                None
+            let shown_id = self.analysis.shown().map(analysis::Document::id);
+            if self.playback_auto_started
+                && self.playback_document == shown_id
+                && shown_id.is_some()
+            {
+                self.playback_auto_started = false;
+            } else if self.playback_document.is_some() {
+                self.playback_document = None;
+                self.playback_auto_started = false;
             } else {
-                self.analysis.shown().map(analysis::Document::id)
-            };
+                self.playback_document = shown_id;
+                self.playback_auto_started = false;
+            }
             self.sync_preview();
             return self.preview_outcome();
+        }
+        if matches!(
+            input,
+            analysis::Input::Layer(
+                analysis::LayerInput::Decode(_) | analysis::LayerInput::DecodeDefault
+            )
+        ) && self.playback_auto_started
+        {
+            self.playback_document = None;
+            self.playback_auto_started = false;
         }
         if input == analysis::Input::Resolve
             && let Some(doc) = self.analysis.shown()
@@ -1471,10 +1613,12 @@ impl Session {
             }
             view
         };
+        let workbench = journal::WorkbenchPrefs::from_layout(self.analysis.workbench());
         let changed = self
             .saved_view
             .as_ref()
-            .is_none_or(|saved| outline(saved) != outline(&self.view()));
+            .is_none_or(|saved| outline(saved) != outline(&self.view()))
+            || self.saved_workbench != workbench;
         if self.journal.is_some() && changed {
             self.persist();
         }
@@ -1497,6 +1641,7 @@ impl Session {
         };
         let journal = self.journal_snapshot(view.clone());
         self.saved_view = Some(view);
+        self.saved_workbench = journal.workbench;
         self.saved_staged.clone_from(&journal.staged);
         let Ok(bytes) = journal::encode(&journal) else {
             return false;
@@ -1541,6 +1686,7 @@ impl Session {
         snapshot.exports = self.exports.clone();
         snapshot.earlier_metrics = self.metrics.earlier().to_vec();
         snapshot.staged = self.engine_staged();
+        snapshot.workbench = journal::WorkbenchPrefs::from_layout(self.analysis.workbench());
         snapshot
     }
 
@@ -1617,6 +1763,20 @@ fn document_subject(doc: &analysis::Document) -> Option<preview::Subject> {
 
 fn int(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
+}
+
+fn format_filmstrip_time(time: studio_domain::timeline::TimelineTime) -> Option<String> {
+    if time.den == 0 {
+        return None;
+    }
+    let millis = time.num.saturating_mul(1000) / u128::from(time.den);
+    let secs = millis / 1000;
+    let hundredths = (millis % 1000) / 10;
+    if secs >= 60 {
+        Some(format!("{}:{:02}.{hundredths:02}", secs / 60, secs % 60))
+    } else {
+        Some(format!("{secs}.{hundredths:02}s"))
+    }
 }
 
 fn ending_text(ending: &Ending) -> String {

@@ -288,6 +288,10 @@ pub struct Document {
     pub(super) restore: Option<Restore>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,
+    /// True once zero-click open initialization (timeline build) ran for this read.
+    pub(super) auto_initialized: bool,
+    /// True once the user made an explicit navigation/selection on this document.
+    pub(super) user_selected: bool,
 }
 
 impl Document {
@@ -332,7 +336,15 @@ impl Document {
             caution: None,
             restore,
             output_target: None,
+            auto_initialized: false,
+            user_selected: false,
         }
+    }
+
+    /// Whether the user has explicitly selected an element or frame in this document.
+    #[must_use]
+    pub const fn user_selected(&self) -> bool {
+        self.user_selected
     }
 
     pub(super) fn remember_selection(&mut self) {

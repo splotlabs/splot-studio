@@ -14,8 +14,9 @@ import {
     CheckRow, EncodeView, Fact, JobView, Notice, QueueRow, RowState, SourceView, ViewMode
 } from "encode.slint";
 import { JobAction, JobRow, JobsPanel } from "jobs-panel.slint";
-import { AnalyzeView } from "analyze.slint";
-import { CompareView } from "compare.slint";
+import { AnalyzeView, Analysis, AnalysisState } from "analyze.slint";
+import { CompareView, CompareState, Comparison } from "compare.slint";
+import { ComparePictures } from "compare-pictures.slint";
 import { Investigation, InvestigationPanel } from "investigation.slint";
 import { Experiment, ExperimentPanel } from "experiment.slint";
 import { ValidationSetup } from "validation-setup.slint";
@@ -30,11 +31,12 @@ export { DecisionRow, EncoderDecisions } from "decisions.slint";
 export { AdvancedOptionRow, FieldRow }
 export { Palette, Playback, StageState }
 export { TimelineBar, TimelineUi } from "timeline.slint";
+export { FilmstripCellState, FilmstripItem, FilmstripUi } from "filmstrip.slint";
 export { Layers, LayerDetail } from "layers.slint";
 export { Blocks, BlockTableRow } from "blocks.slint";
 export { StageInspector, StageValue } from "stage-inspector.slint";
 export { EntropyTableRow, EntropyView } from "entropy.slint";
-export { BlockOutline, BlockOverlay, OverlayRow } from "block-overlay.slint";
+export { BlockOutline, BlockOverlay, OverlayRow, UncoveredBox } from "block-overlay.slint";
 export { CoefficientRow, CoefficientView } from "coefficients.slint";
 export { BlockMotionView, MotionGlyph, MotionRegion, PredictionFact, PredictorRow } from "block-motion.slint";
 export { ReferenceLinkRow, ReferenceSlotRow, References } from "references.slint";
@@ -327,6 +329,12 @@ export component AppWindow inherits Window {
         }
     }
 
+    property <bool> modal-open: root.sheet-open
+        || root.validation-open
+        || root.export-open
+        || root.experiment-open
+        || root.decisions-open;
+
     public function show-export-setup() {
         root.export-open = true;
         export-setup.show();
@@ -450,6 +458,33 @@ export component AppWindow inherits Window {
                 enabled: !root.sheet-open && !root.validation-open && !root.export-open;
                 activated => {
                     root.workspace-chosen(i);
+                }
+            }
+            MenuSeparator { }
+            MenuItem {
+                title: "Focus Viewer";
+                checkable: true;
+                checked: root.workspace == WorkspaceView.analyze ? Analysis.focus-viewer
+                    : root.workspace == WorkspaceView.compare ? ComparePictures.focus-viewer
+                    : false;
+                enabled: !root.sheet-open && !root.validation-open && !root.export-open && (
+                    (root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open)
+                    || (root.workspace == WorkspaceView.compare && Comparison.state == CompareState.ready && ComparePictures.available)
+                );
+                activated => {
+                    if root.workspace == WorkspaceView.analyze {
+                        Analysis.set-focus-viewer(!Analysis.focus-viewer);
+                    } else if root.workspace == WorkspaceView.compare {
+                        ComparePictures.focus-viewer = !ComparePictures.focus-viewer;
+                    }
+                }
+            }
+            MenuItem {
+                title: "Reset Layout";
+                enabled: root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open
+                    && !root.sheet-open && !root.validation-open && !root.export-open;
+                activated => {
+                    Analysis.reset-layout();
                 }
             }
         }
@@ -576,6 +611,7 @@ export component AppWindow inherits Window {
                 visible: parent.analyze;
                 open-shortcut: root.analyze-keys.to-string();
                 timeline-active: !root.minimized;
+                modal-open: root.modal-open;
                 copy(text) => {
                     root.copy-text(text);
                 }
@@ -586,6 +622,7 @@ export component AppWindow inherits Window {
                 width: 100%;
                 height: 100%;
                 visible: parent.compare;
+                modal-open: root.modal-open;
                 copy(text) => {
                     root.copy-text(text);
                 }

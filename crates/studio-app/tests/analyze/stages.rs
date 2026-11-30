@@ -81,15 +81,15 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     assert_ne!(before.size(), view(rig).get_image_b().size());
     assert_eq!(view(rig).get_sample_text(), exact);
     assert!(view(rig).get_can_copy());
-    rig.tab_to(Key::End, |i| matches!(i, Input::Cursor(_)));
-    rig.inputs.borrow_mut().clear();
-    for _ in 0..4 {
-        rig.press(Key::Backtab);
+    for _ in 0..48 {
+        rig.press(Key::Tab);
         rig.press(Key::Return);
         rig.inputs.borrow_mut().clear();
         if clipboard.borrow().as_str() == exact.as_str() {
             break;
         }
+        rig.press(Key::Escape);
+        rig.inputs.borrow_mut().clear();
     }
     assert_eq!(clipboard.borrow().as_str(), exact.as_str());
     rig.snapshot(ColorScheme::Light, 1.0, "stages-light-1x.ppm");

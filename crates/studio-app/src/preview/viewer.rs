@@ -17,6 +17,188 @@ pub(crate) mod blocks;
 /// The magnifications in the Analyze viewer. Zero represents Fit.
 pub const ZOOMS: [u8; 6] = [0, 1, 2, 4, 8, 16];
 
+/// The active pointer interaction tool in a picture viewer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ViewerTool {
+    /// Click selects a block or sample; middle-drag pans.
+    #[default]
+    Select,
+    /// Left-drag and middle-drag pan the zoomed picture.
+    Pan,
+}
+
+impl ViewerTool {
+    /// Converts a Slint integer tool index into a [`ViewerTool`].
+    #[must_use]
+    pub const fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::Pan,
+            _ => Self::Select,
+        }
+    }
+
+    /// The Slint integer tool index.
+    #[must_use]
+    pub const fn as_index(self) -> i32 {
+        match self {
+            Self::Select => 0,
+            Self::Pan => 1,
+        }
+    }
+}
+
+/// Steps through [`ZOOMS`] by a signed delta (`-1` or `+1`).
+#[must_use]
+pub fn step_zoom(current: u8, delta: i32) -> u8 {
+    let index = ZOOMS.iter().position(|&z| z == current).unwrap_or(0);
+    let next = match delta.cmp(&0) {
+        std::cmp::Ordering::Less => index.saturating_sub(1),
+        std::cmp::Ordering::Greater => (index + 1).min(ZOOMS.len() - 1),
+        std::cmp::Ordering::Equal => index,
+    };
+    ZOOMS[next]
+}
+
+/// Computes the clamped top-left crop origin `(ox, oy)` for a zoomed view so
+/// that `anchor_sample` stays at normalized viewport offset `anchor_fraction`
+/// (`0.0..=1.0` across the visible crop).
+#[must_use]
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss
+)]
+pub(crate) fn anchored_origin(
+    frame: (u32, u32),
+    stage_box: PictureBox,
+    new_factor: u8,
+    anchor_sample: (u32, u32),
+    anchor_fraction: (f64, f64),
+) -> (u32, u32) {
+    let factor = u32::from(new_factor.max(1));
+    let visible_w = (u32::from(stage_box.width) / factor)
+        .max(1)
+        .min(frame.0.max(1));
+    let visible_h = (u32::from(stage_box.height) / factor)
+        .max(1)
+        .min(frame.1.max(1));
+    let max_x = frame.0.saturating_sub(visible_w);
+    let max_y = frame.1.saturating_sub(visible_h);
+    let clamp_axis = |sample: u32, visible: u32, max_origin: u32, fraction: f64| -> u32 {
+        let f = fraction.clamp(0.0, 1.0);
+        let desired = (f64::from(sample) - f * f64::from(visible)).floor();
+        if !desired.is_finite() || desired <= 0.0 {
+            0
+        } else {
+            (desired as u32).min(max_origin)
+        }
+    };
+    (
+        clamp_axis(anchor_sample.0, visible_w, max_x, anchor_fraction.0),
+        clamp_axis(anchor_sample.1, visible_h, max_y, anchor_fraction.1),
+    )
+}
+
+/// Returns the source sample at the center of the current picture view.
+#[must_use]
+pub(crate) fn viewport_center_sample(
+    view: PictureView,
+    frame: (u32, u32),
+    shown_size: Option<(u16, u16)>,
+    stage_box: PictureBox,
+) -> (u32, u32) {
+    match view {
+        PictureView::Fit => (frame.0 / 2, frame.1 / 2),
+        PictureView::Native { x, y } => {
+            let (w, h) = shown_size.map_or(
+                (
+                    u32::from(stage_box.width).min(frame.0),
+                    u32::from(stage_box.height).min(frame.1),
+                ),
+                |(w, h)| (u32::from(w), u32::from(h)),
+            );
+            (
+                x.saturating_add(w / 2).min(frame.0.saturating_sub(1)),
+                y.saturating_add(h / 2).min(frame.1.saturating_sub(1)),
+            )
+        }
+        PictureView::Zoom { x, y, factor } => {
+            let factor = u32::from(factor.max(1));
+            let (w, h) = shown_size.map_or(
+                (
+                    (u32::from(stage_box.width) / factor).max(1).min(frame.0),
+                    (u32::from(stage_box.height) / factor).max(1).min(frame.1),
+                ),
+                |(w, h)| (u32::from(w), u32::from(h)),
+            );
+            (
+                x.saturating_add(w / 2).min(frame.0.saturating_sub(1)),
+                y.saturating_add(h / 2).min(frame.1.saturating_sub(1)),
+            )
+        }
+    }
+}
+
+/// Computes the highest supported integer magnification and centered crop origin
+/// that frames `coded_luma` (with context margin) inside `stage_box`.
+#[must_use]
+pub(crate) fn fit_rect_view(
+    info: DocumentPictureInfo,
+    surface: PictureSurface,
+    coded_luma: SampleRect,
+    stage_box: PictureBox,
+) -> Option<(u8, Option<(u32, u32)>)> {
+    let target_plane = plane(surface);
+    let visible = plane_rect(info, target_plane)?;
+    let (sx, sy) = if target_plane == SamplePlane::Y {
+        (1, 1)
+    } else {
+        subsampling(info.chroma)
+    };
+    let left = coded_luma.x / sx;
+    let top = coded_luma.y / sy;
+    let right = coded_luma.x.checked_add(coded_luma.width)?.div_ceil(sx);
+    let bottom = coded_luma.y.checked_add(coded_luma.height)?.div_ceil(sy);
+    let vis_right = visible.x.checked_add(visible.width)?;
+    let vis_bottom = visible.y.checked_add(visible.height)?;
+    let clipped_left = left.max(visible.x).min(vis_right.saturating_sub(1));
+    let clipped_top = top.max(visible.y).min(vis_bottom.saturating_sub(1));
+    let clipped_right = right.min(vis_right).max(clipped_left + 1);
+    let clipped_bottom = bottom.min(vis_bottom).max(clipped_top + 1);
+    let rel_x = clipped_left.saturating_sub(visible.x);
+    let rel_y = clipped_top.saturating_sub(visible.y);
+    let rel_w = clipped_right.saturating_sub(clipped_left).max(1);
+    let rel_h = clipped_bottom.saturating_sub(clipped_top).max(1);
+
+    // Add ~50% surrounding context (minimum 8 samples) so neighbouring partitions stay visible.
+    let padded_w = rel_w.saturating_add((rel_w / 2).max(8));
+    let padded_h = rel_h.saturating_add((rel_h / 2).max(8));
+    let stage_w = u32::from(stage_box.width);
+    let stage_h = u32::from(stage_box.height);
+    let min_stage = stage_w.min(stage_h);
+
+    let chosen = [16_u8, 8, 4, 2, 1].into_iter().find(|&factor| {
+        let f = u32::from(factor);
+        f <= min_stage
+            && padded_w.saturating_mul(f) <= stage_w
+            && padded_h.saturating_mul(f) <= stage_h
+    });
+    match chosen {
+        Some(factor) => {
+            let center = (rel_x + rel_w / 2, rel_y + rel_h / 2);
+            let origin = anchored_origin(
+                (visible.width, visible.height),
+                stage_box,
+                factor,
+                center,
+                (0.5, 0.5),
+            );
+            Some((factor, Some(origin)))
+        }
+        None => Some((0, None)),
+    }
+}
+
 /// The view of a picture in the current source and decode policy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HistoryView {
@@ -41,6 +223,7 @@ impl HistoryView {
 #[derive(Debug, Default)]
 pub(super) struct Viewer {
     pub(super) options: PictureOptions,
+    pub(super) tool: ViewerTool,
     zoom: u8,
     origin: Option<(u32, u32)>,
     pan_remainder: (i64, i64),
@@ -60,15 +243,22 @@ struct Sample {
 
 /// The precise viewer controls and status.
 #[derive(Debug, Clone, Default)]
+#[allow(clippy::struct_excessive_bools)]
 pub struct ViewerView {
     /// The selected surface in the surface menu.
     pub surface: i32,
     /// Whether the menu can offer U and V.
     pub chroma: bool,
+    /// The active pointer tool (`0` Select, `1` Pan).
+    pub tool: i32,
     /// The selected entry in the zoom menu.
     pub zoom: i32,
     /// The actual picture's magnification in physical pixels. Zero is Fit.
     pub magnification: i32,
+    /// Whether the viewer can zoom out further.
+    pub can_zoom_out: bool,
+    /// Whether the viewer can zoom in further.
+    pub can_zoom_in: bool,
     /// Film grain is enabled for this view.
     pub grain: bool,
     /// The selected surface and stream geometry.
@@ -171,12 +361,138 @@ impl Preview {
         }
     }
 
+    pub(super) fn set_tool(&mut self, tool: ViewerTool) {
+        if self.viewer.tool != tool {
+            self.viewer.tool = tool;
+            self.dirty.view = true;
+        }
+    }
+
     pub(super) fn choose_zoom(&mut self, factor: u8) {
         if self.document_id().is_some() && ZOOMS.contains(&factor) && self.viewer.zoom != factor {
-            self.viewer.zoom = factor;
-            self.viewer.origin = None;
-            self.refresh_document_view();
+            let anchor = self.current_zoom_anchor();
+            self.apply_zoom_with_anchor(factor, anchor, (0.5, 0.5));
         }
+    }
+
+    pub(super) fn zoom_step(&mut self, delta: i32) {
+        if self.document_id().is_none() {
+            return;
+        }
+        let next = step_zoom(self.viewer.zoom, delta);
+        if next != self.viewer.zoom {
+            self.playing = false;
+            let anchor = self.current_zoom_anchor();
+            self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
+        }
+    }
+
+    pub(super) fn zoom_at(&mut self, step: i32, x: i32, y: i32, width: i32, height: i32) {
+        if self.document_id().is_none() {
+            return;
+        }
+        let next = step_zoom(self.viewer.zoom, step);
+        if next == self.viewer.zoom {
+            return;
+        }
+        self.playing = false;
+        let Some(shown) = &self.shown else {
+            self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
+            return;
+        };
+        let header = &shown.picture.header;
+        if let Some(sample) = position_from_paint(header, x, y, width, height) {
+            let w = f64::from(width.max(1));
+            let h = f64::from(height.max(1));
+            let frac = (
+                ((f64::from(x) + 0.5) / w).clamp(0.0, 1.0),
+                ((f64::from(y) + 0.5) / h).clamp(0.0, 1.0),
+            );
+            self.apply_zoom_with_anchor(next, Some(sample), frac);
+        } else {
+            self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
+        }
+    }
+
+    pub(super) fn zoom_to_rect(&mut self, coded_luma: SampleRect) {
+        if self.document_id().is_none() {
+            return;
+        }
+        let Some(info) = self.viewer.info else {
+            return;
+        };
+        let Some((factor, origin)) = fit_rect_view(
+            info,
+            self.viewer.options.surface,
+            coded_luma,
+            self.stage_box,
+        ) else {
+            return;
+        };
+        self.playing = false;
+        self.viewer.zoom = factor;
+        self.viewer.origin = origin;
+        self.refresh_document_view();
+    }
+
+    pub(super) fn zoom_to_sample(&mut self) {
+        if self.document_id().is_none() {
+            return;
+        }
+        let Some(sample) = self.viewer.sample.as_ref() else {
+            return;
+        };
+        let point = (sample.point.x, sample.point.y);
+        self.playing = false;
+        let target_zoom = self.viewer.zoom.max(8);
+        self.apply_zoom_with_anchor(target_zoom, Some(point), (0.5, 0.5));
+    }
+
+    fn current_zoom_anchor(&self) -> Option<(u32, u32)> {
+        if self.viewer.zoom == 0
+            && let Some(sample) = &self.viewer.sample
+        {
+            return Some((sample.point.x, sample.point.y));
+        }
+        if let Some(shown) = &self.shown {
+            let header = &shown.picture.header;
+            return Some(viewport_center_sample(
+                header.view,
+                (header.frame_width, header.frame_height),
+                Some((header.width, header.height)),
+                self.stage_box,
+            ));
+        }
+        let rect = self.viewer.rect()?;
+        Some(viewport_center_sample(
+            self.viewer.view(self.stage_box),
+            (rect.width, rect.height),
+            None,
+            self.stage_box,
+        ))
+    }
+
+    fn apply_zoom_with_anchor(
+        &mut self,
+        factor: u8,
+        anchor: Option<(u32, u32)>,
+        fraction: (f64, f64),
+    ) {
+        self.viewer.zoom = factor;
+        if factor == 0 {
+            self.viewer.origin = None;
+        } else if let (Some(sample), Some(rect)) = (anchor, self.viewer.rect()) {
+            self.viewer.origin = Some(anchored_origin(
+                (rect.width, rect.height),
+                self.stage_box,
+                factor,
+                sample,
+                fraction,
+            ));
+        } else {
+            self.viewer.origin = None;
+        }
+        self.refresh_document_view();
     }
 
     fn refresh_document_view(&mut self) {
@@ -390,6 +706,10 @@ impl Preview {
     pub(super) fn viewer_view(&self, view: &mut StageView) {
         let surface = self.viewer.options.surface;
         let sample_plane = plane(surface);
+        let zoom_index = ZOOMS
+            .iter()
+            .position(|&factor| factor == self.viewer.zoom)
+            .unwrap_or(0);
         let mut result = ViewerView {
             surface: match surface {
                 PictureSurface::Rgb => 0,
@@ -401,11 +721,8 @@ impl Preview {
                 .viewer
                 .info
                 .is_none_or(|info| info.u.is_some() && info.v.is_some()),
-            zoom: ZOOMS
-                .iter()
-                .position(|&factor| factor == self.viewer.zoom)
-                .and_then(|index| i32::try_from(index).ok())
-                .unwrap_or(0),
+            tool: self.viewer.tool.as_index(),
+            zoom: i32::try_from(zoom_index).unwrap_or(0),
             magnification: view
                 .picture
                 .as_ref()
@@ -414,6 +731,8 @@ impl Preview {
                     PictureView::Native { .. } => 1,
                     PictureView::Zoom { factor, .. } => i32::from(factor),
                 }),
+            can_zoom_out: zoom_index > 0,
+            can_zoom_in: zoom_index + 1 < ZOOMS.len(),
             grain: self.viewer.options.grain == GrainPolicy::Apply,
             sample_plane: plane_label(sample_plane),
             can_sample: self.can_sample(),
@@ -578,4 +897,153 @@ pub(crate) fn position_in_view(
         }
     };
     (position.0 < frame.0 && position.1 < frame.1).then_some(position)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info_420(width: u32, height: u32) -> DocumentPictureInfo {
+        DocumentPictureInfo {
+            coded_width: width,
+            coded_height: height,
+            bit_depth: 8,
+            chroma: ChromaLayout::Yuv420,
+            y: SampleRect {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            },
+            u: Some(SampleRect {
+                x: 0,
+                y: 0,
+                width: width.div_ceil(2),
+                height: height.div_ceil(2),
+            }),
+            v: Some(SampleRect {
+                x: 0,
+                y: 0,
+                width: width.div_ceil(2),
+                height: height.div_ceil(2),
+            }),
+            color: None,
+            chroma_position: None,
+            film_grain: false,
+        }
+    }
+
+    #[test]
+    fn step_zoom_walks_supported_factors_and_clamps() {
+        assert_eq!(step_zoom(0, -1), 0);
+        assert_eq!(step_zoom(0, 1), 1);
+        assert_eq!(step_zoom(1, 1), 2);
+        assert_eq!(step_zoom(8, 1), 16);
+        assert_eq!(step_zoom(16, 1), 16);
+        assert_eq!(step_zoom(16, -1), 8);
+        assert_eq!(step_zoom(1, -1), 0);
+    }
+
+    #[test]
+    fn anchored_zoom_keeps_pointer_sample_under_cursor_and_clamps_edges() {
+        let stage = PictureBox::clamped(512, 256);
+        let frame = (512, 256);
+        // Sample (400, 200) sits at 75% across width and 50% down height.
+        let origin = anchored_origin(frame, stage, 4, (400, 200), (0.75, 0.5));
+        // Visible at 4x is 128x64 samples. 400 - 0.75 * 128 = 304; 200 - 0.5 * 64 = 168.
+        assert_eq!(origin, (304, 168));
+        // Mapping back at 75% x 50% of 512x256 paint rectangle hits (400, 200) exactly.
+        let hit = position_in_view(
+            PictureView::Zoom {
+                x: origin.0,
+                y: origin.1,
+                factor: 4,
+            },
+            frame,
+            384,
+            128,
+            512,
+            256,
+        );
+        assert_eq!(hit, Some((400, 200)));
+        // Edge clamping near top-left and bottom-right.
+        assert_eq!(anchored_origin(frame, stage, 8, (2, 2), (0.5, 0.5)), (0, 0));
+        assert_eq!(
+            anchored_origin(frame, stage, 8, (511, 255), (0.5, 0.5)),
+            (512 - 64, 256 - 32)
+        );
+    }
+
+    #[test]
+    fn position_in_view_rejects_outside_and_handles_half_open_bounds() {
+        assert_eq!(
+            position_in_view(PictureView::Fit, (512, 256), -1, 0, 512, 256),
+            None
+        );
+        assert_eq!(
+            position_in_view(PictureView::Fit, (512, 256), 512, 0, 512, 256),
+            None
+        );
+        assert_eq!(
+            position_in_view(PictureView::Fit, (512, 256), 511, 255, 512, 256),
+            Some((511, 255))
+        );
+        assert_eq!(
+            position_in_view(
+                PictureView::Zoom {
+                    x: 496,
+                    y: 240,
+                    factor: 8,
+                },
+                (512, 256),
+                127,
+                127,
+                128,
+                128,
+            ),
+            Some((511, 255))
+        );
+    }
+
+    #[test]
+    fn fit_rect_view_zooms_to_small_far_corner_block_and_respects_chroma_subsampling() {
+        let info = info_420(512, 256);
+        let stage = PictureBox::clamped(800, 480);
+        // 8x8 luma block in bottom-right corner (496, 240).
+        let (factor, origin) = fit_rect_view(
+            info,
+            PictureSurface::Rgb,
+            SampleRect {
+                x: 496,
+                y: 240,
+                width: 8,
+                height: 8,
+            },
+            stage,
+        )
+        .unwrap_or_else(|| unreachable!("valid luma fit"));
+        assert_eq!(factor, 16);
+        let (ox, oy) = origin.unwrap_or_else(|| unreachable!("expected origin"));
+        // 800/16 = 50 visible luma samples wide, 480/16 = 30 visible samples tall.
+        assert!(ox <= 496 && ox + 50 >= 504, "ox={ox}");
+        assert!(oy <= 240 && oy + 30 >= 248, "oy={oy}");
+
+        // On U chroma plane (4:2:0 -> 256x128), luma (496, 240, 8x8) maps to (248, 120, 4x4).
+        let (chroma_factor, chroma_origin) = fit_rect_view(
+            info,
+            PictureSurface::U,
+            SampleRect {
+                x: 496,
+                y: 240,
+                width: 8,
+                height: 8,
+            },
+            stage,
+        )
+        .unwrap_or_else(|| unreachable!("valid chroma fit"));
+        assert_eq!(chroma_factor, 16);
+        let (cx, cy) = chroma_origin.unwrap_or_else(|| unreachable!("expected chroma origin"));
+        assert!(cx <= 248 && cx + 50 >= 252, "cx={cx}");
+        assert!(cy <= 120 && cy + 30 >= 124, "cy={cy}");
+    }
 }

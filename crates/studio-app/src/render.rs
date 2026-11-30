@@ -40,8 +40,9 @@ use crate::queue::{Ending, Item, ItemState};
 use crate::simple::{self, Priority, Quality};
 use crate::state::{AppState, Mode, RelatedPreview, Severity};
 use crate::ui::{
-    AppWindow, BlockMotionView, CheckRow, Fact, JobRow, JobView, Notice, Playback, QueueRow,
-    RowState, SourceView, StageState, Tone, ViewMode, WorkspaceView,
+    AppWindow, BlockMotionView, CheckRow, Fact, FilmstripCellState, FilmstripItem, FilmstripUi,
+    JobRow, JobView, Notice, Playback, QueueRow, RowState, SourceView, StageState, Tone, ViewMode,
+    WorkspaceView,
 };
 use crate::workspace::Workspace;
 
@@ -583,6 +584,9 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
                 .collect(),
         ));
     }
+    if dirty.thumbs || dirty.view || dirty.picture {
+        render_filmstrip(window, preview);
+    }
     if dirty.view {
         let motion = window.global::<BlockMotionView>();
         let (picture, message) = match preview.reference_preview() {
@@ -601,8 +605,11 @@ pub fn render_preview(window: &AppWindow, state: &AppState, preview: &Preview, d
 fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
     playback.set_surface(viewer.surface);
     playback.set_chroma(viewer.chroma);
+    playback.set_tool(viewer.tool);
     playback.set_zoom(viewer.zoom);
     playback.set_magnification(viewer.magnification);
+    playback.set_can_zoom_out(viewer.can_zoom_out);
+    playback.set_can_zoom_in(viewer.can_zoom_in);
     playback.set_grain(viewer.grain);
     playback.set_viewer_geometry(viewer.geometry.into());
     playback.set_viewer_policy(viewer.policy.into());
@@ -622,6 +629,42 @@ fn render_viewer(playback: &Playback<'_>, viewer: crate::preview::ViewerView) {
             .into(),
     );
     playback.set_sample_copy(viewer.sample_copy.into());
+    playback.set_has_sample_selection(viewer.sample_point.is_some());
+}
+
+/// Pushes the Analyze thumbnail filmstrip state into `FilmstripUi`.
+pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
+    let ui = window.global::<FilmstripUi>();
+    let strip = preview.filmstrip();
+    ui.set_available(strip.available);
+    ui.set_total(i32::try_from(strip.total).unwrap_or(i32::MAX));
+    ui.set_first_visible(i32::try_from(strip.first_visible).unwrap_or(i32::MAX));
+    ui.set_visible_count(i32::try_from(strip.visible_count).unwrap_or(8));
+    ui.set_following(strip.following);
+    ui.set_status(strip.status.into());
+    let items: Vec<FilmstripItem> = strip
+        .items
+        .into_iter()
+        .map(|item| FilmstripItem {
+            ordinal: i32::try_from(item.ordinal).unwrap_or(i32::MAX),
+            label: item.label.into(),
+            time_text: item.time_text.into(),
+            rap: item.rap,
+            redisplay: item.redisplay,
+            committed: item.committed,
+            pending: item.pending,
+            state: match item.state {
+                crate::preview::FilmstripCellState::Queued => FilmstripCellState::Queued,
+                crate::preview::FilmstripCellState::Decoding => FilmstripCellState::Decoding,
+                crate::preview::FilmstripCellState::Picture => FilmstripCellState::Picture,
+                crate::preview::FilmstripCellState::Unavailable => FilmstripCellState::Unavailable,
+                crate::preview::FilmstripCellState::NoOutput => FilmstripCellState::NoOutput,
+            },
+            image: image(item.picture),
+            accessible: item.accessible.into(),
+        })
+        .collect();
+    ui.set_items(model(items));
 }
 
 fn image(picture: Option<&Picture>) -> Image {
