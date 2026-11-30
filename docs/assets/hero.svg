@@ -1,6 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 520" role="img" aria-labelledby="t d">
+  <!-- SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
   <title id="t">splot studio</title>
-  <desc id="d">splot studio: a native Rust AV2 encoder workbench.</desc>
+  <desc id="d">splot studio: encode, inspect and compare AV2 video in one native desktop app.</desc>
   <defs>
     <linearGradient id="word" x1="0" y1="0" x2="1" y2="0">
       <stop offset="0" stop-color="#5ee7ff"/>
@@ -27,8 +28,8 @@
     <circle class="drift-a" cx="360" cy="200" r="380" fill="url(#glowA)"/>
     <circle class="drift-b" cx="980" cy="330" r="360" fill="url(#glowB)"/>
     <circle class="drift-c" cx="700" cy="520" r="320" fill="url(#glowC)"/>
-    <text x="640" y="268" text-anchor="middle" font-size="184" font-weight="700" letter-spacing="-8" fill="url(#word)">splot studio</text>
-    <text x="640" y="346" text-anchor="middle" font-size="40" font-weight="600" letter-spacing="-0.5" fill="#f5f5f7">The AV2 encoder workbench.</text>
-    <text x="640" y="398" text-anchor="middle" font-size="22" font-weight="400" letter-spacing="0.2" fill="#a1a1aa">Native Rust. Slint UI. Local processing.</text>
+    <text x="640" y="264" text-anchor="middle" font-size="160" font-weight="700" letter-spacing="-7" fill="url(#word)">splot studio</text>
+    <text x="640" y="346" text-anchor="middle" font-size="40" font-weight="600" letter-spacing="-0.5" fill="#f5f5f7">AV2. Encode it. Inspect it. Compare it.</text>
+    <text x="640" y="398" text-anchor="middle" font-size="22" font-weight="400" letter-spacing="0.2" fill="#a1a1aa">The native desktop workbench, in safe Rust and Slint.</text>
   </g>
 </svg>
