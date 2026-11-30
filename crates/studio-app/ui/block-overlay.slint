@@ -4,7 +4,7 @@
 import { ComboBox } from "std-widgets.slint";
 import { BlockMotionPane, BlockMotionView, MotionDrawing } from "block-motion.slint";
 import { CoefficientsPane, CoefficientView } from "coefficients.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
@@ -59,43 +59,44 @@ export component BlockOverlayMenu inherits ComboBox {
     selected => { BlockOverlay.choose(self.current-index); }
 }
 
+export component BlockOverlayToolbar inherits HorizontalLayout {
+    spacing: Tokens.space-2;
+
+    ComboBox {
+        width: 130px;
+        model: ["Picture plane", "Y luma", "U chroma", "V chroma"];
+        current-index <=> BlockOverlay.plane;
+        accessible-label: "Overlay plane";
+        selected => { BlockOverlay.choose-plane(self.current-index); }
+    }
+
+    if BlockOverlay.mode == 5: ComboBox {
+        width: 170px;
+        model: ["Intra Block Copy", "Palette", "Data-driven Intra", "Chroma From Luma"];
+        current-index <=> BlockOverlay.tool;
+        accessible-label: "Observed prediction tool";
+        selected => { BlockOverlay.choose-tool(self.current-index); }
+    }
+
+    Rectangle { horizontal-stretch: 1; }
+
+    if BlockOverlay.busy: ActionButton {
+        compact: true;
+        text: "Stop";
+        description: "Stop capturing decoder evidence.";
+        clicked => { BlockOverlay.stop(); }
+    }
+}
+
 export component BlockOverlayPanel inherits VerticalLayout {
     callback followed();
     callback copy(string);
     spacing: Tokens.space-2;
 
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-
-        ComboBox {
-            width: 130px;
-            model: ["Picture plane", "Y luma", "U chroma", "V chroma"];
-            current-index <=> BlockOverlay.plane;
-            accessible-label: "Overlay plane";
-            selected => { BlockOverlay.choose-plane(self.current-index); }
-        }
-
-        if BlockOverlay.mode == 5: ComboBox {
-            width: 170px;
-            model: ["Intra Block Copy", "Palette", "Data-driven Intra", "Chroma From Luma"];
-            current-index <=> BlockOverlay.tool;
-            accessible-label: "Observed prediction tool";
-            selected => { BlockOverlay.choose-tool(self.current-index); }
-        }
-
-        Caption {
-            horizontal-stretch: 1;
-            text: BlockOverlay.status;
-            wrap: word-wrap;
-            vertical-alignment: center;
-            accessible-live-region: polite;
-        }
-
-        if BlockOverlay.busy: LinkButton {
-            text: "Stop";
-            description: "Stop capturing decoder evidence.";
-            clicked => { BlockOverlay.stop(); }
-        }
+    if BlockOverlay.status != "": Caption {
+        text: BlockOverlay.status;
+        wrap: word-wrap;
+        accessible-live-region: polite;
     }
 
     Caption {
@@ -103,12 +104,11 @@ export component BlockOverlayPanel inherits VerticalLayout {
         wrap: word-wrap;
     }
 
-    if BlockOverlay.rows.length > 0: HorizontalLayout {
-        spacing: Tokens.space-3;
+    if BlockOverlay.rows.length > 0: VerticalLayout {
+        spacing: Tokens.space-2;
 
         records := KeyboardFocus {
             horizontal-stretch: 1;
-            min-width: 260px;
             height: BlockOverlay.rows.length * 24px;
             accessible-role: list;
             accessible-label: "Decoder regions";
@@ -204,7 +204,8 @@ export component BlockOverlayPanel inherits VerticalLayout {
             if EncoderDecisions.block-selected: HorizontalLayout {
                 alignment: start;
 
-                LinkButton {
+                ActionButton {
+                    compact: true;
                     text: "Encoder Decisions";
                     description: EncoderDecisions.can-explain
                         ? "Show what the encoder recorded for this block in its verified decision trace"

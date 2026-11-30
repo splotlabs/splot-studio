@@ -336,18 +336,28 @@ impl Rig {
         let (left, top, bottom) = (ring.0 + 3, ring.1 + 3, ring.3 - 2);
         let height = SIZE.1 as usize;
         #[allow(clippy::cast_precision_loss)]
-        let (delta, y) = if at_top {
-            (60.0 - bottom as f32, 50)
+        let (scroll_x, scroll_y) = (
+            (left + x) as f32,
+            usize::midpoint(top, bottom.min(height)) as f32,
+        );
+        #[allow(clippy::cast_precision_loss)]
+        let delta = if at_top {
+            60.0 - bottom as f32
         } else {
-            ((height - 20) as f32 - top as f32, height - 10)
+            (height - 20) as f32 - top as f32
         };
         let window = self.window.window();
         window.dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(10.0, 300.0),
+            position: slint::LogicalPosition::new(scroll_x, scroll_y),
             delta_x: 0.0,
             delta_y: delta,
         });
         let cut = self.ring();
+        let y = if at_top {
+            (cut.1 + 14).max(50).min(cut.3.saturating_sub(10))
+        } else {
+            (cut.1 + 13).min(height - 10)
+        };
         self.press(if at_top { Key::Tab } else { Key::Backtab });
         #[allow(clippy::cast_precision_loss)]
         let position = slint::LogicalPosition::new((left + x) as f32, y as f32);
@@ -769,6 +779,18 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     entropy::inspect(&mut rig, &scratch, &clipboard);
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
+
+    let stable_size = rig.window.window().size();
+    for tab in 0..8 {
+        rig.global().invoke_evidence_view(tab);
+        rig.idle("stable window size across Analyze inspector tabs");
+        let _ = rig.pixels();
+        assert_eq!(
+            rig.window.window().size(),
+            stable_size,
+            "switching to Analyze inspector tab {tab} resized the window"
+        );
+    }
 }
 
 /// A malformed trailing bit has a native rule, a known bit position and
@@ -965,21 +987,26 @@ fn offsets_are_never_cut(rig: &Rig) {
     // Each selected row has the accent bar at its left edge; the rest of
     // the row is its tint, except the offset's glyphs.
     let (x0, y0) = rig
-        .find_bar((0x63, 0x42, 0xD6), 20)
+        .find_bar((0x63, 0x42, 0xD6), 40)
         .unwrap_or_else(|| unreachable!("no selected row"));
     let width = SIZE.0 as usize;
     let pixels = rig.pixels();
     let ink = |top: usize| {
+        let row_end = (x0 + 3..width)
+            .take_while(|&x| {
+                let p = pixels[top * width + x];
+                (p.r, p.g, p.b) == (0xE9, 0xE4, 0xFB)
+            })
+            .last()
+            .map_or(x0 + 3, |x| x + 1);
         let columns: Vec<usize> = (x0 + 3..width)
             .filter(|&x| {
                 (top..top + 24).any(|y| {
                     let p = pixels[y * width + x];
-                    (p.r, p.g, p.b) != (0xE9, 0xE4, 0xFB)
-                        && (p.r, p.g, p.b) != (0x63, 0x42, 0xD6)
+                    (p.r, p.g, p.b) != (0xE9, 0xE4, 0xFB) && (p.r, p.g, p.b) != (0x63, 0x42, 0xD6)
                 })
             })
-            // The row ends 10 px before the navigator's edge.
-            .take_while(|&x| x < x0 + 310)
+            .take_while(|&x| x < row_end)
             .collect();
         columns.last().map_or(0, |last| last - columns[0])
     };

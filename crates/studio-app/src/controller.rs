@@ -112,9 +112,6 @@ fn with(ctl: &Weak<Controller>, f: impl FnOnce(&Rc<Controller>)) {
     }
 }
 
-/// How long after a size change the fitted size is asserted once more.
-const FIT_SETTLE: Duration = Duration::from_millis(300);
-
 /// How long the picture area's size must hold before pictures are asked
 /// for at the new size (moving between screens can change it repeatedly).
 pub(super) const RESIZE_SETTLE: Duration = Duration::from_millis(150);
@@ -139,20 +136,6 @@ fn physical(logical: f32, scale: f32) -> i64 {
         value.clamp(-1e9, 1e9) as i64
     } else {
         0
-    }
-}
-
-/// Fits the card without requesting a size the window already has.
-fn fit(window: &slint::Weak<AppWindow>) {
-    if let Some(window) = window.upgrade() {
-        let size = slint::LogicalSize::new(window.get_fitted_width(), window.get_fitted_height());
-        let native = window.window();
-        if size.width > 0.0
-            && size.height > 0.0
-            && size.to_physical(native.scale_factor()) != native.size()
-        {
-            native.set_size(size);
-        }
     }
 }
 
@@ -221,16 +204,6 @@ impl Controller {
                         ctl.reveal(path);
                     }
                 });
-            }
-        });
-        window.on_fit_changed({
-            let weak = window.as_weak();
-            move || {
-                fit(&weak);
-                // Again once the compositor has answered: on GNOME Wayland a late
-                // configure for the previous size can otherwise win.
-                let weak = weak.clone();
-                Timer::single_shot(FIT_SETTLE, move || fit(&weak));
             }
         });
         window.on_quit_requested(|| {

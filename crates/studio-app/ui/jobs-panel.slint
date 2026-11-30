@@ -1,0 +1,438 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// Shared Jobs popup and job list: encodes, stream reads, validations and
+// decoded exports running while the window is open.
+
+import { Button, ScrollView } from "std-widgets.slint";
+import { ActionButton, Bar, Caption, Label, LinkButton, StatusBadge, Tone } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+export enum JobAction { clone-settings, reencode, final-pass, analyze, compare }
+
+export struct JobRow {
+    kind: string,
+    name: string,
+    state: string,
+    tone: Tone,
+    detail: string,
+    progress-known: bool,
+    progress: float,
+    can-cancel: bool,
+    can-show: bool,
+    can-export: bool,
+    can-remove: bool,
+    can-clone-settings: bool,
+    can-reencode: bool,
+    can-encode-with-pass: bool,
+    can-open-result: bool,
+    accessible: string,
+}
+
+export component JobList inherits VerticalLayout {
+    in property <[JobRow]> jobs;
+    in property <bool> actions-enabled;
+    in property <string> actions-reason;
+    callback show(int);
+    callback cancel(int);
+    callback export-report(int, bool);
+    callback remove(int);
+    callback action(int, JobAction);
+
+    spacing: Tokens.space-2;
+    accessible-role: list;
+    accessible-label: "Jobs";
+
+    for job[i] in root.jobs: Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: Tokens.surface;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
+        accessible-role: list-item;
+        accessible-label: job.accessible;
+        accessible-item-index: i;
+        accessible-item-count: root.jobs.length;
+
+        VerticalLayout {
+            padding: Tokens.space-3;
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: job.kind + " · " + job.name;
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    overflow: elide;
+                    vertical-alignment: center;
+                    accessible-role: none;
+                }
+
+                StatusBadge {
+                    text: job.state;
+                    tone: job.tone;
+                }
+            }
+
+            Text {
+                text: job.detail;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+
+            if job.progress-known: Bar {
+                known: true;
+                fraction: job.progress;
+                value-text: job.detail;
+            }
+
+            if job.can-show || job.can-cancel || job.can-remove || job.can-export || job.can-open-result || job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: VerticalLayout {
+                spacing: Tokens.space-1;
+
+                if job.can-show || job.can-cancel || job.can-remove: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+
+                    if job.can-show: ActionButton {
+                        compact: true;
+                        property <bool> export-file: job.kind == "Export Y4M" || job.kind == "Export raw" || job.kind == "Frame hashes";
+                        text: job.kind == "Validate" ? "Open in Analyze" : self.export-file ? "Show in Folder" : "Show";
+                        description: job.kind == "Validate" ? "Open validation for " + job.name + " in Analyze"
+                            : self.export-file ? "Show the export of " + job.name + " in its folder"
+                            : "Show " + job.name + " in its workspace";
+                        clicked => {
+                            root.show(i);
+                        }
+                    }
+
+                    if job.can-cancel: ActionButton {
+                        compact: true;
+                        text: "Cancel";
+                        description: "Stop " + job.kind + " · " + job.name;
+                        clicked => {
+                            root.cancel(i);
+                        }
+                    }
+
+                    if job.can-remove: LinkButton {
+                        text: "Remove";
+                        quiet: true;
+                        description: "Remove this job from the list. Published files stay in their folders.";
+                        clicked => { root.remove(i); }
+                    }
+                }
+
+                if job.can-export: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-3;
+
+                    LinkButton {
+                        text: "Full report JSON…";
+                        quiet: true;
+                        description: "Save the full validation report for " + job.name + " as JSON";
+                        clicked => { root.export-report(i, true); }
+                    }
+
+                    LinkButton {
+                        text: "Full report text…";
+                        quiet: true;
+                        description: "Save the full validation report for " + job.name + " as text";
+                        clicked => { root.export-report(i, false); }
+                    }
+                }
+
+                if job.can-open-result: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-3;
+
+                    LinkButton {
+                        text: "Open in Analyze";
+                        quiet: true;
+                        description: "Inspect the converted file of " + job.name + " in Analyze";
+                        clicked => { root.action(i, JobAction.analyze); }
+                    }
+
+                    LinkButton {
+                        text: "Compare with Source";
+                        quiet: true;
+                        description: "Pair the converted file of " + job.name + " with the source that its job read";
+                        clicked => { root.action(i, JobAction.compare); }
+                    }
+                }
+
+                if job.can-clone-settings || job.can-reencode || job.can-encode-with-pass: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-3;
+
+                    if job.can-clone-settings: LinkButton {
+                        text: "Clone settings";
+                        quiet: true;
+                        enabled: root.actions-enabled;
+                        description: "Review the settings recorded for " + job.name + ". Studio adds its source to the list as a new file.";
+                        clicked => { root.action(i, JobAction.clone-settings); }
+                    }
+
+                    if job.can-reencode: LinkButton {
+                        text: "Re-encode";
+                        quiet: true;
+                        enabled: root.actions-enabled;
+                        description: "Review a new encode with the settings recorded for " + job.name;
+                        clicked => { root.action(i, JobAction.reencode); }
+                    }
+
+                    if job.can-encode-with-pass: LinkButton {
+                        text: "Encode with pass";
+                        quiet: true;
+                        enabled: root.actions-enabled;
+                        description: "Review an encode that uses the first pass for " + job.name;
+                        clicked => { root.action(i, JobAction.final-pass); }
+                    }
+                }
+
+                if (job.can-clone-settings || job.can-reencode || job.can-encode-with-pass) && !root.actions-enabled && root.actions-reason != "": Caption {
+                    text: root.actions-reason;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+export component JobsPanel inherits Rectangle {
+    in property <[JobRow]> jobs;
+    in property <bool> job-can-generate-pass;
+    in property <bool> job-actions-enabled;
+    in property <string> job-actions-reason;
+    in property <string> job-related-title;
+    in property <string> job-related-detail;
+    in property <bool> job-related-ready;
+    in property <bool> job-related-failed;
+    in property <string> report-dialog-error;
+    in property <bool> validation-active;
+    in property <string> validation-job-notice;
+    in property <string> export-job-notice;
+    in property <bool> export-active;
+
+    callback close();
+    callback show(int);
+    callback cancel(int);
+    callback export-report(int, bool);
+    callback remove(int);
+    callback action(int, JobAction);
+    callback generate-pass();
+    callback related-approve();
+    callback related-decline();
+    callback stop-validation-batch();
+    callback stop-export-batch();
+
+    background: Tokens.raised;
+    border-color: Tokens.border-strong;
+    border-width: 1px;
+    border-radius: Tokens.radius-large;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: #00000059;
+    drop-shadow-offset-y: 8px;
+    accessible-role: groupbox;
+    accessible-label: "Jobs";
+
+    property <int> count: root.jobs.length;
+    changed count => {
+        jobs-close.focus();
+    }
+
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: Tokens.space-4;
+            spacing: Tokens.space-3;
+
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: "Jobs";
+                    color: Tokens.text;
+                    font-size: Tokens.type-title * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                    vertical-alignment: center;
+                }
+
+                Caption {
+                    text: root.jobs.length == 0
+                        ? "Idle"
+                        : root.jobs.length == 1 ? "1 job" : root.jobs.length + " jobs";
+                    vertical-alignment: center;
+                }
+            }
+
+            Caption {
+                text: root.jobs.length == 0
+                    ? "Encodes, stream reads, validations and exports appear here."
+                    : "Jobs run while the window is open.";
+            }
+
+            if root.validation-job-notice != "": Caption {
+                text: root.validation-job-notice;
+                wrap: word-wrap;
+            }
+
+            if root.validation-active: HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    compact: true;
+                    text: "Stop Validation Batch";
+                    description: "Cancel the remaining validation files and keep completed results";
+                    clicked => {
+                        root.stop-validation-batch();
+                        jobs-close.focus();
+                    }
+                }
+            }
+
+            if root.export-job-notice != "": Caption {
+                text: root.export-job-notice;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+
+            if root.export-active: HorizontalLayout {
+                alignment: start;
+                ActionButton {
+                    compact: true;
+                    text: "Stop Export Batch";
+                    description: "Cancel remaining exports and keep completed files.";
+                    clicked => {
+                        root.stop-export-batch();
+                        jobs-close.focus();
+                    }
+                }
+            }
+
+            if root.report-dialog-error != "": Caption {
+                text: root.report-dialog-error;
+                color: Tokens.error;
+                wrap: word-wrap;
+            }
+
+            ScrollView {
+                min-height: 0px;
+                vertical-stretch: 1;
+                content-width: self.visible-width;
+                content-height: jobs-body.preferred-height;
+                horizontal-scrollbar-policy: always-off;
+
+                jobs-body := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    spacing: Tokens.space-2;
+                    padding-right: Tokens.space-2;
+
+                    if root.job-can-generate-pass && root.job-related-title == "": HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            compact: true;
+                            text: "Generate first pass…";
+                            description: "Review a first pass for the selected source and its variable bitrate settings";
+                            clicked => { root.generate-pass(); }
+                        }
+                    }
+
+                    if root.job-related-title != "": Rectangle {
+                        border-radius: Tokens.radius-medium;
+                        background: Tokens.surface;
+                        border-width: 1px;
+                        border-color: root.job-related-failed ? Tokens.error : Tokens.border;
+
+                        VerticalLayout {
+                            padding: Tokens.space-3;
+                            spacing: Tokens.space-2;
+
+                            Label {
+                                text: root.job-related-title;
+                                wrap: word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: Tokens.space-2;
+
+                                if root.job-related-ready: Button {
+                                    text: "Confirm";
+                                    accessible-label: "Confirm " + root.job-related-title;
+                                    clicked => { root.related-approve(); }
+                                }
+
+                                ActionButton {
+                                    compact: true;
+                                    text: root.job-related-failed ? "Dismiss" : "Cancel";
+                                    description: "Close this job preview";
+                                    init => { self.focus(); }
+                                    clicked => { root.related-decline(); }
+                                }
+                            }
+
+                            if root.job-related-detail != "": Caption {
+                                text: root.job-related-detail;
+                                color: root.job-related-failed ? Tokens.error : Tokens.text-secondary;
+                                wrap: char-wrap;
+                            }
+                        }
+                    }
+
+                    if root.jobs.length > 0: JobList {
+                        jobs: root.jobs;
+                        actions-enabled: root.job-actions-enabled;
+                        actions-reason: root.job-actions-reason;
+                        show(i) => {
+                            root.show(i);
+                            root.close();
+                        }
+                        cancel(i) => {
+                            root.cancel(i);
+                            jobs-close.focus();
+                        }
+                        action(i, act) => {
+                            root.action(i, act);
+                        }
+                        export-report(i, json) => {
+                            root.export-report(i, json);
+                        }
+                        remove(i) => {
+                            root.remove(i);
+                            jobs-close.focus();
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                alignment: end;
+
+                jobs-close := Button {
+                    text: "Close";
+                    init => {
+                        self.focus();
+                    }
+                    clicked => {
+                        root.close();
+                    }
+                }
+            }
+        }
+    }
+}

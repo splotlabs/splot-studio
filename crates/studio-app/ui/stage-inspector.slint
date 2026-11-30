@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, LineEdit } from "std-widgets.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
@@ -88,12 +88,12 @@ component StagePictures inherits VerticalLayout {
     HorizontalLayout {
         spacing: Tokens.space-2;
         Caption {
-            width: left.width;
+            horizontal-stretch: 1;
             text: StageInspector.label-a;
             wrap: word-wrap;
         }
         Caption {
-            width: right.width;
+            horizontal-stretch: 1;
             text: StageInspector.label-b;
             wrap: word-wrap;
         }
@@ -114,166 +114,186 @@ component StagePictures inherits VerticalLayout {
     }
 }
 
-export component StageControls inherits VerticalLayout {
+export component StageControls inherits ScrollView {
     callback copy(string);
-    spacing: Tokens.space-2;
+    min-height: 120px;
+    horizontal-scrollbar-policy: always-off;
+    content-width: self.visible-width;
+    content-height: body.preferred-height;
 
-    Caption {
-        text: StageInspector.status;
-        wrap: word-wrap;
-        accessible-live-region: polite;
-    }
-
-    HorizontalLayout {
+    body := VerticalLayout {
+        width: root.visible-width;
+        height: self.preferred-height;
+        padding: Tokens.space-1;
         spacing: Tokens.space-2;
-        ComboBox {
-            width: 106px;
-            model: ["Y luma", "U chroma", "V chroma"];
-            current-index <=> StageInspector.plane;
-            accessible-label: "Capture plane";
-            selected => { StageInspector.choose-plane(self.current-index); }
-            enabled: !StageInspector.busy;
-        }
-        Caption { text: "X"; vertical-alignment: center; }
-        capture-x := Coordinate {
-            coordinate: StageInspector.origin-x;
-            placeholder-text: "Column";
-            accessible-label: "Capture column";
-            enabled: !StageInspector.busy;
-            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
-        }
-        Caption { text: "Y"; vertical-alignment: center; }
-        capture-y := Coordinate {
-            coordinate: StageInspector.origin-y;
-            placeholder-text: "Row";
-            accessible-label: "Capture row";
-            enabled: !StageInspector.busy;
-            accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
-        }
-    }
 
-    HorizontalLayout {
-        spacing: Tokens.space-2;
-        LinkButton {
-            text: "Use Block Origin";
-            description: "Use the selected block's column and row on the luma plane.";
-            enabled: StageInspector.can-use-block && !StageInspector.busy;
-            clicked => {
-                StageInspector.use-block();
-                capture-x.text = StageInspector.origin-x;
-                capture-y.text = StageInspector.origin-y;
-            }
-        }
-        if StageInspector.busy: LinkButton {
-            text: "Stop";
-            description: "Stop the stage replay.";
-            enabled: !StageInspector.stopping;
-            clicked => { StageInspector.stop(); }
-        }
-        if !StageInspector.busy: LinkButton {
-            text: "Capture";
-            description: "Decode the selected frame and capture up to 32 by 32 samples.";
-            enabled: StageInspector.can-capture;
-            clicked => { StageInspector.capture(StageInspector.plane, capture-x.text, capture-y.text, StageInspector.include-grain); }
-        }
-    }
-
-    ToggleChip {
-        text: "Capture Film Grain";
-        label: "Capture film grain";
-        description: "Synthesize grain for the direct display of the selected coded frame.";
-        checked: StageInspector.include-grain;
-        enabled: !StageInspector.busy;
-        toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
-    }
-
-    if StageInspector.has-evidence: VerticalLayout {
-        spacing: Tokens.space-2;
-        ComboBox {
-            model: StageInspector.choices;
-            current-index <=> StageInspector.stage-a;
-            accessible-label: "Stage A";
-            selected => { StageInspector.choose(false, self.current-index); }
-        }
-        ComboBox {
-            model: StageInspector.choices;
-            current-index <=> StageInspector.stage-b;
-            accessible-label: "Stage B";
-            selected => { StageInspector.choose(true, self.current-index); }
-        }
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            ComboBox {
-                model: ["A and B", "Signed B − A", "Absolute |B − A|"];
-                current-index <=> StageInspector.mode;
-                accessible-label: "Comparison mode";
-                selected => { StageInspector.choose-mode(self.current-index); }
-            }
-            ComboBox {
-                model: ["Fit", "2×", "4×", "8×"];
-                current-index <=> StageInspector.zoom;
-                accessible-label: "Linked zoom";
-                selected => { StageInspector.choose-zoom(self.current-index); }
-            }
-        }
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            Caption { text: StageInspector.mode == 0 ? "Display gain" : "Difference gain"; vertical-alignment: center; }
-            ComboBox {
-                model: ["1×", "4×", "16×"];
-                current-index <=> StageInspector.gain;
-                accessible-label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
-                accessible-description: "Display gain changes the image only.";
-                selected => { StageInspector.choose-gain(self.current-index); }
-            }
-        }
-        StagePictures { }
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-            Caption { text: "X"; vertical-alignment: center; }
-            read-x := Coordinate {
-                coordinate: StageInspector.sample-x;
-                placeholder-text: "Column";
-                accessible-label: "Sample column";
-                accepted(text) => { StageInspector.sample(text, read-y.text); }
-            }
-            Caption { text: "Y"; vertical-alignment: center; }
-            read-y := Coordinate {
-                coordinate: StageInspector.sample-y;
-                placeholder-text: "Row";
-                accessible-label: "Sample row";
-                accepted(text) => { StageInspector.sample(read-x.text, text); }
-            }
-            LinkButton {
-                text: "Read";
-                description: "Read the exact sample values at these coordinates.";
-                clicked => { StageInspector.sample(read-x.text, read-y.text); }
-            }
-        }
         Caption {
-            text: StageInspector.sample-heading;
+            text: StageInspector.status;
             wrap: word-wrap;
             accessible-live-region: polite;
         }
-        if StageInspector.sample-values.length > 0: VerticalLayout {
-            accessible-role: list;
-            accessible-label: "Exact sample values";
-            for row[index] in StageInspector.sample-values: Rectangle {
-                accessible-role: list-item;
-                accessible-label: row.label + " " + row.value;
-                accessible-item-index: index;
-                accessible-item-count: StageInspector.sample-values.length;
-                HorizontalLayout {
-                    spacing: Tokens.space-2;
-                    Caption { width: 68px; text: row.label; accessible-role: none; }
-                    Caption { text: row.value; accessible-role: none; }
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            ComboBox {
+                width: 106px;
+                model: ["Y luma", "U chroma", "V chroma"];
+                current-index <=> StageInspector.plane;
+                accessible-label: "Capture plane";
+                selected => { StageInspector.choose-plane(self.current-index); }
+                enabled: !StageInspector.busy;
+            }
+            Caption { text: "X"; vertical-alignment: center; }
+            capture-x := Coordinate {
+                coordinate: StageInspector.origin-x;
+                placeholder-text: "Column";
+                accessible-label: "Capture column";
+                enabled: !StageInspector.busy;
+                accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
+            }
+            Caption { text: "Y"; vertical-alignment: center; }
+            capture-y := Coordinate {
+                coordinate: StageInspector.origin-y;
+                placeholder-text: "Row";
+                accessible-label: "Capture row";
+                enabled: !StageInspector.busy;
+                accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
+            }
+        }
+
+        HorizontalLayout {
+            spacing: Tokens.space-2;
+            ActionButton {
+                compact: true;
+                text: "Use Block Origin";
+                description: "Use the selected block's column and row on the luma plane.";
+                enabled: StageInspector.can-use-block && !StageInspector.busy;
+                clicked => {
+                    StageInspector.use-block();
+                    capture-x.text = StageInspector.origin-x;
+                    capture-y.text = StageInspector.origin-y;
+                }
+            }
+            ActionButton {
+                compact: true;
+                primary: !StageInspector.busy;
+                text: StageInspector.busy ? "Stop" : "Capture";
+                description: StageInspector.busy
+                    ? "Stop the stage replay."
+                    : "Decode the selected frame and capture up to 32 by 32 samples.";
+                enabled: StageInspector.busy ? !StageInspector.stopping : StageInspector.can-capture;
+                clicked => {
+                    if StageInspector.busy {
+                        StageInspector.stop();
+                    } else {
+                        StageInspector.capture(StageInspector.plane, capture-x.text, capture-y.text, StageInspector.include-grain);
+                    }
                 }
             }
         }
-        if StageInspector.can-copy: LinkButton {
-            text: "Copy Samples";
-            description: "Copy the coordinates, exact values and difference.";
-            clicked => { root.copy(StageInspector.sample-text); }
+
+        ToggleChip {
+            text: "Capture Film Grain";
+            label: "Capture film grain";
+            description: "Synthesize grain for the direct display of the selected coded frame.";
+            checked: StageInspector.include-grain;
+            enabled: !StageInspector.busy;
+            toggled => { StageInspector.choose-grain(!StageInspector.include-grain); }
+        }
+
+        if StageInspector.has-evidence: VerticalLayout {
+            spacing: Tokens.space-2;
+            ComboBox {
+                model: StageInspector.choices;
+                current-index <=> StageInspector.stage-a;
+                accessible-label: "Stage A";
+                selected => { StageInspector.choose(false, self.current-index); }
+            }
+            ComboBox {
+                model: StageInspector.choices;
+                current-index <=> StageInspector.stage-b;
+                accessible-label: "Stage B";
+                selected => { StageInspector.choose(true, self.current-index); }
+            }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                ComboBox {
+                    model: ["A and B", "Signed B − A", "Absolute |B − A|"];
+                    current-index <=> StageInspector.mode;
+                    accessible-label: "Comparison mode";
+                    selected => { StageInspector.choose-mode(self.current-index); }
+                }
+                ComboBox {
+                    model: ["Fit", "2×", "4×", "8×"];
+                    current-index <=> StageInspector.zoom;
+                    accessible-label: "Linked zoom";
+                    selected => { StageInspector.choose-zoom(self.current-index); }
+                }
+            }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Caption { text: StageInspector.mode == 0 ? "Display gain" : "Difference gain"; vertical-alignment: center; }
+                ComboBox {
+                    model: ["1×", "4×", "16×"];
+                    current-index <=> StageInspector.gain;
+                    accessible-label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
+                    accessible-description: "Display gain changes the image only.";
+                    selected => { StageInspector.choose-gain(self.current-index); }
+                }
+            }
+            StagePictures { }
+            HorizontalLayout {
+                spacing: Tokens.space-2;
+                Caption { text: "X"; vertical-alignment: center; }
+                read-x := Coordinate {
+                    coordinate: StageInspector.sample-x;
+                    placeholder-text: "Column";
+                    accessible-label: "Sample column";
+                    accepted(text) => { StageInspector.sample(text, read-y.text); }
+                }
+                Caption { text: "Y"; vertical-alignment: center; }
+                read-y := Coordinate {
+                    coordinate: StageInspector.sample-y;
+                    placeholder-text: "Row";
+                    accessible-label: "Sample row";
+                    accepted(text) => { StageInspector.sample(read-x.text, text); }
+                }
+                ActionButton {
+                    compact: true;
+                    text: "Read";
+                    description: "Read the exact sample values at these coordinates.";
+                    clicked => { StageInspector.sample(read-x.text, read-y.text); }
+                }
+            }
+            Caption {
+                text: StageInspector.sample-heading;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+            if StageInspector.sample-values.length > 0: VerticalLayout {
+                accessible-role: list;
+                accessible-label: "Exact sample values";
+                for row[index] in StageInspector.sample-values: Rectangle {
+                    background: Math.mod(index, 2) == 1 ? Tokens.zebra : transparent;
+                    accessible-role: list-item;
+                    accessible-label: row.label + " " + row.value;
+                    accessible-item-index: index;
+                    accessible-item-count: StageInspector.sample-values.length;
+                    HorizontalLayout {
+                        padding-left: Tokens.space-1;
+                        padding-right: Tokens.space-1;
+                        spacing: Tokens.space-2;
+                        Caption { width: 68px; text: row.label; accessible-role: none; }
+                        Caption { text: row.value; color: Tokens.text; accessible-role: none; }
+                    }
+                }
+            }
+            if StageInspector.can-copy: ActionButton {
+                compact: true;
+                text: "Copy Samples";
+                description: "Copy the coordinates, exact values and difference.";
+                clicked => { root.copy(StageInspector.sample-text); }
+            }
         }
     }
 }

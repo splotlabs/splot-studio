@@ -7,7 +7,7 @@
 // This view computes no number.
 
 import { LineEdit, ScrollView } from "std-widgets.slint";
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -151,9 +151,9 @@ export component ExperimentPanel inherits Rectangle {
                     font-weight: Tokens.weight-semibold;
                 }
 
-                LinkButton {
+                ActionButton {
+                    compact: true;
                     text: "Close";
-                    quiet: true;
                     description: "Close the panel. The trials go on.";
                     clicked => {
                         root.close();
@@ -239,9 +239,11 @@ export component ExperimentPanel inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: start;
-                        spacing: Tokens.space-4;
+                        spacing: Tokens.space-2;
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
+                            primary: Experiment.can-queue;
                             text: Experiment.queue-text;
                             description: "Add the previewed trials to the list and run them one at a time";
                             enabled: Experiment.can-queue;
@@ -250,7 +252,8 @@ export component ExperimentPanel inherits Rectangle {
                             }
                         }
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: "Stop Experiment";
                             description: "Stop the running trial and remove the trials that wait. The completed trials stay.";
                             enabled: Experiment.can-stop;
@@ -259,7 +262,8 @@ export component ExperimentPanel inherits Rectangle {
                             }
                         }
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: "Continue";
                             description: "Run the trials that wait";
                             enabled: Experiment.can-continue;
@@ -460,9 +464,10 @@ export component ExperimentPanel inherits Rectangle {
 
                     if Experiment.rows.length > 0: HorizontalLayout {
                         alignment: start;
-                        spacing: Tokens.space-4;
+                        spacing: Tokens.space-2;
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: "Open in Compare";
                             description: "Compare the output of the selected trial with its source, at its pair with the largest error";
                             enabled: Experiment.can-open;
@@ -471,7 +476,8 @@ export component ExperimentPanel inherits Rectangle {
                             }
                         }
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: "Open in Analyze";
                             description: "Inspect the output of the selected trial, at its picture with the largest error";
                             enabled: Experiment.can-open;
@@ -480,7 +486,8 @@ export component ExperimentPanel inherits Rectangle {
                             }
                         }
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: "Clone Settings";
                             description: "Copy the settings of the selected trial into Encode. The experiment does not change.";
                             enabled: Experiment.can-clone;

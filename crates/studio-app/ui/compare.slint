@@ -6,8 +6,8 @@
 // settings differ. The pictures of the pair are in compare-pictures.slint.
 // Rust owns every value and string. This view computes no number.
 
-import { CheckBox, ComboBox, SpinBox } from "std-widgets.slint";
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { CheckBox, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { ActionButton, Caption, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
 import { MetricsSection } from "metrics.slint";
 import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
 import { Tokens } from "tokens.slint";
@@ -92,7 +92,7 @@ export global Comparison {
     callback reencode(int);
 }
 
-component SideCard inherits Rectangle {
+component SideCard inherits PanelCard {
     in property <string> title;
     in property <CompareSide> side;
     in property <bool> busy;
@@ -106,17 +106,14 @@ component SideCard inherits Rectangle {
     callback clone-settings();
     callback reencode();
 
-    border-radius: Tokens.radius-medium;
-    background: Tokens.track;
-    border-width: 1px;
-    border-color: Tokens.border;
+    background: Tokens.raised;
     accessible-role: groupbox;
     accessible-label: root.title + ": " + root.side.name;
 
     VerticalLayout {
         alignment: start;
         padding: Tokens.space-3;
-        spacing: Tokens.space-1;
+        spacing: Tokens.space-2;
 
         HorizontalLayout {
             spacing: Tokens.space-2;
@@ -127,9 +124,9 @@ component SideCard inherits Rectangle {
                 horizontal-stretch: 1;
             }
 
-            LinkButton {
-                min-height: 0;
-                quiet: true;
+            ActionButton {
+                compact: true;
+                primary: !root.paired;
                 text: "Choose File…";
                 description: "Choose the AV2 file of " + root.title;
                 enabled: !root.busy;
@@ -141,11 +138,13 @@ component SideCard inherits Rectangle {
 
         Label {
             text: root.side.name;
+            font-weight: Tokens.weight-semibold;
             overflow: elide;
         }
 
         for line in root.side.lines: Caption {
             text: line;
+            wrap: word-wrap;
         }
 
         for value in root.side.exact: Caption {
@@ -182,10 +181,10 @@ component SideCard inherits Rectangle {
 
         if root.paired: HorizontalLayout {
             alignment: start;
+            spacing: Tokens.space-2;
 
-            LinkButton {
-                min-height: 0;
-                quiet: true;
+            ActionButton {
+                compact: true;
                 text: root.actions.analyze-text;
                 enabled: root.actions.can-analyze;
                 description: "Show the stream of " + root.title + " in Analyze and select this output. Studio uses an open document of the file. It builds the timeline of the stream when the document has none.";
@@ -193,15 +192,9 @@ component SideCard inherits Rectangle {
                     root.analyze();
                 }
             }
-        }
 
-        if root.paired: HorizontalLayout {
-            alignment: start;
-            spacing: Tokens.space-4;
-
-            LinkButton {
-                min-height: 0;
-                quiet: true;
+            ActionButton {
+                compact: true;
                 text: "Clone settings";
                 enabled: root.actions.can-reuse;
                 description: "Check the settings of the encode job of " + root.title + ". Then add its source to the list as a new file with these settings. The job stays as it is.";
@@ -210,9 +203,8 @@ component SideCard inherits Rectangle {
                 }
             }
 
-            LinkButton {
-                min-height: 0;
-                quiet: true;
+            ActionButton {
+                compact: true;
                 text: "Re-encode";
                 enabled: root.actions.can-reuse;
                 description: "Check a new encode with the settings of the encode job of " + root.title + ". The old job and its file stay as they are.";
@@ -234,6 +226,10 @@ component SettingCells inherits HorizontalLayout {
     in property <CompareSetting> setting;
     in property <bool> header;
 
+    padding-left: Tokens.space-2;
+    padding-right: Tokens.space-2;
+    padding-top: Tokens.space-1;
+    padding-bottom: Tokens.space-1;
     spacing: Tokens.space-2;
 
     for cell[i] in [root.setting.key, root.setting.a, root.setting.b, root.setting.difference]: Caption {
@@ -247,234 +243,272 @@ component SettingCells inherits HorizontalLayout {
     }
 }
 
-component SettingRow inherits SettingCells {
+component SettingRow inherits Rectangle {
+    in property <CompareSetting> setting;
+    in property <bool> zebra;
+
+    background: root.zebra ? Tokens.zebra : transparent;
     accessible-role: list-item;
     accessible-label: root.setting.key + ". Side A: " + root.setting.a + ". Side B: " + root.setting.b + ". " + root.setting.difference;
+
+    Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Tokens.border-subtle;
+    }
+
+    SettingCells {
+        setting: root.setting;
+    }
 }
 
-component Section inherits VerticalLayout {
+component Section inherits PanelCard {
     in property <string> title;
     in property <string> status;
     in property <bool> problem;
 
-    spacing: Tokens.space-1;
+    VerticalLayout {
+        padding: Tokens.space-3;
+        spacing: Tokens.space-2;
 
-    SectionTitle {
-        text: root.title;
+        SectionTitle {
+            text: root.title;
+        }
+
+        Text {
+            text: root.status;
+            color: root.problem ? Tokens.error : Tokens.text;
+            font-size: Tokens.type-body * 1rem;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-label: root.title + ": " + root.status;
+            accessible-live-region: polite;
+        }
+
+        @children
     }
-
-    Text {
-        text: root.status;
-        color: root.problem ? Tokens.error : Tokens.text;
-        font-size: Tokens.type-body * 1rem;
-        wrap: word-wrap;
-        accessible-role: text;
-        accessible-label: root.title + ": " + root.status;
-        accessible-live-region: polite;
-    }
-
-    @children
 }
 
-export component CompareView inherits VerticalLayout {
-    property <length> full-width: 716px;
-    property <length> side-width: (root.full-width - Tokens.space-3) / 2;
+export component CompareView inherits ScrollView {
     property <bool> busy: Comparison.state == CompareState.reading;
 
     // The window copies `text` to the clipboard.
     callback copy(string);
 
-    min-width: root.full-width;
-    preferred-width: root.full-width;
-    max-width: root.full-width;
-    alignment: start;
-    spacing: Tokens.space-3;
+    min-width: 716px;
+    content-width: self.visible-width;
     accessible-role: main;
     accessible-label: "Compare";
 
-    HorizontalLayout {
+    VerticalLayout {
+        width: root.visible-width;
+        alignment: start;
+        padding: Tokens.space-3;
         spacing: Tokens.space-3;
 
-        SideCard {
-            title: "Side A";
-            side: Comparison.a;
-            point <=> Comparison.a-point;
-            busy: root.busy;
-            paired: Comparison.state != CompareState.empty;
-            actions: Comparison.a-actions;
-            width: root.side-width;
-            pick => {
-                Comparison.pick(0);
-            }
-            choose-point(index) => {
-                Comparison.choose-point(0, index);
-            }
-            analyze => {
-                Comparison.analyze(0);
-            }
-            clone-settings => {
-                Comparison.clone-settings(0);
-            }
-            reencode => {
-                Comparison.reencode(0);
-            }
-        }
-
-        SideCard {
-            title: "Side B";
-            side: Comparison.b;
-            point <=> Comparison.b-point;
-            busy: root.busy;
-            paired: Comparison.state != CompareState.empty;
-            actions: Comparison.b-actions;
-            width: root.side-width;
-            pick => {
-                Comparison.pick(1);
-            }
-            choose-point(index) => {
-                Comparison.choose-point(1, index);
-            }
-            analyze => {
-                Comparison.analyze(1);
-            }
-            clone-settings => {
-                Comparison.clone-settings(1);
-            }
-            reencode => {
-                Comparison.reencode(1);
-            }
-        }
-    }
-
-    if Comparison.message != "": Text {
-        text: Comparison.message;
-        color: Comparison.state == CompareState.failed ? Tokens.error : Tokens.text-secondary;
-        font-size: Tokens.type-body * 1rem;
-        wrap: word-wrap;
-        accessible-role: text;
-        accessible-live-region: polite;
-    }
-
-    if Comparison.notice != "": Text {
-        text: Comparison.notice;
-        color: Comparison.notice-problem ? Tokens.warning : Tokens.text-secondary;
-        font-size: Tokens.type-caption * 1rem;
-        wrap: word-wrap;
-        accessible-role: text;
-        accessible-live-region: polite;
-    }
-
-    // Not a live region: it changes several times a second.
-    if Comparison.progress != "": Text {
-        text: Comparison.progress;
-        color: Tokens.text-secondary;
-        font-size: Tokens.type-caption * 1rem;
-        wrap: word-wrap;
-        accessible-role: text;
-    }
-
-    if Comparison.state == CompareState.ready && ComparePictures.available: ComparePicturesPanel {
-        copy(text) => {
-            root.copy(text);
-        }
-    }
-
-    if Comparison.state == CompareState.ready: Section {
-        title: "Sample comparison";
-        status: Comparison.verdict;
-        problem: Comparison.verdict-problem;
-
-        for detail in Comparison.verdict-details: Caption {
-            text: detail;
-        }
-
-        CheckBox {
-            text: "Apply film grain";
-            accessible-description: "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
-            checked <=> Comparison.grain;
-            toggled => {
-                Comparison.set-grain(self.checked);
-            }
-        }
-    }
-
-    if Comparison.state == CompareState.ready: Section {
-        title: "Alignment";
-        status: Comparison.alignment;
-        problem: Comparison.alignment-problem;
-
         HorizontalLayout {
+            spacing: Tokens.space-3;
+
+            SideCard {
+                title: "Side A";
+                side: Comparison.a;
+                point <=> Comparison.a-point;
+                busy: root.busy;
+                paired: Comparison.state != CompareState.empty;
+                actions: Comparison.a-actions;
+                horizontal-stretch: 1;
+                pick => {
+                    Comparison.pick(0);
+                }
+                choose-point(index) => {
+                    Comparison.choose-point(0, index);
+                }
+                analyze => {
+                    Comparison.analyze(0);
+                }
+                clone-settings => {
+                    Comparison.clone-settings(0);
+                }
+                reencode => {
+                    Comparison.reencode(0);
+                }
+            }
+
+            SideCard {
+                title: "Side B";
+                side: Comparison.b;
+                point <=> Comparison.b-point;
+                busy: root.busy;
+                paired: Comparison.state != CompareState.empty;
+                actions: Comparison.b-actions;
+                horizontal-stretch: 1;
+                pick => {
+                    Comparison.pick(1);
+                }
+                choose-point(index) => {
+                    Comparison.choose-point(1, index);
+                }
+                analyze => {
+                    Comparison.analyze(1);
+                }
+                clone-settings => {
+                    Comparison.clone-settings(1);
+                }
+                reencode => {
+                    Comparison.reencode(1);
+                }
+            }
+        }
+
+        if Comparison.message != "": Text {
+            text: Comparison.message;
+            color: Comparison.state == CompareState.failed ? Tokens.error : Tokens.text-secondary;
+            font-size: Tokens.type-body * 1rem;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+
+        if Comparison.notice != "": StatusBadge {
+            tone: Comparison.notice-problem ? Tone.warning : Tone.neutral;
+            text: Comparison.notice;
+        }
+
+        // Not a live region: it changes several times a second.
+        if Comparison.progress != "": Text {
+            text: Comparison.progress;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            wrap: word-wrap;
+            accessible-role: text;
+        }
+
+        if Comparison.state == CompareState.ready && ComparePictures.available: PanelCard {
+            VerticalLayout {
+                padding: Tokens.space-3;
+
+                ComparePicturesPanel {
+                    copy(text) => {
+                        root.copy(text);
+                    }
+                }
+            }
+        }
+
+        if Comparison.state == CompareState.ready: Section {
+            title: "Sample comparison";
+            status: Comparison.verdict;
+            problem: Comparison.verdict-problem;
+
+            for detail in Comparison.verdict-details: Caption {
+                text: detail;
+                wrap: word-wrap;
+            }
+
+            CheckBox {
+                text: "Apply film grain";
+                accessible-description: "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
+                checked <=> Comparison.grain;
+                toggled => {
+                    Comparison.set-grain(self.checked);
+                }
+            }
+        }
+
+        if Comparison.state == CompareState.ready: Section {
+            title: "Alignment";
+            status: Comparison.alignment;
+            problem: Comparison.alignment-problem;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: Tokens.space-3;
+
+                ComboBox {
+                    width: 260px;
+                    model: Comparison.basis-labels;
+                    current-index <=> Comparison.basis-index;
+                    accessible-label: "Alignment basis";
+                    selected => {
+                        Comparison.choose-basis(self.current-index);
+                    }
+                }
+
+                if Comparison.offset-shown: SpinBox {
+                    width: 140px;
+                    minimum: -Comparison.offset-limit;
+                    maximum: Comparison.offset-limit;
+                    value <=> Comparison.offset;
+                    accessible-label: "Index offset from side A to side B";
+                    edited(value) => {
+                        Comparison.edit-offset(value);
+                    }
+                }
+            }
+
+            for segment in Comparison.segments: Caption {
+                text: segment;
+                wrap: word-wrap;
+            }
+        }
+
+        if Comparison.state == CompareState.ready: Section {
+            title: "Settings";
+            status: Comparison.settings-status;
+
+            if Comparison.settings.length > 0: Rectangle {
+                border-radius: Tokens.radius-small;
+                background: Tokens.raised;
+                border-width: 1px;
+                border-color: Tokens.border-subtle;
+
+                SettingCells {
+                    header: true;
+                    setting: { key: "Option", a: "Side A", b: "Side B", difference: "Difference" };
+                }
+            }
+
+            // Every row is in the layout: the view scrolls, and a screen reader
+            // reaches each row. Copy Summary gives the same rows as text.
+            if Comparison.settings.length > 0: VerticalLayout {
+                spacing: 0px;
+                accessible-role: list;
+                accessible-label: "Settings that differ";
+
+                for row[idx] in Comparison.settings: SettingRow {
+                    setting: row;
+                    zebra: Math.mod(idx, 2) == 1;
+                }
+            }
+        }
+
+        if Comparison.state == CompareState.ready: PanelCard {
+            VerticalLayout {
+                padding: Tokens.space-3;
+
+                MetricsSection { }
+            }
+        }
+
+        if Comparison.state != CompareState.empty: HorizontalLayout {
             alignment: start;
             spacing: Tokens.space-3;
 
-            ComboBox {
-                width: 260px;
-                model: Comparison.basis-labels;
-                current-index <=> Comparison.basis-index;
-                accessible-label: "Alignment basis";
-                selected => {
-                    Comparison.choose-basis(self.current-index);
+            if Comparison.state == CompareState.ready: ActionButton {
+                text: "Copy Summary";
+                description: "Copy the inputs, the compatibility, the alignment and the setting differences as text";
+                clicked => {
+                    root.copy(Comparison.summary);
                 }
             }
 
-            if Comparison.offset-shown: SpinBox {
-                width: 140px;
-                minimum: -Comparison.offset-limit;
-                maximum: Comparison.offset-limit;
-                value <=> Comparison.offset;
-                accessible-label: "Index offset from side A to side B";
-                edited(value) => {
-                    Comparison.edit-offset(value);
+            ActionButton {
+                text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
+                description: "Close this comparison. The files and jobs stay as they are.";
+                clicked => {
+                    Comparison.close();
                 }
-            }
-        }
-
-        for segment in Comparison.segments: Caption {
-            text: segment;
-        }
-    }
-
-    if Comparison.state == CompareState.ready: Section {
-        title: "Settings";
-        status: Comparison.settings-status;
-
-        if Comparison.settings.length > 0: SettingCells {
-            header: true;
-            setting: { key: "Option", a: "Side A", b: "Side B", difference: "Difference" };
-        }
-
-        // Every row is in the layout: the card scrolls, and a screen reader
-        // reaches each row. Copy Summary gives the same rows as text.
-        if Comparison.settings.length > 0: VerticalLayout {
-            spacing: Tokens.space-1;
-            accessible-role: list;
-            accessible-label: "Settings that differ";
-
-            for row in Comparison.settings: SettingRow {
-                setting: row;
-            }
-        }
-    }
-
-    if Comparison.state == CompareState.ready: MetricsSection { }
-
-    if Comparison.state != CompareState.empty: HorizontalLayout {
-        alignment: start;
-        spacing: Tokens.space-4;
-
-        if Comparison.state == CompareState.ready: LinkButton {
-            text: "Copy Summary";
-            description: "Copy the inputs, the compatibility, the alignment and the setting differences as text";
-            clicked => {
-                root.copy(Comparison.summary);
-            }
-        }
-
-        LinkButton {
-            text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
-            description: "Close this comparison. The files and jobs stay as they are.";
-            clicked => {
-                Comparison.close();
             }
         }
     }

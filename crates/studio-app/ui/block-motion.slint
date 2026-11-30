@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export struct PredictionFact {
@@ -131,7 +131,9 @@ export component BlockMotionPane inherits VerticalLayout {
         spacing: Tokens.space-2;
 
         SectionTitle { horizontal-stretch: 1; text: "Prediction and motion"; }
-        if BlockMotionView.can-show-overlay: LinkButton {
+        if BlockMotionView.can-show-overlay: ActionButton {
+            compact: true;
+            active: BlockMotionView.show-overlay;
             text: BlockMotionView.show-overlay ? "Hide motion" : "Show motion";
             description: "Show or hide the selected block's motion on the picture.";
             clicked => { BlockMotionView.set-overlay(!BlockMotionView.show-overlay); }
@@ -179,7 +181,8 @@ export component BlockMotionPane inherits VerticalLayout {
             wrap: word-wrap;
             accessible-live-region: polite;
         }
-        if BlockMotionView.can-inspect-references: LinkButton {
+        if BlockMotionView.can-inspect-references: ActionButton {
+            compact: true;
             text: "Read references";
             description: "Read the selected coded frame's input buffer slots.";
             clicked => { BlockMotionView.inspect-references(); }
@@ -187,7 +190,10 @@ export component BlockMotionPane inherits VerticalLayout {
     }
 
     for predictor in BlockMotionView.predictors: Rectangle {
-        background: Tokens.surface;
+        border-radius: Tokens.radius-small;
+        background: Tokens.raised;
+        border-width: 1px;
+        border-color: Tokens.border-subtle;
 
         VerticalLayout {
             padding: Tokens.space-2;
@@ -198,12 +204,14 @@ export component BlockMotionPane inherits VerticalLayout {
             if predictor.available: HorizontalLayout {
                 spacing: Tokens.space-2;
 
-                LinkButton {
+                ActionButton {
+                    compact: true;
                     text: "Preview";
                     description: "Preview. " + predictor.label;
                     clicked => { BlockMotionView.preview-reference(predictor.position); }
                 }
-                LinkButton {
+                ActionButton {
+                    compact: true;
                     text: "Follow";
                     description: "Follow. " + predictor.label;
                     clicked => {

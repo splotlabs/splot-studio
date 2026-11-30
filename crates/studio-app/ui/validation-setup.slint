@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { Button, CheckBox, ScrollView } from "std-widgets.slint";
-import { Caption, LinkButton } from "controls.slint";
+import { ActionButton, Caption } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export component ValidationSetup inherits Rectangle {
@@ -79,16 +79,18 @@ export component ValidationSetup inherits Rectangle {
 
                     HorizontalLayout {
                         alignment: start;
-                        spacing: Tokens.space-3;
+                        spacing: Tokens.space-2;
 
-                        LinkButton {
+                        ActionButton {
+                            compact: true;
                             text: root.context == "" ? "Choose Context…" : "Change Context…";
                             description: "Choose a small local Annex B context file";
                             enabled: !root.busy;
                             clicked => { root.pick-context(); }
                         }
 
-                        if root.context != "": LinkButton {
+                        if root.context != "": ActionButton {
+                            compact: true;
                             text: "Remove";
                             description: "Validate without external context";
                             enabled: !root.busy;
