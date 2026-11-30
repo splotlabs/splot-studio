@@ -2,14 +2,16 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 //! The picture area with real keys and pointer events, in the real compiled
-//! window: press and hold, the O key, Space, the arrows, Home and End, and
-//! where Tab goes from it.
+//! window: press and hold, the O key, Space, the arrows, Home and End,
+//! where Tab goes from it, and a press on a picture or a scrubber that the
+//! page cuts.
 //!
 //! Runs headless on Slint's software renderer, so it needs no display: one
 //! test function, because a process has one Slint platform.
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
@@ -165,8 +167,163 @@ fn the_picture_area_answers_hold_keys_and_tab() {
     press(&window, Key::LeftArrow);
     assert_eq!(take(), [] as [String; 0]);
 
+    presses_at_the_page_end_keep_the_page(&window, &platform, &take);
     sample_hits_use_the_painted_physical_rectangle(&window, &platform);
     an_output_byte_link_moves_keyboard_focus(&window);
+}
+
+// The light colour of the focus ring.
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+
+/// Renders the window into a fresh buffer of its logical size, at scale 1.
+fn pixels(window: &AppWindow, platform: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
+    let size = window.window().size();
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, size.width as usize);
+    });
+    buffer
+}
+
+/// Runs the animations, a smooth scroll among them, to their end.
+fn animate(window: &AppWindow, platform: &MinimalSoftwareWindow) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        slint::platform::update_timers_and_animations();
+        pixels(window, platform);
+        if !window.window().has_active_animations() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the animations did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// The box (left, top, right, bottom) of the shown focus ring.
+fn ring(window: &AppWindow, platform: &MinimalSoftwareWindow) -> (usize, usize, usize, usize) {
+    let width = window.window().size().width as usize;
+    let spots: Vec<(usize, usize)> = pixels(window, platform)
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == RING)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    let left = spots.iter().map(|s| s.0).min();
+    let top = spots.iter().map(|s| s.1).min();
+    let right = spots.iter().map(|s| s.0).max();
+    let bottom = spots.iter().map(|s| s.1).max();
+    match (left, top, right, bottom) {
+        (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
+        _ => unreachable!("no focus ring"),
+    }
+}
+
+/// The focused control: Back Tab moves the focus to the stop before it,
+/// and Tab focuses the control again at its full size, so both show. The
+/// mouse wheel moves the point `depth` px under the top of the control to
+/// 10 px above the bottom of the window, or as far as the page goes, so
+/// the end of the page cuts the control. The wheel scrolls the page back,
+/// Back Tab focuses the stop before, and the wheel cuts the control again.
+/// A click at the point, `x` px from the left of the control, focuses it,
+/// and `key` shows its ring. The page did not scroll: the ring is where
+/// the wheel put it.
+fn click_at_page_end(
+    window: &AppWindow,
+    platform: &MinimalSoftwareWindow,
+    (x, depth): (usize, usize),
+    key: Key,
+) {
+    for stop in [Key::Backtab, Key::Tab] {
+        animate(window, platform);
+        press(window, stop);
+    }
+    animate(window, platform);
+    // The ring is 3 px outside the control and 2 px wide.
+    let shown = ring(window, platform);
+    let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let point = at(shown.1) + 3 + at(depth);
+    let wheel = |delta: i32| {
+        #[allow(clippy::cast_precision_loss)]
+        window
+            .window()
+            .dispatch_event(WindowEvent::PointerScrolled {
+                position: LogicalPosition::new(10.0, 300.0),
+                delta_x: 0.0,
+                delta_y: delta as f32,
+            });
+    };
+    wheel(at(window.window().size().height as usize) - 10 - point);
+    // The top of the ring moved as far as the page.
+    let cut = ring(window, platform);
+    let moved = at(cut.1) - at(shown.1);
+    let y = point + moved;
+    assert!(
+        (cut.0, cut.2) == (shown.0, shown.2) && y < at(cut.3) && at(cut.3) < at(shown.3) + moved,
+        "the page does not cut the control: {shown:?} moved by {moved} is {cut:?}"
+    );
+    wheel(-moved);
+    press(window, Key::Backtab);
+    animate(window, platform);
+    wheel(moved);
+    #[allow(clippy::cast_precision_loss)]
+    let x = (shown.0 + 3 + x) as f32;
+    #[allow(clippy::cast_precision_loss)]
+    let y = y as f32;
+    pointer(window, x, y, true);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: LogicalPosition::new(x, y),
+            button: PointerEventButton::Left,
+        });
+    animate(window, platform);
+    press(window, key);
+    assert_eq!(ring(window, platform), cut, "the page scrolled");
+}
+
+/// Notices above the picture make the page taller than the window. A click
+/// on the picture or on the scrubber, with its bottom below the window,
+/// focuses it and does not scroll the page; its keys work (#223). The
+/// window is wide enough for the page, so no horizontal scroll bar covers
+/// the end of the page.
+fn presses_at_the_page_end_keep_the_page(
+    window: &AppWindow,
+    platform: &MinimalSoftwareWindow,
+    take: &dyn Fn() -> Vec<String>,
+) {
+    window.window().set_size(LogicalSize::new(800.0, 680.0));
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let notice = studio_app::Notice {
+        text: "Kept the converted output of a file that was not published.".into(),
+        tone: studio_app::Tone::Warning,
+    };
+    window.set_notices(Rc::new(slint::VecModel::from(vec![notice; 32])).into());
+    let playback = window.global::<studio_app::Playback>();
+    playback.set_navigable(true);
+    playback.set_position(42.0);
+    // Left steps on the picture and seeks on the scrubber.
+    let tab_to = |what: &str| {
+        for _ in 0..40 {
+            press(window, Key::Tab);
+            press(window, Key::LeftArrow);
+            if take().iter().any(|entry| entry.starts_with(what)) {
+                return;
+            }
+        }
+        unreachable!("no Tab stop answered with {what}");
+    };
+    tab_to("step");
+    click_at_page_end(window, platform, (100, 10), Key::RightArrow);
+    assert_eq!(take(), ["step 1"]);
+    tab_to("seek");
+    // A click at the left end of the track seeks frame 0; Right steps from
+    // the position, frame 42.
+    click_at_page_end(window, platform, (2, 9), Key::RightArrow);
+    assert_eq!(take(), ["seek 0", "seek 43"]);
+    window.set_notices(Rc::new(slint::VecModel::<studio_app::Notice>::default()).into());
 }
 
 fn an_output_byte_link_moves_keyboard_focus(window: &AppWindow) {

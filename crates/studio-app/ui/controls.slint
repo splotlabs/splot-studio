@@ -5,7 +5,7 @@
 // quiet link action and the workspace switch.
 
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 
 export component Caption inherits Text {
     color: Tokens.text-secondary;
@@ -93,7 +93,7 @@ export component LinkButton inherits KeyboardFocus {
 // shown workspace is bold with an accent bar under it, so it does not rest
 // on colour. It is no taller than a caption line, so the workspace below
 // starts where it did without a switch.
-export component WorkspaceSwitch inherits KeyboardFocus {
+export component WorkspaceSwitch inherits PressFocus {
     in property <[string]> options;
     in property <int> selected;
     in property <length> tab-spacing: Tokens.space-3;
@@ -167,7 +167,7 @@ export component WorkspaceSwitch inherits KeyboardFocus {
             touch := TouchArea {
                 mouse-cursor: pointer;
                 clicked => {
-                    root.focus();
+                    root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     root.chosen(i);
                 }
             }

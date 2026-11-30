@@ -18,7 +18,7 @@ import { EntropyPane } from "entropy.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel } from "block-overlay.slint";
 import { ReferencePane } from "references.slint";
 import { DecodeExport, ExportPurpose } from "export-setup.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import { Caption, LinkButton, WorkspaceSwitch } from "controls.slint";
 import { IconButton, Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
 
@@ -217,7 +217,7 @@ export global Analysis {
 // Down (Page Up, Page Down, Home, End) select, Left selects the packet that
 // holds the selection and Right its first OBU. The wheel and the bar on the
 // right scroll.
-component Navigator inherits KeyboardFocus {
+component Navigator inherits PressFocus {
     in property <length> row-height: 24px;
     property <int> visible-rows: Analysis.visible-rows;
 
@@ -279,7 +279,7 @@ component Navigator inherits KeyboardFocus {
             enabled: row.loaded;
             mouse-cursor: row.loaded ? pointer : default;
             clicked => {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 Analysis.row-clicked(i);
             }
         }
@@ -366,7 +366,7 @@ component Navigator inherits KeyboardFocus {
 
 // The selected element's properties, one Tab stop. Up and Down choose a
 // property; Command or Control+C copies its value.
-component Inspector inherits KeyboardFocus {
+component Inspector inherits PressFocus {
     in-out property <int> current: 0;
     callback copy(string);
 
@@ -422,7 +422,7 @@ component Inspector inherits KeyboardFocus {
 
             Rectangle {
                 width: 3px;
-                background: root.has-focus && i == root.current ? Tokens.accent : transparent;
+                background: root.focused && i == root.current ? Tokens.accent : transparent;
             }
 
             Text {
@@ -440,7 +440,7 @@ component Inspector inherits KeyboardFocus {
                     text: property.value;
                     color: Tokens.text;
                     font-size: Tokens.type-caption * 1rem;
-                    font-weight: i == root.current && root.has-focus ? Tokens.weight-semibold : Tokens.weight-regular;
+                    font-weight: i == root.current && root.focused ? Tokens.weight-semibold : Tokens.weight-regular;
                     wrap: word-wrap;
                     accessible-role: none;
                 }
@@ -456,7 +456,7 @@ component Inspector inherits KeyboardFocus {
 
             TouchArea {
                 clicked => {
-                    root.focus();
+                    root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                     root.current = i;
                 }
             }
@@ -466,7 +466,7 @@ component Inspector inherits KeyboardFocus {
 }
 
 // One page of the active evidence list. Rust owns its selection and paging.
-component EvidenceList inherits KeyboardFocus {
+component EvidenceList inherits PressFocus {
     callback copy(string);
 
     height: max(24px, Analysis.evidence-rows.length * 24px);
@@ -549,7 +549,7 @@ component EvidenceList inherits KeyboardFocus {
         hit := TouchArea {
             mouse-cursor: pointer;
             clicked => {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 Analysis.evidence-pick(i);
             }
         }
@@ -723,7 +723,7 @@ component EvidencePane inherits VerticalLayout {
 // The byte window, one Tab stop. The arrows move the cursor, Page Up and
 // Page Down a window, Home and End to the file's ends; Enter or Space
 // selects the element at the cursor, as a click on a byte does.
-component ByteView inherits KeyboardFocus {
+component ByteView inherits PressFocus {
     in property <length> cell-width: 20px;
     in property <length> line-height: 18px;
 
@@ -780,8 +780,8 @@ component ByteView inherits KeyboardFocus {
                 for cell[c] in line.cells: Rectangle {
                     width: root.cell-width;
                     background: cell.evidence ? Tokens.row-selected : Analysis.tint(cell.region);
-                    border-width: cell.cursor ? (root.has-focus ? 2px : 1px) : 0px;
-                    border-color: root.has-focus ? Tokens.focus-ring : Tokens.text-secondary;
+                    border-width: cell.cursor ? (root.focused ? 2px : 1px) : 0px;
+                    border-color: root.focused ? Tokens.focus-ring : Tokens.text-secondary;
                     border-radius: 2px;
 
                     if cell.evidence: Rectangle {
@@ -806,7 +806,7 @@ component ByteView inherits KeyboardFocus {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.focus();
+                            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                             Analysis.byte-clicked(l * 16 + c);
                         }
                     }

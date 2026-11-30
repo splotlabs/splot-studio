@@ -317,40 +317,78 @@ impl Rig {
         }
     }
 
-    /// The focused control: Back Tab and Tab focus it again at its full
-    /// size and show all of it. The mouse wheel scrolls the page until the
-    /// page cuts the control: with `at_top`, only its lowest 60 px show
-    /// under the top edge, else only its highest 20 px above the bottom
-    /// edge. Tab (with `at_top`) or Back Tab moves the focus to a shown stop
-    /// next to it. A click 10 px into the shown part, `x` px from the left
-    /// of the control, focuses it, and `key` shows its ring. The page did
-    /// not scroll: the ring is where it was before the click. Returns the
-    /// inputs of the click and the key.
-    fn click_cut_control(&mut self, at_top: bool, x: usize, key: Key) -> Vec<Input> {
-        self.animate();
-        self.press(Key::Backtab);
-        self.press(Key::Tab);
+    /// The focused control: Tab (with `at_top`) or Back Tab moves the focus
+    /// to the stop next to it, and the opposite key focuses the control
+    /// again at its full size, so both show. The mouse wheel scrolls the
+    /// page until the edge of the page cuts the control: with `at_top`, it
+    /// moves the point `depth` px above the bottom of the control to 50 px
+    /// under the top of the window; else the point `depth` px under the top
+    /// of the control to 10 px above the bottom of the window, or as far as
+    /// the page goes. The wheel scrolls the page back, the focus goes to the
+    /// next stop again, and the wheel cuts the control again. A click at the
+    /// point, `x` px from the left of the control, focuses it, and `key`
+    /// shows its ring. The page did not scroll: the ring is where the wheel
+    /// put it. Returns the inputs of the click and the key.
+    fn click_cut_control(
+        &mut self,
+        at_top: bool,
+        (x, depth): (usize, usize),
+        key: Key,
+    ) -> Vec<Input> {
+        let (away, back) = if at_top {
+            (Key::Tab, Key::Backtab)
+        } else {
+            (Key::Backtab, Key::Tab)
+        };
+        for stop in [away, back] {
+            self.animate();
+            self.press(stop);
+        }
         self.animate();
         // The ring is 3 px outside the control and 2 px wide.
         let ring = self.ring();
-        let (left, top, bottom) = (ring.0 + 3, ring.1 + 3, ring.3 - 2);
-        let height = SIZE.1 as usize;
-        #[allow(clippy::cast_precision_loss)]
-        let (delta, y) = if at_top {
-            (60.0 - bottom as f32, 50)
+        let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+        let height = at(SIZE.1 as usize);
+        let point = if at_top {
+            at(ring.3) - 2 - at(depth)
         } else {
-            ((height - 20) as f32 - top as f32, height - 10)
+            at(ring.1) + 3 + at(depth)
         };
         let window = self.window.window();
-        window.dispatch_event(WindowEvent::PointerScrolled {
-            position: slint::LogicalPosition::new(10.0, 300.0),
-            delta_x: 0.0,
-            delta_y: delta,
-        });
+        let wheel = |delta: i32| {
+            #[allow(clippy::cast_precision_loss)]
+            window.dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(10.0, 300.0),
+                delta_x: 0.0,
+                delta_y: delta as f32,
+            });
+        };
+        wheel(if at_top { 50 } else { height - 10 } - point);
+        // The edge of the ring away from the cut moved as far as the page.
         let cut = self.ring();
-        self.press(if at_top { Key::Tab } else { Key::Backtab });
+        let moved = if at_top {
+            at(cut.3) - at(ring.3)
+        } else {
+            at(cut.1) - at(ring.1)
+        };
+        let y = point + moved;
+        assert!(
+            (cut.0, cut.2) == (ring.0, ring.2)
+                && at(cut.1) < y
+                && y < at(cut.3)
+                && if at_top {
+                    at(cut.1) > at(ring.1) + moved
+                } else {
+                    at(cut.3) < at(ring.3) + moved
+                },
+            "the page does not cut the control: {ring:?} moved by {moved} is {cut:?}"
+        );
+        wheel(-moved);
+        self.press(away);
+        self.animate();
+        wheel(moved);
         #[allow(clippy::cast_precision_loss)]
-        let position = slint::LogicalPosition::new((left + x) as f32, y as f32);
+        let position = slint::LogicalPosition::new((ring.0 + 3 + x) as f32, y as f32);
         window.dispatch_event(WindowEvent::PointerMoved { position });
         self.animate();
         self.inputs.borrow_mut().clear();
@@ -767,7 +805,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     blocks::inspect(&mut rig, &scratch);
     overlays::inspect(&mut rig, &scratch, &clipboard);
     entropy::inspect(&mut rig, &scratch, &clipboard);
-    motion::inspect(&mut rig, &scratch);
+    motion::inspect(&mut rig, &scratch, &clipboard);
     stages::inspect(&mut rig, &scratch, &clipboard);
 }
 

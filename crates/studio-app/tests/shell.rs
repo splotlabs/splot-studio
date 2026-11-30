@@ -5,8 +5,8 @@
 //! Tab stop and chooses with the arrow keys, the hidden workspace takes no
 //! keyboard focus, and a round trip through Analyze leaves Encode exactly
 //! as it was, scrolled file list included. A click on the file list or on
-//! a segmented control at the bottom edge of the page does not scroll the
-//! page.
+//! a segmented control at the bottom edge of the page, or on the switch at
+//! the top edge, does not scroll the page.
 //!
 //! Runs headless on Slint's software renderer, so it needs no display: one
 //! test function, because a process has one Slint platform.
@@ -308,6 +308,63 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     assert!(back == scrolled, "Encode changed across a workspace switch");
 
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
+    a_click_on_the_cut_switch_keeps_the_page(&platform, &window, &chosen);
+}
+
+/// The page, still taller than the window, cuts the top of the workspace
+/// switch. A click on Encode, the shown workspace, focuses the switch and
+/// does not scroll the page; its keys work (#223).
+fn a_click_on_the_cut_switch_keeps_the_page(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    chosen: &Cell<i32>,
+) {
+    wheel(window, 10_000.0);
+    chosen.set(-1);
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        animate(platform, window);
+        press(window, Key::Home);
+        if chosen.get() == 0 {
+            break;
+        }
+    }
+    assert_eq!(chosen.get(), 0, "Tab did not reach the switch");
+    animate(platform, window);
+    // The wheel moves the ring up by 6 px, and the top of the page cuts
+    // it. The tab starts 4 px under the top of the page; the ring is 2 px
+    // outside the tab.
+    let shown = spot(platform, window, RING);
+    wheel(window, -6.0);
+    let cut = spot(platform, window, RING);
+    assert!(
+        (cut.0, cut.2, cut.3) == (shown.0, shown.2, shown.3 - 6) && cut.1 > shown.1 - 6,
+        "the page does not cut the switch: {shown:?} is {cut:?}"
+    );
+    // Investigation, the next stop, is in the same row.
+    wheel(window, 6.0);
+    press(window, Key::Tab);
+    animate(platform, window);
+    wheel(window, -6.0);
+    chosen.set(-1);
+    #[allow(clippy::cast_precision_loss)]
+    let position = LogicalPosition::new((shown.0 + 14) as f32, (cut.3 - 4) as f32);
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved { position });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    assert_eq!(chosen.get(), 0, "the click did not choose Encode");
+    animate(platform, window);
+    chosen.set(-1);
+    press(window, Key::Home);
+    assert_eq!(chosen.get(), 0, "the switch does not have the focus");
+    assert_eq!(spot(platform, window, RING), cut, "the page scrolled");
 }
 
 /// Notices above the list make the page taller than the window, so it

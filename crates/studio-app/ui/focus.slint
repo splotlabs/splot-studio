@@ -38,9 +38,12 @@ export component KeyboardFocus inherits FocusScope {
 // of the element shows (`publish_focus_item` in i-slint-core 1.19.0). Thus
 // the child `point` holds the focus: after a press it is a zero-size point
 // at the press position, after Tab it is the whole control. The keys go
-// from `point` to this scope, which never takes the focus itself.
+// from `point` to this scope, which never takes the focus itself:
+// `focus()` focuses `point` at the full size, as Tab does.
 export component PressFocus inherits FocusScope {
     out property <bool> ring: point.ring;
+    // The control has the focus: `has-focus` of this scope stays false.
+    out property <bool> focused: point.has-focus;
     // The press position, in the coordinates of this control.
     property <length> press-x;
     property <length> press-y;
@@ -49,6 +52,7 @@ export component PressFocus inherits FocusScope {
     callback focus-ended();
     focus-on-click: false;
     focus-on-tab-navigation: false;
+    forward-focus: point;
 
     // Focuses the control at the press position `x`, `y` in window
     // coordinates. A position outside the control, such as a row that the

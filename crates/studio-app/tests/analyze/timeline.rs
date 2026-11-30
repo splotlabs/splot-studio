@@ -77,7 +77,7 @@ pub(super) fn controls(rig: &mut Rig, scratch: &Scratch) {
     // A click on the first bucket, with the top of the graph above the
     // window, focuses the graph and does not scroll the page (#222). Its
     // keys work.
-    let clicked = rig.click_cut_control(true, 20, Key::LeftArrow);
+    let clicked = rig.click_cut_control(true, (20, 10), Key::LeftArrow);
     assert!(
         matches!(
             clicked.as_slice(),
