@@ -13,7 +13,7 @@ import { Tokens } from "tokens.slint";
 import { BlockPane } from "blocks.slint";
 import { StageControls } from "stage-inspector.slint";
 import { EntropyPane } from "entropy.slint";
-import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel } from "block-overlay.slint";
+import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
 import { ReferencePane } from "references.slint";
 import { DecodeExport, ExportPurpose } from "export-setup.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
@@ -997,9 +997,13 @@ component PicturePane inherits PanelCard {
             picture-height: root.picture-height;
         }
 
-        ScrollView {
+        if BlockOverlay.mode != 0: BlockOverlayToolbar {
+            vertical-stretch: 0;
+        }
+
+        pic-scroll := ScrollView {
             vertical-stretch: 1;
-            min-height: 96px;
+            min-height: 56px;
             horizontal-scrollbar-policy: always-off;
             content-width: self.visible-width;
             content-height: pic-details.preferred-height;
@@ -1642,9 +1646,8 @@ export component AnalyzeView inherits VerticalLayout {
                 spacing: Tokens.space-2;
 
                 if root.playback-open: PicturePane {
-                    vertical-stretch: 0;
-                    max-height: 290px;
-                    picture-height: 136px;
+                    vertical-stretch: 1.35;
+                    picture-height: 108px;
                     copy(text) => { root.copy(text); }
                     reveal-bytes => { root.reveal-bytes(); }
                     focus-history-back => { nav-col.focus-back(); }
@@ -1657,7 +1660,7 @@ export component AnalyzeView inherits VerticalLayout {
 
                 nav-col := NavigatorPane {
                     vertical-stretch: 1;
-                    min-height: 160px;
+                    min-height: 128px;
                 }
             }
 
