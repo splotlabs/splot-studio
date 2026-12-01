@@ -1538,9 +1538,56 @@ fn click_cut_byte_view(rig: &mut Rig) {
             && sent.contains(&Input::Cursor(studio_app::analysis::Step::Right)),
         "expected ByteClicked(0) and Cursor::Right after ByteView press, got {sent:?}"
     );
+    // Native AccessKit Action::Focus (FocusReason::PointerClick) targeting the
+    // ByteView PressFocus node must focus ByteView and deliver keyboard input.
+    check_accesskit_focus_byte_view(rig);
     rig.session
         .analysis_input(Input::SetInspectBytesOpen(false));
     rig.idle("close inline bytes");
+}
+
+fn find_accessible_item(
+    root: &slint::private_unstable_api::re_exports::ItemRc,
+    match_label: &impl Fn(&str) -> bool,
+) -> Option<slint::private_unstable_api::re_exports::ItemRc> {
+    use slint::private_unstable_api::re_exports::AccessibleStringProperty;
+    if root.is_visible()
+        && root
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| match_label(label.as_str()))
+    {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(item) = child {
+        if let Some(found) = find_accessible_item(&item, match_label) {
+            return Some(found);
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
+fn check_accesskit_focus_byte_view(rig: &Rig) {
+    use slint::private_unstable_api::re_exports::{FocusReason, ItemRc, WindowInner};
+    unfocus_via_workspace(rig);
+    rig.inputs.borrow_mut().clear();
+    let inner = WindowInner::from_pub(rig.window.window());
+    let root = ItemRc::new_root(
+        inner
+            .try_component()
+            .unwrap_or_else(|| unreachable!("window root component")),
+    );
+    let bytes = find_accessible_item(&root, &|label| label == "Bytes")
+        .unwrap_or_else(|| unreachable!("visible accessible ByteView"));
+    inner.set_focus_item(&bytes, true, FocusReason::PointerClick);
+    rig.animate();
+    rig.press(Key::RightArrow);
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::Cursor(studio_app::analysis::Step::Right)],
+        "AccessKit Action::Focus did not focus ByteView for keyboard input"
+    );
 }
 
 fn click_cut_evidence_list(rig: &mut Rig) {

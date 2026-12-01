@@ -295,6 +295,7 @@ fn presses_at_the_page_end_keep_the_page(
     let mut found_stage = false;
     for _ in 0..24 {
         press(window, Key::Tab);
+        animate(window, platform);
         press(window, Key::RightArrow);
         if take().iter().any(|item| item == "step 1") {
             found_stage = true;
@@ -309,6 +310,7 @@ fn presses_at_the_page_end_keep_the_page(
     let mut found_scrubber = false;
     for _ in 0..8 {
         press(window, Key::Tab);
+        animate(window, platform);
         press(window, Key::RightArrow);
         if take().iter().any(|item| item == "seek 43") {
             found_scrubber = true;
@@ -316,7 +318,7 @@ fn presses_at_the_page_end_keep_the_page(
         }
     }
     assert!(found_scrubber, "could not Tab to Scrubber");
-    click_cut_at_page_end(window, platform, (40, 12), Key::RightArrow);
+    click_cut_at_page_end(window, platform, (40, 5), Key::RightArrow);
     let log = take();
     assert!(
         log.iter().any(|item| item == "seek 43"),

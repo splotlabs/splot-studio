@@ -670,4 +670,55 @@ fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
     // Scroll back to the top so later checks start from the default scroll position.
     wheel(8 * steps);
     animate(rig);
+
+    // Native AccessKit Action::Focus (FocusReason::PointerClick) targeting a
+    // SettingRow PressFocus node must focus that row and accept keyboard input.
+    check_accesskit_focus_setting_row(rig, &options[0]);
+}
+
+fn find_accessible_item(
+    root: &slint::private_unstable_api::re_exports::ItemRc,
+    match_label: &impl Fn(&str) -> bool,
+) -> Option<slint::private_unstable_api::re_exports::ItemRc> {
+    use slint::private_unstable_api::re_exports::AccessibleStringProperty;
+    if root.is_visible()
+        && root
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| match_label(label.as_str()))
+    {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(item) = child {
+        if let Some(found) = find_accessible_item(&item, match_label) {
+            return Some(found);
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
+fn check_accesskit_focus_setting_row(rig: &Rig, target_key: &str) {
+    use slint::private_unstable_api::re_exports::{FocusReason, ItemRc, WindowInner};
+    let window = rig.window();
+    assert_ne!(
+        window.get_advanced_selected().as_str(),
+        target_key,
+        "target SettingRow {target_key} should start unselected"
+    );
+    let inner = WindowInner::from_pub(window.window());
+    let root = ItemRc::new_root(
+        inner
+            .try_component()
+            .unwrap_or_else(|| unreachable!("window root component")),
+    );
+    let suffix = format!(", {target_key}");
+    let row = find_accessible_item(&root, &|label| label.contains(&suffix))
+        .unwrap_or_else(|| unreachable!("accessible SettingRow for {target_key}"));
+    inner.set_focus_item(&row, true, FocusReason::PointerClick);
+    animate(rig);
+    press_key(window, Key::Return);
+    rig.until("AccessKit-focused SettingRow selection", || {
+        window.get_advanced_selected().as_str() == target_key
+    });
 }
