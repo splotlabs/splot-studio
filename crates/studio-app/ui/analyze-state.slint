@@ -332,21 +332,15 @@ export component ByteView inherits KeyboardFocus {
 export component ByteWindowCard inherits PanelCard {
     in property <bool> shown: true;
     in property <bool> show-hide-button: true;
-    property <bool> follow-cursor: false;
-    property <int> active-col: Analysis.cursor-column;
-
-    changed active-col => {
-        if root.follow-cursor {
-            root.follow-cursor = false;
-            let left = 72px + root.active-col * byte-view.cell-width;
-            let right = left + byte-view.cell-width + 8px;
-            let view-left = -byte-scroll.content-x;
-            let view-right = view-left + byte-scroll.visible-width;
-            if left < view-left {
-                byte-scroll.content-x = root.active-col == 0 ? 0px : -left;
-            } else if right > view-right {
-                byte-scroll.content-x = min(0px, byte-scroll.visible-width - right);
-            }
+    function scroll-cursor-into-view(col: int) {
+        let left = 72px + col * byte-view.cell-width;
+        let right = left + byte-view.cell-width + 8px;
+        let view-left = -byte-scroll.content-x;
+        let view-right = view-left + byte-scroll.visible-width;
+        if left < view-left {
+            byte-scroll.content-x = col == 0 ? 0px : -left;
+        } else if right > view-right {
+            byte-scroll.content-x = min(0px, byte-scroll.visible-width - right);
         }
     }
 
@@ -440,7 +434,7 @@ export component ByteWindowCard inherits PanelCard {
                     byte-view := ByteView {
                         enabled: root.shown;
                         cursor-moved => {
-                            root.follow-cursor = true;
+                            root.scroll-cursor-into-view(Analysis.cursor-column);
                         }
                     }
                 }

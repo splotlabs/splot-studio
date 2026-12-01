@@ -434,6 +434,9 @@ impl Analysis {
             }
             return;
         }
+        if !from_preview {
+            timeline.pending_sync_output = None;
+        }
         timeline.notice = None;
         timeline.queued_target = Some((target, from_preview));
         timeline.next_selection = None;
@@ -588,20 +591,31 @@ impl Analysis {
         });
         doc.timeline.refresh_after_finish = doc.timeline.reading.is_some();
         let pending_sync = doc.timeline.pending_sync_output.take();
-        let sync_selected = doc.auto_init == super::document::AutoInit::SyncSelectionAfterScan;
-        if sync_selected {
-            doc.auto_init = super::document::AutoInit::Done;
-        }
         self.request_timeline_range(at, out);
         if let Some(index) = pending_sync
             && index < outputs
         {
+            self.documents[at].auto_init = super::document::AutoInit::Done;
             self.request_timeline_target(at, TimelineTarget::Output { index }, true, out);
-        } else if sync_selected
-            && self.documents[at].output_target.is_none()
-            && self.documents[at].timeline.queued_target.is_none()
-            && self.documents[at].timeline.selection.is_none()
-            && let Some(offset) = self.documents[at].selected_coded_offset()
+        } else {
+            self.maybe_sync_deferred_selection(at, out);
+        }
+    }
+
+    pub(super) fn maybe_sync_deferred_selection(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.auto_init != super::document::AutoInit::SyncSelectionAfterScan
+            || doc.timeline.collecting
+            || doc.timeline.scan.is_none()
+            || doc.locating.is_some()
+        {
+            return;
+        }
+        doc.auto_init = super::document::AutoInit::Done;
+        if doc.output_target.is_none()
+            && doc.timeline.queued_target.is_none()
+            && doc.timeline.selection.is_none()
+            && let Some(offset) = doc.selected_coded_offset()
         {
             self.request_timeline_target(at, TimelineTarget::CodedOffset { offset }, false, out);
         }

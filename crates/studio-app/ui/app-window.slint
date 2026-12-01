@@ -987,7 +987,7 @@ export component AppWindow inherits Window {
     investigation-popup := PopupWindow {
         close-policy: close-on-click-outside;
         width: min(480px, root.width - 2 * Tokens.space-3);
-        height: min(640px, root.height - 2 * Tokens.space-6);
+        height: min(640px, root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
         y: chrome-bar.height + Tokens.space-2;
 
@@ -1041,7 +1041,7 @@ export component AppWindow inherits Window {
     jobs-popup := PopupWindow {
         close-policy: close-on-click-outside;
         width: min(440px, root.width - 2 * Tokens.space-3);
-        height: min(min(540px, 260px + 108px * root.jobs.length), root.height - 2 * Tokens.space-6);
+        height: min(min(540px, 260px + 108px * root.jobs.length), root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
         y: chrome-bar.height + Tokens.space-2;
 

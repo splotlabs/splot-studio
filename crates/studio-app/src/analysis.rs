@@ -634,6 +634,7 @@ impl Analysis {
         let mut out = Vec::new();
         self.dirty = true;
         if self.workbench_input(&input, &mut out) {
+            self.ensure_layers(&mut out);
             return out;
         }
         match input {
@@ -1510,6 +1511,7 @@ impl Analysis {
                 if !current {
                     self.position_selection(at, out);
                 }
+                self.maybe_sync_deferred_selection(at, out);
             }
             Purpose::Evidence { pick, offset } => {
                 if doc.locating != Some(request_id) {
@@ -1517,6 +1519,7 @@ impl Analysis {
                 }
                 doc.locating = None;
                 if !doc.evidence.has_finding(pick) {
+                    self.maybe_sync_deferred_selection(at, out);
                     return;
                 }
                 let position = if current {
@@ -1528,6 +1531,7 @@ impl Analysis {
                 if !current {
                     self.position_selection(at, out);
                 }
+                self.maybe_sync_deferred_selection(at, out);
             }
             Purpose::Timeline => {
                 self.timeline_located(
@@ -1573,6 +1577,10 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
+        let fatal = matches!(
+            code,
+            Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
+        );
         match asked {
             Asked::Open => match code {
                 Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
@@ -1594,78 +1602,61 @@ impl Analysis {
             }
             Asked::Locate { purpose, .. } => {
                 // Only the selecting locate's own failure stops it.
-                if doc.locating == Some(request_id) {
+                let cleared = doc.locating == Some(request_id);
+                if cleared {
                     doc.locating = None;
                     if purpose == Purpose::Timeline {
                         doc.timeline.fail_link(message.clone());
                     }
                 }
                 fail_or_notice(doc, code, &message);
+                if cleared && purpose != Purpose::Timeline {
+                    self.maybe_sync_deferred_selection(at, out);
+                }
             }
             Asked::Evidence(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.evidence.fail(request_id, request, message);
                 }
             }
             Asked::Timeline(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.timeline.fail(request_id, request, message);
                 }
             }
             Asked::Layers(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.layers.fail(request_id, request, message);
                 }
             }
             Asked::References(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.references.fail(request_id, code, &message);
                 }
             }
             Asked::Blocks(query) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.fail_block_query(request_id, query, code, &message);
                 }
             }
             Asked::Overlay(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 }
                 self.fail_overlay(request_id, code, &message, out);
             }
             Asked::ReferencePreview(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     self.fail_reference_preview(at, request_id, message);

@@ -2194,3 +2194,178 @@ fn block_inspection_stops_and_ignores_replies_from_an_earlier_selection() {
     assert!(doc(&analysis).block_evidence().is_none());
     assert!(!doc(&analysis).blocks.busy());
 }
+
+#[test]
+fn workbench_layers_detail_requests_layers_immediately() {
+    let (mut analysis, engine) = opened(5);
+    let clicked = analysis.input(Input::RowClicked(1));
+    engine.settle(&mut analysis, clicked);
+
+    let effects = analysis.input(Input::ChooseInspectDetail(
+        super::InspectDetail::Layers.as_index(),
+    ));
+    assert!(
+        commands(&effects)
+            .iter()
+            .any(|cmd| matches!(cmd, Command::AnalysisLayers { .. })),
+        "expected AnalysisLayers immediately on ChooseInspectDetail(Layers), got {:?}",
+        commands(&effects)
+    );
+
+    let _ = analysis.input(Input::ChooseTask(super::AnalyzeTask::Bitstream.as_index()));
+    analysis.documents[0].layers = super::layers::LayerInspector::default();
+    let back = analysis.input(Input::ChooseTask(super::AnalyzeTask::Inspect.as_index()));
+    assert!(
+        commands(&back)
+            .iter()
+            .any(|cmd| matches!(cmd, Command::AnalysisLayers { .. })),
+        "expected AnalysisLayers immediately when returning to Inspect with Layers detail, got {:?}",
+        commands(&back)
+    );
+}
+
+#[test]
+fn explicit_timeline_select_clears_pending_sync_output() {
+    use studio_domain::timeline::{
+        TimelineClock, TimelineFileBytes, TimelinePage, TimelineTarget, TimelineView,
+    };
+
+    let (mut analysis, _engine) = opened(6);
+    let build = analysis.input(Input::TimelineBuild);
+    let scan = build[0].request_id;
+    let range = analysis.input(Input::TimelineRange {
+        view: TimelineView::Output,
+        first: 0,
+        limit: 16,
+        buckets: 0,
+    });
+    let page_req = range[0].request_id;
+    let _ = analysis.event(
+        page_req,
+        Event::AnalysisTimeline {
+            document: 1,
+            scan,
+            page: Box::new(TimelinePage {
+                decode_selection: studio_domain::layers::LayerDecodeSelection::Default,
+                view: TimelineView::Output,
+                first: 0,
+                total: 2,
+                outputs: 2,
+                complete: false,
+                verified: false,
+                clock: TimelineClock::Unavailable,
+                file_bytes: TimelineFileBytes {
+                    file: 360,
+                    obu: 9,
+                    assigned_obu: 9,
+                    unassigned_obu: 0,
+                    framing: 0,
+                    unclassified: 351,
+                },
+                bytes: None,
+                rate: None,
+                buckets: Vec::new(),
+            }),
+        },
+    );
+
+    // Output 5 is beyond the indexed range so SyncTimelineOutput defers it.
+    let deferred = analysis.input(Input::SyncTimelineOutput(5));
+    assert_eq!(commands(&deferred), [] as [&Command; 0]);
+
+    // Explicit selection of indexed output 1 clears the older deferred sync.
+    let explicit = analysis.input(Input::TimelineSelect(TimelineTarget::Output { index: 1 }));
+    assert!(commands(&explicit).iter().any(|cmd| matches!(
+        cmd,
+        Command::AnalysisTimelineLocate {
+            target: TimelineTarget::Output { index: 1 },
+            ..
+        }
+    )));
+
+    // Finishing the scan with 6 outputs must not replay output 5 over output 1.
+    let mut finished = timeline_finished();
+    if let Event::AnalysisIdentityScanned { summary, .. } = &mut finished {
+        summary.outputs = 6;
+    }
+    let after = analysis.event(scan, finished);
+    assert!(
+        !commands(&after).iter().any(|cmd| matches!(
+            cmd,
+            Command::AnalysisTimelineLocate {
+                target: TimelineTarget::Output { index: 5 },
+                ..
+            }
+        )),
+        "stale pending_sync_output should not replay after explicit navigation: {:?}",
+        commands(&after)
+    );
+}
+
+#[test]
+fn pending_goto_defers_auto_init_selection_sync_until_located() {
+    use studio_domain::timeline::TimelineTarget;
+
+    let (mut analysis, engine) = opened(6);
+    let clicked = analysis.input(Input::RowClicked(0));
+    engine.settle(&mut analysis, clicked);
+    let old_offset = analysis.documents[0]
+        .selected_coded_offset()
+        .unwrap_or_else(|| unreachable!("row 0 should have a coded offset"));
+
+    let build = analysis.input(Input::TimelineBuild);
+    let scan = build[0].request_id;
+    analysis.documents[0].auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+
+    // Issue GoTo for row 2 (byte offset 20 in test engine) while scan is collecting.
+    let goto = analysis.input(Input::GoTo("20".into()));
+    let locate_id = goto
+        .iter()
+        .find(|effect| matches!(effect.command, Command::AnalysisLocate { .. }))
+        .map_or_else(
+            || unreachable!("expected AnalysisLocate for GoTo"),
+            |effect| effect.request_id,
+        );
+    assert_eq!(analysis.documents[0].locating, Some(locate_id));
+
+    // Scan finishes before GoTo resolves: must not cancel GoTo or sync old row 0.
+    let on_finish = analysis.event(scan, timeline_finished());
+    assert_eq!(analysis.documents[0].locating, Some(locate_id));
+    assert!(
+        !commands(&on_finish).iter().any(|cmd| matches!(
+            cmd,
+            Command::AnalysisTimelineLocate {
+                target: TimelineTarget::CodedOffset { offset },
+                ..
+            } if *offset == old_offset
+        )),
+        "scan finish must not sync superseded selection: {:?}",
+        commands(&on_finish)
+    );
+
+    // When GoTo resolves to row 2, deferred sync now targets row 2's offset.
+    let target_row = engine.rows[2].clone();
+    let resolved = analysis.event(
+        locate_id,
+        Event::AnalysisLocated {
+            document: 1,
+            row: Some(2),
+            found: Box::new(target_row),
+        },
+    );
+    let expected_offset = analysis.documents[0]
+        .selected_coded_offset()
+        .unwrap_or_else(|| unreachable!("row 2 should have a coded offset"));
+    assert_ne!(expected_offset, old_offset);
+    assert!(
+        commands(&resolved).iter().any(|cmd| matches!(
+            cmd,
+            Command::AnalysisTimelineLocate {
+                target: TimelineTarget::CodedOffset { offset },
+                ..
+            } if *offset == expected_offset
+        )),
+        "expected deferred sync for resolved GoTo selection ({expected_offset}), got {:?}",
+        commands(&resolved)
+    );
+}
