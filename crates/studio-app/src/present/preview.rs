@@ -156,8 +156,24 @@ pub fn time(time: MediaTime) -> String {
         return String::new();
     }
     let hundredths = u128::from(time.num) * 100 / u128::from(time.den);
-    let (s, cs) = (hundredths / 100, hundredths % 100);
-    let (h, m, s) = (s / 3600, s / 60 % 60, s % 60);
+    format_seconds_hundredths(hundredths / 100, hundredths % 100)
+}
+
+/// Formats an exact `TimelineTime` using the same `h:mm:ss.cc` / `m:ss.cc`
+/// convention as [`time`], without overflowing wide `u128` numerators.
+#[must_use]
+pub(crate) fn timeline_time(time: studio_domain::timeline::TimelineTime) -> Option<String> {
+    if time.den == 0 {
+        return None;
+    }
+    let den = u128::from(time.den);
+    let secs = time.num / den;
+    let cs = (time.num % den) * 100 / den;
+    Some(format_seconds_hundredths(secs, cs))
+}
+
+fn format_seconds_hundredths(secs: u128, cs: u128) -> String {
+    let (h, m, s) = (secs / 3600, secs / 60 % 60, secs % 60);
     if h > 0 {
         format!("{h}:{m:02}:{s:02}.{cs:02}")
     } else {

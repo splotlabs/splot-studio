@@ -35,6 +35,7 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     super::blocks::render_document(&window.global::<crate::ui::Blocks>(), analysis.shown());
     super::layers::render(window, analysis.shown());
     let global = window.global::<Global>();
+    render_workbench(&global, analysis.workbench());
     super::references::render_document(&window.global::<crate::ui::References>(), analysis.shown());
     global.set_visible_rows(int(VISIBLE_ROWS));
     let documents: Vec<SharedString> = analysis
@@ -115,10 +116,27 @@ pub fn render_analysis(window: &AppWindow, analysis: &Analysis) {
     global.set_can_back(doc.can_go_back());
     global.set_can_forward(doc.can_go_forward());
 
-    render_inspector(&global, doc, summary);
+    render_inspector(&global, doc, summary, analysis.workbench());
 }
 
-fn render_inspector(global: &Global<'_>, doc: &Document, summary: &DocumentSummary) {
+fn render_workbench(global: &Global<'_>, wb: crate::analysis::WorkbenchLayout) {
+    global.set_task(wb.task.as_index());
+    global.set_inspect_detail(wb.inspect_detail.as_index());
+    global.set_navigator_open(wb.navigator_open);
+    global.set_inspector_open(wb.inspector_open);
+    global.set_dock_open(wb.dock_open);
+    global.set_navigator_width(i32::from(wb.navigator_width));
+    global.set_inspector_width(i32::from(wb.inspector_width));
+    global.set_dock_height(i32::from(wb.dock_height));
+    global.set_focus_viewer(wb.focus_viewer);
+}
+
+fn render_inspector(
+    global: &Global<'_>,
+    doc: &Document,
+    summary: &DocumentSummary,
+    wb: crate::analysis::WorkbenchLayout,
+) {
     let (title, properties) = text::properties(summary, doc.origin(), doc.path(), doc.selected());
     global.set_inspector_title(title.into());
     let properties = properties.into_iter().map(property).collect();
@@ -137,9 +155,17 @@ fn render_inspector(global: &Global<'_>, doc: &Document, summary: &DocumentSumma
             .into(),
     );
     super::evidence::render(global, &doc.evidence, doc.selection_pending());
+    let bytes_shown = match wb.task {
+        crate::analysis::AnalyzeTask::Inspect => wb.inspect_bytes_open,
+        crate::analysis::AnalyzeTask::Bitstream | crate::analysis::AnalyzeTask::Findings => {
+            doc.bytes().shown
+        }
+        crate::analysis::AnalyzeTask::Statistics => false,
+    };
     render_bytes(
         global,
         doc.bytes(),
+        bytes_shown,
         summary.fingerprint.len,
         selected,
         doc.evidence.exact_span(),
@@ -324,12 +350,14 @@ const fn region_name(region: ByteRegion) -> &'static str {
 fn render_bytes(
     global: &Global<'_>,
     bytes: &Bytes,
+    shown: bool,
     len: u64,
     selected: Option<&Selected>,
     evidence: Option<SyntaxSpan>,
 ) {
     let element = selected.map(|s| &s.row.element);
-    global.set_bytes_shown(bytes.shown);
+    global.set_bytes_shown(shown);
+    global.set_cursor_column(int(bytes.cursor % LINE_BYTES));
     if let Some(legend) = refill(&global.get_legend(), legend(element)) {
         global.set_legend(legend);
     }

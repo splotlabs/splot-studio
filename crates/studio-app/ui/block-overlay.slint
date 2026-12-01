@@ -27,15 +27,25 @@ export struct OverlayRow {
     selected: bool,
 }
 
+export struct UncoveredBox {
+    x: int,
+    y: int,
+    width: int,
+    height: int,
+}
+
 export global BlockOverlay {
     in-out property <int> mode;
     in-out property <int> plane;
     in-out property <int> tool;
     in property <bool> can-pick;
     in property <bool> busy;
+    in property <bool> has-selected;
+    in property <bool> can-select-parent;
     in property <int> sample-width: 1;
     in property <int> sample-height: 1;
     in property <[BlockOutline]> outlines;
+    in property <[UncoveredBox]> uncovered;
     in property <[OverlayRow]> rows;
     in property <int> first-row;
     in property <int> row-count;
@@ -48,11 +58,14 @@ export global BlockOverlay {
     callback pick(int, int, int, int);
     callback select(int);
     callback move(int);
+    callback select-parent();
     callback stop();
 }
 
 export component BlockOverlayMenu inherits ComboBox {
-    width: 136px;
+    min-width: 108px;
+    preferred-width: 136px;
+    max-width: 136px;
     model: ["Overlay Off", "Partitions", "Transforms", "Quantizer", "Segment", "Tool Use"];
     current-index <=> BlockOverlay.mode;
     accessible-label: "Decoder overlay";
@@ -63,7 +76,9 @@ export component BlockOverlayToolbar inherits HorizontalLayout {
     spacing: Tokens.space-2;
 
     ComboBox {
-        width: 130px;
+        min-width: 112px;
+        preferred-width: 130px;
+        max-width: 130px;
         model: ["Picture plane", "Y luma", "U chroma", "V chroma"];
         current-index <=> BlockOverlay.plane;
         accessible-label: "Overlay plane";
@@ -115,7 +130,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
             accessible-description: "Use Up or Down to select a region. Use Page Up or Page Down to move by a page.";
             key-pressed(event) => {
                 let step = event.text == Key.UpArrow ? -1 : event.text == Key.DownArrow ? 1
-                    : event.text == Key.PageUp ? -6 : event.text == Key.PageDown ? 6
+                    : event.text == Key.PageUp ? -10 : event.text == Key.PageDown ? 10
                     : event.text == Key.Home ? -2147483647 : event.text == Key.End ? 2147483647 : 0;
                 if step == 0 {
                     return reject;
@@ -157,7 +172,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
                         if event.delta-y == 0 {
                             return reject;
                         }
-                        BlockOverlay.move(event.delta-y < 0 ? 6 : -6);
+                        BlockOverlay.move(event.delta-y < 0 ? 10 : -10);
                         accept
                     }
                 }
@@ -237,6 +252,40 @@ export component BlockOverlayPanel inherits VerticalLayout {
 export component BlockDrawing inherits Rectangle {
     clip: true;
     accessible-role: none;
+
+    // Distinct visual indicator for regions still unrefined beyond the capture budget,
+    // drawn beneath block outlines so selected blocks and labels stay unobstructed.
+    for gap in BlockOverlay.uncovered: Rectangle {
+        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
+        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
+        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
+        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
+        background: #10101578;
+        border-width: 1phx;
+        border-color: #f5b94a88;
+        clip: true;
+        accessible-role: none;
+
+        if parent.width >= 72px && parent.height >= 24px: Rectangle {
+            x: 4px;
+            y: 4px;
+            width: min(parent.width - 8px, gap-tag.preferred-width + 8px);
+            height: gap-tag.preferred-height + 2px;
+            border-radius: 3px;
+            background: #101015cc;
+            accessible-role: none;
+
+            gap-tag := Text {
+                x: 4px;
+                y: 1px;
+                text: "Uncaptured";
+                color: #f5b94a;
+                font-size: Tokens.type-micro * 1rem;
+                font-weight: Tokens.weight-semibold;
+                accessible-role: none;
+            }
+        }
+    }
 
     // Rust supplies only records in the bounded query that meet this crop.
     for outline in BlockOverlay.outlines: Rectangle {

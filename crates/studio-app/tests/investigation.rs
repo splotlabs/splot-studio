@@ -732,21 +732,17 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     assert_eq!(rig.session.state().items(), jobs);
     assert_eq!(files(&work), before);
 
-    // Go to the picture bookmark without a timeline: the element is
-    // selected and the notice says what is not shown.
+    // Go to the picture bookmark: the auto-built timeline resolves both the
+    // element and output 2 without asking the user to build the timeline first.
+    rig.settle("auto timeline ready", ANSWER_TIMEOUT, |s| {
+        !s.analysis().waiting()
+    });
     rig.global().invoke_go(0);
     rig.settle("the bookmarked element", ANSWER_TIMEOUT, |s| {
         !s.analysis().waiting()
     });
-    assert_eq!((rig.selected(), rig.output()), (Some(picture), None));
-    assert!(
-        rig.session
-            .analysis()
-            .notice_line()
-            .is_some_and(|n| n.contains("output 2") && n.contains("Build the timeline")),
-        "{:?}",
-        rig.session.analysis().notice_line()
-    );
+    assert_eq!((rig.selected(), rig.output()), (Some(picture), Some(2)));
+    assert_eq!(rig.session.analysis().notice_line(), None);
     rig.global().invoke_go(1);
     rig.settle("the plain bookmark", ANSWER_TIMEOUT, |s| {
         !s.analysis().waiting()
@@ -949,7 +945,6 @@ fn pick_block(rig: &mut Rig, a: &Path) {
         stage: PictureBox::clamped(128, 72),
         thumb: PictureBox::clamped(64, 36),
     });
-    rig.session.analysis_input(analysis::Input::TogglePlayback);
     rig.settle("the paused picture", ANSWER_TIMEOUT, |s| {
         s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
     });

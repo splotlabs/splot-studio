@@ -84,12 +84,13 @@ impl Analysis {
 
     /// Asks for the byte window if it is shown and not read or asked for.
     pub(super) fn fetch_bytes(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let visible = self.bytes_visible(at);
         let doc = &mut self.documents[at];
         let Some(len) = doc.len() else {
             return;
         };
         let offset = doc.bytes.offset;
-        if !doc.bytes.shown
+        if !(doc.bytes.shown || visible)
             || doc.bytes.data.is_some()
             || doc.bytes.asked.is_some_and(|(_, o)| o == offset)
             || offset >= len

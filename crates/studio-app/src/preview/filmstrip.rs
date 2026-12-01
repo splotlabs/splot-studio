@@ -1,0 +1,583 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Bounded, lowest-priority decoded thumbnail filmstrip for Analyze documents.
+//!
+//! Thumbnails are decoded through the existing preview process using
+//! [`PictureTarget::Document`] at filmstrip dimensions (`96×54` logical scaled
+//! by display DPI), strictly in ascending output order within the visible
+//! viewport so the engine's forward decoder session is reused without random
+//! backward seeks. Foreground stage, reference, playback, and sample work
+//! always take precedence.
+
+use std::collections::{BTreeMap, HashSet, VecDeque};
+
+use studio_domain::preview::{
+    PictureBox, PictureFrame, PictureOptions, PictureTarget, PictureView,
+};
+
+use super::{Effect, Key, Preview, Purpose, Sent, Subject};
+use crate::engine::Picture;
+use crate::present::preview as text;
+
+const MIN_VISIBLE: u32 = 3;
+const MAX_VISIBLE: u32 = 24;
+const MAX_FILMSTRIP_FAILURES: usize = 2048;
+
+/// User interaction with the Analyze thumbnail filmstrip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilmstripInput {
+    /// The strip width or scroll offset changed.
+    SetViewport {
+        /// First visible output ordinal.
+        first: u64,
+        /// Number of visible cells that fit.
+        visible: u32,
+    },
+    /// Scroll the filmstrip window by `delta` cells without changing selection.
+    ScrollBy(i64),
+    /// Re-center the filmstrip on the active output frame and resume following.
+    CenterCurrent,
+    /// Select and seek to output `ordinal`.
+    Pick(u64),
+    /// Step the active output by `delta` (`-1` or `+1`).
+    Step(i64),
+    /// Jump to the first (`false`) or last known (`true`) output.
+    JumpEnd(bool),
+}
+
+/// Optional timeline provenance for one output ordinal in the filmstrip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FilmstripMeta {
+    /// Zero-based output ordinal.
+    pub ordinal: u64,
+    /// Random access point from native AV2 parsing.
+    pub rap: bool,
+    /// Displayed from a previously coded frame (`show_existing_frame` / redisplay).
+    pub redisplay: bool,
+    /// Exact formatted presentation timestamp when proven by the container/clock.
+    pub time_text: Option<String>,
+}
+
+/// Visual state of one filmstrip cell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilmstripCellState {
+    /// Eligible for background decode once foreground work is idle.
+    Queued,
+    /// Currently decoding in the preview worker.
+    Decoding,
+    /// Decoded thumbnail pixels are cached and ready.
+    Picture,
+    /// Decoding this ordinal failed; not retried automatically.
+    Unavailable,
+}
+
+/// Display view of one visible filmstrip cell.
+#[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct FilmstripCellView<'a> {
+    /// Zero-based output ordinal.
+    pub ordinal: u64,
+    /// Concise output index label (`#1`, `#2`, ...).
+    pub label: String,
+    /// Exact timestamp when proven, empty otherwise.
+    pub time_text: String,
+    /// Random access point marker.
+    pub rap: bool,
+    /// Redisplay marker.
+    pub redisplay: bool,
+    /// Matches the picture currently displayed on the main stage.
+    pub committed: bool,
+    /// Matches a pending seek target that has not finished decoding yet.
+    pub pending: bool,
+    /// Current decode/cache state of this cell.
+    pub state: FilmstripCellState,
+    /// Cached thumbnail picture when `state == Picture`.
+    pub picture: Option<&'a Picture>,
+    /// Accessible description for screen readers.
+    pub accessible: String,
+}
+
+/// Display view of the entire filmstrip bar.
+#[derive(Debug)]
+pub struct FilmstripView<'a> {
+    /// True when an Analyze document is attached to playback.
+    pub available: bool,
+    /// Total known output pictures (`0` while unknown/unplayable).
+    pub total: u64,
+    /// First visible zero-based ordinal.
+    pub first_visible: u64,
+    /// Whether the viewport follows active frame changes automatically.
+    pub following: bool,
+    /// Concise status line for the filmstrip header.
+    pub status: String,
+    /// Visible cells in ascending output order.
+    pub items: Vec<FilmstripCellView<'a>>,
+}
+
+type FailureKey = (u64, PictureOptions, PictureBox);
+
+#[derive(Debug, Default)]
+pub(super) struct FilmstripFailures {
+    set: HashSet<FailureKey>,
+    order: VecDeque<FailureKey>,
+}
+
+impl FilmstripFailures {
+    fn from_key(key: &Key) -> Option<FailureKey> {
+        match key.frame {
+            PictureFrame::Index { index } => Some((index, key.options, key.size)),
+            PictureFrame::Poster => None,
+        }
+    }
+
+    pub(super) fn record(&mut self, key: &Key) {
+        let Some(entry) = Self::from_key(key) else {
+            return;
+        };
+        if !self.set.insert(entry) {
+            return;
+        }
+        self.order.push_back(entry);
+        while self.order.len() > MAX_FILMSTRIP_FAILURES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+    }
+
+    pub(super) fn contains(&self, key: &Key) -> bool {
+        Self::from_key(key).is_some_and(|entry| self.set.contains(&entry))
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct FilmstripState {
+    pub(super) enabled: bool,
+    pub(super) document: Option<u64>,
+    pub(super) first_visible: u64,
+    pub(super) visible_count: u32,
+    pub(super) following: bool,
+    pub(super) failures: FilmstripFailures,
+    pub(super) timeline_total: Option<u64>,
+    pub(super) meta: BTreeMap<u64, FilmstripMeta>,
+}
+
+impl Default for FilmstripState {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            document: None,
+            first_visible: 0,
+            visible_count: 8,
+            following: true,
+            failures: FilmstripFailures::default(),
+            timeline_total: None,
+            meta: BTreeMap::new(),
+        }
+    }
+}
+
+impl Preview {
+    /// Physical pixel size for filmstrip thumbnails derived from the DPI-scaled
+    /// row thumbnail box (`64×36` -> `96×54`, exact 3:2 ratio).
+    pub(super) fn filmstrip_box(&self) -> PictureBox {
+        let width = u32::from(self.thumb_box.width)
+            .saturating_mul(3)
+            .saturating_div(2)
+            .clamp(96, 384);
+        let height = u32::from(self.thumb_box.height)
+            .saturating_mul(3)
+            .saturating_div(2)
+            .clamp(54, 216);
+        PictureBox::clamped(width, height)
+    }
+
+    pub(super) fn reset_filmstrip(&mut self, document: Option<u64>) {
+        self.filmstrip.document = document;
+        self.filmstrip.first_visible = 0;
+        self.filmstrip.following = true;
+        self.filmstrip.failures.clear();
+        self.filmstrip.timeline_total = None;
+        self.filmstrip.meta.clear();
+        self.dirty.thumbs = true;
+    }
+
+    pub(super) fn clear_filmstrip_failures(&mut self) {
+        if !self.filmstrip.failures.is_empty() {
+            self.filmstrip.failures.clear();
+        }
+        self.dirty.thumbs = true;
+    }
+
+    /// Updates timeline-derived metadata (total outputs, RAP/redisplay badges,
+    /// proven timestamps) for the active Analyze document.
+    pub fn sync_filmstrip_timeline(
+        &mut self,
+        document: u64,
+        total_outputs: Option<u64>,
+        complete: bool,
+        meta: Vec<FilmstripMeta>,
+    ) -> Vec<Effect> {
+        if self.document_id() != Some(document) {
+            return Vec::new();
+        }
+        let mut changed = !self.filmstrip.enabled;
+        self.filmstrip.enabled = true;
+        if self.filmstrip.timeline_total != total_outputs {
+            self.filmstrip.timeline_total = total_outputs;
+            changed = true;
+        }
+        if complete
+            && self.frames.is_none()
+            && let Some(total) = total_outputs.filter(|&n| n > 0)
+        {
+            self.frames = Some(total);
+            self.dirty.view = true;
+            changed = true;
+        }
+        for item in meta {
+            if self.filmstrip.meta.get(&item.ordinal) != Some(&item) {
+                self.filmstrip.meta.insert(item.ordinal, item);
+                changed = true;
+            }
+        }
+        if changed {
+            self.clamp_filmstrip_viewport();
+            self.dirty.thumbs = true;
+            return self.pump();
+        }
+        Vec::new()
+    }
+
+    /// Handles a user action on the filmstrip bar.
+    pub fn filmstrip_input(&mut self, input: FilmstripInput) -> Vec<Effect> {
+        self.filmstrip.enabled = true;
+        match input {
+            FilmstripInput::SetViewport { first, visible } => {
+                let visible = visible.clamp(MIN_VISIBLE, MAX_VISIBLE);
+                let changed = self.filmstrip.visible_count != visible
+                    || (!self.filmstrip.following && self.filmstrip.first_visible != first);
+                self.filmstrip.visible_count = visible;
+                if !self.filmstrip.following {
+                    self.filmstrip.first_visible = first;
+                }
+                if self.filmstrip.following {
+                    self.follow_filmstrip();
+                } else {
+                    self.clamp_filmstrip_viewport();
+                }
+                if changed {
+                    self.dirty.thumbs = true;
+                }
+            }
+            FilmstripInput::ScrollBy(delta) => {
+                let next = self.filmstrip.first_visible.saturating_add_signed(delta);
+                self.filmstrip.following = false;
+                self.filmstrip.first_visible = next;
+                self.clamp_filmstrip_viewport();
+                self.dirty.thumbs = true;
+            }
+            FilmstripInput::CenterCurrent => {
+                self.filmstrip.following = true;
+                self.follow_filmstrip();
+                self.dirty.thumbs = true;
+            }
+            FilmstripInput::Pick(ordinal) => {
+                self.filmstrip.following = true;
+                let mut out = self.pause_document();
+                if let Some(one_based) = ordinal.checked_add(1) {
+                    out.extend(self.input(super::Input::SeekOutput(one_based)));
+                }
+                self.follow_filmstrip();
+                self.dirty.thumbs = true;
+                return out;
+            }
+            FilmstripInput::Step(delta) => {
+                self.filmstrip.following = true;
+                let mut out = self.pause_document();
+                out.extend(self.input(super::Input::Step(delta)));
+                self.follow_filmstrip();
+                self.dirty.thumbs = true;
+                return out;
+            }
+            FilmstripInput::JumpEnd(to_end) => {
+                self.filmstrip.following = true;
+                let mut out = self.pause_document();
+                if to_end {
+                    if let Some(last) = self.filmstrip_total().checked_sub(1) {
+                        out.extend(self.input(super::Input::Seek(last)));
+                    }
+                } else {
+                    out.extend(self.input(super::Input::SeekOutput(1)));
+                }
+                self.follow_filmstrip();
+                self.dirty.thumbs = true;
+                return out;
+            }
+        }
+        self.pump()
+    }
+
+    pub(super) fn follow_filmstrip(&mut self) {
+        if !self.filmstrip.following {
+            return;
+        }
+        let Some(active) = self.active_output_ordinal() else {
+            return;
+        };
+        let visible = u64::from(self.filmstrip.visible_count.max(1));
+        if active < self.filmstrip.first_visible {
+            self.filmstrip.first_visible = active;
+        } else if active >= self.filmstrip.first_visible.saturating_add(visible) {
+            self.filmstrip.first_visible = active.saturating_sub(visible.saturating_sub(1));
+        }
+        self.clamp_filmstrip_viewport();
+    }
+
+    fn clamp_filmstrip_viewport(&mut self) {
+        let total = self.filmstrip_total();
+        let visible = u64::from(self.filmstrip.visible_count.max(1));
+        let max_first = total.saturating_sub(visible);
+        if self.filmstrip.first_visible > max_first {
+            self.filmstrip.first_visible = max_first;
+        }
+    }
+
+    pub(crate) fn active_output_ordinal(&self) -> Option<u64> {
+        self.position.or_else(|| self.committed_output_ordinal())
+    }
+
+    pub(super) fn committed_output_ordinal(&self) -> Option<u64> {
+        let shown = self.shown.as_ref()?;
+        if !matches!(shown.target, Some(PictureTarget::Document { .. })) {
+            return None;
+        }
+        Some(
+            shown
+                .picture
+                .header
+                .output
+                .map_or(shown.picture.header.frame, |o| o.ordinal),
+        )
+    }
+
+    pub(super) fn filmstrip_total(&self) -> u64 {
+        if self.document_id().is_none() {
+            return 0;
+        }
+        let from_frames = self.frames.unwrap_or(0);
+        let from_timeline = self.filmstrip.timeline_total.unwrap_or(0);
+        let from_committed = self
+            .committed_output_ordinal()
+            .and_then(|o| o.checked_add(1))
+            .unwrap_or(0);
+        from_frames.max(from_timeline).max(from_committed)
+    }
+
+    fn filmstrip_key(&self, ordinal: u64) -> Option<Key> {
+        let subject = self.scene.stage.as_ref()?;
+        if !matches!(subject, Subject::Document { .. }) {
+            return None;
+        }
+        let target = subject.target()?;
+        Some(Key {
+            target,
+            frame: PictureFrame::Index { index: ordinal },
+            view: PictureView::Fit,
+            options: self.viewer.options,
+            size: self.filmstrip_box(),
+        })
+    }
+
+    /// The lowest-ordinal visible filmstrip frame that still needs background
+    /// decoding, or `None` when foreground work is active or all visible cells
+    /// are already cached/failed.
+    pub(super) fn next_filmstrip(&self) -> Option<Key> {
+        if !self.filmstrip.enabled || self.playing || self.viewer.pending_sample().is_some() {
+            return None;
+        }
+        if self.document_id().is_none() || self.shown.is_none() {
+            return None;
+        }
+        let total = self.filmstrip_total();
+        if total == 0 {
+            return None;
+        }
+        let start = self.filmstrip.first_visible.min(total);
+        let end = start
+            .saturating_add(u64::from(self.filmstrip.visible_count))
+            .min(total);
+        (start..end)
+            .filter_map(|ordinal| self.filmstrip_key(ordinal))
+            .find(|key| !self.cache.contains(key) && !self.filmstrip.failures.contains(key))
+    }
+
+    /// Current display state of the Analyze thumbnail filmstrip.
+    #[must_use]
+    pub fn filmstrip(&self) -> FilmstripView<'_> {
+        let Some(_doc) = self.document_id() else {
+            return FilmstripView {
+                available: false,
+                total: 0,
+                first_visible: 0,
+                following: true,
+                status: String::new(),
+                items: Vec::new(),
+            };
+        };
+        let total = self.filmstrip_total();
+        let visible_count = self.filmstrip.visible_count.max(1);
+        let first_visible = self
+            .filmstrip
+            .first_visible
+            .min(total.saturating_sub(u64::from(visible_count)));
+        let end = first_visible
+            .saturating_add(u64::from(visible_count))
+            .min(total);
+        let committed = self.committed_output_ordinal();
+        let pending = self.position.filter(|pos| Some(*pos) != committed);
+        let decoding_ordinal = match &self.inflight {
+            Some(Sent::Picture {
+                key,
+                purpose: Purpose::Filmstrip,
+                ..
+            }) => match key.frame {
+                PictureFrame::Index { index } => Some(index),
+                PictureFrame::Poster => None,
+            },
+            _ => None,
+        };
+        let mut cached_in_view = 0_u64;
+        let mut items = Vec::with_capacity(usize::try_from(end - first_visible).unwrap_or(0));
+        for ordinal in first_visible..end {
+            let item = self.filmstrip_cell(ordinal, committed, pending, decoding_ordinal);
+            if item.state == FilmstripCellState::Picture {
+                cached_in_view += 1;
+            }
+            items.push(item);
+        }
+        let status = filmstrip_status(
+            total,
+            first_visible,
+            end,
+            decoding_ordinal.is_some(),
+            cached_in_view,
+        );
+        FilmstripView {
+            available: true,
+            total,
+            first_visible,
+            following: self.filmstrip.following,
+            status,
+            items,
+        }
+    }
+
+    fn filmstrip_cell(
+        &self,
+        ordinal: u64,
+        committed: Option<u64>,
+        pending: Option<u64>,
+        decoding_ordinal: Option<u64>,
+    ) -> FilmstripCellView<'_> {
+        let key = self.filmstrip_key(ordinal);
+        let cached = key.as_ref().and_then(|k| self.cache.peek(k));
+        let failed = key
+            .as_ref()
+            .is_some_and(|k| self.filmstrip.failures.contains(k));
+        let state = if cached.is_some() {
+            FilmstripCellState::Picture
+        } else if failed {
+            FilmstripCellState::Unavailable
+        } else if decoding_ordinal == Some(ordinal) {
+            FilmstripCellState::Decoding
+        } else {
+            FilmstripCellState::Queued
+        };
+        let meta = self.filmstrip.meta.get(&ordinal);
+        let rap = meta.is_some_and(|m| m.rap);
+        let redisplay = meta.is_some_and(|m| m.redisplay)
+            || cached
+                .and_then(|p| p.header.output)
+                .is_some_and(|o| o.showing_offset.is_some() && o.showing_offset != o.coded_offset);
+        let time_text = meta
+            .and_then(|m| m.time_text.clone())
+            .or_else(|| {
+                cached
+                    .and_then(|p| p.header.time)
+                    .map(text::time)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        let is_committed = committed == Some(ordinal);
+        let is_pending = pending == Some(ordinal);
+        let one_based = ordinal.saturating_add(1);
+        let label = format!("#{one_based}");
+        let mut accessible = format!("Output {one_based}");
+        if !time_text.is_empty() {
+            accessible.push_str(", ");
+            accessible.push_str(&time_text);
+        }
+        if rap {
+            accessible.push_str(", random access point");
+        }
+        if redisplay {
+            accessible.push_str(", redisplayed frame");
+        }
+        if is_committed {
+            accessible.push_str(", showing");
+        } else if is_pending {
+            accessible.push_str(", loading");
+        }
+        FilmstripCellView {
+            ordinal,
+            label,
+            time_text,
+            rap,
+            redisplay,
+            committed: is_committed,
+            pending: is_pending,
+            state,
+            picture: cached,
+            accessible,
+        }
+    }
+}
+
+fn filmstrip_status(
+    total: u64,
+    first_visible: u64,
+    end: u64,
+    decoding: bool,
+    cached_in_view: u64,
+) -> String {
+    if total == 0 {
+        "Waiting for decoded outputs…".to_owned()
+    } else if decoding {
+        format!(
+            "Outputs {}–{} of {} · decoding thumbnails ({}/{})",
+            first_visible.saturating_add(1),
+            end,
+            total,
+            cached_in_view,
+            end.saturating_sub(first_visible)
+        )
+    } else {
+        format!(
+            "Outputs {}–{} of {}",
+            first_visible.saturating_add(1),
+            end,
+            total
+        )
+    }
+}

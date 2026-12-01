@@ -1156,7 +1156,7 @@ fn rapid_document_seeks_and_cancel_discard_old_work() {
     assert_eq!(preview.output_byte(1), Some((7, 15)));
     assert_eq!(preview.output_byte(2), Some((7, 22)));
     assert_eq!(preview.view().frame_text, "Output 1");
-    assert_eq!(preview.cached_bytes(), 0);
+    assert!(preview.cached_bytes() > 0);
 
     let old = only(&preview.input(Input::SeekOutput(27))).request_id;
     preview.progress(old, PictureStage::Replay, 9, Some(26));
@@ -1478,4 +1478,412 @@ fn playback_continues_when_a_new_frame_requires_a_smaller_crop_origin() {
     let view = preview.view();
     assert_eq!(view.position, 1);
     assert!(view.playing);
+}
+
+#[test]
+fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    assert!(preview.cached_bytes() > 0);
+
+    // Enable filmstrip viewport for 4 outputs starting at ordinal 0.
+    let start = preview.sync_filmstrip_timeline(7, Some(4), true, Vec::new());
+    let first = only(&start);
+    assert!(matches!(
+        first.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            view: PictureView::Fit,
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Decoding
+    );
+
+    // Answer ordinals 0, 1, 2 in strictly ascending order; ordinal 1 fails and is never retried.
+    let next1 = preview.picture(output_picture(first.request_id, 0, None));
+    let req1 = only(&next1);
+    assert!(matches!(
+        req1.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 1 },
+            ..
+        }
+    ));
+    let next2 = preview.unavailable(req1.request_id, PictureFailure::Unreadable, "bad frame");
+    let req2 = only(&next2);
+    assert!(matches!(
+        req2.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 2 },
+            ..
+        }
+    ));
+    let next3 = preview.picture(output_picture(req2.request_id, 2, None));
+    let req3 = only(&next3);
+    assert!(matches!(
+        req3.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 3 },
+            ..
+        }
+    ));
+    none(preview.picture(output_picture(req3.request_id, 3, None)));
+
+    let strip = preview.filmstrip();
+    assert_eq!(strip.items.len(), 4);
+    assert_eq!(strip.items[0].state, FilmstripCellState::Picture);
+    assert!(strip.items[0].committed);
+    assert_eq!(strip.items[1].state, FilmstripCellState::Unavailable);
+    assert_eq!(strip.items[2].state, FilmstripCellState::Picture);
+    assert_eq!(strip.items[3].state, FilmstripCellState::Picture);
+
+    // Scrolling away and back reuses cached thumbnails with zero new decode requests.
+    none(preview.filmstrip_input(FilmstripInput::SetViewport {
+        first: 0,
+        visible: 3,
+    }));
+    none(preview.filmstrip_input(FilmstripInput::ScrollBy(1)));
+    assert!(!preview.filmstrip().following);
+    none(preview.filmstrip_input(FilmstripInput::CenterCurrent));
+    assert!(preview.filmstrip().following);
+}
+
+#[test]
+fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
+    let (mut preview, opening) = shown(document_subject(7));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first = only(&preview.sync_filmstrip_timeline(7, Some(3), false, Vec::new())).request_id;
+    assert_eq!(preview.document_request_generation(), None);
+
+    // Foreground stage seek preempts in-flight filmstrip decode immediately.
+    let seek = only(&preview.input(Input::SeekOutput(2))).request_id;
+    assert_ne!(seek, first);
+    assert_eq!(preview.document_request_generation(), Some(seek));
+    // Stale filmstrip picture is ignored.
+    none(preview.picture(output_picture(first, 0, None)));
+    // Once stage settles, background filmstrip resumes.
+    let resumed = preview.picture(output_picture(seek, 1, None));
+    let resumed_id = only(&resumed).request_id;
+
+    // Fail the resumed filmstrip decode and verify cell 0 becomes Unavailable.
+    let next = preview.unavailable(resumed_id, PictureFailure::Unreadable, "bad grain");
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Unavailable
+    );
+
+    // Changing grain policy triggers stage decode under the new policy and clears old filmstrip failures.
+    let grain = only(&preview.input(Input::Grain(GrainPolicy::Skip))).request_id;
+    assert_ne!(grain, seek);
+    let mut grain_pic = output_picture(grain, 1, None);
+    grain_pic.header.options.grain = GrainPolicy::Skip;
+    let retried = preview.picture(grain_pic);
+    assert!(matches!(
+        only(&retried).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Decoding
+    );
+
+    // Closing the document evicts all cached document pictures.
+    let _ = preview.sync(Scene::default());
+    assert_eq!(preview.cached_bytes(), 0);
+    assert!(!preview.filmstrip().available);
+}
+
+#[test]
+fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
+    let (mut preview, opening) = shown(document_subject(9));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first_effects = preview.sync_filmstrip_timeline(9, Some(3), true, Vec::new());
+    let first = only(&first_effects);
+    assert!(matches!(
+        first.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+
+    // Crash during filmstrip cell 0 marks cell 0 failed and advances to cell 1.
+    let after_crash = preview.process_ended("signal 11", false);
+    assert!(matches!(
+        only(&after_crash).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 1 },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Unavailable
+    );
+    assert_eq!(preview.view().state, StageState::Picture);
+}
+
+#[test]
+fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip() {
+    let (mut preview, opening) = shown(document_subject(11));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let film_effects = preview.sync_filmstrip_timeline(11, Some(3), true, Vec::new());
+    let film_req = only(&film_effects);
+    assert!(preview.view().viewer.can_sample);
+    assert!(preview.block_picture().is_some());
+
+    // Foreground sample preempts in-flight filmstrip decode.
+    let sample_effects = preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    });
+    assert_eq!(sample_effects.len(), 2);
+    assert_eq!(sample_effects[0].request_id, film_req.request_id);
+    assert!(matches!(sample_effects[0].command, Command::StopPlayback));
+    let sample_gen = sample_effects[1].request_id;
+    assert!(matches!(
+        sample_effects[1].command,
+        Command::PictureSample { .. }
+    ));
+
+    // Answering the sample resumes background filmstrip decoding.
+    let resumed = preview.sample_answer(
+        sample_gen,
+        0,
+        GrainPolicy::Apply,
+        SamplePoint {
+            plane: SamplePlane::Y,
+            x: 2,
+            y: 3,
+        },
+        120,
+    );
+    assert!(matches!(
+        only(&resumed).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+
+    // ZoomToSample replaces the resumed filmstrip decode and preserves the answered sample.
+    let zoom_effects = preview.input(Input::ZoomToSample);
+    assert_eq!(zoom_effects.len(), 1);
+    assert!(matches!(zoom_effects[0].command, Command::Picture { .. }));
+    assert!(preview.view().viewer.sample_point.is_some());
+    let mut zoomed = output_picture(zoom_effects[0].request_id, 0, None);
+    zoomed.header.view = PictureView::Zoom {
+        x: 0,
+        y: 0,
+        factor: 8,
+    };
+    let _ = preview.picture(zoomed);
+    assert_eq!(
+        preview.view().viewer.sample_point,
+        Some(SamplePoint {
+            plane: SamplePlane::Y,
+            x: 2,
+            y: 3,
+        })
+    );
+}
+
+#[test]
+fn read_sample_while_playing_stops_playback_before_sending_sample() {
+    let (mut preview, opening) = shown(document_subject(12));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let play_effects = preview.input(Input::PlayPause);
+    let play = only(&play_effects);
+    assert!(matches!(play.command, Command::Play { .. }));
+    assert!(preview.view().playing);
+
+    let effects = preview.input(Input::ReadSample {
+        x: Some(1),
+        y: Some(1),
+    });
+    assert!(!preview.view().playing);
+    assert_eq!(effects.len(), 2);
+    assert!(matches!(effects[0].command, Command::StopPlayback));
+    assert!(matches!(effects[1].command, Command::PictureSample { .. }));
+}
+
+#[test]
+fn letterboxed_zoom_at_preserves_cursor_stage_position_and_small_stage_fits() {
+    // 512x256 frame letterboxed inside a 512x512 stage at Fit paints at y=128..384.
+    let stage = PictureBox::clamped(512, 512);
+    let frac = super::zoom_anchor_fraction(stage, 4, (512, 256), 256, 64, 512, 256);
+    // Pointer stage_y = 128 + 64 = 192 -> 192 / 512 = 0.375
+    assert!((frac.1 - (192.0 / 512.0)).abs() < 1e-6, "frac={frac:?}");
+
+    // Tiny stage boxes clamp zoom > min(w, h) safely back to Fit.
+    let (mut preview, opening) = shown(document_subject(14));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.input(Input::Zoom(16));
+    let _ = preview.input(Input::Resized {
+        stage: PictureBox::clamped(8, 8),
+        thumb: PictureBox::clamped(8, 8),
+    });
+    assert_eq!(
+        preview.viewer.view(PictureBox::clamped(8, 8)),
+        PictureView::Fit
+    );
+}
+
+#[test]
+fn filmstrip_jump_end_seeks_last_known_output_without_container_frame_count() {
+    let (mut preview, opening) = shown(document_subject(13));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.sync_filmstrip_timeline(13, Some(5), false, Vec::new());
+
+    let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
+    assert!(matches!(
+        only(&jumped).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 4 },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn cached_document_frame_restores_valid_export_generation_and_rejects_stale_reply() {
+    let subject = document_subject(15);
+    let Subject::Document {
+        document,
+        ref path,
+        fingerprint,
+        ref digest,
+        ..
+    } = subject
+    else {
+        unreachable!("document subject");
+    };
+    let source = crate::export_jobs::ExportSource {
+        document,
+        source: studio_domain::export::ExportSource {
+            path: path.clone(),
+            fingerprint,
+            digest: (**digest).clone(),
+            framing: studio_domain::analysis::Framing::Ivf,
+        },
+        ivf_header: None,
+    };
+    let (mut preview, opening) = shown(subject);
+    let gen_a = only(&opening).request_id;
+    let _ = preview.picture(output_picture(gen_a, 0, None));
+    assert_eq!(
+        preview
+            .export_frame_source(source.clone())
+            .map(|s| s.ordinal),
+        Some(0)
+    );
+
+    let seek_b = preview.input(Input::SeekOutput(2));
+    let gen_b = only(&seek_b).request_id;
+    let _ = preview.picture(output_picture(gen_b, 1, None));
+    assert_eq!(
+        preview
+            .export_frame_source(source.clone())
+            .map(|s| s.ordinal),
+        Some(1)
+    );
+
+    // Return to cached output A: export must accept the restored frame with a fresh generation.
+    let back_to_a = preview.input(Input::SeekOutput(1));
+    assert_eq!(back_to_a.len(), 0);
+    let exported = preview
+        .export_frame_source(source.clone())
+        .unwrap_or_else(|| unreachable!("cached output A must remain exportable"));
+    assert_eq!(exported.ordinal, 0);
+    assert!(exported.generation > gen_b);
+
+    // A stale picture carrying an earlier generation cannot overwrite cached output A.
+    let _ = preview.picture(output_picture(gen_b, 1, None));
+    assert_eq!(
+        preview.export_frame_source(source).map(|s| s.ordinal),
+        Some(0)
+    );
+}
+
+#[test]
+fn repeated_filmstrip_worker_crashes_do_not_break_foreground_preview() {
+    let (mut preview, opening) = shown(document_subject(16));
+    let _ = preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let mut effects = preview.sync_filmstrip_timeline(16, Some(6), true, Vec::new());
+
+    // Crash more than MAX_DEATHS consecutive background filmstrip requests.
+    for _ in 0..(MAX_DEATHS + 2) {
+        assert!(!effects.is_empty(), "expected filmstrip work");
+        effects = preview.process_ended("worker crashed", false);
+    }
+
+    assert_eq!(preview.view().state, StageState::Picture);
+    assert!(preview.broken.is_none());
+    assert_eq!(preview.deaths, 0);
+    assert!(
+        preview
+            .filmstrip()
+            .items
+            .iter()
+            .any(|item| item.state == FilmstripCellState::Unavailable)
+    );
+}
+
+#[test]
+fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflate_total() {
+    let (mut preview, opening) = shown(document_subject(17));
+    let _ = preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.sync_filmstrip_timeline(
+        17,
+        Some(5),
+        false,
+        vec![super::FilmstripMeta {
+            ordinal: 0,
+            rap: true,
+            redisplay: false,
+            time_text: Some("0:00.00".to_owned()),
+        }],
+    );
+    // Second page contains only ordinal 1; ordinal 0's metadata must remain cached.
+    let _ = preview.sync_filmstrip_timeline(
+        17,
+        Some(5),
+        false,
+        vec![super::FilmstripMeta {
+            ordinal: 1,
+            rap: false,
+            redisplay: true,
+            time_text: Some("0:00.04".to_owned()),
+        }],
+    );
+    let items = preview.filmstrip().items;
+    assert!(items[0].rap);
+    assert_eq!(items[0].time_text, "0:00.00");
+    assert!(items[1].redisplay);
+    assert_eq!(items[1].time_text, "0:00.04");
+
+    // Seeking beyond the stream must not inflate filmstrip_total before confirmation or after OutOfRange.
+    let bad_seek = preview.input(Input::SeekOutput(100));
+    assert_eq!(preview.filmstrip_total(), 5);
+    let _ = preview.unavailable(
+        only(&bad_seek).request_id,
+        PictureFailure::OutOfRange,
+        "past end",
+    );
+    assert_eq!(preview.filmstrip_total(), 5);
+    let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
+    assert!(matches!(
+        only(&jumped).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 4 },
+            ..
+        }
+    ));
 }

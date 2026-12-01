@@ -318,6 +318,7 @@ export component Stage inherits KeyboardFocus {
     in property <bool> navigable;
     in property <bool> can-end: true;
     in property <bool> precise;
+    in property <int> tool;
     in property <int> magnification;
     in property <bool> can-sample;
     in property <bool> use-block-overlay: true;
@@ -330,10 +331,14 @@ export component Stage inherits KeyboardFocus {
     property <length> paint-height: max(1, round(root.picture.height * root.paint-scale)) * 1phx;
     property <length> paint-x: floor((root.width - root.paint-width) / 2 / 1phx) * 1phx;
     property <length> paint-y: floor((root.height - root.paint-height) / 2 / 1phx) * 1phx;
+    property <bool> can-pan-view: root.native || (root.precise && (root.magnification > 0 || root.linked-pan));
     property <length> drag-x;
     property <length> drag-y;
+    property <bool> left-down;
+    property <bool> middle-down;
     property <bool> dragged;
     callback pick-sample(int, int, int, int);
+    callback zoom-at(int, int, int, int, int);
     in property <string> accessible-text;
     callback compare(bool);
     callback step(int);
@@ -344,14 +349,24 @@ export component Stage inherits KeyboardFocus {
     callback play-pause();
     callback pan(length, length);
 
+    changed tool => {
+        root.left-down = false;
+        root.middle-down = false;
+        root.dragged = false;
+    }
+
     accessible-role: image;
     accessible-label: root.accessible-text;
     accessible-description: (root.can-compare ? "Press and hold, or hold O, to see the original. " : "")
         + (root.navigable ? "Space plays or pauses. Left and Right step one frame. Home goes to the first." : "")
         + (root.navigable && root.can-end ? " End goes to the last." : "")
-        + (root.precise && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
-            : root.precise && root.can-sample ? " Click a sample or enter its coordinates below." : "")
-        + (root.precise && (root.magnification > 0 || root.linked-pan) ? " Press W, A, S or D to pan." : "");
+        + (root.precise && root.tool == 0 && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
+            : root.precise && root.tool == 0 && root.can-sample ? " Click a sample or enter its coordinates in the inspector."
+            : root.precise && root.tool == 1 && root.can-sample ? " Enter sample coordinates in the inspector."
+            : "")
+        + (root.precise && (root.magnification > 0 || root.linked-pan)
+            ? (root.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.")
+            : "");
     // Screen readers cannot hold: activating switches sides until activated again.
     accessible-action-default => {
         if root.can-compare || root.comparing {
@@ -428,6 +443,9 @@ export component Stage inherits KeyboardFocus {
         reject
     }
     focus-lost => {
+        root.left-down = false;
+        root.middle-down = false;
+        root.dragged = false;
         if root.comparing || root.key-held {
             root.key-held = false;
             root.compare(false);
@@ -519,32 +537,52 @@ export component Stage inherits KeyboardFocus {
     }
 
     touch := TouchArea {
-        changed pressed => {
-            if self.pressed {
+        mouse-cursor: root.middle-down || (root.left-down && root.tool == 1 && root.can-pan-view) ? grabbing
+            : root.tool == 1 && root.can-pan-view ? grab
+            : root.precise && ((root.use-block-overlay && BlockOverlay.can-pick) || root.can-sample) ? crosshair
+            : default;
+
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
                 root.focus();
                 root.drag-x = self.mouse-x;
                 root.drag-y = self.mouse-y;
                 root.dragged = false;
-            }
-            if root.can-compare || root.comparing {
-                root.compare(self.pressed);
-            }
-        }
-        moved => {
-            if root.precise && (root.magnification > 0 || root.linked-pan) && self.pressed {
-                let dx = root.drag-x - self.mouse-x;
-                let dy = root.drag-y - self.mouse-y;
-                let threshold = max(3px, root.magnification * 1phx);
-                if abs(dx) >= threshold || abs(dy) >= threshold {
-                    root.pan(dx, dy);
-                    root.drag-x = self.mouse-x;
-                    root.drag-y = self.mouse-y;
-                    root.dragged = true;
+                if event.button == PointerEventButton.middle {
+                    root.middle-down = true;
+                } else if event.button == PointerEventButton.left {
+                    root.left-down = true;
+                    if root.can-compare || root.comparing {
+                        root.compare(true);
+                    }
+                }
+            } else if event.kind == PointerEventKind.move {
+                let pan-active = root.can-pan-view && (root.middle-down || (root.left-down && root.tool == 1));
+                if pan-active {
+                    let dx = root.drag-x - self.mouse-x;
+                    let dy = root.drag-y - self.mouse-y;
+                    let threshold = root.dragged ? 1px : 4px;
+                    if abs(dx) >= threshold || abs(dy) >= threshold {
+                        root.pan(dx, dy);
+                        root.drag-x = self.mouse-x;
+                        root.drag-y = self.mouse-y;
+                        root.dragged = true;
+                    }
+                }
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                if event.button == PointerEventButton.middle || event.kind == PointerEventKind.cancel {
+                    root.middle-down = false;
+                }
+                if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
+                    root.left-down = false;
+                    if root.can-compare || root.comparing {
+                        root.compare(false);
+                    }
                 }
             }
         }
         clicked => {
-            if root.precise && !root.dragged {
+            if root.precise && root.tool == 0 && !root.dragged {
                 let x = floor((self.mouse-x - root.paint-x) / 1phx);
                 let y = floor((self.mouse-y - root.paint-y) / 1phx);
                 let width = round(root.paint-width / 1phx);
@@ -555,9 +593,18 @@ export component Stage inherits KeyboardFocus {
                     root.pick-sample(x, y, width, height);
                 }
             }
+            root.dragged = false;
         }
         scroll-event(event) => {
-            if root.native || (root.precise && (root.magnification > 0 || root.linked-pan)) {
+            if root.precise && (event.modifiers.control || event.modifiers.meta) && event.delta-y != 0 {
+                let x = floor((self.mouse-x - root.paint-x) / 1phx);
+                let y = floor((self.mouse-y - root.paint-y) / 1phx);
+                let width = round(root.paint-width / 1phx);
+                let height = round(root.paint-height / 1phx);
+                root.zoom-at(event.delta-y > 0 ? 1 : -1, x, y, width, height);
+                return accept;
+            }
+            if root.can-pan-view {
                 root.pan(-event.delta-x, -event.delta-y);
                 return accept;
             }
@@ -596,20 +643,28 @@ export global Playback {
     in property <string> output-sequence;
     in-out property <int> surface;
     in property <bool> chroma;
+    in-out property <int> tool;
     in-out property <int> zoom;
     in property <int> magnification;
+    in property <bool> can-zoom-out;
+    in property <bool> can-zoom-in;
     in property <bool> grain;
     in property <string> viewer-geometry;
     in property <string> viewer-policy;
     in property <string> sample-plane;
     in property <bool> can-sample;
+    in property <bool> has-sample-selection;
     in property <string> sample-text;
     in property <string> sample-x;
     in property <string> sample-y;
     in property <string> sample-copy;
 
     callback choose-surface(int);
+    callback choose-tool(int);
     callback choose-zoom(int);
+    callback zoom-step(int);
+    callback zoom-at(int, int, int, int, int);
+    callback zoom-selection();
     callback toggle-grain(bool);
     callback pick-sample(int, int, int, int);
     callback read-sample(string, string);
@@ -628,11 +683,20 @@ export global Playback {
 
 export component PlaybackPanel inherits VerticalLayout {
     in property <length> picture-height;
+    in property <bool> fill-height: false;
     in property <bool> document;
+    out property <length> actual-stage-width: stage.width;
+    out property <length> actual-stage-height: stage.height;
     spacing: Tokens.space-1;
 
-    Stage {
-        height: Playback.state == StageState.unavailable ? 4 * Tokens.space-6 : root.picture-height;
+    public function focus-stage() {
+        stage.focus();
+    }
+
+    stage := Stage {
+        vertical-stretch: root.fill-height ? 1 : 0;
+        min-height: root.fill-height ? 180px : (Playback.state == StageState.unavailable ? 4 * Tokens.space-6 : root.picture-height);
+        max-height: root.fill-height ? 100000px : (Playback.state == StageState.unavailable ? 4 * Tokens.space-6 : root.picture-height);
         state: Playback.state;
         picture: Playback.image;
         native: Playback.native;
@@ -645,10 +709,14 @@ export component PlaybackPanel inherits VerticalLayout {
         accessible-text: Playback.accessible;
         can-end: !root.document || Playback.frames > 0;
         precise: root.document;
+        tool: Playback.tool;
         magnification: Playback.magnification;
         can-sample: Playback.can-sample;
         pick-sample(x, y, width, height) => {
             Playback.pick-sample(x, y, width, height);
+        }
+        zoom-at(step, x, y, width, height) => {
+            Playback.zoom-at(step, x, y, width, height);
         }
         compare(on) => {
             Playback.compare(on);

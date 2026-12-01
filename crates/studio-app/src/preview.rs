@@ -40,6 +40,7 @@ use crate::queue::ItemId;
 
 mod cache;
 mod document;
+mod filmstrip;
 mod live;
 mod reference;
 mod scene;
@@ -50,6 +51,10 @@ mod transport;
 mod viewer;
 
 use cache::Cache;
+use filmstrip::FilmstripState;
+pub use filmstrip::{
+    FilmstripCellState, FilmstripCellView, FilmstripInput, FilmstripMeta, FilmstripView,
+};
 use live::LiveRequest;
 use reference::ReferencePreview;
 pub use scene::{Scene, Subject, scene};
@@ -57,8 +62,11 @@ pub use stage::{StageState, StageView};
 use transport::{Purpose, Sent, Want};
 use viewer::Viewer;
 pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
-pub(crate) use viewer::{HistoryView, position_in_view};
-pub use viewer::{ViewerView, ZOOMS};
+pub(crate) use viewer::{
+    HistoryView, anchored_origin, position_in_view, step_zoom, viewport_center_sample,
+    zoom_anchor_fraction,
+};
+pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
 /// The memory answered pictures may hold, in bytes: about a dozen
 /// full-size (1280x720) pictures, or many more stage-sized ones.
@@ -99,8 +107,29 @@ pub enum Input {
     PlayPause,
     /// Select the RGB presentation or a decoded plane in Analyze.
     Surface(PictureSurface),
+    /// Set the active pointer tool (`Select` or `Pan`) in Analyze.
+    Tool(ViewerTool),
     /// Set the Analyze viewer scale. Zero fits the picture.
     Zoom(u8),
+    /// Step the Analyze viewer zoom out (`-1`) or in (`+1`), anchored to viewport center.
+    ZoomStep(i32),
+    /// Pointer-anchored zoom step at physical pixel `(x, y)` inside `(width, height)`.
+    ZoomAt {
+        /// Signed zoom step (`-1` or `+1`).
+        step: i32,
+        /// Physical column in the painted picture.
+        x: i32,
+        /// Physical row in the painted picture.
+        y: i32,
+        /// Painted picture width in physical pixels.
+        width: i32,
+        /// Painted picture height in physical pixels.
+        height: i32,
+    },
+    /// Frame a coded-luma rectangle inside the Analyze viewer.
+    ZoomToRect(studio_domain::preview::SampleRect),
+    /// Center and zoom onto the active sample coordinate.
+    ZoomToSample,
     /// Select the Analyze film grain policy.
     Grain(GrainPolicy),
     /// Read the sample at a point relative to the painted image.
@@ -247,6 +276,7 @@ pub struct Preview {
     broken: Option<String>,
     cache: Cache,
     thumb_failures: Vec<Key>,
+    filmstrip: FilmstripState,
     reference: Option<ReferencePreview>,
     dirty: Dirty,
 }
@@ -295,6 +325,7 @@ impl Preview {
             broken: None,
             cache: Cache::default(),
             thumb_failures: Vec::new(),
+            filmstrip: FilmstripState::default(),
             reference: None,
             dirty: Dirty::default(),
         }
@@ -388,21 +419,27 @@ impl Preview {
                 self.shown = None;
             }
             self.scene.stage = scene.stage;
+            self.reset_filmstrip(self.document_id());
             if self.native.is_some() {
                 self.native = Some(self.centre());
             }
             self.dirty.picture = true;
             self.dirty.view = true;
+            self.dirty.thumbs = true;
         }
         self.scene.thumbs = scene.thumbs;
         let scene = &self.scene;
         self.cache.retain(|k| referenced(scene, &k.target));
         self.thumb_failures.retain(|k| referenced(scene, &k.target));
+        if self.document_id().is_none() {
+            self.filmstrip.failures.clear();
+        }
         out.extend(self.pump());
         out
     }
 
     /// The user did something to the picture area or the window.
+    #[allow(clippy::too_many_lines)]
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         match input {
             Input::Resized { stage, thumb } => {
@@ -449,18 +486,63 @@ impl Preview {
             Input::Seek(frame) => self.seek(frame),
             Input::SeekOutput(output) => self.seek_output(output),
             Input::CancelDecode => return self.cancel_document_work(),
-            Input::Surface(surface) => self.choose_surface(surface),
+            Input::Surface(surface) => {
+                self.choose_surface(surface);
+                self.clear_filmstrip_failures();
+            }
+            Input::Tool(tool) => self.set_tool(tool),
             Input::Zoom(factor) => self.choose_zoom(factor),
-            Input::Grain(grain) => self.choose_grain(grain),
+            Input::ZoomStep(delta) => self.zoom_step(delta),
+            Input::ZoomAt {
+                step,
+                x,
+                y,
+                width,
+                height,
+            } => self.zoom_at(step, x, y, width, height),
+            Input::ZoomToRect(rect) => self.zoom_to_rect(rect),
+            Input::ZoomToSample => self.zoom_to_sample(),
+            Input::Grain(grain) => {
+                self.choose_grain(grain);
+                self.clear_filmstrip_failures();
+            }
             Input::PickSample {
                 x,
                 y,
                 width,
                 height,
-            } => return self.pick_sample(x, y, width, height),
-            Input::ReadSample { x, y } => return self.read_sample(x, y),
+            } => {
+                let mut out = Vec::new();
+                if self.playing {
+                    self.playing = false;
+                    self.dirty.view = true;
+                    self.stop_playback(&mut out);
+                }
+                out.extend(self.pick_sample(x, y, width, height));
+                if self.inflight.is_none() && self.viewer.pending_sample().is_none() {
+                    out.extend(self.pump());
+                }
+                return out;
+            }
+            Input::ReadSample { x, y } => {
+                let mut out = Vec::new();
+                if self.playing {
+                    self.playing = false;
+                    self.dirty.view = true;
+                    self.stop_playback(&mut out);
+                }
+                out.extend(self.read_sample(x, y));
+                if self.inflight.is_none() && self.viewer.pending_sample().is_none() {
+                    out.extend(self.pump());
+                }
+                return out;
+            }
             Input::End => {
-                if let Some(count) = self.frames {
+                let count = self.frames.or_else(|| {
+                    self.document_id()
+                        .and_then(|_| Some(self.filmstrip_total()).filter(|&n| n > 0))
+                });
+                if let Some(count) = count {
                     self.seek(count.saturating_sub(1));
                 }
             }
@@ -602,11 +684,13 @@ impl Preview {
             }
         }
         self.position = Some(frame);
+        self.follow_filmstrip();
         if self.comparing {
             self.compare_frame = Some(frame);
         }
         self.replay = self.playing;
         self.dirty.view = true;
+        self.dirty.thumbs = true;
     }
 
     fn show(&mut self, shown: Shown) {
@@ -616,11 +700,13 @@ impl Preview {
             self.accept_layer_decode(&shown);
         }
         self.shown = Some(shown);
+        self.follow_filmstrip();
         self.stage_failure = None;
         self.failed = None;
         self.document_progress.clear();
         self.dirty.picture = true;
         self.dirty.view = true;
+        self.dirty.thumbs = true;
     }
 
     /// The frame the user is at: the one asked for, or the one shown.
@@ -755,7 +841,26 @@ fn referenced(scene: &Scene, target: &PictureTarget) -> bool {
                     .and_then(Subject::source)
                     .is_some_and(|s| s == source)
         }
-        PictureTarget::Document { .. } => false,
+        PictureTarget::Document {
+            document,
+            path,
+            fingerprint,
+            digest,
+            selection,
+        } => matches!(
+            &scene.stage,
+            Some(Subject::Document {
+                document: active_doc,
+                path: active_path,
+                fingerprint: active_fp,
+                digest: active_digest,
+                selection: active_sel,
+            }) if active_doc == document
+                && active_path == path
+                && active_fp == fingerprint
+                && active_digest == digest
+                && active_sel == selection
+        ),
         PictureTarget::Result { path, .. } => {
             matches!(&scene.stage, Some(Subject::Result { path: p, .. }) if p == path)
         }

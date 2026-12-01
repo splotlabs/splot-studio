@@ -400,6 +400,7 @@ fn concurrent(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         exports: studio_app::export_jobs::ExportJobs::default(),
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
+        workbench: None,
         version: journal::VERSION,
         next_id: 1,
         settings: studio_app::state::INITIAL_SETTINGS.into(),

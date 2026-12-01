@@ -187,6 +187,9 @@ pub struct TimelinePage {
     pub first: u64,
     /// Number of currently indexed rows in this order.
     pub total: u64,
+    /// Total decoded outputs indexed so far across all rows.
+    #[serde(default)]
+    pub outputs: u64,
     /// The identity decoder reached end of input and emitted all output.
     pub complete: bool,
     /// The identity and structure scans read matching bytes for the full source.
@@ -255,6 +258,7 @@ mod tests {
             view: TimelineView::Output,
             first: u64::MAX,
             total: u64::MAX,
+            outputs: u64::MAX,
             complete: false,
             verified: false,
             clock: TimelineClock::Discontinuous,

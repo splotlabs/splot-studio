@@ -58,6 +58,7 @@ use studio_domain::protocol::{Command, Event};
 use studio_domain::timeline::{TimelineTarget, TimelineView};
 
 mod batch;
+pub(crate) mod block_cache;
 mod block_motion;
 pub(crate) mod block_overlay;
 pub(crate) mod blocks;
@@ -68,9 +69,11 @@ mod bytes;
 mod coefficients;
 mod document;
 mod timeline_links;
+mod workbench;
 
 use timeline_links::Request as TimelineRequest;
 pub use timeline_links::{Timeline, TimelineRange};
+pub use workbench::{AnalyzeTask, InspectDetail, Layout, WorkbenchLayout};
 pub(crate) mod entropy;
 pub(crate) mod evidence;
 pub(crate) mod layers;
@@ -152,16 +155,6 @@ pub enum Step {
 /// The last tab of the details pane, as [`Input::EvidenceView`] takes it.
 pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
 
-/// The panels of Analyze that the user shows or hides. The tab of the
-/// details pane and the byte view belong to each document.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Layout {
-    /// The frame timeline is shown.
-    pub timeline: bool,
-    /// The table of the frame timeline is shown.
-    pub timeline_table: bool,
-}
-
 /// What the user did in the Analyze workspace.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Input {
@@ -232,6 +225,28 @@ pub enum Input {
     ClearFilters,
     /// Show Properties, Syntax, Findings or Layers.
     EvidenceView(i32),
+    /// Switch the primary Analyze task subview (`Inspect`, `Bitstream`, `Statistics`, `Findings`).
+    ChooseTask(i32),
+    /// Switch the contextual detail destination in Inspect (`Summary`, `Layers`, `References`, `Blocks`, `Stages`, `Entropy`).
+    ChooseInspectDetail(i32),
+    /// Toggle the optional left structural navigator in Inspect.
+    SetNavigatorOpen(bool),
+    /// Toggle the right contextual inspector in Inspect.
+    SetInspectorOpen(bool),
+    /// Toggle the bottom navigation dock in Inspect.
+    SetDockOpen(bool),
+    /// Toggle the optional hex byte drawer inside Inspect.
+    SetInspectBytesOpen(bool),
+    /// Adjust left navigator width by a signed logical pixel delta.
+    ResizeNavigator(i32),
+    /// Adjust right inspector width by a signed logical pixel delta.
+    ResizeInspector(i32),
+    /// Adjust bottom dock height by a signed logical pixel delta.
+    ResizeDock(i32),
+    /// Enter or exit Focus Viewer mode.
+    SetFocusViewer(bool),
+    /// Reset all resizable workbench panes and exit Focus Viewer.
+    ResetLayout,
     /// Operate the layer inspector.
     Layer(LayerInput),
     /// Search the open evidence view.
@@ -275,6 +290,9 @@ pub enum Input {
     },
     /// Select an exact target in the current timeline.
     TimelineSelect(TimelineTarget),
+    /// Synchronize timeline and navigator selection from a preview/filmstrip output step
+    /// without requesting a seek back to the preview worker.
+    SyncTimelineOutput(u64),
     /// Step to the preceding or following timeline entry.
     TimelineStep(i32),
     /// Show the findings for the selected timeline entry.
@@ -353,6 +371,7 @@ pub struct Analysis {
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
     layout: Layout,
+    workbench: WorkbenchLayout,
     notice: Option<String>,
     /// Why the documents cannot be saved, while that is so.
     storage: Option<String>,
@@ -406,6 +425,10 @@ impl Analysis {
             ..
         } = view;
         self.layout = layout;
+        if self.layout.timeline {
+            self.workbench.task = AnalyzeTask::Statistics;
+            self.workbench.focus_viewer = false;
+        }
         let wanted = saved.get(shown).map(|s| (s.path.clone(), s.origin.clone()));
         let mut documents: Vec<Document> = Vec::new();
         for saved in saved {
@@ -448,6 +471,19 @@ impl Analysis {
     #[must_use]
     pub const fn layout(&self) -> Layout {
         self.layout
+    }
+
+    /// The Analyze workbench task and pane layout.
+    #[must_use]
+    pub const fn workbench(&self) -> WorkbenchLayout {
+        self.workbench
+    }
+
+    /// Applies a persisted workbench layout (clamped to valid bounds, transient Focus Viewer off).
+    pub fn set_workbench(&mut self, mut workbench: WorkbenchLayout) {
+        workbench.focus_viewer = false;
+        self.workbench = workbench.clamped();
+        self.dirty = true;
     }
 
     /// The picture view of document `document` uses `grain`, `surface` and
@@ -597,6 +633,10 @@ impl Analysis {
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         let mut out = Vec::new();
         self.dirty = true;
+        if self.workbench_input(&input, &mut out) {
+            self.ensure_layers(&mut out);
+            return out;
+        }
         match input {
             Input::Open(paths) => {
                 for path in paths {
@@ -617,7 +657,6 @@ impl Analysis {
                 }
             }
             Input::Close => self.close(&mut out),
-            Input::TimelineLayout(layout) => self.layout = layout,
             Input::Reopen => self.reopen(&mut out),
             Input::Cancel => self.cancel(self.shown, &mut out),
             Input::CancelDocument(index) => {
@@ -656,7 +695,10 @@ impl Analysis {
                     && doc.len().is_some_and(|len| offset < len)
                 {
                     doc.notice = None;
+                    doc.user_selected = true;
                     doc.bytes.shown = true;
+                    self.workbench.inspect_bytes_open = true;
+                    self.workbench.focus_viewer = false;
                     self.select_byte_at(self.shown, offset, &mut out);
                 }
             }
@@ -717,6 +759,19 @@ impl Analysis {
     #[allow(clippy::too_many_lines)] // Most lines name each input: the match stays exhaustive.
     fn document_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
         self.cancel_timeline_if_selection_changes(at, &input);
+        if matches!(
+            input,
+            Input::RowClicked(_)
+                | Input::Move(_)
+                | Input::ByteClicked(_)
+                | Input::SelectAtCursor
+                | Input::GoTo(_)
+                | Input::TimelineSelect(_)
+                | Input::TimelineStep(_)
+                | Input::FollowReference(_)
+        ) {
+            self.documents[at].user_selected = true;
+        }
         // A problem stays in view until the user does something else here.
         self.documents[at].notice = None;
         match input {
@@ -800,6 +855,7 @@ impl Analysis {
             | Input::TimelineRefresh
             | Input::TimelineRange { .. }
             | Input::TimelineSelect(_)
+            | Input::SyncTimelineOutput(_)
             | Input::TimelineStep(_)
             | Input::TimelineLinkFindings => {
                 self.timeline_input(at, &input, out);
@@ -809,6 +865,17 @@ impl Analysis {
             | Input::Show(_)
             | Input::Close
             | Input::TimelineLayout(_)
+            | Input::ChooseTask(_)
+            | Input::ChooseInspectDetail(_)
+            | Input::SetNavigatorOpen(_)
+            | Input::SetInspectorOpen(_)
+            | Input::SetDockOpen(_)
+            | Input::SetInspectBytesOpen(_)
+            | Input::ResizeNavigator(_)
+            | Input::ResizeInspector(_)
+            | Input::ResizeDock(_)
+            | Input::SetFocusViewer(_)
+            | Input::ResetLayout
             | Input::Reopen
             | Input::Cancel
             | Input::CancelDocument(_)
@@ -841,35 +908,62 @@ impl Analysis {
         self.scroll_navigator(at, top, out);
     }
 
+    pub(super) fn apply_evidence_tab(
+        &mut self,
+        at: usize,
+        tab: i32,
+        update_task: bool,
+        out: &mut Vec<Effect>,
+    ) {
+        if tab != references::TAB && self.documents[at].evidence.tab == references::TAB {
+            self.cancel_references(at, out);
+        }
+        if tab != stages::TAB && self.documents[at].evidence.tab == stages::TAB {
+            self.cancel_stages(at, out);
+        }
+        if tab != blocks::TAB && self.documents[at].evidence.tab == blocks::TAB {
+            self.cancel_blocks(at, out);
+        }
+        if update_task {
+            match tab {
+                0 | 1 => {
+                    self.workbench.task = AnalyzeTask::Bitstream;
+                    self.workbench.focus_viewer = false;
+                }
+                2 => {
+                    self.workbench.task = AnalyzeTask::Findings;
+                    self.workbench.focus_viewer = false;
+                }
+                3..=7 => {
+                    self.workbench.task = AnalyzeTask::Inspect;
+                    self.workbench.inspect_detail = InspectDetail::from_index(tab);
+                    self.workbench.inspector_open = true;
+                    self.workbench.focus_viewer = false;
+                }
+                _ => {}
+            }
+        }
+        self.documents[at].layers.shown = tab == layers::TAB;
+        if tab == layers::TAB {
+            return;
+        }
+        let evidence = &mut self.documents[at].evidence;
+        evidence.tab = tab.clamp(0, entropy::TAB);
+        let doc = &mut self.documents[at];
+        if doc.evidence.selected.is_none()
+            && let Some(place) = doc.history.get_mut(doc.at)
+        {
+            place.evidence_tab = doc.evidence.tab;
+        }
+        let evidence = &mut doc.evidence;
+        evidence.first = 0;
+        evidence.reveal_selection();
+        self.ensure_syntax(at, out);
+    }
+
     fn evidence_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
         match input {
-            Input::EvidenceView(tab) => {
-                if tab != references::TAB && self.documents[at].evidence.tab == references::TAB {
-                    self.cancel_references(at, out);
-                }
-                if tab != stages::TAB && self.documents[at].evidence.tab == stages::TAB {
-                    self.cancel_stages(at, out);
-                }
-                if tab != blocks::TAB && self.documents[at].evidence.tab == blocks::TAB {
-                    self.cancel_blocks(at, out);
-                }
-                self.documents[at].layers.shown = tab == layers::TAB;
-                if tab == layers::TAB {
-                    return;
-                }
-                let evidence = &mut self.documents[at].evidence;
-                evidence.tab = tab.clamp(0, entropy::TAB);
-                let doc = &mut self.documents[at];
-                if doc.evidence.selected.is_none()
-                    && let Some(place) = doc.history.get_mut(doc.at)
-                {
-                    place.evidence_tab = doc.evidence.tab;
-                }
-                let evidence = &mut doc.evidence;
-                evidence.first = 0;
-                evidence.reveal_selection();
-                self.ensure_syntax(at, out);
-            }
+            Input::EvidenceView(tab) => self.apply_evidence_tab(at, tab, true, out),
             Input::EvidenceSearch(query) => {
                 let evidence = &mut self.documents[at].evidence;
                 if evidence.tab == 2 {
@@ -912,11 +1006,15 @@ impl Analysis {
             Input::FindingStep(direction) => {
                 self.move_evidence(at, if direction < 0 { Step::Up } else { Step::Down }, out);
             }
-            Input::Validate => self.start_validation(
-                at,
-                studio_domain::validation::ValidationSettings::default(),
-                out,
-            ),
+            Input::Validate => {
+                self.workbench.task = AnalyzeTask::Findings;
+                self.workbench.focus_viewer = false;
+                self.start_validation(
+                    at,
+                    studio_domain::validation::ValidationSettings::default(),
+                    out,
+                );
+            }
             Input::CancelValidation => self.stop_validation(at, out),
             _ => {}
         }
@@ -962,6 +1060,9 @@ impl Analysis {
             self.cancel_stages(self.shown, out);
         }
         self.shown = at;
+        if at < self.documents.len() {
+            self.fetch_bytes(at, out);
+        }
     }
 
     /// The document of `path`, whatever its origin. A document whose read
@@ -1075,6 +1176,11 @@ impl Analysis {
         }
         self.shown = self.shown.min(self.documents.len().saturating_sub(1));
         self.notice = None;
+        if self.documents.is_empty() {
+            self.workbench.task = AnalyzeTask::Inspect;
+            self.workbench.inspect_detail = InspectDetail::Summary;
+            self.workbench.focus_viewer = false;
+        }
     }
 
     fn release(&mut self, document: u64, validation: Option<u64>, out: &mut Vec<Effect>) {
@@ -1230,13 +1336,13 @@ impl Analysis {
                 },
             ) => self.accept_reference_preview(at, request_id, query, scan, *selection),
             (_, Event::AnalysisFailed { code, message, .. }) => {
-                self.failed(at, request_id, asked, Some(code), message);
+                self.failed(at, request_id, asked, Some(code), message, out);
                 self.retry_timeline_after_failure(at, asked, out);
             }
             // A refused cancel: the open was answered first, and decides.
             (Asked::Cancel, Event::Error { .. }) => {}
             (_, Event::Error { message, .. }) => {
-                self.failed(at, request_id, asked, None, message);
+                self.failed(at, request_id, asked, None, message, out);
                 self.retry_timeline_after_failure(at, asked, out);
             }
             (Asked::Timeline(request), event) => {
@@ -1405,6 +1511,7 @@ impl Analysis {
                 if !current {
                     self.position_selection(at, out);
                 }
+                self.maybe_sync_deferred_selection(at, out);
             }
             Purpose::Evidence { pick, offset } => {
                 if doc.locating != Some(request_id) {
@@ -1412,6 +1519,7 @@ impl Analysis {
                 }
                 doc.locating = None;
                 if !doc.evidence.has_finding(pick) {
+                    self.maybe_sync_deferred_selection(at, out);
                     return;
                 }
                 let position = if current {
@@ -1423,6 +1531,7 @@ impl Analysis {
                 if !current {
                     self.position_selection(at, out);
                 }
+                self.maybe_sync_deferred_selection(at, out);
             }
             Purpose::Timeline => {
                 self.timeline_located(
@@ -1465,8 +1574,13 @@ impl Analysis {
         asked: Asked,
         code: Option<AnalysisFailure>,
         message: String,
+        out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
+        let fatal = matches!(
+            code,
+            Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
+        );
         match asked {
             Asked::Open => match code {
                 Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
@@ -1488,78 +1602,61 @@ impl Analysis {
             }
             Asked::Locate { purpose, .. } => {
                 // Only the selecting locate's own failure stops it.
-                if doc.locating == Some(request_id) {
+                let cleared = doc.locating == Some(request_id);
+                if cleared {
                     doc.locating = None;
                     if purpose == Purpose::Timeline {
                         doc.timeline.fail_link(message.clone());
                     }
                 }
                 fail_or_notice(doc, code, &message);
+                if cleared && purpose != Purpose::Timeline {
+                    self.maybe_sync_deferred_selection(at, out);
+                }
             }
             Asked::Evidence(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.evidence.fail(request_id, request, message);
                 }
             }
             Asked::Timeline(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.timeline.fail(request_id, request, message);
                 }
             }
             Asked::Layers(request) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.layers.fail(request_id, request, message);
                 }
             }
             Asked::References(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.references.fail(request_id, code, &message);
                 }
             }
             Asked::Blocks(query) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     doc.fail_block_query(request_id, query, code, &message);
                 }
             }
             Asked::Overlay(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 }
-                self.fail_overlay(request_id, code, &message);
+                self.fail_overlay(request_id, code, &message, out);
             }
             Asked::ReferencePreview(_) => {
-                if matches!(
-                    code,
-                    Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
-                ) {
+                if fatal {
                     fail_or_notice(doc, code, &message);
                 } else {
                     self.fail_reference_preview(at, request_id, message);
@@ -1633,7 +1730,7 @@ impl Analysis {
         if doc.layers.select(restore.layer) {
             self.invalidate_timeline_policy(at, out);
         }
-        self.evidence_input(at, Input::EvidenceView(restore.tab), out);
+        self.apply_evidence_tab(at, restore.tab, false, out);
         let doc = &mut self.documents[at];
         let summary = doc.summary();
         let filter = restore.filter;
@@ -1766,14 +1863,22 @@ impl Analysis {
         doc.timeline.restore_selection(timeline);
         if let Some(block) = place.block {
             self.timeline_picture = Some((doc.id, Some(block.output)));
-            self.reference_view = block.view.map(|view| (doc.id, view));
+            self.reference_view = block.view.or(place.view).map(|view| (doc.id, view));
         } else if let Some((_, selection)) = timeline {
             self.timeline_picture = Some((doc.id, selection.output_ordinal));
+            if self.reference_view.is_none() {
+                self.reference_view = place.view.map(|view| (doc.id, view));
+            }
         } else if let Some(reference) = place.reference {
             self.timeline_picture = Some((
                 doc.id,
                 reference.view.and_then(crate::preview::HistoryView::output),
             ));
+            if self.reference_view.is_none() {
+                self.reference_view = reference.view.or(place.view).map(|view| (doc.id, view));
+            }
+        } else if let Some(view) = place.view {
+            self.reference_view = Some((doc.id, view));
         }
         doc.evidence.reveal_selection();
         if let Some(filter) = filter {

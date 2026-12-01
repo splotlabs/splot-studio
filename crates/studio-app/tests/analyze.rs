@@ -48,6 +48,8 @@ mod overlays;
 mod stages;
 #[path = "analyze/timeline.rs"]
 mod timeline;
+#[path = "analyze/workbench.rs"]
+mod workbench;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const SIZE: (u32, u32) = (960, 680);
@@ -389,8 +391,10 @@ impl Rig {
             self.press(probe);
             let hit = self.inputs.borrow().iter().any(&focused);
             if hit {
+                self.inputs.borrow_mut().retain(&focused);
                 return tabs;
             }
+            self.inputs.borrow_mut().clear();
         }
         unreachable!("no Tab stop answered {probe:?}");
     }
@@ -537,6 +541,11 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
         "{}",
         rig.window.get_fitted_width()
     );
+
+    // Switch to Bitstream for structural navigator, properties, and default-open bytes.
+    rig.session.analysis_input(Input::ChooseTask(1));
+    rig.idle("bitstream task");
+    assert!(rig.global().get_bytes_shown());
 
     // Keyboard only: Tab to the navigator, End selects the last row.
     let tabs = rig.tab_to(Key::End, |i| {
@@ -779,6 +788,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     entropy::inspect(&mut rig, &scratch, &clipboard);
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
+    workbench::inspect(&mut rig, &scratch);
 
     let stable_size = rig.window.window().size();
     for tab in 0..8 {
@@ -1223,6 +1233,7 @@ fn filter_to_bridge_type(rig: &mut Rig) {
 fn activate_analyze_key(rig: &mut Rig, expected: &Input) {
     for _ in 0..64 {
         rig.press(Key::Tab);
+        rig.animate();
         rig.press(Key::Return);
         rig.inputs.borrow_mut().retain(|input| input == expected);
         if !rig.inputs.borrow().is_empty() {

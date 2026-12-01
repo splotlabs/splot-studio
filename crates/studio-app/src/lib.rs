@@ -81,16 +81,16 @@ use crate::state::{AppState, JournalProblem, Startup};
 pub use render::block_motion::render_reference as render_block_reference;
 pub use render::{
     render, render_analysis, render_compare, render_compare_actions, render_compare_pictures,
-    render_counters, render_decisions, render_experiment, render_investigation, render_jobs,
-    render_metrics, render_preview, render_trace,
+    render_counters, render_decisions, render_experiment, render_filmstrip, render_investigation,
+    render_jobs, render_metrics, render_preview, render_trace,
 };
 pub use ui::{
     Analysis, AnalysisState, AppWindow, BlockMotionView, BlockOverlay, Blocks, ByteRegion,
     CheckRow, CoefficientView, CompareArrangement, ComparePictures, CompareState, Comparison,
     DecisionTraces, DecodeExport, EntropyView, ExportForm, ExportPurpose, ExportSourceRow, Fact,
-    JobAction, JobRow, JobView, NavStep, Notice, NoticeWindow, Palette, Playback, QueueRow,
-    References, RowState, SourceView, StageInspector, StageState, TimelineUi, Tone, ViewMode,
-    WorkspaceView,
+    FilmstripCellState, FilmstripItem, FilmstripUi, JobAction, JobRow, JobView, NavStep, Notice,
+    NoticeWindow, Palette, Playback, QueueRow, References, RowState, SourceView, StageInspector,
+    StageState, TimelineUi, Tone, ViewMode, WorkspaceView,
 };
 pub use ui::{
     BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, Investigation,
@@ -338,6 +338,7 @@ pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
         &workspace::Workspace::OFFERED.map(workspace::Workspace::label),
     ));
     render::render_analysis(&window, &analysis::Analysis::new());
+    render::render_filmstrip(&window, &preview::Preview::new());
     render::render_compare(&window, &compare::Compare::default());
     render::render_metrics(
         &window,
@@ -378,6 +379,8 @@ pub fn bind_block_overlay(
             height,
         });
     });
+    let parent = send.clone();
+    overlay.on_select_parent(move || parent(Input::SelectParent));
     overlay.on_stop(move || send(Input::Stop));
 }
 
@@ -536,6 +539,7 @@ pub fn bind_metrics(window: &AppWindow, send: impl Fn(metrics::Input) + Clone + 
 
 /// Wires the callbacks of the picture area of Compare to `send`, as the app
 /// does. UI tests use it to drive a session the way the window does.
+#[allow(clippy::too_many_lines)]
 pub fn bind_compare_pictures(
     window: &AppWindow,
     send: impl Fn(compare::pictures::Input) + Clone + 'static,
@@ -559,6 +563,26 @@ pub fn bind_compare_pictures(
     global.on_choose_zoom({
         let send = send.clone();
         move |zoom| index(&send, Input::Zoom, zoom)
+    });
+    global.on_zoom_step({
+        let send = send.clone();
+        move |delta| send(Input::ZoomStep(delta))
+    });
+    global.on_zoom_at({
+        let send = send.clone();
+        move |step, x, y, width, height| {
+            send(Input::ZoomAt {
+                step,
+                x,
+                y,
+                width,
+                height,
+            });
+        }
+    });
+    global.on_choose_tool({
+        let send = send.clone();
+        move |tool| send(Input::Tool(crate::preview::ViewerTool::from_index(tool)))
     });
     global.on_choose_gain({
         let send = send.clone();
@@ -709,6 +733,7 @@ pub fn bind_decisions(window: &AppWindow, send: impl Fn(decisions::Input) + Clon
         move || send(input.clone())
     };
     global.on_open(simple(Input::Open));
+    global.on_open_from_analyze(simple(Input::OpenFromAnalyze));
     global.on_close(simple(Input::Close));
     global.on_explain(simple(Input::ExplainBlock));
     global.on_show_bytes(simple(Input::ShowBytes));
@@ -796,6 +821,35 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
     });
     references.on_follow(on(Input::FollowReference));
     global.on_evidence_view(on(Input::EvidenceView));
+    global.on_choose_task(on(Input::ChooseTask));
+    global.on_choose_inspect_detail(on(Input::ChooseInspectDetail));
+    global.on_resize_navigator(on(Input::ResizeNavigator));
+    global.on_resize_inspector(on(Input::ResizeInspector));
+    global.on_resize_dock(on(Input::ResizeDock));
+    global.on_set_navigator_open({
+        let send = send.clone();
+        move |open| send(Input::SetNavigatorOpen(open))
+    });
+    global.on_set_inspector_open({
+        let send = send.clone();
+        move |open| send(Input::SetInspectorOpen(open))
+    });
+    global.on_set_dock_open({
+        let send = send.clone();
+        move |open| send(Input::SetDockOpen(open))
+    });
+    global.on_set_inspect_bytes_open({
+        let send = send.clone();
+        move |open| send(Input::SetInspectBytesOpen(open))
+    });
+    global.on_set_focus_viewer({
+        let send = send.clone();
+        move |on| send(Input::SetFocusViewer(on))
+    });
+    global.on_reset_layout({
+        let send = send.clone();
+        move || send(Input::ResetLayout)
+    });
     global.on_evidence_severity(on(Input::EvidenceSeverity));
     global.on_evidence_layer(on(Input::EvidenceLayer));
     global.on_evidence_pick(on(Input::EvidencePick));
@@ -842,6 +896,44 @@ pub fn bind_analysis(window: &AppWindow, send: impl Fn(analysis::Input) + Clone 
         move |text| send(Input::GoTo(text.to_string()))
     });
     render::layers::bind(window, send);
+}
+
+/// Wires the Analyze thumbnail filmstrip callbacks to `send`.
+pub fn bind_filmstrip(
+    window: &AppWindow,
+    send: impl Fn(preview::FilmstripInput) + Clone + 'static,
+) {
+    use preview::FilmstripInput as Input;
+    let ui = window.global::<FilmstripUi>();
+    ui.on_set_viewport({
+        let send = send.clone();
+        move |first, visible| {
+            let first = u64::try_from(first.max(0)).unwrap_or(0);
+            let visible = u32::try_from(visible.max(1)).unwrap_or(1);
+            send(Input::SetViewport { first, visible });
+        }
+    });
+    ui.on_scroll_by({
+        let send = send.clone();
+        move |delta| send(Input::ScrollBy(i64::from(delta)))
+    });
+    ui.on_center_current({
+        let send = send.clone();
+        move || send(Input::CenterCurrent)
+    });
+    ui.on_pick({
+        let send = send.clone();
+        move |ordinal| {
+            if let Ok(ordinal) = u64::try_from(ordinal) {
+                send(Input::Pick(ordinal));
+            }
+        }
+    });
+    ui.on_step({
+        let send = send.clone();
+        move |delta| send(Input::Step(i64::from(delta)))
+    });
+    ui.on_jump(move |end| send(Input::JumpEnd(end != 0)));
 }
 
 /// The small window a second instance shows: Splot Studio is already open,

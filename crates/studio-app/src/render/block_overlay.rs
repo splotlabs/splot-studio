@@ -17,9 +17,10 @@ use super::{
     refill,
 };
 use crate::analysis::block_overlay::{Mode, Overlay, geometry, sample_rect};
-use crate::ui::{BlockOutline, BlockOverlay, OverlayRow};
+use crate::ui::{BlockOutline, BlockOverlay, OverlayRow, UncoveredBox};
 
-const TABLE_ROWS: usize = 6;
+const TABLE_ROWS: usize = 10;
+const MAX_OUTLINES: usize = 1024;
 
 pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     view.set_mode(overlay.mode as i32);
@@ -30,8 +31,10 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
         Some(SamplePlane::V) => 3,
     });
     view.set_tool(overlay.tool);
-    view.set_can_pick(overlay.picture.is_some() && (!overlay.busy() || overlay.viewport.is_some()));
+    view.set_can_pick(overlay.picture.is_some() && (!overlay.busy() || overlay.has_evidence()));
     view.set_busy(overlay.busy());
+    view.set_has_selected(overlay.selected_record().is_some());
+    view.set_can_select_parent(overlay.can_select_parent());
     view.set_status(status(overlay).into());
     view.set_legend(match overlay.mode {
         Mode::Off => "",
@@ -43,6 +46,7 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
     }.into());
 
     let mut outlines = Vec::new();
+    let mut uncovered = Vec::new();
     let records = overlay.records();
     let selected = overlay.selected.map(|selection| selection.key);
     let selected_index = records.iter().position(|(_, key)| Some(*key) == selected);
@@ -79,6 +83,7 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
                 std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
             )
         });
+        trim_outlines(&mut outlines);
         // The top outline also owns the label when nodes share one origin.
         let mut labelled = HashSet::with_capacity(outlines.len());
         for outline in outlines.iter_mut().rev() {
@@ -86,9 +91,31 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
                 outline.label = slint::SharedString::new();
             }
         }
+        if overlay.has_evidence() && !overlay.busy() {
+            for rect in overlay.uncovered_in_viewport() {
+                if let Some(proj) = picture.viewport.project(sample_rect(rect))
+                    && let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
+                        i32::try_from(proj.x),
+                        i32::try_from(proj.y),
+                        i32::try_from(proj.width),
+                        i32::try_from(proj.height),
+                    )
+                {
+                    uncovered.push(UncoveredBox {
+                        x,
+                        y,
+                        width: w,
+                        height: h,
+                    });
+                }
+            }
+        }
     }
     if let Some(outlines) = refill(&view.get_outlines(), outlines) {
         view.set_outlines(outlines);
+    }
+    if let Some(uncovered) = refill(&view.get_uncovered(), uncovered) {
+        view.set_uncovered(uncovered);
     }
 }
 
@@ -100,17 +127,44 @@ fn status(overlay: &Overlay) -> String {
     if let Some(notice) = &overlay.notice {
         return notice.clone();
     }
+    let visible_count = overlay.records().len();
     if overlay.busy() {
+        if visible_count > 0 {
+            return format!("Refining visible blocks… ({visible_count} regions loaded in view)");
+        }
         return "Reading decoder evidence. Studio can decode earlier frames first.".to_owned();
     }
-    match overlay.viewport.as_ref().map(|report| report.coverage) {
-        Some(BlockCoverage::Complete) => "Regions without a mark have no matching record in this capture.".to_owned(),
-        Some(BlockCoverage::Truncated) => "Capture limit reached. Unmarked regions may be uncaptured. Zoom in or select a point to read more.".to_owned(),
-        Some(BlockCoverage::Cancelled) => "Capture stopped. Some regions may be uncaptured.".to_owned(),
-        Some(BlockCoverage::DecodeFailed) => "The decoder failed during capture. Some regions may be uncaptured.".to_owned(),
-        Some(BlockCoverage::AllocationFailed) => "The decoder ran out of space for evidence. Some regions may be uncaptured.".to_owned(),
-        Some(BlockCoverage::Unavailable | BlockCoverage::FrameNotFound) => "Block evidence is unavailable for this picture.".to_owned(),
-        None => "No decoder evidence for this crop.".to_owned(),
+    if let Some(terminal) = overlay.cache.last_terminal_coverage() {
+        return match terminal {
+            BlockCoverage::Cancelled => {
+                "Capture stopped. Some regions may be uncaptured.".to_owned()
+            }
+            BlockCoverage::DecodeFailed => {
+                "The decoder failed during capture. Some regions may be uncaptured.".to_owned()
+            }
+            BlockCoverage::AllocationFailed => {
+                "The decoder ran out of space for evidence. Some regions may be uncaptured."
+                    .to_owned()
+            }
+            BlockCoverage::Unavailable | BlockCoverage::FrameNotFound => {
+                "Block evidence is unavailable for this picture.".to_owned()
+            }
+            BlockCoverage::Complete | BlockCoverage::Truncated => String::new(),
+        };
+    }
+    if !overlay.has_evidence() {
+        return "No decoder evidence for this crop.".to_owned();
+    }
+    let uncovered = overlay.uncovered_in_viewport();
+    if uncovered.is_empty() {
+        let cached = overlay.cache.record_count();
+        format!(
+            "Complete viewport coverage · {visible_count} regions in view ({cached} cached for this frame)."
+        )
+    } else {
+        format!(
+            "Partial coverage ({visible_count} regions loaded). Capture limit reached; zoom in or click any point to inspect exact block."
+        )
     }
 }
 
@@ -358,6 +412,59 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
     }
 }
 
+fn trim_outlines(outlines: &mut Vec<BlockOutline>) {
+    if outlines.len() > MAX_OUTLINES {
+        // Preserve painter's order [largest..smallest, selected] while dropping
+        // the smallest unselected outlines before the selected tail.
+        let selected_tail = outlines
+            .iter()
+            .rev()
+            .take_while(|item| item.selected)
+            .count()
+            .min(MAX_OUTLINES);
+        let keep_head = MAX_OUTLINES - selected_tail;
+        let keep_tail_start = outlines.len() - selected_tail;
+        outlines.drain(keep_head..keep_tail_start);
+    }
+}
+
 fn as_int(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_outlines_keeps_largest_unselected_and_selected_in_painters_order() {
+        let mut outlines = Vec::new();
+        for idx in 0..=(MAX_OUTLINES + 20) {
+            let side = i32::try_from(idx + 4).unwrap_or(4);
+            outlines.push(BlockOutline {
+                x: 0,
+                y: 0,
+                width: side,
+                height: side,
+                line: Color::default(),
+                tint: Color::default(),
+                strong: false,
+                label: slint::SharedString::new(),
+                selected: idx == 0,
+            });
+        }
+        outlines.sort_by_key(|item| {
+            (
+                item.selected,
+                std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
+            )
+        });
+        trim_outlines(&mut outlines);
+        assert_eq!(outlines.len(), MAX_OUTLINES);
+        // Selected outline stays at the top of painter's order.
+        assert!(outlines[MAX_OUTLINES - 1].selected);
+        // Largest unselected outline is kept at index 0 rather than dropped.
+        let max_side = i32::try_from(MAX_OUTLINES + 20 + 4).unwrap_or(0);
+        assert_eq!(outlines[0].width, max_side);
+    }
 }

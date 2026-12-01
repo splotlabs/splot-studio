@@ -38,7 +38,10 @@ use studio_domain::protocol::Command;
 
 use super::SavedComparison;
 use crate::engine::PairPictures;
-use crate::preview::{MAX_DEATHS, ZOOMS, position_in_view};
+use crate::preview::{
+    MAX_DEATHS, ViewerTool, ZOOMS, anchored_origin, position_in_view, step_zoom,
+    viewport_center_sample, zoom_anchor_fraction,
+};
 
 #[cfg(test)]
 mod tests;
@@ -127,6 +130,23 @@ pub enum Input {
     Surface(usize),
     /// A zoom, by its index in [`ZOOMS`].
     Zoom(usize),
+    /// Step zoom out (`-1`) or in (`+1`), anchored to the active view center.
+    ZoomStep(i32),
+    /// Pointer-anchored zoom step at physical pixel `(x, y)` inside `(width, height)`.
+    ZoomAt {
+        /// Signed zoom step (`-1` or `+1`).
+        step: i32,
+        /// The column in the painted picture.
+        x: i32,
+        /// The row in the painted picture.
+        y: i32,
+        /// The painted width.
+        width: i32,
+        /// The painted height.
+        height: i32,
+    },
+    /// Set the pointer interaction tool (`Select` or `Pan`).
+    Tool(ViewerTool),
     /// Move the view by this many physical pixels.
     Pan(i64, i64),
     /// The wipe position, `0..=`[`WIPE_STEPS`].
@@ -196,6 +216,13 @@ struct Key {
 struct Shown {
     key: Key,
     pictures: PairPictures,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlaneGeometry {
+    view: PictureView,
+    frame: (u32, u32),
+    shown_size: (u16, u16),
 }
 
 /// The exact values at the sample coordinate.
@@ -335,6 +362,7 @@ pub struct Pictures {
     side: Side,
     held: bool,
     surface: PictureSurface,
+    tool: ViewerTool,
     zoom: u8,
     origin: Option<(u32, u32)>,
     pan_remainder: (i64, i64),
@@ -372,6 +400,7 @@ impl Default for Pictures {
             side: view.side,
             held: false,
             surface: view.surface,
+            tool: ViewerTool::Select,
             zoom: view.zoom,
             origin: view.origin,
             pan_remainder: (0, 0),
@@ -921,6 +950,64 @@ impl Pictures {
         self.dirty = true;
     }
 
+    fn shown_plane_geometry(&self) -> Option<PlaneGeometry> {
+        self.shown
+            .as_ref()
+            .filter(|shown| plane(shown.key.surface) == plane(self.surface))
+            .and_then(Shown::geometry)
+            .map(|(view, frame, shown_size)| PlaneGeometry {
+                view,
+                frame,
+                shown_size,
+            })
+    }
+
+    fn current_zoom_anchor(&self) -> Option<(u32, u32)> {
+        if self.zoom == 0 {
+            return self
+                .sample
+                .as_ref()
+                .map(|sample| (sample.point.x, sample.point.y));
+        }
+        let pane = self.pane()?;
+        if let Some(geom) = self.shown_plane_geometry() {
+            return Some(viewport_center_sample(
+                geom.view,
+                geom.frame,
+                Some(geom.shown_size),
+                pane,
+            ));
+        }
+        let frame = self.shared_size()?;
+        Some(viewport_center_sample(
+            self.picture_view(pane),
+            frame,
+            None,
+            pane,
+        ))
+    }
+
+    fn apply_zoom_with_anchor(
+        &mut self,
+        factor: u8,
+        anchor: Option<(u32, u32)>,
+        fraction: (f64, f64),
+    ) {
+        self.zoom = factor;
+        if factor == 0 {
+            self.origin = None;
+        } else if let (Some(sample), Some(frame), Some(pane)) =
+            (anchor, self.shared_size(), self.pane())
+        {
+            self.origin = Some(anchored_origin(frame, pane, factor, sample, fraction));
+        } else {
+            self.origin = None;
+        }
+        self.pan_remainder = (0, 0);
+        self.failed = None;
+        self.dirty = true;
+    }
+
     fn pan(&mut self, dx: i64, dy: i64) {
         let Some(size) = self.pane() else {
             return;
@@ -999,10 +1086,46 @@ impl Pictures {
                     && zoom != self.zoom
                     && self.shared_size().is_some()
                 {
-                    self.zoom = zoom;
-                    self.origin = None;
-                    self.pan_remainder = (0, 0);
-                    self.failed = None;
+                    let anchor = self.current_zoom_anchor();
+                    self.apply_zoom_with_anchor(zoom, anchor, (0.5, 0.5));
+                }
+            }
+            Input::ZoomStep(delta) => {
+                if self.shared_size().is_some() {
+                    let next = step_zoom(self.zoom, delta);
+                    if next != self.zoom {
+                        let anchor = self.current_zoom_anchor();
+                        self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
+                    }
+                }
+            }
+            Input::ZoomAt {
+                step,
+                x,
+                y,
+                width,
+                height,
+            } => {
+                if self.shared_size().is_some() {
+                    let next = step_zoom(self.zoom, step);
+                    if next != self.zoom {
+                        let hit = self.shown_plane_geometry().and_then(|geom| {
+                            position_in_view(geom.view, geom.frame, x, y, width, height)
+                                .map(|sample| (sample, geom.frame))
+                        });
+                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane()) {
+                            let frac = zoom_anchor_fraction(pane, next, frame, x, y, width, height);
+                            self.apply_zoom_with_anchor(next, Some(sample), frac);
+                        } else {
+                            let anchor = self.current_zoom_anchor();
+                            self.apply_zoom_with_anchor(next, anchor, (0.5, 0.5));
+                        }
+                    }
+                }
+            }
+            Input::Tool(tool) => {
+                if self.tool != tool {
+                    self.tool = tool;
                     self.dirty = true;
                 }
             }
@@ -1049,13 +1172,9 @@ impl Pictures {
                 width,
                 height,
             } => {
-                let at =
-                    self.shown
-                        .as_ref()
-                        .and_then(Shown::geometry)
-                        .and_then(|(view, frame, _)| {
-                            position_in_view(view, frame, x, y, width, height)
-                        });
+                let at = self
+                    .shown_plane_geometry()
+                    .and_then(|geom| position_in_view(geom.view, geom.frame, x, y, width, height));
                 if let Some((x, y)) = at {
                     self.set_sample(Some(x), Some(y));
                 }
@@ -1077,10 +1196,8 @@ impl Pictures {
                 } else {
                     // The first key press puts the sample in the centre of the view.
                     let centre = self
-                        .shown
-                        .as_ref()
-                        .and_then(Shown::geometry)
-                        .and_then(|(view, frame, _)| position_in_view(view, frame, 1, 1, 2, 2));
+                        .shown_plane_geometry()
+                        .and_then(|geom| position_in_view(geom.view, geom.frame, 1, 1, 2, 2));
                     if let Some((x, y)) = centre {
                         self.set_sample(Some(x), Some(y));
                     }
@@ -1091,10 +1208,12 @@ impl Pictures {
                 if self.sample.take().is_some() {
                     self.dirty = true;
                 }
-                return stop
+                let mut out: Vec<Effect> = stop
                     .map(|generation| Effect::Send(generation, Command::StopPlayback))
                     .into_iter()
                     .collect();
+                out.extend(self.pump());
+                return out;
             }
         }
         self.pump()

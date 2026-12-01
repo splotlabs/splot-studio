@@ -63,8 +63,8 @@ export global TimelineUi {
     callback save-statistics();
 }
 
-component TimelineGraph inherits PressFocus {
-    min-height: 104px;
+export component TimelineGraph inherits PressFocus {
+    min-height: 64px;
     accessible-role: image;
     accessible-label: "Frame size graph. Use Left and Right to select frames. Use the table to read exact values.";
     accessible-description: TimelineUi.scope;
@@ -182,19 +182,24 @@ component TimelineGraph inherits PressFocus {
 
 export component TimelinePane inherits VerticalLayout {
     in property <bool> active;
+    in property <bool> full-view: false;
+    property <bool> compact-toolbar: root.width < 880px;
+    property <bool> ultra-compact: root.width < 580px;
     callback copy(string);
     spacing: Tokens.space-2;
 
     Timer {
         interval: 400ms;
-        running: root.active && TimelineUi.expanded && TimelineUi.can-refresh;
+        running: root.active && (TimelineUi.expanded || root.full-view) && TimelineUi.can-refresh;
         triggered => { TimelineUi.refresh(); }
     }
 
     PanelCard {
+        vertical-stretch: root.full-view ? 1 : 0;
         background: Tokens.raised;
 
         VerticalLayout {
+            min-height: 0px;
             padding-left: Tokens.space-3;
             padding-right: Tokens.space-3;
             padding-top: Tokens.space-2;
@@ -202,8 +207,9 @@ export component TimelinePane inherits VerticalLayout {
             spacing: Tokens.space-2;
 
             HorizontalLayout {
+                vertical-stretch: 0;
                 spacing: Tokens.space-2;
-                ActionButton {
+                if !root.full-view: ActionButton {
                     compact: true;
                     active: TimelineUi.expanded;
                     text: TimelineUi.expanded ? "Hide Frame Timeline" : "Show Frame Timeline";
@@ -215,32 +221,36 @@ export component TimelinePane inherits VerticalLayout {
                 }
                 Caption {
                     horizontal-stretch: 1;
-                    text: TimelineUi.expanded ? TimelineUi.status : TimelineUi.range-label;
+                    text: (TimelineUi.expanded || root.full-view) ? TimelineUi.status : TimelineUi.range-label;
                     vertical-alignment: center;
                     overflow: elide;
                     accessible-live-region: polite;
                 }
-                if TimelineUi.expanded && TimelineUi.can-build: ActionButton {
+                if (TimelineUi.expanded || root.full-view) && TimelineUi.can-build: ActionButton {
                     compact: true;
                     primary: !TimelineUi.built;
                     text: TimelineUi.built ? "Rebuild" : "Build Timeline";
                     description: "Read coded and displayed picture identities from the source.";
                     clicked => { TimelineUi.build(); }
                 }
-                if TimelineUi.expanded && TimelineUi.can-cancel: ActionButton {
+                if (TimelineUi.expanded || root.full-view) && TimelineUi.can-cancel: ActionButton {
                     compact: true;
                     text: "Cancel Scan";
                     clicked => { TimelineUi.cancel(); }
                 }
             }
 
-            if TimelineUi.expanded && TimelineUi.built: VerticalLayout {
+            if (TimelineUi.expanded || root.full-view) && TimelineUi.built: VerticalLayout {
+                min-height: 0px;
+                vertical-stretch: root.full-view ? 1 : 0;
                 spacing: Tokens.space-2;
 
-                HorizontalLayout {
+                if !root.compact-toolbar: HorizontalLayout {
                     spacing: Tokens.space-1;
                     ComboBox {
-                        width: 128px;
+                        min-width: 108px;
+                        preferred-width: 128px;
+                        max-width: 136px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
                         accessible-label: "Timeline order";
@@ -282,7 +292,9 @@ export component TimelinePane inherits VerticalLayout {
                     Rectangle { horizontal-stretch: 1; }
 
                     kind := ComboBox {
-                        width: 126px;
+                        min-width: 108px;
+                        preferred-width: 126px;
+                        max-width: 136px;
                         model: TimelineUi.can-go-to-time
                             ? ["Coded index", "Output index", "Time"]
                             : ["Coded index", "Output index"];
@@ -303,31 +315,125 @@ export component TimelinePane inherits VerticalLayout {
                     }
                 }
 
-                if TimelineUi.bars.length > 0: TimelineGraph {}
+                // Compact 2-row timeline toolbar so every navigation control remains reachable at 460px.
+                if root.compact-toolbar: VerticalLayout {
+                    spacing: Tokens.space-1;
 
-                if TimelineUi.bars.length > 0 || TimelineUi.range-label != "": HorizontalLayout {
-                    spacing: Tokens.space-2;
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+                        ComboBox {
+                            min-width: 96px;
+                            preferred-width: 118px;
+                            max-width: 132px;
+                            model: ["Coded order", "Output order"];
+                            current-index: TimelineUi.order;
+                            accessible-label: "Timeline order";
+                            selected => { TimelineUi.reorder(self.current-index); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "Prev" : "Prev Range";
+                            description: "Show the previous timeline range.";
+                            enabled: TimelineUi.can-pan-back;
+                            clicked => { TimelineUi.pan(-1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "Next" : "Next Range";
+                            description: "Show the next timeline range.";
+                            enabled: TimelineUi.can-pan-forward;
+                            clicked => { TimelineUi.pan(1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "+" : "Zoom In";
+                            description: "Zoom into the timeline range.";
+                            enabled: TimelineUi.can-zoom-in;
+                            clicked => { TimelineUi.zoom(1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "−" : "Zoom Out";
+                            description: "Zoom out of the timeline range.";
+                            enabled: TimelineUi.can-zoom-out;
+                            clicked => { TimelineUi.zoom(-1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            active: TimelineUi.show-table;
+                            text: root.ultra-compact ? "Table" : (TimelineUi.show-table ? "Hide Table" : "Table");
+                            description: TimelineUi.show-table ? "Hide the timeline frame table." : "Show the timeline frame table.";
+                            accessible-expandable: true;
+                            accessible-expanded: TimelineUi.show-table;
+                            clicked => { TimelineUi.layout(TimelineUi.expanded, !TimelineUi.show-table); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+                        compact-kind := ComboBox {
+                            min-width: 104px;
+                            preferred-width: 124px;
+                            max-width: 136px;
+                            model: TimelineUi.can-go-to-time
+                                ? ["Coded index", "Output index", "Time"]
+                                : ["Coded index", "Output index"];
+                            accessible-label: "Go to timeline target";
+                        }
+                        compact-target := LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 84px;
+                            max-width: 180px;
+                            placeholder-text: compact-kind.current-index == 2 ? "Sec or frac" : "Index from 0";
+                            accessible-label: compact-kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                            accessible-description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                            accepted(text) => { TimelineUi.go-to(compact-kind.current-index, text); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: "Go";
+                            description: "Select the requested timeline position.";
+                            clicked => { TimelineUi.go-to(compact-kind.current-index, compact-target.text); }
+                        }
+                    }
+                }
+
+                if TimelineUi.bars.length > 0: TimelineGraph {
+                    vertical-stretch: 0;
+                    height: root.full-view ? 132px : 104px;
+                }
+
+                if TimelineUi.bars.length > 0 || TimelineUi.range-label != "": VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: 2px;
 
                     MicroText {
-                        horizontal-stretch: 1;
                         text: (TimelineUi.range-label != "" ? TimelineUi.range-label + " · " : "")
                             + TimelineUi.scope + " ◆ Keyframe · | Seq · – Unindexed · ? Unknown size";
+                        wrap: no-wrap;
                         overflow: elide;
                     }
                     if TimelineUi.summary != "": MicroText {
                         text: TimelineUi.summary;
+                        wrap: no-wrap;
+                        overflow: elide;
                     }
                 }
 
                 if TimelineUi.show-table && TimelineUi.bars.length > 0: ScrollView {
+                    vertical-stretch: root.full-view ? 1 : 0;
                     min-height: 114px;
-                    max-height: 114px;
+                    preferred-height: 114px;
+                    max-height: root.full-view ? 10000px : 114px;
                     accessible-role: list;
                     accessible-label: "Exact timeline buckets";
                     content-width: self.visible-width;
+                    content-height: table-rows.preferred-height;
+                    horizontal-scrollbar-policy: always-off;
 
-                    VerticalLayout {
-                        width: parent.content-width;
+                    table-rows := VerticalLayout {
+                        width: parent.visible-width;
+                        height: self.preferred-height;
                         padding: Tokens.space-1;
                         spacing: 2px;
                         for bucket[index] in TimelineUi.bars: HorizontalLayout {

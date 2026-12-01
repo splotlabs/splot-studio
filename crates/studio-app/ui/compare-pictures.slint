@@ -40,6 +40,10 @@ export global ComparePictures {
     in-out property <int> surface-index;
     in property <[string]> zoom-labels;
     in-out property <int> zoom-index;
+    in-out property <int> tool;
+    in property <bool> can-zoom-out;
+    in property <bool> can-zoom-in;
+    in-out property <bool> focus-viewer;
     // Both sides have one geometry: zoom, pan, wipe and samples work.
     in property <bool> shared;
     in-out property <bool> signed;
@@ -69,7 +73,10 @@ export global ComparePictures {
     callback show-side(int);
     callback hold(bool);
     callback choose-surface(int);
+    callback choose-tool(int);
     callback choose-zoom(int);
+    callback zoom-step(int);
+    callback zoom-at(int, int, int, int, int);
     callback pan(length, length);
     // Thousandths of the picture width.
     callback set-wipe(int);
@@ -165,7 +172,14 @@ component Pane inherits Rectangle {
 // Space changes the side and holding O shows the other side. In the wipe
 // view, the square brackets move the line.
 component PictureArea inherits PressFocus {
+    in property <bool> modal-open;
     property <length> gap: Tokens.space-1;
+    property <bool> focus-viewer-active: ComparePictures.focus-viewer;
+    changed focus-viewer-active => {
+        if self.focus-viewer-active {
+            root.focus-at(self.absolute-position.x, self.absolute-position.y);
+        }
+    }
     property <bool> two: ComparePictures.arrangement == CompareArrangement.two;
     property <bool> wiping: ComparePictures.arrangement == CompareArrangement.wipe;
     property <bool> shown: ComparePictures.state == StageState.picture;
@@ -176,6 +190,8 @@ component PictureArea inherits PressFocus {
     property <length> split: round((left.paint-x + left.paint-width * ComparePictures.wipe) / 1phx) * 1phx;
     property <length> drag-x;
     property <length> drag-y;
+    property <bool> left-down;
+    property <bool> middle-down;
     property <bool> dragged;
     // O is down: its release lets go, whatever Rust says meanwhile.
     property <bool> key-held;
@@ -199,8 +215,8 @@ component PictureArea inherits PressFocus {
     accessible-description: "Left and Right step one row. Page Up and Page Down step ten rows. Home and End go to the first and the last row."
         + (ComparePictures.single ? " Space shows the other side. Hold O to see the other side for a moment." : "")
         + (root.wiping ? " The square bracket keys move the wipe line." : "")
-        + (root.zoomed ? " Press W, A, S or D to pan." : "")
-        + (root.can-sample ? " Click a sample, or press I, J, K or L to move the sample." : "");
+        + (root.zoomed ? (ComparePictures.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.") : "")
+        + (root.can-sample ? (ComparePictures.tool == 0 ? " Click a sample, or press I, J, K or L to move the sample." : " Press I, J, K or L to move the sample.") : "");
     // A screen reader cannot hold a key: its action changes the side.
     accessible-action-default => {
         if ComparePictures.single {
@@ -209,6 +225,10 @@ component PictureArea inherits PressFocus {
     }
 
     key-pressed(event) => {
+        if event.text == Key.Escape && ComparePictures.focus-viewer && !root.modal-open {
+            ComparePictures.focus-viewer = false;
+            return accept;
+        }
         if (event.text == "o" || event.text == "O") && (ComparePictures.single || root.key-held) {
             root.keyboard-used();
             if !root.key-held {
@@ -277,6 +297,9 @@ component PictureArea inherits PressFocus {
     }
 
     focus-ended => {
+        root.left-down = false;
+        root.middle-down = false;
+        root.dragged = false;
         if root.key-held {
             root.key-held = false;
             ComparePictures.hold(false);
@@ -313,10 +336,11 @@ component PictureArea inherits PressFocus {
             marker-y: ComparePictures.marker-y;
         }
 
-        if root.shown && root.two: Pane {
+        right := Pane {
             x: root.pane-width + root.gap;
             width: root.pane-width;
             height: parent.height;
+            visible: root.shown && root.two;
             picture: ComparePictures.second;
             has-picture: ComparePictures.has-second;
             label: ComparePictures.second-label;
@@ -393,39 +417,90 @@ component PictureArea inherits PressFocus {
     }
 
     touch := TouchArea {
-        changed pressed => {
-            if self.pressed {
+        mouse-cursor: root.middle-down || (root.left-down && ComparePictures.tool == 1 && root.zoomed) ? grabbing
+            : ComparePictures.tool == 1 && root.zoomed ? grab
+            : root.can-sample ? crosshair
+            : default;
+
+        pointer-event(event) => {
+            if event.kind == PointerEventKind.down {
                 root.drag-x = self.mouse-x;
                 root.drag-y = self.mouse-y;
                 root.dragged = false;
                 root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
-            }
-        }
-        moved => {
-            if root.zoomed && self.pressed {
-                let dx = root.drag-x - self.mouse-x;
-                let dy = root.drag-y - self.mouse-y;
-                let threshold = max(3px, ComparePictures.magnification * 1phx);
-                if abs(dx) >= threshold || abs(dy) >= threshold {
-                    ComparePictures.pan(dx, dy);
-                    root.drag-x = self.mouse-x;
-                    root.drag-y = self.mouse-y;
-                    root.dragged = true;
+                if event.button == PointerEventButton.middle {
+                    root.middle-down = true;
+                } else if event.button == PointerEventButton.left {
+                    root.left-down = true;
+                }
+            } else if event.kind == PointerEventKind.move {
+                let pan-active = root.zoomed && (root.middle-down || (root.left-down && ComparePictures.tool == 1));
+                if pan-active {
+                    let dx = root.drag-x - self.mouse-x;
+                    let dy = root.drag-y - self.mouse-y;
+                    let threshold = root.dragged ? 1px : 4px;
+                    if abs(dx) >= threshold || abs(dy) >= threshold {
+                        ComparePictures.pan(dx, dy);
+                        root.drag-x = self.mouse-x;
+                        root.drag-y = self.mouse-y;
+                        root.dragged = true;
+                    }
+                }
+            } else if event.kind == PointerEventKind.up || event.kind == PointerEventKind.cancel {
+                if event.button == PointerEventButton.middle || event.kind == PointerEventKind.cancel {
+                    root.middle-down = false;
+                }
+                if event.button == PointerEventButton.left || event.kind == PointerEventKind.cancel {
+                    root.left-down = false;
                 }
             }
         }
         clicked => {
-            if root.can-sample && !root.dragged {
-                // Both panes have one paint rectangle. The click is taken
-                // in the pane it is in.
-                let pane-x = root.two && self.mouse-x >= root.pane-width + root.gap ? root.pane-width + root.gap : 0px;
-                ComparePictures.pick(floor((self.mouse-x - pane-x - left.paint-x) / 1phx),
-                    floor((self.mouse-y - left.paint-y) / 1phx),
-                    round(left.paint-width / 1phx),
-                    round(left.paint-height / 1phx));
+            if root.can-sample && ComparePictures.tool == 0 && !root.dragged {
+                let in-gap = root.two && self.mouse-x >= root.pane-width && self.mouse-x < root.pane-width + root.gap;
+                if !in-gap {
+                    let in-right = root.two && self.mouse-x >= root.pane-width + root.gap;
+                    let has-pic = in-right ? ComparePictures.has-second : ComparePictures.has-first;
+                    if has-pic {
+                        let pane-x = in-right ? root.pane-width + root.gap : 0px;
+                        let px = in-right ? right.paint-x : left.paint-x;
+                        let py = in-right ? right.paint-y : left.paint-y;
+                        let pw = in-right ? right.paint-width : left.paint-width;
+                        let ph = in-right ? right.paint-height : left.paint-height;
+                        ComparePictures.pick(
+                            floor((self.mouse-x - pane-x - px) / 1phx),
+                            floor((self.mouse-y - py) / 1phx),
+                            round(pw / 1phx),
+                            round(ph / 1phx),
+                        );
+                    }
+                }
             }
+            root.dragged = false;
         }
         scroll-event(event) => {
+            if ComparePictures.shared && (event.modifiers.control || event.modifiers.meta) && event.delta-y != 0 {
+                let in-gap = root.two && self.mouse-x >= root.pane-width && self.mouse-x < root.pane-width + root.gap;
+                let in-right = root.two && self.mouse-x >= root.pane-width + root.gap;
+                let has-pic = !in-gap && (in-right ? ComparePictures.has-second : ComparePictures.has-first);
+                if has-pic {
+                    let pane-x = in-right ? root.pane-width + root.gap : 0px;
+                    let px = in-right ? right.paint-x : left.paint-x;
+                    let py = in-right ? right.paint-y : left.paint-y;
+                    let pw = in-right ? right.paint-width : left.paint-width;
+                    let ph = in-right ? right.paint-height : left.paint-height;
+                    ComparePictures.zoom-at(
+                        event.delta-y > 0 ? 1 : -1,
+                        floor((self.mouse-x - pane-x - px) / 1phx),
+                        floor((self.mouse-y - py) / 1phx),
+                        round(pw / 1phx),
+                        round(ph / 1phx),
+                    );
+                } else {
+                    ComparePictures.zoom-at(event.delta-y > 0 ? 1 : -1, -1, -1, 1, 1);
+                }
+                return accept;
+            }
             if root.zoomed {
                 ComparePictures.pan(-event.delta-x, -event.delta-y);
                 return accept;
@@ -493,100 +568,267 @@ component HoldChip inherits Rectangle {
     }
 }
 
-export component ComparePicturesPanel inherits VerticalLayout {
+export component ComparePicturesPanel inherits FocusScope {
+    in property <bool> modal-open;
     // The window copies `text` to the clipboard.
     callback copy(string);
 
-    spacing: Tokens.space-2;
+    property <bool> compact-toolbar: root.width < 920px;
+    property <bool> focus-viewer-active: ComparePictures.focus-viewer;
+    property <bool> return-to-toggle;
 
-    // One toolbar: what to show, then the controls of that view.
-    HorizontalLayout {
-        alignment: start;
+    focus-on-click: false;
+    focus-on-tab-navigation: false;
+
+    changed focus-viewer-active => {
+        if self.focus-viewer-active {
+            root.return-to-toggle = focus-toggle.has-focus;
+        } else if root.return-to-toggle {
+            focus-toggle.focus();
+            root.return-to-toggle = false;
+        } else {
+            area.focus-at(area.absolute-position.x, area.absolute-position.y);
+        }
+    }
+
+    key-pressed(event) => {
+        if event.text == Key.Escape && ComparePictures.focus-viewer && !root.modal-open {
+            ComparePictures.focus-viewer = false;
+            return accept;
+        }
+        reject
+    }
+
+    VerticalLayout {
         spacing: Tokens.space-2;
 
-        ComboBox {
-            width: 132px;
-            model: ComparePictures.mode-labels;
-            current-index <=> ComparePictures.mode-index;
-            accessible-label: "View";
-            selected => {
-                ComparePictures.choose-mode(self.current-index);
+        // Primary toolbar: view mode, surface, Select/Pan, zoom controls, Focus, 1:1.
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-1;
+
+            ComboBox {
+                min-width: root.compact-toolbar ? 116px : 132px;
+                preferred-width: self.min-width;
+                max-width: self.min-width;
+                model: ComparePictures.mode-labels;
+                current-index <=> ComparePictures.mode-index;
+                accessible-label: "View";
+                selected => {
+                    ComparePictures.choose-mode(self.current-index);
+                }
+            }
+
+            ComboBox {
+                min-width: root.compact-toolbar ? 120px : 140px;
+                preferred-width: self.min-width;
+                max-width: self.min-width;
+                model: ComparePictures.surface-labels;
+                current-index <=> ComparePictures.surface-index;
+                accessible-label: "Surface";
+                selected => {
+                    ComparePictures.choose-surface(self.current-index);
+                }
+            }
+
+            ToggleChip {
+                text: "Select";
+                label: "Select sample tool";
+                description: "Click a sample on the picture. Middle-drag pans when zoomed.";
+                checked: ComparePictures.tool == 0;
+                enabled: ComparePictures.shared;
+                toggled => {
+                    ComparePictures.choose-tool(0);
+                }
+            }
+
+            ToggleChip {
+                text: "Pan";
+                label: "Pan view tool";
+                description: "Drag to pan the zoomed picture without changing the selected sample.";
+                checked: ComparePictures.tool == 1;
+                enabled: ComparePictures.shared;
+                toggled => {
+                    ComparePictures.choose-tool(1);
+                }
+            }
+
+            ActionButton {
+                compact: true;
+                text: "−";
+                description: "Zoom out";
+                enabled: ComparePictures.can-zoom-out;
+                clicked => {
+                    ComparePictures.zoom-step(-1);
+                }
+            }
+
+            ComboBox {
+                min-width: 78px;
+                preferred-width: 78px;
+                max-width: 78px;
+                model: ComparePictures.zoom-labels;
+                current-index <=> ComparePictures.zoom-index;
+                enabled: ComparePictures.shared;
+                accessible-label: "Zoom";
+                accessible-description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
+                selected => {
+                    ComparePictures.choose-zoom(self.current-index);
+                }
+            }
+
+            ActionButton {
+                compact: true;
+                text: "+";
+                description: "Zoom in";
+                enabled: ComparePictures.can-zoom-in;
+                clicked => {
+                    ComparePictures.zoom-step(1);
+                }
+            }
+
+            ActionButton {
+                compact: true;
+                text: "Fit";
+                description: "Fit the picture to the viewer";
+                enabled: ComparePictures.shared && ComparePictures.zoom-index != 0;
+                clicked => {
+                    ComparePictures.choose-zoom(0);
+                }
+            }
+
+            ToggleChip {
+                text: "1:1";
+                label: "Actual pixels (1:1)";
+                description: "Show one sample per physical pixel";
+                checked: ComparePictures.zoom-index == 1;
+                enabled: ComparePictures.shared;
+                toggled => {
+                    ComparePictures.choose-zoom(ComparePictures.zoom-index == 1 ? 0 : 1);
+                }
+            }
+
+            focus-toggle := ToggleChip {
+                text: ComparePictures.focus-viewer ? "Exit Focus" : "Focus";
+                label: ComparePictures.focus-viewer ? "Exit Focus Viewer" : "Focus Viewer";
+                description: "Expand the comparison picture area. Press Escape to exit Focus Viewer.";
+                checked: ComparePictures.focus-viewer;
+                toggled => {
+                    ComparePictures.focus-viewer = !ComparePictures.focus-viewer;
+                }
+            }
+
+            if !root.compact-toolbar && ComparePictures.single: ToggleChip {
+                text: "A";
+                label: "Show side A";
+                description: "Space on the picture changes the side";
+                checked: !ComparePictures.showing-b;
+                toggled => {
+                    ComparePictures.show-side(0);
+                }
+            }
+
+            if !root.compact-toolbar && ComparePictures.single: ToggleChip {
+                text: "B";
+                label: "Show side B";
+                description: "Space on the picture changes the side";
+                checked: ComparePictures.showing-b;
+                toggled => {
+                    ComparePictures.show-side(1);
+                }
+            }
+
+            if !root.compact-toolbar && ComparePictures.single: HoldChip {
+                text: "Hold for Other Side";
+                hold(down) => {
+                    ComparePictures.hold(down);
+                }
+            }
+
+            if !root.compact-toolbar && ComparePictures.difference: CheckBox {
+                text: "Signed";
+                accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
+                checked <=> ComparePictures.signed;
+                toggled => {
+                    ComparePictures.set-signed(self.checked);
+                }
+            }
+
+            if !root.compact-toolbar && ComparePictures.difference: ComboBox {
+                min-width: 76px;
+                preferred-width: 76px;
+                max-width: 76px;
+                model: ComparePictures.gain-labels;
+                current-index <=> ComparePictures.gain-index;
+                accessible-label: "Display amplification of the differences";
+                accessible-description: "Changes the picture only. Sample values and differences stay exact.";
+                selected => {
+                    ComparePictures.choose-gain(self.current-index);
+                }
             }
         }
 
-        ComboBox {
-            width: 140px;
-            model: ComparePictures.surface-labels;
-            current-index <=> ComparePictures.surface-index;
-            accessible-label: "Surface";
-            selected => {
-                ComparePictures.choose-surface(self.current-index);
+        // Secondary responsive row when width < 920px so zero controls clip at 716px min-width.
+        if root.compact-toolbar && (ComparePictures.single || ComparePictures.difference): HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+
+            if ComparePictures.single: ToggleChip {
+                text: "A";
+                label: "Show side A";
+                description: "Space on the picture changes the side";
+                checked: !ComparePictures.showing-b;
+                toggled => {
+                    ComparePictures.show-side(0);
+                }
+            }
+
+            if ComparePictures.single: ToggleChip {
+                text: "B";
+                label: "Show side B";
+                description: "Space on the picture changes the side";
+                checked: ComparePictures.showing-b;
+                toggled => {
+                    ComparePictures.show-side(1);
+                }
+            }
+
+            if ComparePictures.single: HoldChip {
+                text: "Hold for Other Side";
+                hold(down) => {
+                    ComparePictures.hold(down);
+                }
+            }
+
+            if ComparePictures.difference: CheckBox {
+                text: "Signed";
+                accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
+                checked <=> ComparePictures.signed;
+                toggled => {
+                    ComparePictures.set-signed(self.checked);
+                }
+            }
+
+            if ComparePictures.difference: ComboBox {
+                min-width: 76px;
+                preferred-width: 76px;
+                max-width: 76px;
+                model: ComparePictures.gain-labels;
+                current-index <=> ComparePictures.gain-index;
+                accessible-label: "Display amplification of the differences";
+                accessible-description: "Changes the picture only. Sample values and differences stay exact.";
+                selected => {
+                    ComparePictures.choose-gain(self.current-index);
+                }
             }
         }
 
-        ComboBox {
-            width: 84px;
-            model: ComparePictures.zoom-labels;
-            current-index <=> ComparePictures.zoom-index;
-            enabled: ComparePictures.shared;
-            accessible-label: "Zoom";
-            accessible-description: "Fit scales the picture for display. 1:1 and more show samples as whole pixels.";
-            selected => {
-                ComparePictures.choose-zoom(self.current-index);
-            }
+        area := PictureArea {
+            modal-open: root.modal-open;
+            height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading
+                ? (ComparePictures.focus-viewer ? clamp(root.width * 9 / 16, 420px, 760px) : clamp(root.width * 9 / 16, 260px, 520px))
+                : 4 * Tokens.space-6;
         }
-
-        if ComparePictures.single: ToggleChip {
-            text: "A";
-            label: "Show side A";
-            description: "Space on the picture changes the side";
-            checked: !ComparePictures.showing-b;
-            toggled => {
-                ComparePictures.show-side(0);
-            }
-        }
-
-        if ComparePictures.single: ToggleChip {
-            text: "B";
-            label: "Show side B";
-            description: "Space on the picture changes the side";
-            checked: ComparePictures.showing-b;
-            toggled => {
-                ComparePictures.show-side(1);
-            }
-        }
-
-        if ComparePictures.single: HoldChip {
-            text: "Hold for Other Side";
-            hold(down) => {
-                ComparePictures.hold(down);
-            }
-        }
-
-        if ComparePictures.difference: CheckBox {
-            text: "Signed";
-            accessible-description: "Show which side is larger. Clear it to show the absolute difference.";
-            checked <=> ComparePictures.signed;
-            toggled => {
-                ComparePictures.set-signed(self.checked);
-            }
-        }
-
-        if ComparePictures.difference: ComboBox {
-            width: 76px;
-            model: ComparePictures.gain-labels;
-            current-index <=> ComparePictures.gain-index;
-            accessible-label: "Display amplification of the differences";
-            accessible-description: "Changes the picture only. Sample values and differences stay exact.";
-            selected => {
-                ComparePictures.choose-gain(self.current-index);
-            }
-        }
-    }
-
-    PictureArea {
-        height: ComparePictures.state == StageState.picture || ComparePictures.state == StageState.loading ? clamp(root.width * 9 / 16, 220px, 460px) : 4 * Tokens.space-6;
-    }
 
     if ComparePictures.arrangement == CompareArrangement.wipe && ComparePictures.state == StageState.picture: HorizontalLayout {
         spacing: Tokens.space-2;
@@ -739,5 +981,6 @@ export component ComparePicturesPanel inherits VerticalLayout {
             accessible-role: text;
             accessible-live-region: polite;
         }
+    }
     }
 }

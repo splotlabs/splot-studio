@@ -84,10 +84,13 @@ impl Document {
         if let Some(frame) = self.coded_timeline() {
             return Some(frame.coded_offset);
         }
-        let Element::Obu { obu } = &self.selected.as_ref()?.row.element else {
-            return None;
-        };
-        Some(obu.header.offset)
+        if let Some(selected) = self.selected.as_ref() {
+            let Element::Obu { obu } = &selected.row.element else {
+                return None;
+            };
+            return Some(obu.header.offset);
+        }
+        self.shown_picture_coded_offset()
     }
 
     pub(crate) fn coded_timeline(&self) -> Option<&TimelineSelection> {
@@ -128,6 +131,7 @@ impl Analysis {
         };
         let selection = doc.layer_decode_selection();
         if let Some(place) = doc.history.get_mut(doc.at) {
+            place.view = view;
             if let Some(block) = &mut place.block
                 && selection == block.policy
                 && view.and_then(HistoryView::output) == Some(block.output)

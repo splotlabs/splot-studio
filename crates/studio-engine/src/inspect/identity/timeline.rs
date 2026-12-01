@@ -515,6 +515,7 @@ impl IdentityIndex {
             view,
             first,
             total,
+            outputs: state.timeline.count(TimelineView::Output),
             complete: state.complete(),
             verified: state.matches_structure,
             clock: clock_state,

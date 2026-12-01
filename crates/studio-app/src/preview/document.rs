@@ -116,7 +116,7 @@ impl Preview {
             Some(
                 Sent::Play { stopping: true, .. }
                     | Sent::Picture {
-                        purpose: super::Purpose::Reference,
+                        purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
                         ..
                     }
             )
@@ -176,7 +176,17 @@ impl Preview {
     }
 
     pub(super) fn start_document_request(&mut self) {
-        self.viewer.clear_sample();
+        if self.playing {
+            self.viewer.clear_sample();
+        } else if let Some(ordinal) = self.current_frame() {
+            self.viewer.retain_sample_for(
+                ordinal,
+                self.viewer.options.surface,
+                self.viewer.options.grain,
+            );
+        } else {
+            self.viewer.clear_sample();
+        }
         self.document_progress.clear();
         self.document_notice.clear();
         self.stage_failure = None;
@@ -288,6 +298,7 @@ impl Preview {
             .checked_sub(1)
             .filter(|index| self.frames.is_none_or(|count| *index < count))
         {
+            self.playing = false;
             self.seek(index);
         } else {
             self.document_notice = self.frames.map_or_else(

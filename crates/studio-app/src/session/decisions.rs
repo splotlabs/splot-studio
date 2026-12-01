@@ -34,6 +34,7 @@ impl Session {
             return outcome;
         }
         match input {
+            Input::OpenFromAnalyze => self.open_decisions_from_analyze(&mut outcome),
             Input::ExplainBlock => self.explain_block(&mut outcome),
             Input::ShowBytes => outcome.merge(self.show_decision_bytes(now)),
             Input::Bookmark => self.bookmark_decision(),
@@ -102,6 +103,43 @@ impl Session {
         self.decisions
             .attached()
             .is_some_and(|attached| attached.is_output(digest))
+    }
+
+    /// Whether the currently shown Analyze document has an attached or recorded
+    /// encoder decision trace that can be opened from Inspect.
+    #[must_use]
+    pub fn can_open_decisions_in_analyze(&self) -> bool {
+        let Some(doc) = self.analysis.shown() else {
+            return false;
+        };
+        let Some(digest) = doc.digest() else {
+            return false;
+        };
+        self.attached_output(digest) || self.result_trace(doc).is_some()
+    }
+
+    fn open_decisions_from_analyze(&mut self, outcome: &mut Outcome) {
+        let Some(doc) = self.analysis.shown() else {
+            return;
+        };
+        let Some(digest) = doc.digest().cloned() else {
+            return;
+        };
+        if self.attached_output(&digest) {
+            let effects = self.decisions.input(Input::Open);
+            self.send_decisions(effects);
+        } else if let Some(job) = self.result_trace(doc) {
+            outcome.merge(self.verify_trace_job(Some(job)));
+            self.decisions.wait_open(digest);
+            if self.trace_worker.is_none() {
+                let why = match self.trace.last_verdict() {
+                    Some(crate::trace::Verdict::Stopped(why)) => why.clone(),
+                    _ => String::new(),
+                };
+                self.decisions
+                    .refused(format!("Studio cannot check the trace. {why}"));
+            }
+        }
     }
 
     /// Why the selected decoded block cannot show its encoder decisions now,
@@ -184,7 +222,16 @@ impl Session {
             return Outcome::nothing();
         };
         self.decisions.input(Input::Close);
-        self.show_place(at, range.offset, None, now)
+        let mut outcome = self.show_place(at, range.offset, None, now);
+        if self.analysis.workbench().task == crate::analysis::AnalyzeTask::Statistics {
+            outcome.merge(self.analysis_input(crate::analysis::Input::ChooseTask(0)));
+        }
+        if self.analysis.workbench().task == crate::analysis::AnalyzeTask::Inspect {
+            outcome.merge(self.analysis_input(crate::analysis::Input::SetInspectBytesOpen(true)));
+        } else if !self.analysis.bytes_visible(at) {
+            outcome.merge(self.analysis_input(crate::analysis::Input::ToggleBytes));
+        }
+        outcome
     }
 
     fn bookmark_decision(&mut self) {

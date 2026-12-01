@@ -14,8 +14,9 @@ import {
     CheckRow, EncodeView, Fact, JobView, Notice, QueueRow, RowState, SourceView, ViewMode
 } from "encode.slint";
 import { JobAction, JobRow, JobsPanel } from "jobs-panel.slint";
-import { AnalyzeView } from "analyze.slint";
-import { CompareView } from "compare.slint";
+import { AnalyzeView, Analysis, AnalysisState } from "analyze.slint";
+import { CompareView, CompareState, Comparison } from "compare.slint";
+import { ComparePictures } from "compare-pictures.slint";
 import { Investigation, InvestigationPanel } from "investigation.slint";
 import { Experiment, ExperimentPanel } from "experiment.slint";
 import { ValidationSetup } from "validation-setup.slint";
@@ -30,11 +31,12 @@ export { DecisionRow, EncoderDecisions } from "decisions.slint";
 export { AdvancedOptionRow, FieldRow }
 export { Palette, Playback, StageState }
 export { TimelineBar, TimelineUi } from "timeline.slint";
+export { FilmstripCellState, FilmstripItem, FilmstripUi } from "filmstrip.slint";
 export { Layers, LayerDetail } from "layers.slint";
 export { Blocks, BlockTableRow } from "blocks.slint";
 export { StageInspector, StageValue } from "stage-inspector.slint";
 export { EntropyTableRow, EntropyView } from "entropy.slint";
-export { BlockOutline, BlockOverlay, OverlayRow } from "block-overlay.slint";
+export { BlockOutline, BlockOverlay, OverlayRow, UncoveredBox } from "block-overlay.slint";
 export { CoefficientRow, CoefficientView } from "coefficients.slint";
 export { BlockMotionView, MotionGlyph, MotionRegion, PredictionFact, PredictorRow } from "block-motion.slint";
 export { ReferenceLinkRow, ReferenceSlotRow, References } from "references.slint";
@@ -327,6 +329,12 @@ export component AppWindow inherits Window {
         }
     }
 
+    property <bool> modal-open: root.sheet-open
+        || root.validation-open
+        || root.export-open
+        || root.experiment-open
+        || root.decisions-open;
+
     public function show-export-setup() {
         root.export-open = true;
         export-setup.show();
@@ -452,6 +460,33 @@ export component AppWindow inherits Window {
                     root.workspace-chosen(i);
                 }
             }
+            MenuSeparator { }
+            MenuItem {
+                title: "Focus Viewer";
+                checkable: true;
+                checked: root.workspace == WorkspaceView.analyze ? Analysis.focus-viewer
+                    : root.workspace == WorkspaceView.compare ? ComparePictures.focus-viewer
+                    : false;
+                enabled: !root.modal-open && (
+                    (root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open)
+                    || (root.workspace == WorkspaceView.compare && Comparison.state == CompareState.ready && ComparePictures.available)
+                );
+                activated => {
+                    if root.workspace == WorkspaceView.analyze {
+                        Analysis.set-focus-viewer(!Analysis.focus-viewer);
+                    } else if root.workspace == WorkspaceView.compare {
+                        ComparePictures.focus-viewer = !ComparePictures.focus-viewer;
+                    }
+                }
+            }
+            MenuItem {
+                title: "Reset Layout";
+                enabled: root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open
+                    && !root.modal-open;
+                activated => {
+                    Analysis.reset-layout();
+                }
+            }
         }
 
         Menu {
@@ -474,45 +509,96 @@ export component AppWindow inherits Window {
 
         // Unified Apple-like top chrome bar: Workspace switcher first in Tab
         // order, followed by Investigation, Jobs, and Experiment.
-        Rectangle {
-            height: Tokens.toolbar-height;
+        chrome-bar := Rectangle {
+            property <bool> compact-chrome: root.width < 640px;
+            height: self.compact-chrome ? Tokens.toolbar-height * 2 - 12px : Tokens.toolbar-height;
             background: Tokens.chrome;
 
-            HorizontalLayout {
+            VerticalLayout {
                 x: 0px;
                 y: 0px;
                 width: parent.width;
                 height: parent.height - 1px;
-                padding-left: Tokens.space-4;
-                padding-right: Tokens.space-4;
-                spacing: Tokens.space-3;
+                alignment: center;
+                padding-left: parent.compact-chrome ? Tokens.space-2 : Tokens.space-4;
+                padding-right: parent.compact-chrome ? Tokens.space-2 : Tokens.space-4;
+                spacing: parent.compact-chrome ? Tokens.space-1 : 0px;
 
-                if root.width >= 760px: VerticalLayout {
-                    horizontal-stretch: 0;
-                    alignment: center;
-                    padding-right: Tokens.space-2;
-                    Wordmark {
-                        size: Tokens.type-subtitle * 1rem;
+                HorizontalLayout {
+                    spacing: root.width < 640px ? Tokens.space-2 : Tokens.space-3;
+
+                    if root.width >= 760px: VerticalLayout {
+                        horizontal-stretch: 0;
+                        alignment: center;
+                        padding-right: Tokens.space-2;
+                        Wordmark {
+                            size: Tokens.type-subtitle * 1rem;
+                        }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
-                    WorkspaceSwitch {
-                        options: root.workspace-labels;
-                        selected: root.workspace-index;
-                        chosen(i) => {
-                            root.workspace-chosen(i);
+                    VerticalLayout {
+                        alignment: center;
+                        WorkspaceSwitch {
+                            options: root.workspace-labels;
+                            selected: root.workspace-index;
+                            chosen(i) => {
+                                root.workspace-chosen(i);
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.width >= 640px: HorizontalLayout {
+                        spacing: Tokens.space-2;
+
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                compact: true;
+                                text: Investigation.label;
+                                description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
+                                enabled: !root.sheet-open;
+                                clicked => {
+                                    root.show-investigation();
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                compact: true;
+                                text: root.jobs-label;
+                                description: root.jobs-description;
+                                enabled: !root.sheet-open;
+                                clicked => {
+                                    root.show-jobs();
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ActionButton {
+                                compact: true;
+                                text: "Experiment";
+                                description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                                enabled: !root.sheet-open;
+                                clicked => {
+                                    root.experiment-requested();
+                                }
+                            }
                         }
                     }
                 }
 
-                Rectangle {
-                    horizontal-stretch: 1;
-                }
+                if root.width < 640px: HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
 
-                VerticalLayout {
-                    alignment: center;
                     ActionButton {
                         compact: true;
                         text: Investigation.label;
@@ -522,10 +608,7 @@ export component AppWindow inherits Window {
                             root.show-investigation();
                         }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
                     ActionButton {
                         compact: true;
                         text: root.jobs-label;
@@ -535,10 +618,7 @@ export component AppWindow inherits Window {
                             root.show-jobs();
                         }
                     }
-                }
 
-                VerticalLayout {
-                    alignment: center;
                     ActionButton {
                         compact: true;
                         text: "Experiment";
@@ -576,16 +656,17 @@ export component AppWindow inherits Window {
                 visible: parent.analyze;
                 open-shortcut: root.analyze-keys.to-string();
                 timeline-active: !root.minimized;
+                modal-open: root.modal-open;
                 copy(text) => {
                     root.copy-text(text);
                 }
-                reveal-bytes => { }
             }
 
             compare-view := CompareView {
                 width: 100%;
                 height: 100%;
                 visible: parent.compare;
+                modal-open: root.modal-open;
                 copy(text) => {
                     root.copy-text(text);
                 }
@@ -906,9 +987,9 @@ export component AppWindow inherits Window {
     investigation-popup := PopupWindow {
         close-policy: close-on-click-outside;
         width: min(480px, root.width - 2 * Tokens.space-3);
-        height: min(640px, root.height - 2 * Tokens.space-6);
+        height: min(640px, root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
-        y: Tokens.toolbar-height + Tokens.space-2;
+        y: chrome-bar.height + Tokens.space-2;
 
         InvestigationPanel {
             init => {
@@ -960,9 +1041,9 @@ export component AppWindow inherits Window {
     jobs-popup := PopupWindow {
         close-policy: close-on-click-outside;
         width: min(440px, root.width - 2 * Tokens.space-3);
-        height: min(min(540px, 260px + 108px * root.jobs.length), root.height - 2 * Tokens.space-6);
+        height: min(min(540px, 260px + 108px * root.jobs.length), root.height - (chrome-bar.height + Tokens.space-2) - Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
-        y: Tokens.toolbar-height + Tokens.space-2;
+        y: chrome-bar.height + Tokens.space-2;
 
         JobsPanel {
             jobs: root.jobs;

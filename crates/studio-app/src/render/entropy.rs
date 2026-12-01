@@ -54,10 +54,10 @@ pub(super) fn render(window: &AppWindow, analysis: &Analysis) {
     let selected = state.map_or(0, |state| state.selected);
     let first = state.map_or(0, Entropy::first);
     let symbol = filtered.get(selected).copied();
+    let overlay = analysis.overlay();
     let tool_stats = selection
-        .zip(analysis.overlay().viewport.as_deref())
-        .filter(|(selection, viewport)| viewport.frame == Some(selection.frame))
-        .and_then(|(_, viewport)| prediction_stats(viewport))
+        .filter(|selection| overlay.cache.frame() == Some(selection.frame))
+        .and_then(|_| prediction_stats(overlay))
         .unwrap_or_else(|| {
             "Choose a coding block in the Tool Use overlay to see captured prediction counts."
                 .to_owned()
@@ -476,11 +476,24 @@ fn set_clipboard(
     view.set_copied_capture(text.into());
 }
 
-fn prediction_stats(report: &BlockEvidence) -> Option<String> {
+fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option<String> {
+    let viewport_rect = overlay.picture.and_then(|p| p.viewport.region()).map(|r| {
+        studio_domain::blocks::BlockRect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    });
     let mut count = 0;
     let mut unknown = 0;
     let mut tools = [0; 7];
-    for record in &report.records {
+    for record in overlay.cache.records() {
+        if let Some(vp) = viewport_rect
+            && crate::analysis::block_cache::intersect_rect(record.id.coded, vp).is_none()
+        {
+            continue;
+        }
         let BlockData::Coding {
             prediction,
             has_chroma,
@@ -535,12 +548,25 @@ fn prediction_stats(report: &BlockEvidence) -> Option<String> {
     if count == 0 {
         return None;
     }
-    let coverage = if report.coverage == BlockCoverage::Complete {
+    let coverage = if overlay.uncovered_in_viewport().is_empty() {
         "Complete"
     } else {
         "Partial"
     };
-    let region = report.query.region.map_or_else(|| "Frame".to_owned(), rect);
+    let region = overlay
+        .picture
+        .and_then(|picture| picture.viewport.region())
+        .map_or_else(
+            || "Frame".to_owned(),
+            |r| {
+                rect(studio_domain::blocks::BlockRect {
+                    x: r.x,
+                    y: r.y,
+                    width: r.width,
+                    height: r.height,
+                })
+            },
+        );
     Some(format!(
         "{coverage} overlay capture for {region}. Observed prediction tools in {count} captured blocks. Some prediction details are unavailable for {unknown} of those blocks.\nPalette {}. Data-driven intra {}. Chroma from luma {}. Intra block copy {}. Inter-intra {}. Block-adaptive weighted prediction {}. Adaptive motion-vector differences {}.",
         tools[0], tools[1], tools[2], tools[3], tools[4], tools[5], tools[6],

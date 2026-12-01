@@ -31,6 +31,9 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     let view = view(pictures);
     let global = window.global::<ComparePictures>();
     global.set_available(view.available);
+    if !view.available {
+        global.set_focus_viewer(false);
+    }
     global.set_state(match view.stage {
         Stage::Unavailable => StageState::Unavailable,
         Stage::Loading => StageState::Loading,
@@ -59,6 +62,9 @@ pub fn render_compare_pictures(window: &AppWindow, pictures: &Pictures) {
     global.set_surface_index(int(view.surface as u64));
     global.set_zoom_labels(labels(&view.zooms));
     global.set_zoom_index(int(view.zoom as u64));
+    global.set_tool(view.tool);
+    global.set_can_zoom_out(view.can_zoom_out);
+    global.set_can_zoom_in(view.can_zoom_in);
     global.set_shared(view.shared);
     global.set_signed(view.signed);
     global.set_gain_labels(labels(&view.gains));

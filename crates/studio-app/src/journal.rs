@@ -35,7 +35,9 @@
 //! it. A report without it identifies its file by the size only.
 //! Version 18 adds the temporary files of report and export writers that
 //! were not removed yet. Version 19 stores the size of a video track that
-//! the reader does not report as null, not as 0.
+//! the reader does not report as null, not as 0. Version 20 adds optional
+//! top-level Analyze workbench layout preferences (`workbench`), outside
+//! [`JournalView`], so an investigation file does not change form.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -76,7 +78,9 @@ use studio_domain::options::{EffectiveOption, OptionRequest};
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::settings::EncoderSettings;
 
-use crate::analysis::{Layout, Origin, Restore, ResultOf, Saved};
+use crate::analysis::{
+    AnalyzeTask, InspectDetail, Layout, Origin, Restore, ResultOf, Saved, WorkbenchLayout,
+};
 use crate::compare::SavedComparison;
 use crate::investigation::Record;
 use crate::metrics::SavedMetrics;
@@ -86,7 +90,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 19;
+pub const VERSION: u32 = 20;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -123,6 +127,98 @@ pub struct Journal {
     /// removed yet. Absent before version 18.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub staged: Vec<StagedFile>,
+    /// Analyze workbench pane visibility, sizes, and active task. Absent before
+    /// version 20 or when matching defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workbench: Option<WorkbenchPrefs>,
+}
+
+/// Persisted Analyze workbench layout preferences (top-level journal only,
+/// never embedded in [`JournalView`] or investigation files).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct WorkbenchPrefs {
+    /// Active Analyze task index (`0..=3`).
+    pub task: i32,
+    /// Active contextual detail view inside Inspect (`0`, `3..=7`).
+    pub inspect_detail: i32,
+    /// Left structural navigator open in Inspect.
+    pub navigator_open: bool,
+    /// Right contextual inspector open in Inspect.
+    pub inspector_open: bool,
+    /// Bottom navigation dock open in Inspect.
+    pub dock_open: bool,
+    /// Optional hex byte drawer open inside Inspect.
+    pub inspect_bytes_open: bool,
+    /// Left navigator logical width.
+    pub navigator_width: u16,
+    /// Right inspector logical width.
+    pub inspector_width: u16,
+    /// Bottom dock logical height.
+    pub dock_height: u16,
+}
+
+impl Default for WorkbenchPrefs {
+    fn default() -> Self {
+        let d = WorkbenchLayout::default();
+        Self {
+            task: d.task.as_index(),
+            inspect_detail: d.inspect_detail.as_index(),
+            navigator_open: d.navigator_open,
+            inspector_open: d.inspector_open,
+            dock_open: d.dock_open,
+            inspect_bytes_open: d.inspect_bytes_open,
+            navigator_width: d.navigator_width,
+            inspector_width: d.inspector_width,
+            dock_height: d.dock_height,
+        }
+    }
+}
+
+impl WorkbenchPrefs {
+    /// Converts a live [`WorkbenchLayout`] into a journal DTO, returning `None`
+    /// when all persisted fields match defaults (`focus_viewer` is transient).
+    #[must_use]
+    pub fn from_layout(layout: WorkbenchLayout) -> Option<Self> {
+        let normalized = WorkbenchLayout {
+            focus_viewer: false,
+            ..layout.clamped()
+        };
+        if normalized == WorkbenchLayout::default() {
+            return None;
+        }
+        Some(Self {
+            task: normalized.task.as_index(),
+            inspect_detail: normalized.inspect_detail.as_index(),
+            navigator_open: normalized.navigator_open,
+            inspector_open: normalized.inspector_open,
+            dock_open: normalized.dock_open,
+            inspect_bytes_open: normalized.inspect_bytes_open,
+            navigator_width: normalized.navigator_width,
+            inspector_width: normalized.inspector_width,
+            dock_height: normalized.dock_height,
+        })
+    }
+
+    /// Converts journalled preferences into a clamped [`WorkbenchLayout`] with
+    /// transient Focus Viewer off.
+    #[must_use]
+    pub fn into_layout(self) -> WorkbenchLayout {
+        WorkbenchLayout {
+            task: AnalyzeTask::from_index(self.task),
+            inspect_detail: InspectDetail::from_index(self.inspect_detail),
+            navigator_open: self.navigator_open,
+            inspector_open: self.inspector_open,
+            dock_open: self.dock_open,
+            inspect_bytes_open: self.inspect_bytes_open,
+            navigator_width: self.navigator_width,
+            inspector_width: self.inspector_width,
+            dock_height: self.dock_height,
+            focus_viewer: false,
+        }
+        .clamped()
+    }
 }
 
 /// A temporary file that a report or export writer created beside its
@@ -431,6 +527,7 @@ pub fn snapshot(
         exports: crate::export_jobs::ExportJobs::default(),
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
+        workbench: None,
     }
 }
 
@@ -1347,6 +1444,7 @@ mod tests {
                 partial: WirePath::from_path(&abs("/m/.report.txt.a1.partial")),
                 destination: WirePath::from_path(&abs("/m/report.txt")),
             }],
+            workbench: None,
             settings: INITIAL_SETTINGS.into(),
             view: JournalView {
                 experiment: None,
@@ -2205,6 +2303,53 @@ mod tests {
             read.zoom = 16;
         }
         assert_eq!(restore(&valid).map(|r| r.zoom), Some(16));
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_19_journal_defaults_workbench_and_v20_clamps_restored_sizes()
+    -> serde_json::Result<()> {
+        let dir = Scratch::new("version-20");
+        let path = dir.path(FILE_NAME);
+        let mut old = serde_json::to_value(journal())?;
+        old["version"] = serde_json::json!(19);
+        assert!(old.get("workbench").is_none());
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let Loaded::Found(migrated) = load(&path) else {
+            unreachable!("{:?}", load(&path));
+        };
+        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.workbench, None);
+
+        let mut custom = migrated;
+        custom.workbench = Some(WorkbenchPrefs {
+            task: 1,
+            inspect_detail: 5,
+            navigator_open: true,
+            inspector_open: false,
+            dock_open: false,
+            inspect_bytes_open: true,
+            navigator_width: 9999,
+            inspector_width: 12,
+            dock_height: 800,
+        });
+        let bytes = encode(&custom)?;
+        assert!(write_atomically(&path, &bytes).is_ok());
+        let Loaded::Found(loaded) = load(&path) else {
+            unreachable!("{:?}", load(&path));
+        };
+        assert_eq!(loaded, custom);
+        let layout = loaded.workbench.map_or_default(WorkbenchPrefs::into_layout);
+        assert_eq!(layout.task, AnalyzeTask::Bitstream);
+        assert_eq!(layout.inspect_detail, InspectDetail::Blocks);
+        assert!(layout.navigator_open);
+        assert!(!layout.inspector_open);
+        assert!(!layout.dock_open);
+        assert!(layout.inspect_bytes_open);
+        assert!(!layout.focus_viewer);
+        assert_eq!(layout.navigator_width, WorkbenchLayout::NAV_RANGE.1);
+        assert_eq!(layout.inspector_width, WorkbenchLayout::INSPECTOR_RANGE.0);
+        assert_eq!(layout.dock_height, WorkbenchLayout::DOCK_RANGE.1);
         Ok(())
     }
 }

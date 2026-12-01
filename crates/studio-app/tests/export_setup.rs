@@ -182,10 +182,7 @@ fn open_frame(source: PathBuf, journal_path: PathBuf) -> Result<Rig, Box<dyn std
             .and_then(Document::summary)
             .is_some()
     })?;
-    rig.session
-        .borrow_mut()
-        .analysis_input(AnalysisInput::TogglePlayback);
-    rig.wait(|session| session.export_frame_source().is_some())?;
+    rig.wait(|session| session.export_frame_source().is_some() && !session.analysis().waiting())?;
 
     Ok(rig)
 }
@@ -226,7 +223,7 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     export.set_can_start(true);
     let destination = scratch.0.join("output.yuv");
     wire_window(&window, &rig, destination.clone());
-    for _ in 0..24 {
+    for _ in 0..48 {
         press(&window, Key::Tab);
         press(&window, Key::Return);
         if window.get_export_open() {

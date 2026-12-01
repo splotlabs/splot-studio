@@ -48,6 +48,7 @@ pub(super) enum Request {
 struct ScanOutcome {
     completion: IdentityCompletion,
     matches_structure: bool,
+    outputs: u64,
 }
 
 /// The timeline state of one open source generation.
@@ -62,8 +63,9 @@ pub struct Timeline {
     reading: Option<u64>,
     refresh_after_finish: bool,
     locating: Option<u64>,
-    queued_target: Option<TimelineTarget>,
-    next_selection: Option<(TimelineSelection, u64)>,
+    queued_target: Option<(TimelineTarget, bool)>,
+    pending_sync_output: Option<u64>,
+    next_selection: Option<(TimelineSelection, u64, bool)>,
     page: Option<Box<TimelinePage>>,
     selection: Option<TimelineSelection>,
     notice: Option<String>,
@@ -136,6 +138,23 @@ impl Timeline {
         self.page.as_deref()
     }
 
+    /// Total decoded outputs indexed so far across the entire stream.
+    #[must_use]
+    pub fn total_outputs(&self) -> Option<u64> {
+        if let Some(outcome) = &self.outcome {
+            return Some(outcome.outputs);
+        }
+        let page = self.page()?;
+        if page.view == TimelineView::Output {
+            return Some(page.total);
+        }
+        if page.outputs > 0 || page.total == 0 {
+            Some(page.outputs)
+        } else {
+            None
+        }
+    }
+
     /// The selection in the active navigator and byte view.
     #[must_use]
     pub const fn selection(&self) -> Option<&TimelineSelection> {
@@ -160,6 +179,14 @@ impl Timeline {
             | (TimelineView::Output, TimelineTarget::Output { index }) => index < page.total,
             _ => false,
         })
+    }
+
+    fn has_pending_explicit_target(&self) -> bool {
+        self.queued_target
+            .is_some_and(|(_, from_preview)| !from_preview)
+            || self
+                .next_selection
+                .is_some_and(|(_, _, from_preview)| !from_preview)
     }
 
     pub(super) fn history(&self) -> Option<(u64, TimelineSelection)> {
@@ -193,7 +220,7 @@ impl Timeline {
             }
             Request::Locate { target, .. } if self.locating == Some(id) => {
                 self.locating = None;
-                if self.queued_target != Some(target) {
+                if self.queued_target.map(|(queued, _)| queued) != Some(target) {
                     return;
                 }
                 self.queued_target = None;
@@ -215,6 +242,7 @@ impl Analysis {
     pub(super) fn cancel_timeline_location(&mut self, at: usize) {
         if let Some(doc) = self.documents.get_mut(at) {
             doc.timeline.queued_target = None;
+            doc.timeline.pending_sync_output = None;
             if doc.timeline.next_selection.take().is_some() {
                 doc.locating = None;
             }
@@ -292,6 +320,10 @@ impl Analysis {
                 if let Some(scan) = doc.timeline.scan {
                     let document = doc.id;
                     doc.timeline.cancelling = true;
+                    doc.timeline.pending_sync_output = None;
+                    if doc.auto_init == super::document::AutoInit::SyncSelectionAfterScan {
+                        doc.auto_init = super::document::AutoInit::Done;
+                    }
                     self.send(
                         document,
                         Asked::Timeline(Request::Cancel),
@@ -319,7 +351,8 @@ impl Analysis {
                 doc.timeline.page = None;
                 self.request_timeline_range(at, out);
             }
-            Input::TimelineSelect(target) => self.request_timeline_target(at, target, out),
+            Input::TimelineSelect(target) => self.request_timeline_target(at, target, false, out),
+            Input::SyncTimelineOutput(index) => self.sync_timeline_output(at, index, out),
             Input::TimelineStep(delta) => {
                 let t = &doc.timeline;
                 let index = match t.range.view {
@@ -338,14 +371,35 @@ impl Analysis {
                     TimelineView::Coded => TimelineTarget::Coded { index },
                     TimelineView::Output => TimelineTarget::Output { index },
                 };
-                self.request_timeline_target(at, target, out);
+                self.request_timeline_target(at, target, false, out);
             }
             Input::TimelineLinkFindings => {
+                self.workbench.task = super::AnalyzeTask::Findings;
+                self.workbench.focus_viewer = false;
+                doc.layers.shown = false;
                 doc.evidence.tab = 2;
                 doc.evidence.first = 0;
+                doc.bytes.shown = true;
                 self.link_timeline_finding(at);
+                self.fetch_bytes(at, out);
+                self.ensure_syntax(at, out);
             }
             _ => {}
+        }
+    }
+
+    fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
+        let timeline = &mut self.documents[at].timeline;
+        if timeline.scan.is_none() || timeline.cancelling || timeline.has_pending_explicit_target()
+        {
+            return;
+        }
+        let target = TimelineTarget::Output { index };
+        if !timeline.collecting || timeline.has_indexed_target(target) {
+            timeline.pending_sync_output = None;
+            self.request_timeline_target(at, target, true, out);
+        } else {
+            timeline.pending_sync_output = Some(index);
         }
     }
 
@@ -377,17 +431,26 @@ impl Analysis {
         &mut self,
         at: usize,
         target: TimelineTarget,
+        from_preview: bool,
         out: &mut Vec<Effect>,
     ) {
         let doc = &mut self.documents[at];
         let timeline = &mut doc.timeline;
         let Some(scan) = timeline.scan else { return };
-        if timeline.collecting && !timeline.has_indexed_target(target) {
-            timeline.notice = Some("Choose a frame from the indexed range.".into());
+        if from_preview && timeline.has_pending_explicit_target() {
             return;
         }
+        if timeline.collecting && !timeline.has_indexed_target(target) {
+            if !from_preview {
+                timeline.notice = Some("Choose a frame from the indexed range.".into());
+            }
+            return;
+        }
+        if !from_preview {
+            timeline.pending_sync_output = None;
+        }
         timeline.notice = None;
-        timeline.queued_target = Some(target);
+        timeline.queued_target = Some((target, from_preview));
         timeline.next_selection = None;
         doc.locating = None;
         doc.wanted = None;
@@ -398,7 +461,7 @@ impl Analysis {
 
     fn send_timeline_target(&mut self, at: usize, scan: u64, out: &mut Vec<Effect>) {
         let doc = &self.documents[at];
-        let Some(target) = doc.timeline.queued_target else {
+        let Some((target, _)) = doc.timeline.queued_target else {
             return;
         };
         let id = self.send(
@@ -431,14 +494,13 @@ impl Analysis {
                     && summary.selection == requested
                     && summary.schema == IDENTITY_SCHEMA =>
             {
-                timeline.collecting = false;
-                timeline.cancelling = false;
-                timeline.outcome = Some(ScanOutcome {
-                    completion: summary.completion,
-                    matches_structure: summary.matches_structure,
-                });
-                timeline.refresh_after_finish = timeline.reading.is_some();
-                self.request_timeline_range(at, out);
+                self.finish_timeline_scan(
+                    at,
+                    summary.outputs,
+                    summary.completion,
+                    summary.matches_structure,
+                    out,
+                );
             }
             (
                 Request::Range { scan, range },
@@ -461,6 +523,17 @@ impl Analysis {
                 {
                     timeline.page = Some(page);
                     timeline.notice = None;
+                    if let Some(index) = timeline.pending_sync_output
+                        && timeline.has_indexed_target(TimelineTarget::Output { index })
+                    {
+                        timeline.pending_sync_output = None;
+                        self.request_timeline_target(
+                            at,
+                            TimelineTarget::Output { index },
+                            true,
+                            out,
+                        );
+                    }
                 } else {
                     timeline.notice =
                         Some("The engine returned a different timeline range.".into());
@@ -478,7 +551,10 @@ impl Analysis {
                 && timeline.locating == Some(id) =>
             {
                 timeline.locating = None;
-                if timeline.queued_target != Some(target) {
+                let Some((queued, from_preview)) = timeline.queued_target else {
+                    return;
+                };
+                if queued != target {
                     self.send_timeline_target(at, scan, out);
                     return;
                 }
@@ -494,7 +570,7 @@ impl Analysis {
                     }
                     _ => selection.showing_offset.unwrap_or(selection.coded_offset),
                 };
-                timeline.next_selection = Some((*selection, offset));
+                timeline.next_selection = Some((*selection, offset, from_preview));
                 self.locate(at, LocateTarget::Offset { offset }, Purpose::Timeline, out);
             }
             (Request::Cancel, Event::CancelRequested) => {}
@@ -506,6 +582,54 @@ impl Analysis {
                 );
                 self.retry_timeline_after_failure(at, Asked::Timeline(request), out);
             }
+        }
+    }
+
+    fn finish_timeline_scan(
+        &mut self,
+        at: usize,
+        outputs: u64,
+        completion: IdentityCompletion,
+        matches_structure: bool,
+        out: &mut Vec<Effect>,
+    ) {
+        let doc = &mut self.documents[at];
+        doc.timeline.collecting = false;
+        doc.timeline.cancelling = false;
+        doc.timeline.outcome = Some(ScanOutcome {
+            completion,
+            matches_structure,
+            outputs,
+        });
+        doc.timeline.refresh_after_finish = doc.timeline.reading.is_some();
+        let pending_sync = doc.timeline.pending_sync_output.take();
+        self.request_timeline_range(at, out);
+        if let Some(index) = pending_sync
+            && index < outputs
+        {
+            self.documents[at].auto_init = super::document::AutoInit::Done;
+            self.request_timeline_target(at, TimelineTarget::Output { index }, true, out);
+        } else {
+            self.maybe_sync_deferred_selection(at, out);
+        }
+    }
+
+    pub(super) fn maybe_sync_deferred_selection(&mut self, at: usize, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        if doc.auto_init != super::document::AutoInit::SyncSelectionAfterScan
+            || doc.timeline.collecting
+            || doc.timeline.scan.is_none()
+            || doc.locating.is_some()
+        {
+            return;
+        }
+        doc.auto_init = super::document::AutoInit::Done;
+        if doc.output_target.is_none()
+            && doc.timeline.queued_target.is_none()
+            && doc.timeline.selection.is_none()
+            && let Some(offset) = doc.selected_coded_offset()
+        {
+            self.request_timeline_target(at, TimelineTarget::CodedOffset { offset }, false, out);
         }
     }
 
@@ -556,7 +680,7 @@ impl Analysis {
             return;
         }
         doc.locating = None;
-        let Some((selection, offset)) = doc.timeline.next_selection.take() else {
+        let Some((selection, offset, from_preview)) = doc.timeline.next_selection.take() else {
             return;
         };
         let Element::Obu { obu } = &row.element else {
@@ -588,7 +712,9 @@ impl Analysis {
         }
         doc.selected = Some(Selected { row, position });
         doc.evidence.selected = None;
-        self.timeline_picture = Some((doc.id, selection.output_ordinal));
+        if !from_preview {
+            self.timeline_picture = Some((doc.id, selection.output_ordinal));
+        }
         self.link_timeline_finding(at);
         if changed {
             self.documents[at].remember_selection();

@@ -78,6 +78,12 @@ pub struct PicturesView {
     pub zooms: Vec<String>,
     /// The index of the selected zoom.
     pub zoom: usize,
+    /// The active pointer tool (`0` Select, `1` Pan).
+    pub tool: i32,
+    /// Whether the viewer can zoom out further.
+    pub can_zoom_out: bool,
+    /// Whether the viewer can zoom in further.
+    pub can_zoom_in: bool,
     /// Both sides have one geometry, so zoom, pan and samples are available.
     pub shared: bool,
     /// The differences are shown signed.
@@ -369,6 +375,11 @@ impl Pictures {
                 .iter()
                 .position(|zoom| *zoom == self.zoom)
                 .unwrap_or(0),
+            tool: self.tool.as_index(),
+            can_zoom_out: self.shared_size().is_some()
+                && ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(0) > 0,
+            can_zoom_in: self.shared_size().is_some()
+                && ZOOMS.iter().position(|z| *z == self.zoom).unwrap_or(0) + 1 < ZOOMS.len(),
             shared: self.shared_size().is_some(),
             signed: self.display.signed,
             gains: GAINS.iter().map(|gain| format!("×{gain}")).collect(),

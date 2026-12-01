@@ -219,6 +219,7 @@ pub(super) struct Place {
     pub(super) timeline: Option<(u64, TimelineSelection)>,
     pub(super) reference: Option<super::references::History>,
     pub(super) block: Option<super::block_overlay::History>,
+    pub(super) view: Option<crate::preview::HistoryView>,
 }
 
 /// The byte view of one document.
@@ -234,6 +235,25 @@ pub struct Bytes {
     pub shown: bool,
     /// The request reading the window, and its offset.
     pub(super) asked: Option<(u64, u64)>,
+}
+
+/// Whether the Analyze picture viewer is open for a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ViewerVisibility {
+    /// Not yet chosen by user or auto-initialization.
+    #[default]
+    Unset,
+    Closed,
+    Open,
+}
+
+/// Progress of zero-click open initialization for one document read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum AutoInit {
+    #[default]
+    Pending,
+    Done,
+    SyncSelectionAfterScan,
 }
 
 /// One open, opening or failed document.
@@ -288,6 +308,14 @@ pub struct Document {
     pub(super) restore: Option<Restore>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,
+    /// Zero-click open initialization state for this read.
+    pub(super) auto_init: AutoInit,
+    /// True once the user made an explicit navigation/selection on this document.
+    pub(super) user_selected: bool,
+    /// Whether the picture viewer is open for this document in Analyze.
+    pub(super) playback: ViewerVisibility,
+    /// Active paused picture identity shown in the Analyze viewer for this document.
+    pub(super) shown_picture: Option<(LayerDecodeSelection, studio_domain::preview::OutputEvent)>,
 }
 
 impl Document {
@@ -332,6 +360,44 @@ impl Document {
             caution: None,
             restore,
             output_target: None,
+            auto_init: AutoInit::Pending,
+            user_selected: false,
+            playback: ViewerVisibility::Unset,
+            shown_picture: None,
+        }
+    }
+
+    /// Whether the user has explicitly selected an element or frame in this document.
+    #[must_use]
+    pub const fn user_selected(&self) -> bool {
+        self.user_selected
+    }
+
+    /// Whether the picture viewer is open for this document in Analyze.
+    #[must_use]
+    pub const fn playback_open(&self) -> bool {
+        matches!(self.playback, ViewerVisibility::Open)
+    }
+
+    pub(super) fn shown_picture_coded_offset(&self) -> Option<u64> {
+        let (selection, output) = self.shown_picture?;
+        (selection == self.layer_decode_selection())
+            .then_some(output.coded_offset)
+            .flatten()
+    }
+
+    pub(super) fn shown_picture_byte_offset(&self) -> Option<u64> {
+        let (selection, output) = self.shown_picture?;
+        (selection == self.layer_decode_selection())
+            .then(|| output.showing_offset.or(output.coded_offset))
+            .flatten()
+    }
+
+    pub(super) fn selected_coded_offset(&self) -> Option<u64> {
+        let selected = self.selected.as_ref()?;
+        match &selected.row.element {
+            Element::Obu { obu } => Some(obu.header.offset),
+            _ => None,
         }
     }
 
@@ -350,6 +416,7 @@ impl Document {
             timeline: self.timeline.history(),
             reference: None,
             block: None,
+            view: None,
         });
         if self.history.len() > HISTORY {
             self.history.remove(0);

@@ -291,7 +291,9 @@ component Section inherits PanelCard {
 }
 
 export component CompareView inherits ScrollView {
+    in property <bool> modal-open;
     property <bool> busy: Comparison.state == CompareState.reading;
+    property <bool> focus-active: ComparePictures.focus-viewer && Comparison.state == CompareState.ready && ComparePictures.available;
 
     // The window copies `text` to the clipboard.
     callback copy(string);
@@ -305,9 +307,11 @@ export component CompareView inherits ScrollView {
         width: root.visible-width;
         alignment: start;
         padding: Tokens.space-3;
-        spacing: Tokens.space-3;
+        spacing: root.focus-active ? 0px : Tokens.space-3;
 
         HorizontalLayout {
+            visible: !root.focus-active;
+            height: root.focus-active ? 0px : self.preferred-height;
             spacing: Tokens.space-3;
 
             SideCard {
@@ -361,7 +365,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.message != "": Text {
+        if !root.focus-active && Comparison.message != "": Text {
             text: Comparison.message;
             color: Comparison.state == CompareState.failed ? Tokens.error : Tokens.text-secondary;
             font-size: Tokens.type-body * 1rem;
@@ -370,13 +374,13 @@ export component CompareView inherits ScrollView {
             accessible-live-region: polite;
         }
 
-        if Comparison.notice != "": StatusBadge {
+        if !root.focus-active && Comparison.notice != "": StatusBadge {
             tone: Comparison.notice-problem ? Tone.warning : Tone.neutral;
             text: Comparison.notice;
         }
 
         // Not a live region: it changes several times a second.
-        if Comparison.progress != "": Text {
+        if !root.focus-active && Comparison.progress != "": Text {
             text: Comparison.progress;
             color: Tokens.text-secondary;
             font-size: Tokens.type-caption * 1rem;
@@ -389,6 +393,7 @@ export component CompareView inherits ScrollView {
                 padding: Tokens.space-3;
 
                 ComparePicturesPanel {
+                    modal-open: root.modal-open;
                     copy(text) => {
                         root.copy(text);
                     }
@@ -396,7 +401,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.state == CompareState.ready: Section {
+        if !root.focus-active && Comparison.state == CompareState.ready: Section {
             title: "Sample comparison";
             status: Comparison.verdict;
             problem: Comparison.verdict-problem;
@@ -416,7 +421,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.state == CompareState.ready: Section {
+        if !root.focus-active && Comparison.state == CompareState.ready: Section {
             title: "Alignment";
             status: Comparison.alignment;
             problem: Comparison.alignment-problem;
@@ -453,7 +458,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.state == CompareState.ready: Section {
+        if !root.focus-active && Comparison.state == CompareState.ready: Section {
             title: "Settings";
             status: Comparison.settings-status;
 
@@ -483,7 +488,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.state == CompareState.ready: PanelCard {
+        if !root.focus-active && Comparison.state == CompareState.ready: PanelCard {
             VerticalLayout {
                 padding: Tokens.space-3;
 
@@ -491,7 +496,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.state != CompareState.empty: HorizontalLayout {
+        if !root.focus-active && Comparison.state != CompareState.empty: HorizontalLayout {
             alignment: start;
             spacing: Tokens.space-3;
 

@@ -1,0 +1,452 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// Shared Analyze state, enums, row structs, and linked hex byte components.
+// Rust owns all state through `Analysis`. Nothing here reads files.
+
+import { ScrollView } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { ActionButton, Caption, MicroText, PanelCard } from "controls.slint";
+
+// What the shown document is doing; `empty` when none is open.
+// `attention`: a restored document whose file changed or is missing.
+export enum AnalysisState { empty, opening, open, failed, attention }
+
+// A keyboard movement in the navigator or the byte view; `none` for a key
+// that is no movement.
+export enum NavStep { none, up, down, page-up, page-down, home, end, left, right }
+
+// The movement a key asks for, the same in the navigator and the bytes.
+export global Steps {
+    public pure function of(key: string) -> NavStep {
+        return key == Key.UpArrow ? NavStep.up
+            : key == Key.DownArrow ? NavStep.down
+            : key == Key.PageUp ? NavStep.page-up
+            : key == Key.PageDown ? NavStep.page-down
+            : key == Key.Home ? NavStep.home
+            : key == Key.End ? NavStep.end
+            : key == Key.LeftArrow ? NavStep.left
+            : key == Key.RightArrow ? NavStep.right
+            : NavStep.none;
+    }
+}
+
+// Which part of the selected element a byte belongs to, from the spans the
+// engine reported; `outside` for bytes of other elements.
+export enum ByteRegion { outside, prefix, header, payload, record-header, file-header, unparsed }
+
+// One visible navigator row; `loaded` is false until its page arrives.
+export struct NavRow {
+    loaded: bool,
+    // 1 for an OBU or region inside an IVF packet.
+    depth: int,
+    title: string,
+    detail: string,
+    offset: string,
+    selected: bool,
+    accessible: string,
+}
+
+// One property of the inspector.
+export struct Property {
+    label: string,
+    value: string,
+    note: string,
+}
+
+// One byte of the window.
+export struct ByteCell {
+    text: string,
+    region: ByteRegion,
+    cursor: bool,
+    evidence: bool,
+}
+
+// One line of the byte window.
+export struct ByteLine {
+    offset: string,
+    cells: [ByteCell],
+    ascii: string,
+}
+
+// One entry of the byte legend.
+export struct Legend {
+    label: string,
+    region: ByteRegion,
+}
+
+// A syntax observation or validation finding on the current page.
+export struct EvidenceRow {
+    depth: int,
+    label: string,
+    detail: string,
+    selected: bool,
+    accessible: string,
+}
+
+export global Analysis {
+    in property <AnalysisState> state;
+    in property <[string]> documents;
+    in-out property <int> document-index;
+    in property <string> summary-line;
+    in property <string> outcome-line;
+    in property <bool> outcome-problem;
+    // Opening and failed states, and the empty state's caption.
+    in property <string> message;
+    // A problem that did not end the document.
+    in property <string> notice;
+    // The attention state's heading and its way out.
+    in property <string> heading;
+    in property <string> action;
+    in property <string> action-description;
+    // The read was cancelled and kept only the start of the file.
+    in property <bool> can-read-again;
+    in property <bool> can-cancel-read;
+    in property <bool> reading;
+    in property <bool> clearing-cache;
+    in property <bool> can-playback;
+
+    in property <[string]> type-labels;
+    in-out property <int> type-index;
+    in property <[string]> layer-labels;
+    in-out property <int> layer-index;
+    in property <bool> filtered;
+    in property <string> rows-line;
+    in property <string> hidden-note;
+
+    in property <[NavRow]> rows;
+    // How many rows the navigator shows; Rust sends at most this many.
+    in property <int> visible-rows: 12;
+    in property <int> total-rows;
+    in property <int> top-row;
+    in property <bool> can-back;
+    in property <bool> can-forward;
+
+    in property <string> inspector-title;
+    in property <[Property]> properties;
+    // What Copy Row and Copy Offset copy; empty without a selection.
+    in property <string> selected-line;
+    in property <string> selected-offset;
+
+    in property <bool> bytes-shown;
+    in property <string> bytes-title;
+    in property <[ByteLine]> byte-lines;
+    in property <[Legend]> legend;
+    // The byte under the cursor, in words.
+    in property <string> cursor-line;
+
+    in property <int> evidence-tab;
+    in property <string> syntax-status;
+    in property <string> findings-status;
+    in property <[EvidenceRow]> evidence-rows;
+    in property <string> evidence-detail;
+    in property <string> evidence-note;
+    in property <string> evidence-copy;
+    in property <string> evidence-page-label;
+    in-out property <string> evidence-query;
+    in-out property <string> evidence-rule-query;
+    in-out property <int> severity-index;
+    in property <[string]> finding-layers;
+    in-out property <int> finding-layer-index;
+    in property <bool> evidence-can-prev;
+    in property <bool> evidence-can-next;
+    in property <bool> finding-can-prev;
+    in property <bool> finding-can-next;
+    in property <bool> validation-running;
+
+    // Task-oriented workbench navigation & resizable layout state.
+    in property <int> task;
+    in property <int> inspect-detail;
+    in property <bool> navigator-open;
+    in property <bool> inspector-open: true;
+    in property <bool> dock-open: true;
+    in property <int> navigator-width: 220;
+    in property <int> inspector-width: 320;
+    in property <int> dock-height: 188;
+    in property <bool> focus-viewer;
+    in property <int> cursor-column;
+
+    callback choose-task(int);
+    callback choose-inspect-detail(int);
+    callback set-navigator-open(bool);
+    callback set-inspector-open(bool);
+    callback set-dock-open(bool);
+    callback set-inspect-bytes-open(bool);
+    callback resize-navigator(int);
+    callback resize-inspector(int);
+    callback resize-dock(int);
+    callback set-focus-viewer(bool);
+    callback reset-layout();
+
+    callback evidence-view(int);
+    callback evidence-search(string);
+    callback evidence-rule(string);
+    callback evidence-severity(int);
+    callback evidence-layer(int);
+    callback evidence-pick(int);
+    callback evidence-move(NavStep);
+    callback evidence-page(int);
+    callback finding-step(int);
+    callback validate-stream();
+    callback cancel-validation();
+    callback clear-cache();
+
+    callback open();
+    callback close();
+    callback reopen();
+    callback cancel();
+    callback resolve();
+    callback show(int);
+    callback row-clicked(int);
+    callback move(NavStep);
+    callback scroll(int);
+    callback scroll-to(float);
+    callback byte-clicked(int);
+    callback cursor(NavStep);
+    callback select-at-cursor();
+    callback toggle-bytes();
+    callback toggle-playback();
+    callback back();
+    callback forward();
+    callback go-to(string);
+    callback type-filter(int);
+    callback layer-filter(int);
+    callback clear-filters();
+
+    public pure function tint(region: ByteRegion) -> color {
+        return region == ByteRegion.prefix ? Tokens.accent.transparentize(0.55)
+            : region == ByteRegion.header ? Tokens.accent.transparentize(0.3)
+            : region == ByteRegion.payload ? Tokens.accent.transparentize(0.8)
+            : region == ByteRegion.record-header || region == ByteRegion.file-header ? Tokens.border-strong
+            : region == ByteRegion.unparsed ? Tokens.error.transparentize(0.7)
+            : transparent;
+    }
+}
+
+export component ByteView inherits KeyboardFocus {
+    in property <length> cell-width: 20px;
+    in property <length> line-height: 18px;
+    callback cursor-moved();
+
+    // A read-only text field with a caret is the closest role that takes
+    // keyboard focus; the value is the byte under the cursor, in words.
+    accessible-role: text-input;
+    accessible-read-only: true;
+    accessible-label: "Bytes";
+    accessible-value: Analysis.cursor-line;
+    accessible-description: "Arrow keys move the cursor; Enter selects the element at the cursor.";
+    key-pressed(event) => {
+        if event.text == Key.Return || event.text == " " {
+            root.keyboard-used();
+            Analysis.select-at-cursor();
+            return accept;
+        }
+        let step = Steps.of(event.text);
+        if step == NavStep.none {
+            return reject;
+        }
+        root.keyboard-used();
+        Analysis.cursor(step);
+        root.cursor-moved();
+        accept
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small;
+    }
+
+    VerticalLayout {
+        for line[l] in Analysis.byte-lines: HorizontalLayout {
+            height: root.line-height;
+            spacing: Tokens.space-2;
+
+            // As wide as the offset needs (16 hex digits at most), as in the
+            // navigator.
+            Text {
+                width: max(64px, self.preferred-width);
+                text: line.offset;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-micro * 1rem;
+                font-family: "monospace";
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+
+            HorizontalLayout {
+                for cell[c] in line.cells: Rectangle {
+                    width: root.cell-width;
+                    background: cell.evidence ? Tokens.row-selected : Analysis.tint(cell.region);
+                    border-width: cell.cursor ? (root.has-focus ? 2px : 1px) : 0px;
+                    border-color: root.has-focus ? Tokens.focus-ring : Tokens.text-secondary;
+                    border-radius: 2px;
+
+                    if cell.evidence: Rectangle {
+                        y: parent.height - 2px;
+                        width: parent.width;
+                        height: 2px;
+                        background: Tokens.accent;
+                    }
+
+                    Text {
+                        text: cell.text;
+                        color: Tokens.text;
+                        font-size: Tokens.type-micro * 1rem;
+                        font-family: "monospace";
+                        // Bytes of the selection are bold, so they do not rest on the tint.
+                        font-weight: cell.region != ByteRegion.outside ? Tokens.weight-bold : Tokens.weight-regular;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+
+                    TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.focus();
+                            Analysis.byte-clicked(l * 16 + c);
+                        }
+                    }
+                }
+            }
+
+            Text {
+                text: line.ascii;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-micro * 1rem;
+                font-family: "monospace";
+                vertical-alignment: center;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// Linked hex byte window card; always mounted where keyboard focus jumps into it.
+export component ByteWindowCard inherits PanelCard {
+    in property <bool> shown: true;
+    in property <bool> show-hide-button: true;
+    function scroll-cursor-into-view(col: int) {
+        let left = 72px + col * byte-view.cell-width;
+        let right = left + byte-view.cell-width + 8px;
+        let view-left = -byte-scroll.content-x;
+        let view-right = view-left + byte-scroll.visible-width;
+        if left < view-left {
+            byte-scroll.content-x = col == 0 ? 0px : -left;
+        } else if right > view-right {
+            byte-scroll.content-x = min(0px, byte-scroll.visible-width - right);
+        }
+    }
+
+    public function focus-bytes() {
+        byte-view.focus();
+    }
+
+    vertical-stretch: 0;
+    background: Tokens.raised;
+    visible: root.shown;
+    min-height: root.shown ? byte-card-layout.preferred-height : 0px;
+    preferred-height: root.shown ? byte-card-layout.preferred-height : 0px;
+    max-height: root.shown ? 9999px : 0px;
+
+    byte-card-layout := VerticalLayout {
+        padding: Tokens.space-1 + 2px;
+        spacing: Tokens.space-1;
+
+        HorizontalLayout {
+            vertical-stretch: 0;
+            height: Tokens.compact-control-height;
+            spacing: Tokens.space-2;
+
+            if root.show-hide-button: ActionButton {
+                compact: true;
+                text: "Hide Bytes";
+                description: "The file's bytes around the selection";
+                enabled: root.shown;
+                accessible-expandable: true;
+                accessible-expanded: root.shown;
+                clicked => {
+                    if Analysis.task == 0 {
+                        Analysis.set-inspect-bytes-open(false);
+                    } else {
+                        Analysis.toggle-bytes();
+                    }
+                }
+            }
+
+            Caption {
+                horizontal-stretch: 1;
+                text: Analysis.bytes-title;
+                font-weight: Tokens.weight-semibold;
+                color: Tokens.text;
+                vertical-alignment: center;
+                wrap: no-wrap;
+                overflow: elide;
+            }
+
+            for item in Analysis.legend: HorizontalLayout {
+                spacing: Tokens.space-1;
+
+                Rectangle {
+                    width: 10px;
+                    height: 10px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 2px;
+                    background: Analysis.tint(item.region);
+                    border-width: 1px;
+                    border-color: Tokens.border;
+                }
+
+                MicroText {
+                    text: item.label;
+                    vertical-alignment: center;
+                    wrap: no-wrap;
+                }
+            }
+        }
+
+        Rectangle {
+            vertical-stretch: 0;
+            height: byte-view.preferred-height + 6px;
+            border-radius: Tokens.radius-small;
+            background: Tokens.surface;
+            border-width: 1px;
+            border-color: Tokens.border-subtle;
+
+            byte-scroll := ScrollView {
+                x: 1px;
+                y: 1px;
+                width: parent.width - 2px;
+                height: byte-view.preferred-height + 4px;
+                vertical-scrollbar-policy: always-off;
+                content-width: max(self.visible-width, byte-view.preferred-width + 4px);
+                content-height: byte-view.preferred-height + 4px;
+
+                HorizontalLayout {
+                    padding: 2px;
+
+                    byte-view := ByteView {
+                        enabled: root.shown;
+                        cursor-moved => {
+                            root.scroll-cursor-into-view(Analysis.cursor-column);
+                        }
+                    }
+                }
+            }
+        }
+
+        if Analysis.cursor-line != "": Text {
+            text: Analysis.cursor-line;
+            color: Tokens.text;
+            font-size: Tokens.type-micro * 1rem;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+}

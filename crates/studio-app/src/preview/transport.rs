@@ -17,6 +17,7 @@ pub(super) enum Purpose {
     Stage,
     Thumbnail,
     Reference,
+    Filmstrip,
 }
 
 /// The request in flight.
@@ -77,7 +78,7 @@ impl Preview {
                 if referenced(&self.scene, &key.target) {
                     self.cache.put(key.clone(), picture.clone());
                 }
-                if purpose == Purpose::Thumbnail {
+                if purpose == Purpose::Thumbnail || purpose == Purpose::Filmstrip {
                     self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     if let Some(count) = picture.header.frame_count {
@@ -136,7 +137,7 @@ impl Preview {
         message: &str,
     ) -> Vec<Effect> {
         if self.sample_unavailable(generation, code, message) {
-            return Vec::new();
+            return self.pump();
         }
         match self.inflight.clone() {
             Some(Sent::Picture {
@@ -150,6 +151,9 @@ impl Preview {
                     self.reference_failed(code, message);
                 } else if purpose == Purpose::Thumbnail {
                     self.thumb_failures.push(key);
+                } else if purpose == Purpose::Filmstrip {
+                    self.filmstrip.failures.record(&key);
+                    self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     self.reject_layer_decode(&key.target, code, message);
                     self.stage_failed(key, code, message);
@@ -189,7 +193,10 @@ impl Preview {
 
     fn stage_failed(&mut self, key: Key, code: PictureFailure, message: &str) {
         if code == PictureFailure::PartialCoverage {
-            if let Some(previous) = self.before_next.take() {
+            if let Some(mut previous) = self.before_next.take() {
+                let generation = self.take_generation();
+                self.stage_generation = generation;
+                previous.picture.header.generation = generation;
                 self.position = Some(previous.picture.header.frame);
                 self.show(previous);
             }
@@ -197,9 +204,12 @@ impl Preview {
             return;
         }
         if let (PictureFailure::OutOfRange, PictureFrame::Index { index }) = (code, key.frame)
-            && let Some(previous) = self.before_next.take()
+            && let Some(mut previous) = self.before_next.take()
             && previous.picture.header.frame.checked_add(1) == Some(index)
         {
+            let generation = self.take_generation();
+            self.stage_generation = generation;
+            previous.picture.header.generation = generation;
             self.position = Some(previous.picture.header.frame);
             self.frames = Some(index);
             self.show(previous);
@@ -274,19 +284,49 @@ impl Preview {
     /// The preview process is gone. Unless it speaks another protocol or
     /// died too often, the next request starts a new one.
     pub fn process_ended(&mut self, why: &str, incompatible: bool) -> Vec<Effect> {
+        let inflight = self.inflight.take();
         let reference = matches!(
-            self.inflight.take(),
+            inflight,
             Some(Sent::Picture {
                 purpose: Purpose::Reference,
                 ..
             })
         );
+        let filmstrip_key = match &inflight {
+            Some(Sent::Picture {
+                key,
+                purpose: Purpose::Filmstrip,
+                ..
+            }) => Some(key.clone()),
+            _ => None,
+        };
+        let thumb_key = match &inflight {
+            Some(Sent::Picture {
+                key,
+                purpose: Purpose::Thumbnail,
+                ..
+            }) => Some(key.clone()),
+            _ => None,
+        };
+        if let Some(key) = &filmstrip_key {
+            self.filmstrip.failures.record(key);
+            self.dirty.thumbs = true;
+        }
+        if let Some(key) = thumb_key {
+            self.thumb_failures.push(key);
+            self.dirty.thumbs = true;
+        }
         if self.playing {
             self.playing = false;
             self.dirty.view = true;
         }
         if incompatible {
             return self.give_up(text::incompatible(why));
+        }
+        // Background filmstrip crashes must not exhaust the shared death counter
+        // or tear down foreground document viewing.
+        if filmstrip_key.is_some() {
+            return self.pump();
         }
         self.deaths += 1;
         if self.deaths > MAX_DEATHS {
@@ -377,6 +417,7 @@ impl Preview {
     }
 
     /// Sends what is wanted next, if the process is free for it.
+    #[allow(clippy::too_many_lines)]
     pub(super) fn pump(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
         if self.broken.is_some() || !self.sized {
@@ -436,7 +477,24 @@ impl Preview {
                     self.dirty.view = true;
                 }
                 if !shown && self.failed.as_ref() != Some(&key) {
-                    if let Some(picture) = self.cache.get(&key) {
+                    if let Some(mut picture) = self.cache.get(&key) {
+                        if matches!(key.target, PictureTarget::Document { .. })
+                            && let Some(Sent::Picture {
+                                generation,
+                                purpose: Purpose::Stage,
+                                ..
+                            }) = &self.inflight
+                        {
+                            out.push(Effect {
+                                request_id: *generation,
+                                command: Command::StopPlayback,
+                            });
+                            self.inflight = None;
+                            self.document_progress.clear();
+                        }
+                        let generation = self.take_generation();
+                        self.stage_generation = generation;
+                        picture.header.generation = generation;
                         self.show(Shown {
                             poster: key.frame == PictureFrame::Poster,
                             size: key.size,
@@ -474,12 +532,24 @@ impl Preview {
                 self.send_picture(key, Purpose::Reference, &mut out);
             } else if let Some(key) = self.next_thumb() {
                 self.send_picture(key, Purpose::Thumbnail, &mut out);
+            } else if let Some(key) = self.next_filmstrip() {
+                self.send_picture(key, Purpose::Filmstrip, &mut out);
             }
+        } else if matches!(
+            self.inflight,
+            Some(Sent::Picture {
+                purpose: Purpose::Filmstrip,
+                ..
+            })
+        ) && let Some(key) = self.next_reference()
+        {
+            out.extend(self.cancel_sample());
+            self.send_picture(key, Purpose::Reference, &mut out);
         }
         out
     }
 
-    fn stop_playback(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn stop_playback(&mut self, out: &mut Vec<Effect>) {
         if let Some(Sent::Play {
             generation,
             stopping,
@@ -516,6 +586,8 @@ impl Preview {
             if matches!(key.target, PictureTarget::Document { .. }) {
                 self.start_document_request();
             }
+        } else if purpose == Purpose::Filmstrip {
+            self.dirty.thumbs = true;
         }
         out.push(Effect {
             request_id: generation,

@@ -1,0 +1,274 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// Real decoded AV2 frame thumbnail filmstrip for the Analyze navigation dock.
+// Rust owns bounded scheduling, decoding, and caching. Nothing here decodes.
+
+import { ActionButton, Caption, MicroText } from "controls.slint";
+import { FocusRing, KeyboardFocus } from "focus.slint";
+import { Tokens } from "tokens.slint";
+
+export enum FilmstripCellState { queued, decoding, picture, unavailable }
+
+export struct FilmstripItem {
+    ordinal: int,
+    label: string,
+    time-text: string,
+    rap: bool,
+    redisplay: bool,
+    committed: bool,
+    pending: bool,
+    state: FilmstripCellState,
+    image: image,
+    accessible: string,
+}
+
+export global FilmstripUi {
+    in property <bool> available;
+    in property <int> total;
+    in property <int> first-visible;
+    in property <bool> following: true;
+    in property <string> status;
+    in property <[FilmstripItem]> items;
+
+    callback set-viewport(int, int);
+    callback scroll-by(int);
+    callback center-current();
+    callback pick(int);
+    callback step(int);
+    callback jump(int);
+}
+
+export component FilmstripBar inherits VerticalLayout {
+    alignment: start;
+    spacing: Tokens.space-1;
+
+    property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / 102px)));
+
+    changed cells-fit => {
+        FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
+    }
+
+    init => {
+        FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
+    }
+
+    HorizontalLayout {
+        vertical-stretch: 0;
+        height: Tokens.compact-control-height;
+        spacing: Tokens.space-1;
+
+        ActionButton {
+            compact: true;
+            focus-on-tab-navigation: false;
+            text: "‹";
+            description: "Scroll thumbnail filmstrip earlier without changing the selected frame.";
+            enabled: FilmstripUi.first-visible > 0;
+            clicked => {
+                FilmstripUi.scroll-by(-max(1, root.cells-fit - 1));
+            }
+        }
+
+        ActionButton {
+            compact: true;
+            focus-on-tab-navigation: false;
+            text: "›";
+            description: "Scroll thumbnail filmstrip later without changing the selected frame.";
+            enabled: FilmstripUi.total > FilmstripUi.first-visible + root.cells-fit;
+            clicked => {
+                FilmstripUi.scroll-by(max(1, root.cells-fit - 1));
+            }
+        }
+
+        Caption {
+            horizontal-stretch: 1;
+            text: FilmstripUi.status;
+            vertical-alignment: center;
+            wrap: no-wrap;
+            overflow: elide;
+            accessible-live-region: polite;
+        }
+
+        if !FilmstripUi.following: ActionButton {
+            compact: true;
+            text: "Current";
+            description: "Scroll filmstrip back to the active output frame.";
+            clicked => {
+                FilmstripUi.center-current();
+            }
+        }
+    }
+
+    strip := KeyboardFocus {
+        horizontal-stretch: 1;
+        height: 78px;
+        accessible-role: list;
+        accessible-label: "Frame thumbnail filmstrip";
+        accessible-description: "Left and Right step frames. Home and End jump to the first and last output. Scroll wheel browses thumbnails without changing selection.";
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                strip.keyboard-used();
+                FilmstripUi.step(-1);
+                return accept;
+            }
+            if event.text == Key.RightArrow {
+                strip.keyboard-used();
+                FilmstripUi.step(1);
+                return accept;
+            }
+            if event.text == Key.Home {
+                strip.keyboard-used();
+                FilmstripUi.jump(0);
+                return accept;
+            }
+            if event.text == Key.End {
+                strip.keyboard-used();
+                FilmstripUi.jump(1);
+                return accept;
+            }
+            reject
+        }
+
+        FocusRing {
+            shown: strip.ring;
+            x: -2px;
+            y: -2px;
+            width: strip.width + 4px;
+            height: strip.height + 4px;
+            radius: Tokens.radius-small;
+        }
+
+        TouchArea {
+            property <length> scroll-accum: 0px;
+            scroll-event(event) => {
+                let delta = event.delta-x != 0 ? event.delta-x : event.delta-y;
+                if delta != 0 {
+                    self.scroll-accum += delta;
+                    let steps = self.scroll-accum >= 0px
+                        ? floor(self.scroll-accum / 48px)
+                        : ceil(self.scroll-accum / 48px);
+                    if steps != 0 {
+                        self.scroll-accum -= steps * 48px;
+                        FilmstripUi.scroll-by(-steps);
+                    }
+                    return accept;
+                }
+                reject
+            }
+        }
+
+        HorizontalLayout {
+            padding: 2px;
+            spacing: 4px;
+            alignment: start;
+
+            for item in FilmstripUi.items: Rectangle {
+                width: 98px;
+                height: 74px;
+                border-radius: Tokens.radius-small;
+                background: item.committed ? Tokens.row-selected
+                    : cell-touch.has-hover ? Tokens.row-hover
+                    : Tokens.surface;
+                border-width: item.committed || item.pending ? 2px : 1px;
+                border-color: item.committed ? Tokens.accent
+                    : item.pending ? Tokens.warning
+                    : Tokens.border;
+                clip: true;
+                accessible-role: list-item;
+                accessible-label: item.accessible;
+                accessible-item-selectable: true;
+                accessible-item-selected: item.committed;
+                accessible-item-index: item.ordinal;
+                accessible-item-count: max(1, FilmstripUi.total);
+                accessible-action-default => {
+                    FilmstripUi.pick(item.ordinal);
+                }
+
+                VerticalLayout {
+                    padding: 2px;
+                    spacing: 2px;
+
+                    Rectangle {
+                        height: 52px;
+                        border-radius: 3px;
+                        background: Tokens.stage;
+                        clip: true;
+
+                        if item.state == FilmstripCellState.picture: Image {
+                            width: parent.width;
+                            height: parent.height;
+                            source: item.image;
+                            image-fit: contain;
+                            accessible-role: none;
+                        }
+
+                        if item.state != FilmstripCellState.picture: Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: item.state == FilmstripCellState.decoding ? "Decoding…"
+                                : item.state == FilmstripCellState.unavailable ? "Unavailable"
+                                : "Queued";
+                            color: item.state == FilmstripCellState.unavailable ? Tokens.warning : Tokens.on-stage-secondary;
+                            font-size: Tokens.type-micro * 1rem;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                            accessible-role: none;
+                        }
+
+                        if item.rap || item.redisplay: Rectangle {
+                            x: parent.width - self.width - 2px;
+                            y: 2px;
+                            width: marker-text.preferred-width + 6px;
+                            height: 14px;
+                            border-radius: 3px;
+                            background: Tokens.badge;
+
+                            marker-text := Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: item.rap && item.redisplay ? "◆↻" : item.rap ? "◆" : "↻";
+                                color: item.rap ? Tokens.keyframe : Tokens.on-stage;
+                                font-size: Tokens.type-micro * 1rem;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        padding-left: 2px;
+                        padding-right: 2px;
+                        spacing: 4px;
+
+                        MicroText {
+                            text: item.label;
+                            color: item.committed ? Tokens.accent : Tokens.text;
+                            font-weight: item.committed ? Tokens.weight-semibold : Tokens.weight-regular;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+
+                        if item.time-text != "": MicroText {
+                            horizontal-stretch: 1;
+                            text: item.time-text;
+                            horizontal-alignment: right;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+                }
+
+                cell-touch := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        strip.focus();
+                        FilmstripUi.pick(item.ordinal);
+                    }
+                }
+            }
+        }
+    }
+}

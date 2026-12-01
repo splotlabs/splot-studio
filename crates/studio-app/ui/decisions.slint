@@ -72,12 +72,15 @@ export global EncoderDecisions {
 
     // The Encode result: the attached trace is of the selected file.
     in property <bool> can-open;
+    // Analyze: the shown document matches the attached trace or has a recorded result trace.
+    in property <bool> can-open-in-analyze;
     // Analyze: a decoder block is selected, and whether it can be explained.
     in property <bool> block-selected;
     in property <bool> can-explain;
     in property <string> explain-hint;
 
     callback open();
+    callback open-from-analyze();
     callback close();
     callback explain();
     callback select(int, int);
