@@ -99,6 +99,36 @@ pub(crate) fn anchored_origin(
     )
 }
 
+/// Converts a pointer position relative to the old letterboxed painted picture
+/// into the normalized fraction `[0, 1]` inside the new painted picture at
+/// `new_factor`, keeping the anchored sample under the physical cursor pixel.
+#[must_use]
+pub(crate) fn zoom_anchor_fraction(
+    stage_box: PictureBox,
+    new_factor: u8,
+    frame: (u32, u32),
+    x: i32,
+    y: i32,
+    paint_width: i32,
+    paint_height: i32,
+) -> (f64, f64) {
+    let factor = u32::from(new_factor.max(1));
+    let axis = |stage_px: u16, frame_len: u32, pos: i32, old_paint: i32| -> f64 {
+        let stage = f64::from(stage_px);
+        let old_p = f64::from(old_paint.max(1));
+        let old_offset = ((stage - old_p) * 0.5).floor();
+        let cursor_in_stage = old_offset + f64::from(pos) + 0.5;
+        let visible = (u32::from(stage_px) / factor).max(1).min(frame_len.max(1));
+        let new_p = f64::from(visible.saturating_mul(factor).max(1));
+        let new_offset = ((stage - new_p) * 0.5).floor();
+        ((cursor_in_stage - new_offset) / new_p).clamp(0.0, 1.0)
+    };
+    (
+        axis(stage_box.width, frame.0, x, paint_width),
+        axis(stage_box.height, frame.1, y, paint_height),
+    )
+}
+
 /// Returns the source sample at the center of the current picture view.
 #[must_use]
 pub(crate) fn viewport_center_sample(
@@ -283,6 +313,9 @@ impl Viewer {
     }
 
     pub(super) fn view(&self, size: PictureBox) -> PictureView {
+        if self.zoom == 0 || u16::from(self.zoom) > size.width.min(size.height) {
+            return PictureView::Fit;
+        }
         let max = self.max_origin(size);
         let (x, y) = self.origin.map_or((max.0 / 2, max.1 / 2), |(x, y)| {
             (x.min(max.0), y.min(max.1))
@@ -305,12 +338,28 @@ impl Viewer {
     }
 
     pub(super) fn accept_picture(&mut self, header: &PictureHeader) {
-        self.clear_sample();
+        self.retain_sample_for(header.frame, header.options.surface, header.options.grain);
         self.info = header.document_info.as_deref().copied();
         self.origin = match header.view {
             PictureView::Fit => None,
             PictureView::Native { x, y } | PictureView::Zoom { x, y, .. } => Some((x, y)),
         };
+    }
+
+    pub(super) fn retain_sample_for(
+        &mut self,
+        ordinal: u64,
+        surface: PictureSurface,
+        grain: GrainPolicy,
+    ) {
+        let keep = self.sample.as_ref().is_some_and(|sample| {
+            sample.ordinal == ordinal
+                && sample.point.plane == plane(surface)
+                && sample.grain == grain
+        });
+        if !keep {
+            self.clear_sample();
+        }
     }
 
     pub(super) fn clear_sample(&mut self) {
@@ -335,20 +384,25 @@ impl Preview {
         })
     }
 
-    pub(crate) fn restore_history_view(&mut self, document: u64, view: HistoryView) {
+    pub(crate) fn restore_history_view(&mut self, document: u64, view: HistoryView) -> Vec<Effect> {
         if self.document_id() == Some(document) && self.history_view(document) != Some(view) {
             self.viewer.options = view.options;
             self.viewer.zoom = view.zoom;
             self.viewer.origin = view.origin;
             self.viewer.info = view.info;
             self.refresh_document_view();
+            return self.pump();
         }
+        Vec::new()
     }
 
     pub(super) fn choose_surface(&mut self, surface: PictureSurface) {
         if self.document_id().is_some() && self.viewer.options.surface != surface {
+            let plane_changed = plane(surface) != plane(self.viewer.options.surface);
             self.viewer.options.surface = surface;
-            self.viewer.origin = None;
+            if plane_changed {
+                self.viewer.origin = None;
+            }
             self.refresh_document_view();
         }
     }
@@ -370,6 +424,7 @@ impl Preview {
 
     pub(super) fn choose_zoom(&mut self, factor: u8) {
         if self.document_id().is_some() && ZOOMS.contains(&factor) && self.viewer.zoom != factor {
+            self.playing = false;
             let anchor = self.current_zoom_anchor();
             self.apply_zoom_with_anchor(factor, anchor, (0.5, 0.5));
         }
@@ -402,12 +457,8 @@ impl Preview {
         };
         let header = &shown.picture.header;
         if let Some(sample) = position_from_paint(header, x, y, width, height) {
-            let w = f64::from(width.max(1));
-            let h = f64::from(height.max(1));
-            let frac = (
-                ((f64::from(x) + 0.5) / w).clamp(0.0, 1.0),
-                ((f64::from(y) + 0.5) / h).clamp(0.0, 1.0),
-            );
+            let frame = (header.frame_width, header.frame_height);
+            let frac = zoom_anchor_fraction(self.stage_box, next, frame, x, y, width, height);
             self.apply_zoom_with_anchor(next, Some(sample), frac);
         } else {
             self.apply_zoom_with_anchor(next, self.current_zoom_anchor(), (0.5, 0.5));
@@ -496,7 +547,15 @@ impl Preview {
     }
 
     fn refresh_document_view(&mut self) {
-        self.viewer.clear_sample();
+        if let Some(ordinal) = self.active_output_ordinal() {
+            self.viewer.retain_sample_for(
+                ordinal,
+                self.viewer.options.surface,
+                self.viewer.options.grain,
+            );
+        } else {
+            self.viewer.clear_sample();
+        }
         self.viewer.pan_remainder = (0, 0);
         self.before_next = None;
         self.failed = None;
@@ -532,7 +591,6 @@ impl Preview {
         let position = (shift(x, dx, rx, max.0), shift(y, dy, ry, max.1));
         if position != (x, y) {
             self.viewer.origin = Some(position);
-            self.viewer.clear_sample();
             self.before_next = None;
             self.failed = None;
             self.dirty.view = true;
@@ -560,7 +618,7 @@ impl Preview {
                 None | Some(
                     Sent::Play { stopping: true, .. }
                         | Sent::Picture {
-                            purpose: super::Purpose::Reference,
+                            purpose: super::Purpose::Reference | super::Purpose::Filmstrip,
                             ..
                         }
                 )
@@ -613,6 +671,20 @@ impl Preview {
             x,
             y,
         };
+        let mut out = Vec::new();
+        if let Some(Sent::Picture {
+            generation: film_gen,
+            purpose: super::Purpose::Filmstrip,
+            ..
+        }) = self.inflight
+        {
+            self.inflight = None;
+            self.dirty.thumbs = true;
+            out.push(Effect {
+                request_id: film_gen,
+                command: Command::StopPlayback,
+            });
+        }
         let generation = self.take_generation();
         self.viewer.sample_error.clear();
         self.document_progress.clear();
@@ -624,7 +696,7 @@ impl Preview {
             value: None,
         });
         self.dirty.view = true;
-        vec![Effect {
+        out.push(Effect {
             request_id: generation,
             command: Command::PictureSample {
                 generation,
@@ -633,7 +705,8 @@ impl Preview {
                 grain,
                 point,
             },
-        }]
+        });
+        out
     }
 
     pub(super) fn cancel_sample(&mut self) -> Vec<Effect> {
@@ -657,9 +730,9 @@ impl Preview {
         grain: GrainPolicy,
         point: SamplePoint,
         value: u16,
-    ) {
+    ) -> Vec<Effect> {
         let Some(sample) = self.viewer.sample.as_mut() else {
-            return;
+            return Vec::new();
         };
         if sample.generation != generation
             || sample.ordinal != ordinal
@@ -667,7 +740,7 @@ impl Preview {
             || sample.point != point
             || sample.value.is_some()
         {
-            return;
+            return Vec::new();
         }
         let valid_value = self
             .viewer
@@ -681,6 +754,7 @@ impl Preview {
         }
         self.document_progress.clear();
         self.dirty.view = true;
+        self.pump()
     }
 
     pub(super) fn sample_unavailable(

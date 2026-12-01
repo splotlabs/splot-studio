@@ -137,7 +137,7 @@ impl Preview {
         message: &str,
     ) -> Vec<Effect> {
         if self.sample_unavailable(generation, code, message) {
-            return Vec::new();
+            return self.pump();
         }
         match self.inflight.clone() {
             Some(Sent::Picture {
@@ -152,9 +152,7 @@ impl Preview {
                 } else if purpose == Purpose::Thumbnail {
                     self.thumb_failures.push(key);
                 } else if purpose == Purpose::Filmstrip {
-                    if !self.filmstrip.failures.contains(&key) {
-                        self.filmstrip.failures.push(key);
-                    }
+                    self.filmstrip.failures.record(&key);
                     self.dirty.thumbs = true;
                 } else if sent == self.stage_generation && self.on_side(&key.target) {
                     self.reject_layer_decode(&key.target, code, message);
@@ -288,13 +286,30 @@ impl Preview {
                 ..
             })
         );
-        let filmstrip = matches!(
-            inflight,
+        let filmstrip_key = match &inflight {
             Some(Sent::Picture {
+                key,
                 purpose: Purpose::Filmstrip,
                 ..
-            })
-        );
+            }) => Some(key.clone()),
+            _ => None,
+        };
+        let thumb_key = match &inflight {
+            Some(Sent::Picture {
+                key,
+                purpose: Purpose::Thumbnail,
+                ..
+            }) => Some(key.clone()),
+            _ => None,
+        };
+        if let Some(key) = &filmstrip_key {
+            self.filmstrip.failures.record(key);
+            self.dirty.thumbs = true;
+        }
+        if let Some(key) = thumb_key {
+            self.thumb_failures.push(key);
+            self.dirty.thumbs = true;
+        }
         if self.playing {
             self.playing = false;
             self.dirty.view = true;
@@ -310,8 +325,7 @@ impl Preview {
             self.set_reference_error(text::stopped(why));
             return self.pump();
         }
-        if filmstrip {
-            self.dirty.thumbs = true;
+        if filmstrip_key.is_some() {
             return self.pump();
         }
         if self.document_id().is_some() {
@@ -510,7 +524,7 @@ impl Preview {
         out
     }
 
-    fn stop_playback(&mut self, out: &mut Vec<Effect>) {
+    pub(super) fn stop_playback(&mut self, out: &mut Vec<Effect>) {
         if let Some(Sent::Play {
             generation,
             stopping,

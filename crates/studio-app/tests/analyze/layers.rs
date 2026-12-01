@@ -136,6 +136,9 @@ fn requested_selection_and_visible_filter(rig: &mut Rig, scratch: &Scratch) {
     let _ = rig.tab_to(Key::Return, |input| input == &request);
     rig.inputs.borrow_mut().clear();
     rig.session.analysis_input(Input::TimelineBuild);
+    // Close playback before selecting the operating point so the pending
+    // decode-status state is observed prior to TimelineSelect reopening playback.
+    rig.session.analysis_input(Input::TogglePlayback);
     rig.session.analysis_input(request);
     rig.idle("the keyboard-selected operating point");
     let expected = LayerDecodeSelection::OperatingPoint {

@@ -219,6 +219,7 @@ pub(super) struct Place {
     pub(super) timeline: Option<(u64, TimelineSelection)>,
     pub(super) reference: Option<super::references::History>,
     pub(super) block: Option<super::block_overlay::History>,
+    pub(super) view: Option<crate::preview::HistoryView>,
 }
 
 /// The byte view of one document.
@@ -234,6 +235,14 @@ pub struct Bytes {
     pub shown: bool,
     /// The request reading the window, and its offset.
     pub(super) asked: Option<(u64, u64)>,
+}
+
+/// Whether the Analyze picture viewer is open for a document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum ViewerVisibility {
+    #[default]
+    Closed,
+    Open,
 }
 
 /// One open, opening or failed document.
@@ -292,6 +301,10 @@ pub struct Document {
     pub(super) auto_initialized: bool,
     /// True once the user made an explicit navigation/selection on this document.
     pub(super) user_selected: bool,
+    /// Whether the picture viewer is open for this document in Analyze.
+    pub(super) playback: ViewerVisibility,
+    /// Active paused picture identity shown in the Analyze viewer for this document.
+    pub(super) shown_picture: Option<(LayerDecodeSelection, studio_domain::preview::OutputEvent)>,
 }
 
 impl Document {
@@ -338,6 +351,8 @@ impl Document {
             output_target: None,
             auto_initialized: false,
             user_selected: false,
+            playback: ViewerVisibility::Closed,
+            shown_picture: None,
         }
     }
 
@@ -345,6 +360,26 @@ impl Document {
     #[must_use]
     pub const fn user_selected(&self) -> bool {
         self.user_selected
+    }
+
+    /// Whether the picture viewer is open for this document in Analyze.
+    #[must_use]
+    pub const fn playback_open(&self) -> bool {
+        matches!(self.playback, ViewerVisibility::Open)
+    }
+
+    pub(super) fn shown_picture_coded_offset(&self) -> Option<u64> {
+        let (selection, output) = self.shown_picture?;
+        (selection == self.layer_decode_selection())
+            .then_some(output.coded_offset)
+            .flatten()
+    }
+
+    pub(super) fn shown_picture_byte_offset(&self) -> Option<u64> {
+        let (selection, output) = self.shown_picture?;
+        (selection == self.layer_decode_selection())
+            .then(|| output.showing_offset.or(output.coded_offset))
+            .flatten()
     }
 
     pub(super) fn remember_selection(&mut self) {
@@ -362,6 +397,7 @@ impl Document {
             timeline: self.timeline.history(),
             reference: None,
             block: None,
+            view: None,
         });
         if self.history.len() > HISTORY {
             self.history.remove(0);

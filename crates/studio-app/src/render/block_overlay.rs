@@ -83,11 +83,7 @@ pub(super) fn render(view: &BlockOverlay<'_>, overlay: &Overlay) {
                 std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
             )
         });
-        if outlines.len() > MAX_OUTLINES {
-            // Keep selected item and largest/top outlines within drawing budget.
-            let drop = outlines.len() - MAX_OUTLINES;
-            outlines.drain(0..drop);
-        }
+        trim_outlines(&mut outlines);
         // The top outline also owns the label when nodes share one origin.
         let mut labelled = HashSet::with_capacity(outlines.len());
         for outline in outlines.iter_mut().rev() {
@@ -416,6 +412,59 @@ const fn plane_label(plane: SamplePlane) -> &'static str {
     }
 }
 
+fn trim_outlines(outlines: &mut Vec<BlockOutline>) {
+    if outlines.len() > MAX_OUTLINES {
+        // Preserve painter's order [largest..smallest, selected] while dropping
+        // the smallest unselected outlines before the selected tail.
+        let selected_tail = outlines
+            .iter()
+            .rev()
+            .take_while(|item| item.selected)
+            .count()
+            .min(MAX_OUTLINES);
+        let keep_head = MAX_OUTLINES - selected_tail;
+        let keep_tail_start = outlines.len() - selected_tail;
+        outlines.drain(keep_head..keep_tail_start);
+    }
+}
+
 fn as_int(value: usize) -> i32 {
     i32::try_from(value).unwrap_or(i32::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn trim_outlines_keeps_largest_unselected_and_selected_in_painters_order() {
+        let mut outlines = Vec::new();
+        for idx in 0..=(MAX_OUTLINES + 20) {
+            let side = i32::try_from(idx + 4).unwrap_or(4);
+            outlines.push(BlockOutline {
+                x: 0,
+                y: 0,
+                width: side,
+                height: side,
+                line: Color::default(),
+                tint: Color::default(),
+                strong: false,
+                label: slint::SharedString::new(),
+                selected: idx == 0,
+            });
+        }
+        outlines.sort_by_key(|item| {
+            (
+                item.selected,
+                std::cmp::Reverse(i64::from(item.width) * i64::from(item.height)),
+            )
+        });
+        trim_outlines(&mut outlines);
+        assert_eq!(outlines.len(), MAX_OUTLINES);
+        // Selected outline stays at the top of painter's order.
+        assert!(outlines[MAX_OUTLINES - 1].selected);
+        // Largest unselected outline is kept at index 0 rather than dropped.
+        let max_side = i32::try_from(MAX_OUTLINES + 20 + 4).unwrap_or(0);
+        assert_eq!(outlines[0].width, max_side);
+    }
 }

@@ -1721,6 +1721,7 @@ fn a_live_timeline_keeps_one_range_request_and_refreshes_after_completion() {
             view: TimelineView::Coded,
             first: 0,
             total: 1,
+            outputs: 1,
             complete: false,
             verified: false,
             clock: TimelineClock::Unavailable,

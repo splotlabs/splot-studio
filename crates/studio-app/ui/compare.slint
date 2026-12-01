@@ -365,7 +365,7 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if Comparison.message != "": Text {
+        if !root.focus-active && Comparison.message != "": Text {
             text: Comparison.message;
             color: Comparison.state == CompareState.failed ? Tokens.error : Tokens.text-secondary;
             font-size: Tokens.type-body * 1rem;
@@ -374,13 +374,13 @@ export component CompareView inherits ScrollView {
             accessible-live-region: polite;
         }
 
-        if Comparison.notice != "": StatusBadge {
+        if !root.focus-active && Comparison.notice != "": StatusBadge {
             tone: Comparison.notice-problem ? Tone.warning : Tone.neutral;
             text: Comparison.notice;
         }
 
         // Not a live region: it changes several times a second.
-        if Comparison.progress != "": Text {
+        if !root.focus-active && Comparison.progress != "": Text {
             text: Comparison.progress;
             color: Tokens.text-secondary;
             font-size: Tokens.type-caption * 1rem;

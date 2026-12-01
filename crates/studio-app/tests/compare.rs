@@ -1076,6 +1076,26 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(lines[1], "A: no picture in this row");
     assert!(lines[2].ends_with("(8 bits), output 6"), "{lines:?}");
     assert_eq!(lines[3], "No difference: the row has one side.");
+    // Zooming at the right pane on an unmatched Side-B-only row uses Side B's geometry.
+    rig.pictured(
+        "right-pane zoom on unmatched row",
+        &[PictureInput::ZoomAt {
+            step: 1,
+            x: 16,
+            y: 12,
+            width: 64,
+            height: 36,
+        }],
+    );
+    // Switching surface from Y to U chroma clears stale luma geometry safely before zoom.
+    rig.pictured(
+        "chroma surface on unmatched row",
+        &[PictureInput::Surface(2)],
+    );
+    rig.pictured(
+        "back to Y luma Fit",
+        &[PictureInput::Surface(1), PictureInput::Zoom(0)],
+    );
     rig.snapshot(
         slint::language::ColorScheme::Light,
         1.0,

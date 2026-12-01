@@ -1,0 +1,895 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+// Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
+// and NavigationDock.
+
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { Tokens } from "tokens.slint";
+import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard } from "controls.slint";
+import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
+import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
+import { LayerPanel } from "layers.slint";
+import { ReferencePane } from "references.slint";
+import { BlockPane } from "blocks.slint";
+import { StageControls } from "stage-inspector.slint";
+import { EntropyPane } from "entropy.slint";
+import { DecodeExport, ExportPurpose } from "export-setup.slint";
+import { EncoderDecisions } from "decisions.slint";
+import { FilmstripBar, FilmstripUi } from "filmstrip.slint";
+import { TimelineGraph, TimelineUi } from "timeline.slint";
+import { Analysis, ByteWindowCard } from "analyze-state.slint";
+
+// Primary Picture & Overlay Stage Card in Inspect. No fixed picture-height ceiling.
+export component ViewerPane inherits PanelCard {
+    in property <bool> playback-open;
+    in property <bool> modal-open;
+    callback stage-resized(length, length);
+
+    property <bool> single-row-toolbar: root.width >= 820px;
+    property <bool> very-narrow-toolbar: root.width < 520px;
+
+    FocusScope {
+        x: 0px;
+        y: 0px;
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape && Analysis.focus-viewer && !root.modal-open {
+                Analysis.set-focus-viewer(false);
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            padding: Tokens.space-1 + 2px;
+            spacing: Tokens.space-1 + 2px;
+
+            // Viewer toolbar + stage grouped under playback-open so focus restoration
+            // can reach both `focus-btn` and `panel` directly.
+            if root.playback-open: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: Tokens.space-1 + 2px;
+
+                property <bool> focus-viewer-active: Analysis.focus-viewer;
+                property <bool> return-to-focus-btn;
+
+                changed focus-viewer-active => {
+                    if self.focus-viewer-active {
+                        self.return-to-focus-btn = focus-btn.has-focus;
+                        panel.focus-stage();
+                    } else if self.return-to-focus-btn {
+                        focus-btn.focus();
+                        self.return-to-focus-btn = false;
+                    } else {
+                        panel.focus-stage();
+                    }
+                }
+
+                // Viewer toolbar ordered by inspection importance:
+                // Surface -> Overlay -> Select/Pan -> zoom -> Fit -> Focus -> secondary actions.
+                VerticalLayout {
+                    vertical-stretch: 0;
+                    spacing: Tokens.space-1;
+
+                HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Tokens.space-1;
+
+                    ComboBox {
+                        min-width: root.very-narrow-toolbar ? 78px : 92px;
+                        preferred-width: self.min-width;
+                        max-width: self.min-width;
+                        model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
+                        current-index <=> Playback.surface;
+                        accessible-label: "Picture surface";
+                        selected => { Playback.choose-surface(self.current-index); }
+                    }
+
+                    BlockOverlayMenu {
+                        min-width: root.very-narrow-toolbar ? 112px : 118px;
+                        preferred-width: self.min-width;
+                        max-width: self.min-width;
+                    }
+
+                    if !root.very-narrow-toolbar: InspectorTabs {
+                        horizontal-stretch: 0;
+                        min-width: 96px;
+                        options: ["Select", "Pan"];
+                        label: "Viewer tool";
+                        selected: Playback.tool;
+                        chosen(index) => { Playback.choose-tool(index); }
+                    }
+
+                    if !root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "−";
+                        description: "Zoom out one step.";
+                        enabled: Playback.can-zoom-out;
+                        clicked => { Playback.zoom-step(-1); }
+                    }
+
+                    if !root.very-narrow-toolbar: ComboBox {
+                        min-width: 72px;
+                        preferred-width: 72px;
+                        max-width: 72px;
+                        model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
+                        current-index <=> Playback.zoom;
+                        accessible-label: "Picture zoom";
+                        accessible-description: "Fit uses interpolation. 1:1 and higher use nearest-neighbor scaling.";
+                        selected => { Playback.choose-zoom(self.current-index); }
+                    }
+
+                    if !root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "+";
+                        description: "Zoom in one step.";
+                        enabled: Playback.can-zoom-in;
+                        clicked => { Playback.zoom-step(1); }
+                    }
+
+                    if !root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 0;
+                        text: "Fit";
+                        description: "Fit the full picture inside the viewer.";
+                        clicked => { Playback.choose-zoom(0); }
+                    }
+
+                    if root.single-row-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 1;
+                        text: "1:1";
+                        description: "One decoded sample per physical display pixel.";
+                        clicked => { Playback.choose-zoom(1); }
+                    }
+
+                    if root.single-row-toolbar: ActionButton {
+                        compact: true;
+                        text: "Zoom Sel";
+                        description: "Zoom and center the selected block or sample.";
+                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
+                        clicked => { Playback.zoom-selection(); }
+                    }
+
+                    if root.single-row-toolbar: ToggleChip {
+                        text: "Grain";
+                        label: "Apply film grain";
+                        description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
+                        checked: Playback.grain;
+                        toggled => { Playback.toggle-grain(!Playback.grain); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    focus-btn := ActionButton {
+                        compact: true;
+                        active: Analysis.focus-viewer;
+                        text: Analysis.focus-viewer ? "Exit Focus" : "Focus";
+                        description: "Maximize the picture viewer. Press Escape to exit.";
+                        clicked => { Analysis.set-focus-viewer(!Analysis.focus-viewer); }
+                    }
+                }
+
+                // Second compact row when narrow so zero controls clip and Fit/Focus stay reachable.
+                if !root.single-row-toolbar: HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: start;
+                    spacing: Tokens.space-1;
+
+                    if root.very-narrow-toolbar: InspectorTabs {
+                        horizontal-stretch: 0;
+                        min-width: 92px;
+                        options: ["Select", "Pan"];
+                        label: "Viewer tool";
+                        selected: Playback.tool;
+                        chosen(index) => { Playback.choose-tool(index); }
+                    }
+
+                    if root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "−";
+                        description: "Zoom out one step.";
+                        enabled: Playback.can-zoom-out;
+                        clicked => { Playback.zoom-step(-1); }
+                    }
+
+                    if root.very-narrow-toolbar: ComboBox {
+                        min-width: 68px;
+                        preferred-width: 68px;
+                        max-width: 68px;
+                        model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
+                        current-index <=> Playback.zoom;
+                        accessible-label: "Picture zoom";
+                        selected => { Playback.choose-zoom(self.current-index); }
+                    }
+
+                    if root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "+";
+                        description: "Zoom in one step.";
+                        enabled: Playback.can-zoom-in;
+                        clicked => { Playback.zoom-step(1); }
+                    }
+
+                    if root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 0;
+                        text: "Fit";
+                        description: "Fit the full picture inside the viewer.";
+                        clicked => { Playback.choose-zoom(0); }
+                    }
+
+                    if !root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 1;
+                        text: "1:1";
+                        description: "One decoded sample per physical display pixel.";
+                        clicked => { Playback.choose-zoom(1); }
+                    }
+
+                    if !root.very-narrow-toolbar: ActionButton {
+                        compact: true;
+                        text: "Zoom Sel";
+                        description: "Zoom and center the selected block or sample.";
+                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
+                        clicked => { Playback.zoom-selection(); }
+                    }
+
+                    if !root.very-narrow-toolbar: ToggleChip {
+                        text: "Grain";
+                        label: "Apply film grain";
+                        description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
+                        checked: Playback.grain;
+                        toggled => { Playback.toggle-grain(!Playback.grain); }
+                    }
+                }
+
+                if root.very-narrow-toolbar: HorizontalLayout {
+                    vertical-stretch: 0;
+                    alignment: start;
+                    spacing: Tokens.space-1;
+
+                    ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        active: Playback.zoom == 1;
+                        text: "1:1";
+                        description: "One decoded sample per physical display pixel.";
+                        clicked => { Playback.choose-zoom(1); }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        text: "Zoom Sel";
+                        description: "Zoom and center the selected block or sample.";
+                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
+                        clicked => { Playback.zoom-selection(); }
+                    }
+
+                    ToggleChip {
+                        text: "Grain";
+                        label: "Apply film grain";
+                        description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
+                        checked: Playback.grain;
+                        toggled => { Playback.toggle-grain(!Playback.grain); }
+                    }
+                }
+            }
+
+                panel := PlaybackPanel {
+                    vertical-stretch: 1;
+                    fill-height: true;
+                    document: true;
+                    init => {
+                        if self.actual-stage-width > 0px && self.actual-stage-height > 0px {
+                            root.stage-resized(self.actual-stage-width, self.actual-stage-height);
+                        }
+                    }
+                    changed actual-stage-width => {
+                        if self.actual-stage-width > 0px && self.actual-stage-height > 0px {
+                            root.stage-resized(self.actual-stage-width, self.actual-stage-height);
+                        }
+                    }
+                    changed actual-stage-height => {
+                        if self.actual-stage-width > 0px && self.actual-stage-height > 0px {
+                            root.stage-resized(self.actual-stage-width, self.actual-stage-height);
+                        }
+                    }
+                }
+            }
+
+            if !root.playback-open: Rectangle {
+                vertical-stretch: 1;
+                min-height: 180px;
+                border-radius: Tokens.radius-medium;
+                background: Tokens.track;
+                border-width: 1px;
+                border-color: Tokens.border;
+
+                VerticalLayout {
+                    alignment: center;
+                    spacing: Tokens.space-2;
+                    padding: Tokens.space-4;
+
+                    Caption {
+                        text: Analysis.can-playback
+                            ? "Picture viewer is hidden. Show decoded AV2 pictures to inspect frames and blocks."
+                            : "Waiting for verified stream summary before decoding pictures.";
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if Analysis.can-playback: HorizontalLayout {
+                        alignment: center;
+
+                        ActionButton {
+                            compact: true;
+                            primary: true;
+                            text: "Show Picture";
+                            description: "Open the AV2 picture viewer paused on the first eligible output.";
+                            clicked => { Analysis.toggle-playback(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Contextual right-hand inspector for Inspect: Summary (sample, byte links,
+// overlay details, parent partition, geometry) plus 1-click drill-downs for
+// Layers, References, Blocks, Stages, and Entropy, and inline ByteView when opened.
+export component InspectInspectorPane inherits VerticalLayout {
+    callback copy(string);
+    callback focus-history-back();
+
+    public function focus-bytes() {
+        inspect-bytes.focus-bytes();
+    }
+
+    property <bool> narrow-sample: root.width < 300px;
+    property <int> tab-index: Analysis.inspect-detail == 3 ? 1
+        : Analysis.inspect-detail == 4 ? 2
+        : Analysis.inspect-detail == 5 ? 3
+        : Analysis.inspect-detail == 6 ? 4
+        : Analysis.inspect-detail == 7 ? 5
+        : 0;
+
+    spacing: Tokens.space-2;
+
+    PanelCard {
+        vertical-stretch: 1;
+        min-height: 140px;
+        preferred-height: 140px;
+
+        VerticalLayout {
+            width: 100%;
+            height: 100%;
+            min-height: 0px;
+            padding: Tokens.space-1 + 2px;
+            spacing: Tokens.space-1 + 2px;
+
+            InspectorTabs {
+                options: ["Summary", "Layers", "Refs", "Blocks", "Stages", "Entropy"];
+                label: "Contextual inspector";
+                selected: root.tab-index;
+                chosen(index) => {
+                    Analysis.choose-inspect-detail(index == 1 ? 3
+                        : index == 2 ? 4
+                        : index == 3 ? 5
+                        : index == 4 ? 6
+                        : index == 5 ? 7
+                        : 0);
+                }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Tokens.border-subtle;
+            }
+
+            // Contextual Summary: sample picker & byte links first for fast Tab reachability.
+            if Analysis.inspect-detail == 0: ScrollView {
+                vertical-stretch: 1;
+                min-height: 96px;
+                preferred-height: 96px;
+                horizontal-scrollbar-policy: always-off;
+                content-width: self.visible-width;
+                content-height: summary-col.preferred-height;
+
+                summary-col := VerticalLayout {
+                    width: parent.visible-width;
+                    height: self.preferred-height;
+                    padding: 3px;
+                    spacing: Tokens.space-2;
+                    alignment: start;
+
+                    // Sample inspection & coordinate readout (wraps cleanly when narrow).
+                    VerticalLayout {
+                        vertical-stretch: 0;
+                        spacing: Tokens.space-1;
+
+                        HorizontalLayout {
+                            vertical-stretch: 0;
+                            spacing: Tokens.space-1;
+
+                            Caption {
+                                text: Playback.sample-plane;
+                                vertical-alignment: center;
+                            }
+
+                            MicroText {
+                                text: "X";
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+
+                                sample-x := LineEdit {
+                                    width: 52px;
+                                    property <string> selected-coordinate: Playback.sample-x;
+                                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                    changed selected-coordinate => {
+                                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                    }
+                                    enabled: Playback.can-sample;
+                                    accessible-label: Playback.sample-plane + " column X";
+                                    accessible-description: "Column in the visible plane. The first column is zero.";
+                                    accepted(text) => { Playback.read-sample(text, sample-y.text); }
+                                }
+                            }
+
+                            MicroText {
+                                text: "Y";
+                                vertical-alignment: center;
+                                accessible-role: none;
+                            }
+
+                            VerticalLayout {
+                                alignment: center;
+
+                                sample-y := LineEdit {
+                                    width: 52px;
+                                    property <string> selected-coordinate: Playback.sample-y;
+                                    text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                    changed selected-coordinate => {
+                                        self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
+                                    }
+                                    enabled: Playback.can-sample;
+                                    accessible-label: Playback.sample-plane + " row Y";
+                                    accessible-description: "Row in the visible plane. The first row is zero.";
+                                    accepted(text) => { Playback.read-sample(sample-x.text, text); }
+                                }
+                            }
+
+                            if !root.narrow-sample: ActionButton {
+                                compact: true;
+                                text: "Sample";
+                                description: "Read the decoded sample at the entered coordinates.";
+                                enabled: Playback.can-sample;
+                                clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
+                            }
+
+                            if !root.narrow-sample && Playback.sample-copy != "": ActionButton {
+                                compact: true;
+                                text: "Copy";
+                                description: "Copy the decoded sample value.";
+                                clicked => { root.copy(Playback.sample-copy); }
+                            }
+                        }
+
+                        if root.narrow-sample: HorizontalLayout {
+                            alignment: start;
+                            spacing: Tokens.space-1;
+
+                            ActionButton {
+                                compact: true;
+                                text: "Sample";
+                                description: "Read the decoded sample at the entered coordinates.";
+                                enabled: Playback.can-sample;
+                                clicked => { Playback.read-sample(sample-x.text, sample-y.text); }
+                            }
+
+                            if Playback.sample-copy != "": ActionButton {
+                                compact: true;
+                                text: "Copy";
+                                description: "Copy the decoded sample value.";
+                                clicked => { root.copy(Playback.sample-copy); }
+                            }
+                        }
+                    }
+
+                    // Linked bitstream jumps for the active output picture.
+                    if Playback.output-unit != "": VerticalLayout {
+                        spacing: Tokens.space-1;
+
+                        if Playback.output-layers != "": MicroText {
+                            text: Playback.output-layers;
+                            wrap: word-wrap;
+                        }
+
+                        HorizontalLayout {
+                            spacing: Tokens.space-1;
+
+                            for link[index] in [
+                                { label: "Temporal Unit", value: Playback.output-unit },
+                                { label: "Coded Frame", value: Playback.output-coded }
+                            ]: ActionButton {
+                                compact: true;
+                                visible: link.value != "";
+                                text: link.label;
+                                description: "Show " + link.label + " at " + link.value;
+                                clicked => {
+                                    Playback.show-bytes(index);
+                                    if Analysis.bytes-shown {
+                                        root.focus-bytes();
+                                    }
+                                }
+                            }
+                        }
+
+                        if Playback.output-showing != "" || Playback.output-sequence != "": HorizontalLayout {
+                            spacing: Tokens.space-1;
+
+                            for link[index] in [
+                                { label: "Showing Frame", value: Playback.output-showing },
+                                { label: "Sequence Header", value: Playback.output-sequence }
+                            ]: ActionButton {
+                                compact: true;
+                                visible: link.value != "";
+                                text: link.label;
+                                description: "Show " + link.label + " at " + link.value;
+                                clicked => {
+                                    Playback.show-bytes(index + 2);
+                                    if Analysis.bytes-shown {
+                                        root.focus-bytes();
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if Playback.sample-text != "" || (Playback.state != StageState.loading && Playback.decode-work != "") || Playback.seek-error != "": VerticalLayout {
+                        spacing: 2px;
+
+                        if Playback.sample-text != "": Caption {
+                            text: Playback.sample-text;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        if Playback.state != StageState.loading && Playback.decode-work != "": Caption {
+                            text: Playback.decode-work;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        if Playback.seek-error != "": Caption {
+                            text: Playback.seek-error;
+                            color: Tokens.warning;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+                    }
+
+                    // Output seek + cancel decode.
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 88px;
+                            placeholder-text: "Go to output…";
+                            accessible-label: "Go to output number";
+                            accessible-description: "Enter a positive output number.";
+                            enabled: Playback.navigable;
+                            accepted(text) => {
+                                Playback.seek-output(text);
+                            }
+                        }
+
+                        if Playback.decode-work != "": ActionButton {
+                            compact: true;
+                            text: "Cancel";
+                            description: "Stop reading or decoding this picture.";
+                            clicked => {
+                                Playback.cancel-decode();
+                            }
+                        }
+                    }
+
+                    // Active block overlay toolbar, zoom-to-selection / parent-partition actions & evidence panel.
+                    if BlockOverlay.mode != 0: VerticalLayout {
+                        spacing: Tokens.space-2;
+
+                        BlockOverlayToolbar { }
+
+                        if BlockOverlay.has-selected || BlockOverlay.can-select-parent: HorizontalLayout {
+                            spacing: Tokens.space-1;
+
+                            if BlockOverlay.has-selected: ActionButton {
+                                compact: true;
+                                text: "Zoom to Block";
+                                description: "Center and zoom the selected block in the viewer.";
+                                clicked => { Playback.zoom-selection(); }
+                            }
+
+                            if BlockOverlay.can-select-parent: ActionButton {
+                                compact: true;
+                                text: "Parent Partition";
+                                description: "Select the enclosing coding partition for this sub-block.";
+                                clicked => { BlockOverlay.select-parent(); }
+                            }
+                        }
+
+                        BlockOverlayPanel {
+                            copy(text) => { root.copy(text); }
+                            followed => { root.focus-history-back(); }
+                        }
+                    }
+
+                    if Playback.viewer-geometry != "" || Playback.viewer-policy != "": VerticalLayout {
+                        spacing: 2px;
+
+                        if Playback.viewer-geometry != "": MicroText {
+                            text: Playback.viewer-geometry;
+                            wrap: word-wrap;
+                        }
+
+                        if Playback.viewer-policy != "": MicroText {
+                            text: Playback.viewer-policy;
+                            wrap: word-wrap;
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+
+                        ActionButton {
+                            compact: true;
+                            text: "Export Video…";
+                            description: "Export native decoded samples from the open streams.";
+                            enabled: DecodeExport.can-start;
+                            clicked => { DecodeExport.open(ExportPurpose.video); }
+                        }
+
+                        ActionButton {
+                            compact: true;
+                            text: "Frame…";
+                            description: "Export the displayed output picture. Pause playback to select a picture.";
+                            enabled: DecodeExport.can-frame;
+                            clicked => { DecodeExport.open(ExportPurpose.frame); }
+                        }
+
+                        ActionButton {
+                            compact: true;
+                            text: "Hashes…";
+                            description: "Export a SHA-256 report for decoded samples.";
+                            enabled: DecodeExport.can-start;
+                            clicked => { DecodeExport.open(ExportPurpose.hashes); }
+                        }
+                    }
+                }
+            }
+
+            if Analysis.inspect-detail == 3: LayerPanel {
+                vertical-stretch: 1;
+                preferred-height: 96px;
+            }
+            if Analysis.inspect-detail == 4: ReferencePane {
+                vertical-stretch: 1;
+                preferred-height: 96px;
+            }
+            if Analysis.inspect-detail == 5: BlockPane {
+                vertical-stretch: 1;
+                preferred-height: 96px;
+            }
+            if Analysis.inspect-detail == 6: StageControls {
+                vertical-stretch: 1;
+                preferred-height: 96px;
+                copy(text) => { root.copy(text); }
+            }
+            if Analysis.inspect-detail == 7: EntropyPane {
+                vertical-stretch: 1;
+                preferred-height: 96px;
+                copy(text) => { root.copy(text); }
+            }
+
+            Rectangle {
+                height: 1px;
+                background: Tokens.border-subtle;
+            }
+
+            // Persistent cross-tab inspector footer: Bytes drawer, Show in Bitstream, Decisions.
+            HorizontalLayout {
+                vertical-stretch: 0;
+                alignment: start;
+                spacing: Tokens.space-1;
+
+                ActionButton {
+                    compact: true;
+                    active: Analysis.bytes-shown;
+                    text: Analysis.bytes-shown ? "Hide Bytes" : "Bytes";
+                    description: "Show or hide the hex byte window for the current selection.";
+                    clicked => { Analysis.set-inspect-bytes-open(!Analysis.bytes-shown); }
+                }
+
+                ActionButton {
+                    compact: true;
+                    text: "Show in Bitstream";
+                    description: "Open full OBU navigator, syntax, and hex bytes for the active frame.";
+                    clicked => { Analysis.choose-task(1); }
+                }
+
+                if EncoderDecisions.can-open-in-analyze: ActionButton {
+                    compact: true;
+                    text: "Decisions";
+                    description: "Inspect encoder decision traces for this stream.";
+                    clicked => { EncoderDecisions.open-from-analyze(); }
+                }
+            }
+        }
+    }
+
+    inspect-bytes := ByteWindowCard {
+        shown: Analysis.bytes-shown;
+    }
+}
+
+// Bottom Navigation Dock in Inspect: real decoded thumbnail filmstrip +
+// synchronized compact bit-distribution graph.
+export component NavigationDock inherits PanelCard {
+    in property <bool> active: true;
+    property <int> narrow-tab: 0;
+    property <bool> split-mode: root.width >= 960px && FilmstripUi.available && TimelineUi.available;
+
+    background: Tokens.raised;
+
+    Timer {
+        interval: 400ms;
+        running: root.active && TimelineUi.can-refresh;
+        triggered => { TimelineUi.refresh(); }
+    }
+
+    VerticalLayout {
+        width: 100%;
+        height: 100%;
+        padding-left: Tokens.space-2;
+        padding-right: Tokens.space-2;
+        padding-top: Tokens.space-1 + 2px;
+        padding-bottom: Tokens.space-1 + 2px;
+        spacing: Tokens.space-1;
+
+        if !root.split-mode && FilmstripUi.available && TimelineUi.available: HorizontalLayout {
+            vertical-stretch: 0;
+            spacing: Tokens.space-1;
+
+            InspectorTabs {
+                horizontal-stretch: 0;
+                min-width: 168px;
+                options: ["Thumbnails", "Graph"];
+                label: "Navigation dock mode";
+                selected: root.narrow-tab;
+                chosen(index) => { root.narrow-tab = index; }
+            }
+
+            Rectangle { horizontal-stretch: 1; }
+
+            if TimelineUi.built: ActionButton {
+                compact: true;
+                text: "Full Statistics";
+                description: "Open the full frame-size graph and table.";
+                clicked => { Analysis.choose-task(2); }
+            }
+        }
+
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: Tokens.space-2;
+
+            if FilmstripUi.available && (root.split-mode || root.narrow-tab == 0 || !TimelineUi.available): FilmstripBar {
+                horizontal-stretch: 1.5;
+                vertical-stretch: 1;
+            }
+
+            if TimelineUi.available && (root.split-mode || root.narrow-tab == 1 || !FilmstripUi.available): VerticalLayout {
+                horizontal-stretch: 1;
+                vertical-stretch: 1;
+                spacing: Tokens.space-1;
+
+                if TimelineUi.built: HorizontalLayout {
+                    vertical-stretch: 0;
+                    spacing: Tokens.space-1;
+
+                    ComboBox {
+                        min-width: 112px;
+                        preferred-width: 112px;
+                        max-width: 112px;
+                        model: ["Coded order", "Output order"];
+                        current-index: TimelineUi.order;
+                        accessible-label: "Timeline order";
+                        selected => { TimelineUi.reorder(self.current-index); }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "‹";
+                        description: "Pan timeline range earlier.";
+                        enabled: TimelineUi.can-pan-back;
+                        clicked => { TimelineUi.pan(-1); }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "›";
+                        description: "Pan timeline range later.";
+                        enabled: TimelineUi.can-pan-forward;
+                        clicked => { TimelineUi.pan(1); }
+                    }
+
+                    MicroText {
+                        horizontal-stretch: 1;
+                        text: TimelineUi.range-label != "" ? TimelineUi.range-label : TimelineUi.status;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+
+                    if root.split-mode: ActionButton {
+                        compact: true;
+                        focus-on-tab-navigation: false;
+                        text: "Stats";
+                        description: "Open full Statistics view.";
+                        clicked => { Analysis.choose-task(2); }
+                    }
+                }
+
+                if TimelineUi.built && TimelineUi.bars.length > 0: TimelineGraph {
+                    vertical-stretch: 1;
+                    min-height: 64px;
+                }
+
+                if !TimelineUi.built: HorizontalLayout {
+                    vertical-stretch: 1;
+                    spacing: Tokens.space-2;
+
+                    Caption {
+                        horizontal-stretch: 1;
+                        text: TimelineUi.status;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+
+                    if TimelineUi.can-build: ActionButton {
+                        compact: true;
+                        primary: true;
+                        text: "Build Timeline";
+                        clicked => { TimelineUi.build(); }
+                    }
+
+                    if TimelineUi.can-cancel: ActionButton {
+                        compact: true;
+                        text: "Cancel Scan";
+                        clicked => { TimelineUi.cancel(); }
+                    }
+                }
+            }
+        }
+    }
+}

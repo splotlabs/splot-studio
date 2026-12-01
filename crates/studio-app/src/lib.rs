@@ -733,6 +733,7 @@ pub fn bind_decisions(window: &AppWindow, send: impl Fn(decisions::Input) + Clon
         move || send(input.clone())
     };
     global.on_open(simple(Input::Open));
+    global.on_open_from_analyze(simple(Input::OpenFromAnalyze));
     global.on_close(simple(Input::Close));
     global.on_explain(simple(Input::ExplainBlock));
     global.on_show_bytes(simple(Input::ShowBytes));

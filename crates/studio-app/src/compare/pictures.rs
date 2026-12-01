@@ -40,7 +40,7 @@ use super::SavedComparison;
 use crate::engine::PairPictures;
 use crate::preview::{
     MAX_DEATHS, ViewerTool, ZOOMS, anchored_origin, position_in_view, step_zoom,
-    viewport_center_sample,
+    viewport_center_sample, zoom_anchor_fraction,
 };
 
 #[cfg(test)]
@@ -216,6 +216,13 @@ struct Key {
 struct Shown {
     key: Key,
     pictures: PairPictures,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct PlaneGeometry {
+    view: PictureView,
+    frame: (u32, u32),
+    shown_size: (u16, u16),
 }
 
 /// The exact values at the sample coordinate.
@@ -943,6 +950,18 @@ impl Pictures {
         self.dirty = true;
     }
 
+    fn shown_plane_geometry(&self) -> Option<PlaneGeometry> {
+        self.shown
+            .as_ref()
+            .filter(|shown| plane(shown.key.surface) == plane(self.surface))
+            .and_then(Shown::geometry)
+            .map(|(view, frame, shown_size)| PlaneGeometry {
+                view,
+                frame,
+                shown_size,
+            })
+    }
+
     fn current_zoom_anchor(&self) -> Option<(u32, u32)> {
         if self.zoom == 0
             && let Some(sample) = &self.sample
@@ -950,8 +969,13 @@ impl Pictures {
             return Some((sample.point.x, sample.point.y));
         }
         let pane = self.pane()?;
-        if let Some((view, frame, shown_size)) = self.shown.as_ref().and_then(Shown::geometry) {
-            return Some(viewport_center_sample(view, frame, Some(shown_size), pane));
+        if let Some(geom) = self.shown_plane_geometry() {
+            return Some(viewport_center_sample(
+                geom.view,
+                geom.frame,
+                Some(geom.shown_size),
+                pane,
+            ));
         }
         let frame = self.shared_size()?;
         Some(viewport_center_sample(
@@ -1084,16 +1108,12 @@ impl Pictures {
                 if self.shared_size().is_some() {
                     let next = step_zoom(self.zoom, step);
                     if next != self.zoom {
-                        let hit = self.shown.as_ref().and_then(Shown::geometry).and_then(
-                            |(view, frame, _)| position_in_view(view, frame, x, y, width, height),
-                        );
-                        if let Some(sample) = hit {
-                            let w = f64::from(width.max(1));
-                            let h = f64::from(height.max(1));
-                            let frac = (
-                                ((f64::from(x) + 0.5) / w).clamp(0.0, 1.0),
-                                ((f64::from(y) + 0.5) / h).clamp(0.0, 1.0),
-                            );
+                        let hit = self.shown_plane_geometry().and_then(|geom| {
+                            position_in_view(geom.view, geom.frame, x, y, width, height)
+                                .map(|sample| (sample, geom.frame))
+                        });
+                        if let (Some((sample, frame)), Some(pane)) = (hit, self.pane()) {
+                            let frac = zoom_anchor_fraction(pane, next, frame, x, y, width, height);
                             self.apply_zoom_with_anchor(next, Some(sample), frac);
                         } else {
                             let anchor = self.current_zoom_anchor();
@@ -1151,13 +1171,9 @@ impl Pictures {
                 width,
                 height,
             } => {
-                let at =
-                    self.shown
-                        .as_ref()
-                        .and_then(Shown::geometry)
-                        .and_then(|(view, frame, _)| {
-                            position_in_view(view, frame, x, y, width, height)
-                        });
+                let at = self
+                    .shown_plane_geometry()
+                    .and_then(|geom| position_in_view(geom.view, geom.frame, x, y, width, height));
                 if let Some((x, y)) = at {
                     self.set_sample(Some(x), Some(y));
                 }
@@ -1179,10 +1195,8 @@ impl Pictures {
                 } else {
                     // The first key press puts the sample in the centre of the view.
                     let centre = self
-                        .shown
-                        .as_ref()
-                        .and_then(Shown::geometry)
-                        .and_then(|(view, frame, _)| position_in_view(view, frame, 1, 1, 2, 2));
+                        .shown_plane_geometry()
+                        .and_then(|geom| position_in_view(geom.view, geom.frame, 1, 1, 2, 2));
                     if let Some((x, y)) = centre {
                         self.set_sample(Some(x), Some(y));
                     }
@@ -1193,10 +1207,12 @@ impl Pictures {
                 if self.sample.take().is_some() {
                     self.dirty = true;
                 }
-                return stop
+                let mut out: Vec<Effect> = stop
                     .map(|generation| Effect::Send(generation, Command::StopPlayback))
                     .into_iter()
                     .collect();
+                out.extend(self.pump());
+                return out;
             }
         }
         self.pump()

@@ -6,32 +6,70 @@
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
-// A vertical divider between side-by-side panes (drag left/right).
-export component VerticalSplitter inherits KeyboardFocus {
+component Splitter inherits KeyboardFocus {
+    in property <bool> horizontal: false;
     in property <string> label: "Resize pane";
-    in property <string> description: "Drag left or right, or press Left and Right arrow keys to resize.";
+    in property <string> description: "";
+    in property <int> value: 220;
+    in property <int> minimum: 180;
+    in property <int> maximum: 420;
+    in property <bool> invert: false;
     callback resize-delta(length);
     callback reset();
 
-    property <length> press-x;
+    property <length> press-pos;
+    property <int> start-value;
     property <bool> dragging;
 
-    width: 8px;
-    horizontal-stretch: 0;
-    vertical-stretch: 1;
+    function apply-target(next-raw: int) {
+        let clamped = max(root.minimum, min(root.maximum, next-raw));
+        let delta = clamped - root.value;
+        if delta != 0 {
+            root.resize-delta(delta * 1px);
+        }
+    }
+
+    horizontal-stretch: root.horizontal ? 1 : 0;
+    vertical-stretch: root.horizontal ? 0 : 1;
     accessible-role: slider;
+    accessible-orientation: root.horizontal ? Orientation.vertical : Orientation.horizontal;
     accessible-label: root.label;
     accessible-description: root.description;
+    accessible-value: root.value + " px";
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-value-step: 24;
+    accessible-action-increment => {
+        root.apply-target(root.value + 24);
+    }
+    accessible-action-decrement => {
+        root.apply-target(root.value - 24);
+    }
+    accessible-action-set-value(val) => {
+        if val.is-float() {
+            root.apply-target(round(val.to-float()));
+        }
+    }
 
     key-pressed(event) => {
-        if event.text == Key.LeftArrow {
+        if !root.horizontal && event.text == Key.LeftArrow {
             root.keyboard-used();
-            root.resize-delta(-24px);
+            root.apply-target(root.value + (root.invert ? 24 : -24));
             return accept;
         }
-        if event.text == Key.RightArrow {
+        if !root.horizontal && event.text == Key.RightArrow {
             root.keyboard-used();
-            root.resize-delta(24px);
+            root.apply-target(root.value + (root.invert ? -24 : 24));
+            return accept;
+        }
+        if root.horizontal && event.text == Key.UpArrow {
+            root.keyboard-used();
+            root.apply-target(root.value + (root.invert ? 24 : -24));
+            return accept;
+        }
+        if root.horizontal && event.text == Key.DownArrow {
+            root.keyboard-used();
+            root.apply-target(root.value + (root.invert ? -24 : 24));
             return accept;
         }
         if event.text == Key.Home {
@@ -44,18 +82,22 @@ export component VerticalSplitter inherits KeyboardFocus {
 
     FocusRing {
         shown: root.ring;
-        x: 0px;
-        y: 2px;
-        width: root.width;
-        height: max(0px, root.height - 4px);
+        x: root.horizontal ? 2px : 0px;
+        y: root.horizontal ? 0px : 2px;
+        width: root.horizontal ? max(0px, root.width - 4px) : root.width;
+        height: root.horizontal ? root.height : max(0px, root.height - 4px);
         radius: 3px;
     }
 
     Rectangle {
-        x: (parent.width - self.width) / 2;
-        y: Tokens.space-2;
-        width: touch.has-hover || root.dragging || root.has-focus ? 3px : 1px;
-        height: max(0px, parent.height - 2 * Tokens.space-2);
+        x: root.horizontal ? Tokens.space-2 : (parent.width - self.width) / 2;
+        y: root.horizontal ? (parent.height - self.height) / 2 : Tokens.space-2;
+        width: root.horizontal
+            ? max(0px, parent.width - 2 * Tokens.space-2)
+            : (touch.has-hover || root.dragging || root.has-focus ? 3px : 1px);
+        height: root.horizontal
+            ? (touch.has-hover || root.dragging || root.has-focus ? 3px : 1px)
+            : max(0px, parent.height - 2 * Tokens.space-2);
         border-radius: 1.5px;
         background: root.dragging || root.has-focus ? Tokens.accent
             : touch.has-hover ? Tokens.border-strong
@@ -65,11 +107,14 @@ export component VerticalSplitter inherits KeyboardFocus {
     }
 
     touch := TouchArea {
-        mouse-cursor: ew-resize;
+        mouse-cursor: root.horizontal ? ns-resize : ew-resize;
         changed pressed => {
             if self.pressed {
                 root.focus();
-                root.press-x = self.mouse-x;
+                root.press-pos = root.horizontal
+                    ? (self.absolute-position.y + self.mouse-y)
+                    : (self.absolute-position.x + self.mouse-x);
+                root.start-value = root.value;
                 root.dragging = true;
             } else {
                 root.dragging = false;
@@ -77,10 +122,12 @@ export component VerticalSplitter inherits KeyboardFocus {
         }
         moved => {
             if self.pressed {
-                let delta = self.mouse-x - root.press-x;
-                if abs(delta) >= 1px {
-                    root.resize-delta(delta);
-                }
+                let pos = root.horizontal
+                    ? (self.absolute-position.y + self.mouse-y)
+                    : (self.absolute-position.x + self.mouse-x);
+                let raw-px = round((pos - root.press-pos) / 1px);
+                let signed = root.invert ? -raw-px : raw-px;
+                root.apply-target(root.start-value + signed);
             }
         }
         double-clicked => {
@@ -89,85 +136,18 @@ export component VerticalSplitter inherits KeyboardFocus {
     }
 }
 
+// A vertical divider between side-by-side panes (drag left/right).
+export component VerticalSplitter inherits Splitter {
+    horizontal: false;
+    width: 8px;
+    label: "Resize pane";
+    description: "Drag left or right, or press Left and Right arrow keys to resize. Double-click or press Home to reset.";
+}
+
 // A horizontal divider between stacked panes (drag up/down).
-export component HorizontalSplitter inherits KeyboardFocus {
-    in property <string> label: "Resize bottom dock";
-    in property <string> description: "Drag up or down, or press Up and Down arrow keys to resize.";
-    callback resize-delta(length);
-    callback reset();
-
-    property <length> press-y;
-    property <bool> dragging;
-
+export component HorizontalSplitter inherits Splitter {
+    horizontal: true;
     height: 8px;
-    horizontal-stretch: 1;
-    vertical-stretch: 0;
-    accessible-role: slider;
-    accessible-label: root.label;
-    accessible-description: root.description;
-
-    key-pressed(event) => {
-        if event.text == Key.UpArrow {
-            root.keyboard-used();
-            root.resize-delta(-24px);
-            return accept;
-        }
-        if event.text == Key.DownArrow {
-            root.keyboard-used();
-            root.resize-delta(24px);
-            return accept;
-        }
-        if event.text == Key.Home {
-            root.keyboard-used();
-            root.reset();
-            return accept;
-        }
-        reject
-    }
-
-    FocusRing {
-        shown: root.ring;
-        x: 2px;
-        y: 0px;
-        width: max(0px, root.width - 4px);
-        height: root.height;
-        radius: 3px;
-    }
-
-    Rectangle {
-        x: Tokens.space-2;
-        y: (parent.height - self.height) / 2;
-        width: max(0px, parent.width - 2 * Tokens.space-2);
-        height: touch.has-hover || root.dragging || root.has-focus ? 3px : 1px;
-        border-radius: 1.5px;
-        background: root.dragging || root.has-focus ? Tokens.accent
-            : touch.has-hover ? Tokens.border-strong
-            : Tokens.border-subtle;
-        animate background { duration: Tokens.motion-short; }
-        accessible-role: none;
-    }
-
-    touch := TouchArea {
-        mouse-cursor: ns-resize;
-        changed pressed => {
-            if self.pressed {
-                root.focus();
-                root.press-y = self.mouse-y;
-                root.dragging = true;
-            } else {
-                root.dragging = false;
-            }
-        }
-        moved => {
-            if self.pressed {
-                let delta = self.mouse-y - root.press-y;
-                if abs(delta) >= 1px {
-                    root.resize-delta(delta);
-                }
-            }
-        }
-        double-clicked => {
-            root.reset();
-        }
-    }
+    label: "Resize bottom dock";
+    description: "Drag up or down, or press Up and Down arrow keys to resize. Double-click or press Home to reset.";
 }

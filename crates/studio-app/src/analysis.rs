@@ -69,9 +69,11 @@ mod bytes;
 mod coefficients;
 mod document;
 mod timeline_links;
+mod workbench;
 
 use timeline_links::Request as TimelineRequest;
 pub use timeline_links::{Timeline, TimelineRange};
+pub use workbench::{AnalyzeTask, InspectDetail, Layout, WorkbenchLayout};
 pub(crate) mod entropy;
 pub(crate) mod evidence;
 pub(crate) mod layers;
@@ -152,155 +154,6 @@ pub enum Step {
 
 /// The last tab of the details pane, as [`Input::EvidenceView`] takes it.
 pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
-
-/// The panels of Analyze that the user shows or hides. The tab of the
-/// details pane and the byte view belong to each document.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct Layout {
-    /// The frame timeline is shown.
-    pub timeline: bool,
-    /// The table of the frame timeline is shown.
-    pub timeline_table: bool,
-}
-
-/// Primary task subviews inside the Analyze workspace.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum AnalyzeTask {
-    /// Picture-first visual inspection with contextual inspector and navigation dock.
-    #[default]
-    Inspect = 0,
-    /// Structural OBU/packet navigator, Properties/Syntax, and linked hex bytes.
-    Bitstream = 1,
-    /// Full frame-size graphs, exact frame tables, and byte distribution accounting.
-    Statistics = 2,
-    /// Stream validation controls, filters, findings list, and linked byte evidence.
-    Findings = 3,
-}
-
-impl AnalyzeTask {
-    /// Converts a Slint integer task index into an [`AnalyzeTask`].
-    #[must_use]
-    pub const fn from_index(index: i32) -> Self {
-        match index {
-            1 => Self::Bitstream,
-            2 => Self::Statistics,
-            3 => Self::Findings,
-            _ => Self::Inspect,
-        }
-    }
-
-    /// The Slint integer index.
-    #[must_use]
-    pub const fn as_index(self) -> i32 {
-        self as i32
-    }
-}
-
-/// Contextual detail destination inside the right-hand inspector of `Inspect`.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum InspectDetail {
-    /// Unified selection summary: sample readout, block/partition overlay details, motion, coefficients, and quick links.
-    #[default]
-    Summary = 0,
-    /// Layers & operating point provenance.
-    Layers = 3,
-    /// Direct frame reference slots and follow links.
-    References = 4,
-    /// Bounded frame block records table.
-    Blocks = 5,
-    /// Native decoder pipeline stages comparison.
-    Stages = 6,
-    /// Arithmetic/entropy symbol capture.
-    Entropy = 7,
-}
-
-impl InspectDetail {
-    /// Converts a Slint detail index into an [`InspectDetail`].
-    #[must_use]
-    pub const fn from_index(index: i32) -> Self {
-        match index {
-            3 => Self::Layers,
-            4 => Self::References,
-            5 => Self::Blocks,
-            6 => Self::Stages,
-            7 => Self::Entropy,
-            _ => Self::Summary,
-        }
-    }
-
-    /// The Slint integer index.
-    #[must_use]
-    pub const fn as_index(self) -> i32 {
-        self as i32
-    }
-}
-
-/// Resizable pane visibility and dimensions for the Analyze workbench.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(clippy::struct_excessive_bools)]
-pub struct WorkbenchLayout {
-    /// Active primary Analyze task subview.
-    pub task: AnalyzeTask,
-    /// Active contextual detail view inside Inspect's right-hand inspector.
-    pub inspect_detail: InspectDetail,
-    /// Whether the optional left structural navigator is visible in Inspect.
-    pub navigator_open: bool,
-    /// Whether the right contextual inspector is visible in Inspect.
-    pub inspector_open: bool,
-    /// Whether the bottom filmstrip/timeline navigation dock is visible in Inspect.
-    pub dock_open: bool,
-    /// Whether the optional hex byte drawer is open inside Inspect.
-    pub inspect_bytes_open: bool,
-    /// Logical width of the left structural navigator pane (`180..=420`).
-    pub navigator_width: u16,
-    /// Logical width of the right contextual inspector pane (`260..=560`).
-    pub inspector_width: u16,
-    /// Logical height of the bottom navigation dock (`132..=320`).
-    pub dock_height: u16,
-    /// Transient Focus Viewer mode (hides surrounding panes; Escape restores them).
-    pub focus_viewer: bool,
-}
-
-impl Default for WorkbenchLayout {
-    fn default() -> Self {
-        Self {
-            task: AnalyzeTask::Inspect,
-            inspect_detail: InspectDetail::Summary,
-            navigator_open: false,
-            inspector_open: true,
-            dock_open: true,
-            inspect_bytes_open: false,
-            navigator_width: 220,
-            inspector_width: 320,
-            dock_height: 188,
-            focus_viewer: false,
-        }
-    }
-}
-
-impl WorkbenchLayout {
-    /// Minimum and maximum clamped bounds for each resizable pane.
-    pub const NAV_RANGE: (u16, u16) = (180, 420);
-    /// Minimum and maximum clamped width for the contextual inspector.
-    pub const INSPECTOR_RANGE: (u16, u16) = (260, 560);
-    /// Minimum and maximum clamped height for the bottom navigation dock.
-    pub const DOCK_RANGE: (u16, u16) = (132, 320);
-
-    /// Clamps pane sizes into safe desktop bounds.
-    #[must_use]
-    pub fn clamped(mut self) -> Self {
-        self.navigator_width = self
-            .navigator_width
-            .clamp(Self::NAV_RANGE.0, Self::NAV_RANGE.1);
-        self.inspector_width = self
-            .inspector_width
-            .clamp(Self::INSPECTOR_RANGE.0, Self::INSPECTOR_RANGE.1);
-        self.dock_height = self
-            .dock_height
-            .clamp(Self::DOCK_RANGE.0, Self::DOCK_RANGE.1);
-        self
-    }
-}
 
 /// What the user did in the Analyze workspace.
 #[derive(Debug, Clone, PartialEq)]
@@ -437,6 +290,9 @@ pub enum Input {
     },
     /// Select an exact target in the current timeline.
     TimelineSelect(TimelineTarget),
+    /// Synchronize timeline and navigator selection from a preview/filmstrip output step
+    /// without requesting a seek back to the preview worker.
+    SyncTimelineOutput(u64),
     /// Step to the preceding or following timeline entry.
     TimelineStep(i32),
     /// Show the findings for the selected timeline entry.
@@ -770,10 +626,12 @@ impl Analysis {
     }
 
     /// The user did something.
-    #[allow(clippy::too_many_lines)]
     pub fn input(&mut self, input: Input) -> Vec<Effect> {
         let mut out = Vec::new();
         self.dirty = true;
+        if self.workbench_input(&input, &mut out) {
+            return out;
+        }
         match input {
             Input::Open(paths) => {
                 for path in paths {
@@ -794,71 +652,6 @@ impl Analysis {
                 }
             }
             Input::Close => self.close(&mut out),
-            Input::TimelineLayout(layout) => {
-                self.layout = layout;
-                if layout.timeline {
-                    self.workbench.task = AnalyzeTask::Statistics;
-                    self.workbench.focus_viewer = false;
-                } else if self.workbench.task == AnalyzeTask::Statistics {
-                    self.workbench.task = AnalyzeTask::Inspect;
-                }
-            }
-            Input::ChooseTask(index) => self.choose_task(AnalyzeTask::from_index(index), &mut out),
-            Input::ChooseInspectDetail(index) => {
-                self.choose_inspect_detail(InspectDetail::from_index(index), &mut out);
-            }
-            Input::SetNavigatorOpen(open) => {
-                self.workbench.navigator_open = open;
-                self.workbench.focus_viewer = false;
-            }
-            Input::SetInspectorOpen(open) => {
-                self.workbench.inspector_open = open;
-                self.workbench.focus_viewer = false;
-            }
-            Input::SetDockOpen(open) => {
-                self.workbench.dock_open = open;
-                self.workbench.focus_viewer = false;
-            }
-            Input::SetInspectBytesOpen(open) => {
-                self.workbench.inspect_bytes_open = open;
-                if open && let Some(at) = self.open_index() {
-                    self.documents[at].bytes.shown = true;
-                    self.fetch_bytes(at, &mut out);
-                }
-            }
-            Input::ResizeNavigator(delta) => {
-                let width = i32::from(self.workbench.navigator_width).saturating_add(delta);
-                self.workbench.navigator_width = u16::try_from(width.max(0))
-                    .unwrap_or(u16::MAX)
-                    .clamp(WorkbenchLayout::NAV_RANGE.0, WorkbenchLayout::NAV_RANGE.1);
-            }
-            Input::ResizeInspector(delta) => {
-                let width = i32::from(self.workbench.inspector_width).saturating_add(delta);
-                self.workbench.inspector_width =
-                    u16::try_from(width.max(0)).unwrap_or(u16::MAX).clamp(
-                        WorkbenchLayout::INSPECTOR_RANGE.0,
-                        WorkbenchLayout::INSPECTOR_RANGE.1,
-                    );
-            }
-            Input::ResizeDock(delta) => {
-                let height = i32::from(self.workbench.dock_height).saturating_add(delta);
-                self.workbench.dock_height = u16::try_from(height.max(0))
-                    .unwrap_or(u16::MAX)
-                    .clamp(WorkbenchLayout::DOCK_RANGE.0, WorkbenchLayout::DOCK_RANGE.1);
-            }
-            Input::SetFocusViewer(on) => {
-                if on {
-                    self.workbench.task = AnalyzeTask::Inspect;
-                }
-                self.workbench.focus_viewer = on;
-            }
-            Input::ResetLayout => {
-                let task = self.workbench.task;
-                self.workbench = WorkbenchLayout {
-                    task,
-                    ..WorkbenchLayout::default()
-                };
-            }
             Input::Reopen => self.reopen(&mut out),
             Input::Cancel => self.cancel(self.shown, &mut out),
             Input::CancelDocument(index) => {
@@ -1057,6 +850,7 @@ impl Analysis {
             | Input::TimelineRefresh
             | Input::TimelineRange { .. }
             | Input::TimelineSelect(_)
+            | Input::SyncTimelineOutput(_)
             | Input::TimelineStep(_)
             | Input::TimelineLinkFindings => {
                 self.timeline_input(at, &input, out);
@@ -1107,72 +901,6 @@ impl Analysis {
         )]
         let top = (f64::from(share.clamp(0.0, 1.0)) * last as f64).round() as u64;
         self.scroll_navigator(at, top, out);
-    }
-
-    fn choose_task(&mut self, task: AnalyzeTask, out: &mut Vec<Effect>) {
-        self.workbench.task = task;
-        self.workbench.focus_viewer = false;
-        let Some(at) = self.open_index() else {
-            return;
-        };
-        match task {
-            AnalyzeTask::Inspect => {}
-            AnalyzeTask::Bitstream => {
-                self.documents[at].layers.shown = false;
-                if self.documents[at].evidence.tab > 1 {
-                    self.documents[at].evidence.tab = 0;
-                }
-                self.documents[at].bytes.shown = true;
-                self.fetch_bytes(at, out);
-                self.ensure_syntax(at, out);
-            }
-            AnalyzeTask::Statistics => {
-                self.layout.timeline = true;
-                self.layout.timeline_table = true;
-                if !self.documents[at].timeline.shown() && !self.documents[at].timeline.busy() {
-                    self.timeline_input(at, &Input::TimelineBuild, out);
-                }
-            }
-            AnalyzeTask::Findings => {
-                self.documents[at].layers.shown = false;
-                self.documents[at].evidence.tab = 2;
-                self.documents[at].evidence.first = 0;
-                self.documents[at].evidence.reveal_selection();
-                self.documents[at].bytes.shown = true;
-                self.fetch_bytes(at, out);
-            }
-        }
-    }
-
-    fn choose_inspect_detail(&mut self, detail: InspectDetail, out: &mut Vec<Effect>) {
-        self.workbench.task = AnalyzeTask::Inspect;
-        self.workbench.inspect_detail = detail;
-        self.workbench.inspector_open = true;
-        self.workbench.focus_viewer = false;
-        let Some(at) = self.open_index() else {
-            return;
-        };
-        match detail {
-            InspectDetail::Summary => {
-                self.documents[at].layers.shown = false;
-                if self.documents[at].evidence.tab == references::TAB {
-                    self.cancel_references(at, out);
-                }
-                if self.documents[at].evidence.tab == stages::TAB {
-                    self.cancel_stages(at, out);
-                }
-                if self.documents[at].evidence.tab == blocks::TAB {
-                    self.cancel_blocks(at, out);
-                }
-            }
-            InspectDetail::Layers
-            | InspectDetail::References
-            | InspectDetail::Blocks
-            | InspectDetail::Stages
-            | InspectDetail::Entropy => {
-                self.evidence_input(at, Input::EvidenceView(detail.as_index()), out);
-            }
-        }
     }
 
     fn evidence_input(&mut self, at: usize, input: Input, out: &mut Vec<Effect>) {
@@ -1317,6 +1045,9 @@ impl Analysis {
             self.cancel_stages(self.shown, out);
         }
         self.shown = at;
+        if at < self.documents.len() {
+            self.fetch_bytes(at, out);
+        }
     }
 
     /// The document of `path`, whatever its origin. A document whose read
@@ -1699,41 +1430,6 @@ impl Analysis {
                 }
             }
         }
-    }
-
-    /// Starts the frame timeline once per fresh read when a playable AV2
-    /// summary (with a verified digest, sequence header, and coded frame) is
-    /// shown in Analyze at the default operating point.
-    ///
-    /// Returns the initialized document id and inspect commands to send, or
-    /// `None` if already initialized or not yet playable.
-    pub(crate) fn auto_init_shown(&mut self) -> Option<(u64, Vec<Effect>)> {
-        let at = self.open_index()?;
-        let doc = &mut self.documents[at];
-        if doc.auto_initialized {
-            return None;
-        }
-        let summary = doc.summary()?;
-        let playable = summary.digest.is_some()
-            && summary.obu_types.iter().any(|t| t.obu_type == 1)
-            && summary
-                .obu_types
-                .iter()
-                .any(|t| matches!(t.obu_type, 4 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 14 | 19 | 21));
-        if !playable {
-            return None;
-        }
-        let document_id = doc.id;
-        doc.auto_initialized = true;
-        let mut out = Vec::new();
-        if doc.layer_decode_selection() == studio_domain::layers::LayerDecodeSelection::Default
-            && !doc.timeline.shown()
-            && !doc.timeline.busy()
-        {
-            self.timeline_input(at, &Input::TimelineBuild, &mut out);
-        }
-        self.dirty = true;
-        Some((document_id, out))
     }
 
     /// A page answered the request for `(generation, first)`.
@@ -2161,14 +1857,22 @@ impl Analysis {
         doc.timeline.restore_selection(timeline);
         if let Some(block) = place.block {
             self.timeline_picture = Some((doc.id, Some(block.output)));
-            self.reference_view = block.view.map(|view| (doc.id, view));
+            self.reference_view = block.view.or(place.view).map(|view| (doc.id, view));
         } else if let Some((_, selection)) = timeline {
             self.timeline_picture = Some((doc.id, selection.output_ordinal));
+            if self.reference_view.is_none() {
+                self.reference_view = place.view.map(|view| (doc.id, view));
+            }
         } else if let Some(reference) = place.reference {
             self.timeline_picture = Some((
                 doc.id,
                 reference.view.and_then(crate::preview::HistoryView::output),
             ));
+            if self.reference_view.is_none() {
+                self.reference_view = reference.view.or(place.view).map(|view| (doc.id, view));
+            }
+        } else if let Some(view) = place.view {
+            self.reference_view = Some((doc.id, view));
         }
         doc.evidence.reveal_selection();
         if let Some(filter) = filter {

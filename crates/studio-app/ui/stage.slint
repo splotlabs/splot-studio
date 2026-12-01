@@ -360,9 +360,13 @@ export component Stage inherits KeyboardFocus {
     accessible-description: (root.can-compare ? "Press and hold, or hold O, to see the original. " : "")
         + (root.navigable ? "Space plays or pauses. Left and Right step one frame. Home goes to the first." : "")
         + (root.navigable && root.can-end ? " End goes to the last." : "")
-        + (root.precise && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
-            : root.precise && root.can-sample ? " Click a sample or enter its coordinates below." : "")
-        + (root.precise && (root.magnification > 0 || root.linked-pan) ? " Press W, A, S or D to pan." : "");
+        + (root.precise && root.tool == 0 && root.use-block-overlay && BlockOverlay.can-pick ? " Click the picture to inspect a block."
+            : root.precise && root.tool == 0 && root.can-sample ? " Click a sample or enter its coordinates in the inspector."
+            : root.precise && root.tool == 1 && root.can-sample ? " Enter sample coordinates in the inspector."
+            : "")
+        + (root.precise && (root.magnification > 0 || root.linked-pan)
+            ? (root.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.")
+            : "");
     // Screen readers cannot hold: activating switches sides until activated again.
     accessible-action-default => {
         if root.can-compare || root.comparing {

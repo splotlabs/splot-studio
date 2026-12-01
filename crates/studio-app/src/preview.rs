@@ -53,8 +53,7 @@ mod viewer;
 use cache::Cache;
 use filmstrip::FilmstripState;
 pub use filmstrip::{
-    FILMSTRIP_LOGICAL, FilmstripCellState, FilmstripCellView, FilmstripInput, FilmstripMeta,
-    FilmstripView,
+    FilmstripCellState, FilmstripCellView, FilmstripInput, FilmstripMeta, FilmstripView,
 };
 use live::LiveRequest;
 use reference::ReferencePreview;
@@ -65,6 +64,7 @@ use viewer::Viewer;
 pub(crate) use viewer::blocks::{BlockPicture, BlockViewport};
 pub(crate) use viewer::{
     HistoryView, anchored_origin, position_in_view, step_zoom, viewport_center_sample,
+    zoom_anchor_fraction,
 };
 pub use viewer::{ViewerTool, ViewerView, ZOOMS};
 
@@ -431,9 +431,9 @@ impl Preview {
         let scene = &self.scene;
         self.cache.retain(|k| referenced(scene, &k.target));
         self.thumb_failures.retain(|k| referenced(scene, &k.target));
-        self.filmstrip
-            .failures
-            .retain(|k| referenced(scene, &k.target));
+        if self.document_id().is_none() {
+            self.filmstrip.failures.clear();
+        }
         out.extend(self.pump());
         out
     }
@@ -484,12 +484,7 @@ impl Preview {
                 }
             }
             Input::Seek(frame) => self.seek(frame),
-            Input::SeekOutput(output) => {
-                if output > 0 {
-                    self.playing = false;
-                }
-                self.seek_output(output);
-            }
+            Input::SeekOutput(output) => self.seek_output(output),
             Input::CancelDecode => return self.cancel_document_work(),
             Input::Surface(surface) => {
                 self.choose_surface(surface);
@@ -517,15 +512,37 @@ impl Preview {
                 width,
                 height,
             } => {
-                self.playing = false;
-                return self.pick_sample(x, y, width, height);
+                let mut out = Vec::new();
+                if self.playing {
+                    self.playing = false;
+                    self.dirty.view = true;
+                    self.stop_playback(&mut out);
+                }
+                out.extend(self.pick_sample(x, y, width, height));
+                if self.inflight.is_none() && self.viewer.pending_sample().is_none() {
+                    out.extend(self.pump());
+                }
+                return out;
             }
             Input::ReadSample { x, y } => {
-                self.playing = false;
-                return self.read_sample(x, y);
+                let mut out = Vec::new();
+                if self.playing {
+                    self.playing = false;
+                    self.dirty.view = true;
+                    self.stop_playback(&mut out);
+                }
+                out.extend(self.read_sample(x, y));
+                if self.inflight.is_none() && self.viewer.pending_sample().is_none() {
+                    out.extend(self.pump());
+                }
+                return out;
             }
             Input::End => {
-                if let Some(count) = self.frames {
+                let count = self.frames.or_else(|| {
+                    self.document_id()
+                        .and_then(|_| Some(self.filmstrip_total()).filter(|&n| n > 0))
+                });
+                if let Some(count) = count {
                     self.seek(count.saturating_sub(1));
                 }
             }

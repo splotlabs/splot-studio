@@ -37,6 +37,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch) {
     zero_click_open_and_filmstrip(rig, scratch, &filmstrip_actions);
     explicit_selection_wins_over_auto(rig, scratch);
     dominant_stage_splitters_focus_and_tasks(rig);
+    playback_toggle_multi_doc_bytes_and_compact_layouts(rig, scratch);
     zoom_to_far_corner_selection(rig, scratch);
 }
 
@@ -315,4 +316,88 @@ fn zoom_to_far_corner_selection(rig: &mut Rig, scratch: &Scratch) {
         (x..right).contains(&480) && (y..bottom).contains(&220),
         "expected zoomed viewport ({x}..{right}, {y}..{bottom}) to frame (480, 220)"
     );
+}
+
+fn playback_toggle_multi_doc_bytes_and_compact_layouts(rig: &mut Rig, scratch: &Scratch) {
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(Input::Close);
+    }
+    let first = scratch.0.join("workbench doc a.ivf");
+    let second = scratch.0.join("workbench doc b.ivf");
+    fs::write(&first, TIMED).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::write(&second, DENSE).unwrap_or_else(|e| unreachable!("{e}"));
+
+    rig.session.analysis_input(Input::Open(vec![first]));
+    rig.settle("doc a auto-opened paused", |session| {
+        session.preview().view().state == StageState::Picture && !session.analysis().waiting()
+    });
+    // Zero-click open has no Navigator selection yet, but switching to Bitstream jumps
+    // directly to the active paused frame's OBU without any prior Navigator click.
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(|doc| doc.selected().is_none())
+    );
+    rig.session.analysis_input(Input::ChooseTask(1));
+    rig.idle("bitstream auto-selected active frame OBU");
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(|doc| doc.selected().is_some())
+    );
+
+    // Hiding bytes in Bitstream does not hide Inspect's independent byte drawer,
+    // and ToggleBytes restores bytes cleanly in Bitstream.
+    rig.session.analysis_input(Input::ToggleBytes);
+    render_all(rig);
+    assert!(!rig.global().get_bytes_shown());
+    rig.session.analysis_input(Input::ChooseTask(0));
+    rig.session.analysis_input(Input::SetInspectBytesOpen(true));
+    rig.idle("inspect byte drawer opened independently");
+    render_all(rig);
+    assert!(rig.global().get_bytes_shown());
+    rig.session.analysis_input(Input::ChooseTask(1));
+    render_all(rig);
+    assert!(!rig.global().get_bytes_shown());
+    rig.session.analysis_input(Input::ToggleBytes);
+    rig.idle("bitstream bytes restored");
+    render_all(rig);
+    assert!(rig.global().get_bytes_shown());
+    rig.session.analysis_input(Input::ChooseTask(0));
+    rig.session
+        .analysis_input(Input::SetInspectBytesOpen(false));
+
+    // TogglePlayback closes auto-started playback immediately and reopens on second toggle.
+    rig.session.analysis_input(Input::TogglePlayback);
+    assert_eq!(rig.session.preview().view().state, StageState::None);
+    rig.session.analysis_input(Input::TogglePlayback);
+    rig.settle("doc a playback reopened", |session| {
+        session.preview().view().state == StageState::Picture
+    });
+
+    // Opening doc b and switching back to doc a preserves doc a's open picture viewer.
+    rig.session.analysis_input(Input::Open(vec![second]));
+    rig.settle("doc b auto-opened paused", |session| {
+        session.preview().view().state == StageState::Picture && !session.analysis().waiting()
+    });
+    rig.session.analysis_input(Input::Show(0));
+    rig.settle("doc a viewer preserved after document switch", |session| {
+        session.preview().view().state == StageState::Picture
+    });
+
+    // Compact desktop (900x700) and minimum window (460x540) render cleanly across tasks.
+    for (w, h) in [(900_u32, 700_u32), (460_u32, 540_u32)] {
+        rig.window.window().set_size(PhysicalSize::new(w, h));
+        for task in [0, 1, 2, 3, 0] {
+            rig.session.analysis_input(Input::ChooseTask(task));
+            rig.idle("compact task layout");
+            render_all(rig);
+            draw_at(rig, w, h);
+        }
+    }
+    rig.window
+        .window()
+        .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }

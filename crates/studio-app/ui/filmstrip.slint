@@ -8,7 +8,7 @@ import { ActionButton, Caption, MicroText } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
-export enum FilmstripCellState { queued, decoding, picture, unavailable, no-output }
+export enum FilmstripCellState { queued, decoding, picture, unavailable }
 
 export struct FilmstripItem {
     ordinal: int,
@@ -27,7 +27,6 @@ export global FilmstripUi {
     in property <bool> available;
     in property <int> total;
     in property <int> first-visible;
-    in property <int> visible-count: 8;
     in property <bool> following: true;
     in property <string> status;
     in property <[FilmstripItem]> items;
@@ -200,7 +199,6 @@ export component FilmstripBar inherits VerticalLayout {
                             height: parent.height;
                             text: item.state == FilmstripCellState.decoding ? "Decoding…"
                                 : item.state == FilmstripCellState.unavailable ? "Unavailable"
-                                : item.state == FilmstripCellState.no-output ? "No output"
                                 : "Queued";
                             color: item.state == FilmstripCellState.unavailable ? Tokens.warning : Tokens.on-stage-secondary;
                             font-size: Tokens.type-micro * 1rem;

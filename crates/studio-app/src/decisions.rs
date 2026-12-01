@@ -89,6 +89,9 @@ impl List {
 pub enum Input {
     /// Open the inspector of the attached trace at its first coding.
     Open,
+    /// Open the inspector for the currently shown Analyze document, attaching
+    /// its recorded trace first when needed.
+    OpenFromAnalyze,
     /// Close the inspector. The trace stays attached.
     Close,
     /// Show the decisions of the block that is selected in Analyze.
@@ -208,9 +211,9 @@ pub struct Decisions {
     filter: TraceEventFilter,
     /// What the trace has for the decoded block that the user came from.
     located: Option<TraceLocation>,
-    /// A decoded block to explain once the check of its trace attaches it,
+    /// A decoded block (or inspector open) waiting for the trace check to attach,
     /// with the digest of the document that showed it.
-    waiting: Option<(u64, BlockId, SourceDigest)>,
+    waiting: Option<(Option<(u64, BlockId)>, SourceDigest)>,
     /// Where to go when the pages arrive.
     target: Option<Place>,
     notice: Option<(String, bool)>,
@@ -299,9 +302,7 @@ impl Decisions {
         };
         match waiting {
             // The output may have changed after Analyze read it.
-            Some((_, _, digest))
-                if !self.attached.as_ref().is_some_and(|a| a.is_output(&digest)) =>
-            {
+            Some((_, digest)) if !self.attached.as_ref().is_some_and(|a| a.is_output(&digest)) => {
                 self.say(
                     "The trace attached, but its output is not the file that Analyze read. Read \
                      the output in Analyze again, then select the block.",
@@ -309,7 +310,8 @@ impl Decisions {
                 );
                 Vec::new()
             }
-            Some((offset, block, _)) => self.explain(offset, block),
+            Some((Some((offset, block)), _)) => self.explain(offset, block),
+            Some((None, _)) => self.input(Input::Open),
             None => Vec::new(),
         }
     }
@@ -339,7 +341,14 @@ impl Decisions {
     pub fn wait(&mut self, coded_offset: u64, block: BlockId, digest: SourceDigest) {
         self.open = true;
         self.notice = None;
-        self.waiting = Some((coded_offset, block, digest));
+        self.waiting = Some((Some((coded_offset, block)), digest));
+    }
+
+    /// Waits for the check of a trace, then opens the inspector for `digest`.
+    pub fn wait_open(&mut self, digest: SourceDigest) {
+        self.open = true;
+        self.notice = None;
+        self.waiting = Some((None, digest));
     }
 
     fn ask(&mut self, asked: Asked, query: TraceQuery) -> Effect {
@@ -495,7 +504,11 @@ impl Decisions {
                 self.refilter()
             }
             // Close is answered above.
-            Input::Close | Input::ExplainBlock | Input::ShowBytes | Input::Bookmark => Vec::new(),
+            Input::Close
+            | Input::OpenFromAnalyze
+            | Input::ExplainBlock
+            | Input::ShowBytes
+            | Input::Bookmark => Vec::new(),
         }
     }
 

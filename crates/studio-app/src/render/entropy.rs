@@ -477,10 +477,23 @@ fn set_clipboard(
 }
 
 fn prediction_stats(overlay: &crate::analysis::block_overlay::Overlay) -> Option<String> {
+    let viewport_rect = overlay.picture.and_then(|p| p.viewport.region()).map(|r| {
+        studio_domain::blocks::BlockRect {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        }
+    });
     let mut count = 0;
     let mut unknown = 0;
     let mut tools = [0; 7];
     for record in overlay.cache.records() {
+        if let Some(vp) = viewport_rect
+            && crate::analysis::block_cache::intersect_rect(record.id.coded, vp).is_none()
+        {
+            continue;
+        }
         let BlockData::Coding {
             prediction,
             has_chroma,

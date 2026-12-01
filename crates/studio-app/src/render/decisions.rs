@@ -72,6 +72,7 @@ pub fn render_decisions(window: &AppWindow, session: &Session) {
     let selected_trace = session.state().trace_outcome().map(|(item, _)| item);
     let attached = decisions.attached();
     global.set_can_open(attached.is_some_and(|a| Some(a.item) == selected_trace));
+    global.set_can_open_in_analyze(session.can_open_decisions_in_analyze());
     global.set_block_selected(session.analysis().selected_block().is_some());
     let refusal = session.explain_refusal();
     global.set_can_explain(refusal.is_none());

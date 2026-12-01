@@ -233,7 +233,6 @@ fn a_killed_preview_cannot_show_old_pixels_in_a_new_document() {
                 .and_then(Document::summary)
                 .is_some()
         });
-        h.session.analysis_input(Analyze::TogglePlayback);
         h.until("the document poster", ANSWER_TIMEOUT, |h| {
             h.shown() == Some((PictureOrigin::Document, 0))
         });

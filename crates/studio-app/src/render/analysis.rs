@@ -155,10 +155,12 @@ fn render_inspector(
             .into(),
     );
     super::evidence::render(global, &doc.evidence, doc.selection_pending());
-    let bytes_shown = if wb.task == crate::analysis::AnalyzeTask::Inspect {
-        wb.inspect_bytes_open && doc.bytes().shown
-    } else {
-        doc.bytes().shown
+    let bytes_shown = match wb.task {
+        crate::analysis::AnalyzeTask::Inspect => wb.inspect_bytes_open,
+        crate::analysis::AnalyzeTask::Bitstream | crate::analysis::AnalyzeTask::Findings => {
+            doc.bytes().shown
+        }
+        crate::analysis::AnalyzeTask::Statistics => false,
     };
     render_bytes(
         global,

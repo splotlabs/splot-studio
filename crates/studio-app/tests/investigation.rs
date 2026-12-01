@@ -945,7 +945,6 @@ fn pick_block(rig: &mut Rig, a: &Path) {
         stage: PictureBox::clamped(128, 72),
         thumb: PictureBox::clamped(64, 36),
     });
-    rig.session.analysis_input(analysis::Input::TogglePlayback);
     rig.settle("the paused picture", ANSWER_TIMEOUT, |s| {
         s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
     });

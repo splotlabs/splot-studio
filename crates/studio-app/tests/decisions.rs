@@ -359,7 +359,6 @@ impl Rig {
             stage: PictureBox::clamped(128, 72),
             thumb: PictureBox::clamped(64, 36),
         });
-        self.session.analysis_input(AnalysisInput::TogglePlayback);
         self.settle("the paused picture", |s| {
             s.preview().view().state == StageState::Picture && s.preview().view().viewer.can_sample
         });

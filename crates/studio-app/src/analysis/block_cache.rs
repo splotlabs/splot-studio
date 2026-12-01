@@ -6,8 +6,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use studio_domain::blocks::{
-    BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockId, BlockRecord,
-    BlockRect, BlockTransformId, BlockTree,
+    BlockCoverage, BlockData, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockId,
+    BlockPrediction, BlockRecord, BlockRect, BlockTransformId, BlockTree, IntraPredictor,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::SamplePlane;
@@ -17,6 +17,9 @@ pub(crate) const MAX_CACHED_RECORDS: usize = 4096;
 
 /// Maximum approximate heap/struct bytes kept per paused frame cache.
 pub(crate) const MAX_CACHED_BYTES: usize = 512 * 1024;
+
+/// Maximum cached region entries kept per paused frame cache.
+pub(crate) const MAX_CACHED_REGIONS: usize = 256;
 
 /// Maximum spatial refinement queries dispatched automatically for one viewport.
 pub(crate) const MAX_REFINEMENT_QUERIES_PER_VIEW: usize = 32;
@@ -98,6 +101,7 @@ struct CachedRegion {
     rect: BlockRect,
     complete: bool,
     keys: Vec<RecordKey>,
+    bytes: usize,
 }
 
 /// Bounded spatial cache of decoder block evidence for one paused frame and evidence kind.
@@ -185,14 +189,17 @@ impl FrameBlockCache {
             self.last_terminal_coverage = None;
         }
 
+        if !complete && self.is_rect_covered(rect) && evidence.records.is_empty() {
+            return;
+        }
+
         if complete {
-            // Drop any older incomplete region fully covered by this complete region.
+            // Drop any older region (complete or incomplete) fully covered by this complete region.
             let mut idx = 0;
             while idx < self.regions.len() {
-                let drop_old =
-                    !self.regions[idx].complete && rect_contains_rect(rect, self.regions[idx].rect);
-                if drop_old {
+                if rect_contains_rect(rect, self.regions[idx].rect) {
                     if let Some(removed) = self.regions.remove(idx) {
+                        self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
                         self.release_keys(&removed.keys);
                     }
                 } else {
@@ -224,10 +231,13 @@ impl FrameBlockCache {
             }
         }
 
+        let region_bytes = approx_region_bytes(region_keys.capacity());
+        self.total_bytes = self.total_bytes.saturating_add(region_bytes);
         self.regions.push_back(CachedRegion {
             rect,
             complete,
             keys: region_keys,
+            bytes: region_bytes,
         });
         self.evict_to_budget();
     }
@@ -247,10 +257,13 @@ impl FrameBlockCache {
     }
 
     fn evict_to_budget(&mut self) {
-        while (self.records.len() > self.max_records || self.total_bytes > self.max_bytes)
+        while (self.regions.len() > MAX_CACHED_REGIONS
+            || self.records.len() > self.max_records
+            || self.total_bytes > self.max_bytes)
             && self.regions.len() > 1
         {
             if let Some(oldest) = self.regions.pop_front() {
+                self.total_bytes = self.total_bytes.saturating_sub(oldest.bytes);
                 self.release_keys(&oldest.keys);
             }
         }
@@ -317,16 +330,53 @@ impl FrameBlockCache {
     }
 }
 
+const fn approx_region_bytes(keys_capacity: usize) -> usize {
+    std::mem::size_of::<CachedRegion>()
+        .saturating_add(keys_capacity.saturating_mul(std::mem::size_of::<RecordKey>()))
+}
+
+fn approx_intra_bytes(predictor: &IntraPredictor) -> usize {
+    match predictor {
+        IntraPredictor::Mode { name, dpcm, .. } => name
+            .capacity()
+            .saturating_add(dpcm.as_ref().map_or(0, String::capacity)),
+        IntraPredictor::ChromaFromLuma { mode, .. } => mode.capacity(),
+        IntraPredictor::Palette { .. } | IntraPredictor::Dip { .. } => 0,
+    }
+}
+
+fn approx_prediction_bytes(prediction: &BlockPrediction) -> usize {
+    match prediction {
+        BlockPrediction::Intra { luma, chroma } => luma
+            .as_ref()
+            .map_or(0, approx_intra_bytes)
+            .saturating_add(chroma.as_ref().map_or(0, approx_intra_bytes)),
+        BlockPrediction::Inter {
+            mode,
+            interpolation,
+            inter_intra,
+            ..
+        } => mode
+            .capacity()
+            .saturating_add(interpolation.capacity())
+            .saturating_add(inter_intra.as_ref().map_or(0, String::capacity)),
+        BlockPrediction::IntraBlockCopy => 0,
+    }
+}
+
 fn approx_record_bytes(record: &BlockRecord) -> usize {
     let base = std::mem::size_of::<BlockRecord>();
     let extra = match &record.data {
-        BlockData::Partition { split } => split.len(),
+        BlockData::Partition { split } => split.capacity(),
         BlockData::Transform { transform } => transform
             .details
             .as_ref()
             .and_then(|d| d.plane_tx_type.as_ref())
-            .map_or(0, String::len),
-        BlockData::Coding { .. } | BlockData::Motion { .. } => 0,
+            .map_or(0, String::capacity),
+        BlockData::Coding { prediction, .. } => {
+            prediction.as_ref().map_or(0, approx_prediction_bytes)
+        }
+        BlockData::Motion { .. } => 0,
     };
     base.saturating_add(extra)
 }
@@ -647,5 +697,49 @@ mod tests {
         assert_eq!(a, rect(0, 0, 256, 256));
         assert_eq!(b, rect(256, 0, 256, 256));
         assert_eq!(split_rect(rect(0, 0, 16, 16), 16), None);
+    }
+
+    #[test]
+    fn coding_prediction_strings_are_accounted_and_regions_are_bounded() {
+        let mut cache = FrameBlockCache::default();
+        let coding = BlockRecord {
+            id: block_id(0, 0, 16, 16),
+            visible: Some(rect(0, 0, 16, 16)),
+            parent: None,
+            data: BlockData::Coding {
+                has_chroma: true,
+                qindex: 90,
+                segment: 0,
+                prediction: Some(BlockPrediction::Inter {
+                    mode: "NEW_NEWMV_LONG_LABEL".to_owned(),
+                    references: [None, None],
+                    precision_eighths: Some(4),
+                    differences: [None, None],
+                    interpolation: "EIGHTTAP_REGULAR".to_owned(),
+                    inter_intra: Some("II_SMOOTH_PRED".to_owned()),
+                    bawp: false,
+                    skip_mode: false,
+                    adaptive_mvd: false,
+                }),
+            },
+        };
+        let bytes = approx_record_bytes(&coding);
+        assert!(bytes > std::mem::size_of::<BlockRecord>() + 40);
+
+        // Repeated pans over distinct regions are capped at MAX_CACHED_REGIONS.
+        for i in 0..(MAX_CACHED_REGIONS + 32) {
+            let x = u32::try_from(i * 4).unwrap_or(0);
+            let r = rect(x, 0, 4, 4);
+            cache.insert(
+                r,
+                &evidence(r, BlockCoverage::Complete, vec![coding.clone()]),
+            );
+        }
+        assert!(cache.regions.len() <= MAX_CACHED_REGIONS);
+
+        // A superseding complete region prunes smaller complete regions inside it.
+        let big = rect(0, 0, 4096, 64);
+        cache.insert(big, &evidence(big, BlockCoverage::Complete, vec![coding]));
+        assert_eq!(cache.regions.len(), 1);
     }
 }

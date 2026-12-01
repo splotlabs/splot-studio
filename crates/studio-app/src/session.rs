@@ -246,9 +246,6 @@ pub struct Session {
     preview: Preview,
     /// The open inspection read whose playback panel is visible.
     playback_document: Option<u64>,
-    /// True when playback was opened automatically on first Analyze open rather
-    /// than by an explicit `TogglePlayback` action.
-    playback_auto_started: bool,
     /// The preview process, started on first need, with its spawn number.
     previewer: Option<(u64, Worker)>,
     previewers_started: u64,
@@ -361,7 +358,6 @@ impl Session {
             records_made: 0,
             preview: Preview::new(),
             playback_document: None,
-            playback_auto_started: false,
             previewer: None,
             previewers_started: 0,
             analysis,
@@ -473,6 +469,14 @@ impl Session {
         if self.shut_down {
             return Outcome::nothing();
         }
+        let navigating = self.state.workspace() == Workspace::Analyze
+            && matches!(
+                input,
+                preview::Input::Step(_)
+                    | preview::Input::Seek(_)
+                    | preview::Input::End
+                    | preview::Input::SeekOutput(_)
+            );
         let effects = self.preview.input(input);
         self.send_preview(effects);
         self.sync_live();
@@ -481,6 +485,18 @@ impl Session {
         }
         if matches!(input, preview::Input::Surface(_) | preview::Input::Grain(_)) {
             self.sync_reference_preview();
+        }
+        if navigating
+            && self
+                .analysis
+                .shown()
+                .is_some_and(|doc| doc.timeline().scan().is_some())
+            && let Some(ordinal) = self.preview.active_output_ordinal()
+        {
+            let effects = self
+                .analysis
+                .input(analysis::Input::SyncTimelineOutput(ordinal));
+            self.send_inspect(effects);
         }
         self.preview_outcome()
     }
@@ -598,26 +614,20 @@ impl Session {
     fn sync_preview(&mut self) {
         let scene = if self.state.workspace() == Workspace::Encode {
             self.playback_document = None;
-            self.playback_auto_started = false;
             preview::scene(&self.state)
         } else if self.state.workspace() == Workspace::Compare {
             // Compare shows no picture.
             self.playback_document = None;
-            self.playback_auto_started = false;
             preview::Scene {
                 stage: None,
                 thumbs: Vec::new(),
             }
         } else {
-            let stage = self
-                .analysis
-                .shown()
-                .filter(|doc| Some(doc.id()) == self.playback_document)
-                .and_then(document_subject);
-            if stage.is_none() {
-                self.playback_document = None;
-                self.playback_auto_started = false;
-            }
+            let shown = self.analysis.shown().filter(|doc| doc.playback_open());
+            let stage = shown.and_then(document_subject);
+            self.playback_document = stage
+                .as_ref()
+                .and_then(|_| shown.map(analysis::Document::id));
             preview::Scene {
                 stage,
                 thumbs: Vec::new(),
@@ -679,12 +689,8 @@ impl Session {
         if self.state.workspace() != Workspace::Analyze {
             return;
         }
-        if let Some((document_id, effects)) = self.analysis.auto_init_shown() {
+        if let Some((_, effects)) = self.analysis.auto_init_shown() {
             self.send_inspect(effects);
-            if self.playback_document.is_none() {
-                self.playback_document = Some(document_id);
-                self.playback_auto_started = true;
-            }
         }
     }
 
@@ -699,22 +705,14 @@ impl Session {
         let Some(page) = doc.timeline().page() else {
             return Vec::new();
         };
-        let total_outputs = if page.view == studio_domain::timeline::TimelineView::Output {
-            Some(page.total)
-        } else {
-            page.buckets
-                .iter()
-                .filter_map(|bucket| bucket.entry.and_then(|entry| entry.output_ordinal))
-                .max()
-                .and_then(|max_ordinal| max_ordinal.checked_add(1))
-        };
+        let total_outputs = doc.timeline().total_outputs();
         let meta = page
             .buckets
             .iter()
             .filter_map(|bucket| {
                 let entry = bucket.entry?;
                 let ordinal = entry.output_ordinal?;
-                let time_text = entry.time.and_then(format_filmstrip_time);
+                let time_text = entry.time.and_then(crate::present::preview::timeline_time);
                 Some(preview::FilmstripMeta {
                     ordinal,
                     rap: entry.random_access,
@@ -725,19 +723,26 @@ impl Session {
             })
             .collect();
         self.preview
-            .sync_filmstrip_timeline(doc.id(), total_outputs, meta)
+            .sync_filmstrip_timeline(doc.id(), total_outputs, page.complete, meta)
     }
 
     fn sync_analysis_preview(&mut self) {
         self.auto_init_analyze();
         let navigation = self.analysis.take_timeline_picture();
         if let Some((document, output)) = navigation {
-            self.playback_document = output.map(|_| document);
-            self.playback_auto_started = false;
+            self.analysis
+                .set_document_playback_open(document, output.is_some());
+        }
+        let restored = self.analysis.take_reference_view();
+        if let Some((document, view)) = restored {
+            let (grain, surface, zoom) = view.picture();
+            self.analysis
+                .set_picture_view(document, grain, surface, zoom);
         }
         self.sync_preview();
-        if let Some((document, view)) = self.analysis.take_reference_view() {
-            self.preview.restore_history_view(document, view);
+        if let Some((document, view)) = restored {
+            let effects = self.preview.restore_history_view(document, view);
+            self.send_preview(effects);
             self.note_picture_view();
         }
         if let Some((_, Some(index))) = navigation
@@ -751,14 +756,15 @@ impl Session {
     }
 
     fn sync_block_overlay(&mut self) {
-        let picture = if self.state.workspace() == Workspace::Analyze
-            && self.analysis.overlay().mode != analysis::block_overlay::Mode::Off
-        {
+        let block_picture = if self.state.workspace() == Workspace::Analyze {
             self.preview.block_picture()
         } else {
             None
         };
-        let mut effects = self.analysis.sync_overlay(picture);
+        let mut effects = self.analysis.sync_shown_picture(block_picture);
+        let picture = block_picture
+            .filter(|_| self.analysis.overlay().mode != analysis::block_overlay::Mode::Off);
+        effects.extend(self.analysis.sync_overlay(picture));
         self.analysis.sync_entropy(&mut effects);
         if !effects.is_empty() {
             self.send_inspect(effects);
@@ -801,6 +807,9 @@ impl Session {
         if self.shut_down || self.state.workspace() != Workspace::Analyze {
             return Outcome::nothing();
         }
+        let pause = self.preview.pause_document();
+        self.send_preview(pause);
+        self.sync_block_overlay();
         if let Some(rect) = self.analysis.selected_block_rect() {
             return self.preview_input(preview::Input::ZoomToRect(rect));
         }
@@ -818,21 +827,18 @@ impl Session {
                 | preview::FilmstripInput::Step(_)
                 | preview::FilmstripInput::JumpEnd(_)
         );
-        if navigating {
-            self.playback_auto_started = false;
-        }
         let effects = self.preview.filmstrip_input(input);
         self.send_preview(effects);
         if navigating
             && self
                 .analysis
                 .shown()
-                .is_some_and(|doc| doc.timeline().shown())
+                .is_some_and(|doc| doc.timeline().scan().is_some())
             && let Some(ordinal) = self.preview.active_output_ordinal()
         {
-            let effects = self.analysis.input(analysis::Input::TimelineSelect(
-                studio_domain::timeline::TimelineTarget::Output { index: ordinal },
-            ));
+            let effects = self
+                .analysis
+                .input(analysis::Input::SyncTimelineOutput(ordinal));
             self.send_inspect(effects);
         }
         self.sync_block_overlay();
@@ -859,32 +865,21 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
-        if input == analysis::Input::TogglePlayback {
-            let shown_id = self.analysis.shown().map(analysis::Document::id);
-            if self.playback_auto_started
-                && self.playback_document == shown_id
-                && shown_id.is_some()
-            {
-                self.playback_auto_started = false;
-            } else if self.playback_document.is_some() {
-                self.playback_document = None;
-                self.playback_auto_started = false;
-            } else {
-                self.playback_document = shown_id;
-                self.playback_auto_started = false;
-            }
-            self.sync_preview();
-            return self.preview_outcome();
-        }
         if matches!(
             input,
-            analysis::Input::Layer(
-                analysis::LayerInput::Decode(_) | analysis::LayerInput::DecodeDefault
-            )
-        ) && self.playback_auto_started
-        {
-            self.playback_document = None;
-            self.playback_auto_started = false;
+            analysis::Input::ResizeNavigator(_)
+                | analysis::Input::ResizeInspector(_)
+                | analysis::Input::ResizeDock(_)
+        ) {
+            let effects = self.analysis.input(input);
+            self.send_inspect(effects);
+            outcome.analysis = self.analysis.take_dirty();
+            return outcome;
+        }
+        if input == analysis::Input::TogglePlayback {
+            self.analysis.toggle_shown_playback();
+            self.sync_preview();
+            return self.preview_outcome();
         }
         if input == analysis::Input::Resolve
             && let Some(doc) = self.analysis.shown()
@@ -898,8 +893,16 @@ impl Session {
         }
         if matches!(
             input,
+            analysis::Input::TimelineSelect(_) | analysis::Input::TimelineStep(_)
+        ) {
+            let pause = self.preview.pause_document();
+            self.send_preview(pause);
+        }
+        if matches!(
+            input,
             analysis::Input::FollowReference(_)
                 | analysis::Input::BlockMotion(analysis::BlockMotionInput::Follow(_))
+                | analysis::Input::TimelineSelect(_)
                 | analysis::Input::Back
                 | analysis::Input::Forward
         ) {
@@ -1395,11 +1398,9 @@ impl Session {
                     grain,
                     point,
                     value,
-                } => {
-                    self.preview
-                        .sample_answer(generation, ordinal, grain, point, value);
-                    Vec::new()
-                }
+                } => self
+                    .preview
+                    .sample_answer(generation, ordinal, grain, point, value),
                 Event::PictureProgress {
                     generation,
                     stage,
@@ -1763,20 +1764,6 @@ fn document_subject(doc: &analysis::Document) -> Option<preview::Subject> {
 
 fn int(index: usize) -> i32 {
     i32::try_from(index).unwrap_or(i32::MAX)
-}
-
-fn format_filmstrip_time(time: studio_domain::timeline::TimelineTime) -> Option<String> {
-    if time.den == 0 {
-        return None;
-    }
-    let millis = time.num.saturating_mul(1000) / u128::from(time.den);
-    let secs = millis / 1000;
-    let hundredths = (millis % 1000) / 10;
-    if secs >= 60 {
-        Some(format!("{}:{:02}.{hundredths:02}", secs / 60, secs % 60))
-    } else {
-        Some(format!("{secs}.{hundredths:02}s"))
-    }
 }
 
 fn ending_text(ending: &Ending) -> String {

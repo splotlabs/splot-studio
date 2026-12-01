@@ -217,7 +217,6 @@ pub(crate) struct Overlay {
     pub(crate) cache: FrameBlockCache,
     refinement_queue: VecDeque<BlockRect>,
     refinement_queries_used: usize,
-    pub(crate) refinement_budget_hit: bool,
     pub(crate) details: Option<Box<BlockEvidence>>,
     coefficient_reply: Option<Box<CoefficientCapture>>,
     pub(crate) coefficient_index: usize,
@@ -287,7 +286,7 @@ impl Overlay {
     fn hit(&self, x: u32, y: u32) -> Option<Key> {
         self.records()
             .into_iter()
-            .filter(|(record, _)| record.visible.is_some_and(|r| contains(r, x, y)))
+            .filter(|(record, _)| record.visible.is_some_and(|r| rect_contains_point(r, x, y)))
             .min_by_key(|(record, key)| {
                 let rect = geometry(record);
                 (
@@ -385,7 +384,6 @@ impl Overlay {
         self.cache.clear();
         self.refinement_queue.clear();
         self.refinement_queries_used = 0;
-        self.refinement_budget_hit = false;
         self.details = None;
         self.clear_coefficients();
         self.notice = None;
@@ -511,7 +509,6 @@ impl Analysis {
         self.cancel_overlay(&mut out);
         self.overlay.refinement_queue.clear();
         self.overlay.refinement_queries_used = 0;
-        self.overlay.refinement_budget_hit = false;
         self.overlay.picture = picture;
         self.overlay.notice = None;
         self.dirty = true;
@@ -610,6 +607,9 @@ impl Analysis {
                 {
                     self.cancel_overlay(&mut out);
                 }
+                if self.overlay.pending.is_none() {
+                    self.dispatch_next_refinement(&mut out);
+                }
             }
             BlockOverlayInput::Tool(index) => self.overlay.tool = index.clamp(0, 3),
             BlockOverlayInput::Pick { .. } => self.pick_overlay(picture, point, view, &mut out),
@@ -691,7 +691,6 @@ impl Analysis {
             let covered = self.overlay.cache.is_point_covered(x, y);
             let selected = self.overlay.hit(x, y);
             if !covered {
-                self.overlay.refinement_queue.clear();
                 self.overlay.selected = None;
                 self.overlay.details = None;
                 self.overlay.clear_coefficients();
@@ -792,7 +791,6 @@ impl Analysis {
             }
             if self.overlay.refinement_queries_used >= MAX_REFINEMENT_QUERIES_PER_VIEW {
                 self.overlay.refinement_queue.push_front(clipped);
-                self.overlay.refinement_budget_hit = true;
                 return false;
             }
             self.overlay.refinement_queries_used += 1;
@@ -867,12 +865,21 @@ impl Analysis {
             },
             max_bytes: MAX_BLOCK_BYTES,
         };
-        self.cancel_overlay(out);
+        self.preempt_overlay(out);
         let request = self.send(picture.document, Asked::Overlay(query), out, |document| {
             Command::AnalysisBlocks { document, query }
         });
         self.overlay.pending = Some((request, capture));
         self.overlay.notice = None;
+    }
+
+    fn preempt_overlay(&mut self, out: &mut Vec<Effect>) {
+        if let Some((_, Capture::Region(rect))) = self.overlay.pending {
+            self.overlay.refinement_queue.push_front(rect);
+            self.overlay.refinement_queries_used =
+                self.overlay.refinement_queries_used.saturating_sub(1);
+        }
+        self.cancel_overlay(out);
     }
 
     pub(super) fn cancel_overlay(&mut self, out: &mut Vec<Effect>) {
@@ -945,7 +952,7 @@ impl Analysis {
                                 .overlay
                                 .picture
                                 .and_then(|p| p.viewport.region())
-                                .is_some_and(|region| contains(block_rect(region), x, y))
+                                .is_some_and(|region| rect_contains_point(block_rect(region), x, y))
                         {
                             self.request_overlay(Capture::Point(x, y, selected.view), out);
                         }
@@ -1009,6 +1016,9 @@ impl Analysis {
                     self.overlay.details = Some(evidence);
                 }
             }
+        }
+        if self.overlay.pending.is_none() {
+            self.dispatch_next_refinement(out);
         }
     }
 
@@ -1078,10 +1088,6 @@ const fn block_rect(rect: SampleRect) -> BlockRect {
         width: rect.width,
         height: rect.height,
     }
-}
-
-const fn contains(rect: BlockRect, x: u32, y: u32) -> bool {
-    x >= rect.x && y >= rect.y && x - rect.x < rect.width && y - rect.y < rect.height
 }
 
 fn eligible(mode: Mode, plane: SamplePlane, record: &BlockRecord) -> bool {

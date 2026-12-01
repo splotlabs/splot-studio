@@ -44,7 +44,6 @@ pub(super) fn open(rig: &mut Rig, scratch: &Scratch, name: &str, bytes: &[u8]) {
         stage: PictureBox::clamped(200, 160),
         thumb: PictureBox::clamped(64, 36),
     });
-    rig.session.analysis_input(Input::TogglePlayback);
     rig.settle("the paused picture", |session| {
         session.preview().view().state == StageState::Picture
             && session.preview().view().viewer.can_sample

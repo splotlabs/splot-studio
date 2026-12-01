@@ -136,51 +136,44 @@ pub struct Journal {
 /// Persisted Analyze workbench layout preferences (top-level journal only,
 /// never embedded in [`JournalView`] or investigation files).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct WorkbenchPrefs {
     /// Active Analyze task index (`0..=3`).
-    #[serde(default)]
     pub task: i32,
     /// Active contextual detail view inside Inspect (`0`, `3..=7`).
-    #[serde(default)]
     pub inspect_detail: i32,
     /// Left structural navigator open in Inspect.
-    #[serde(default)]
     pub navigator_open: bool,
     /// Right contextual inspector open in Inspect.
-    #[serde(default = "default_true")]
     pub inspector_open: bool,
     /// Bottom navigation dock open in Inspect.
-    #[serde(default = "default_true")]
     pub dock_open: bool,
     /// Optional hex byte drawer open inside Inspect.
-    #[serde(default)]
     pub inspect_bytes_open: bool,
     /// Left navigator logical width.
-    #[serde(default = "default_navigator_width")]
     pub navigator_width: u16,
     /// Right inspector logical width.
-    #[serde(default = "default_inspector_width")]
     pub inspector_width: u16,
     /// Bottom dock logical height.
-    #[serde(default = "default_dock_height")]
     pub dock_height: u16,
 }
 
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_navigator_width() -> u16 {
-    220
-}
-
-const fn default_inspector_width() -> u16 {
-    320
-}
-
-const fn default_dock_height() -> u16 {
-    188
+impl Default for WorkbenchPrefs {
+    fn default() -> Self {
+        let d = WorkbenchLayout::default();
+        Self {
+            task: d.task.as_index(),
+            inspect_detail: d.inspect_detail.as_index(),
+            navigator_open: d.navigator_open,
+            inspector_open: d.inspector_open,
+            dock_open: d.dock_open,
+            inspect_bytes_open: d.inspect_bytes_open,
+            navigator_width: d.navigator_width,
+            inspector_width: d.inspector_width,
+            dock_height: d.dock_height,
+        }
+    }
 }
 
 impl WorkbenchPrefs {

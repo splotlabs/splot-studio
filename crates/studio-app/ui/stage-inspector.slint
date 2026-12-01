@@ -216,25 +216,29 @@ export component StageControls inherits ScrollView {
                 selected => { StageInspector.choose(true, self.current-index); }
             }
             HorizontalLayout {
-                spacing: Tokens.space-2;
+                spacing: Tokens.space-1;
                 ComboBox {
+                    min-width: 96px;
+                    preferred-width: 122px;
                     model: ["A and B", "Signed B − A", "Absolute |B − A|"];
                     current-index <=> StageInspector.mode;
                     accessible-label: "Comparison mode";
                     selected => { StageInspector.choose-mode(self.current-index); }
                 }
                 ComboBox {
+                    min-width: 54px;
+                    preferred-width: 66px;
+                    max-width: 80px;
                     model: ["Fit", "2×", "4×", "8×"];
                     current-index <=> StageInspector.zoom;
                     accessible-label: "Linked zoom";
                     selected => { StageInspector.choose-zoom(self.current-index); }
                 }
-            }
-            HorizontalLayout {
-                spacing: Tokens.space-2;
-                Caption { text: StageInspector.mode == 0 ? "Display gain" : "Difference gain"; vertical-alignment: center; }
                 ComboBox {
-                    model: ["1×", "4×", "16×"];
+                    min-width: 72px;
+                    preferred-width: 86px;
+                    max-width: 96px;
+                    model: ["Gain 1×", "Gain 4×", "Gain 16×"];
                     current-index <=> StageInspector.gain;
                     accessible-label: StageInspector.mode == 0 ? "Display gain" : "Difference gain";
                     accessible-description: "Display gain changes the image only.";

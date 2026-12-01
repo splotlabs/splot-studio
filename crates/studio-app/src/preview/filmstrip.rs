@@ -10,19 +10,19 @@
 //! backward seeks. Foreground stage, reference, playback, and sample work
 //! always take precedence.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet, VecDeque};
 
-use studio_domain::preview::{PictureBox, PictureFrame, PictureTarget, PictureView};
+use studio_domain::preview::{
+    PictureBox, PictureFrame, PictureOptions, PictureTarget, PictureView,
+};
 
 use super::{Effect, Key, Preview, Purpose, Sent, Subject};
 use crate::engine::Picture;
 use crate::present::preview as text;
 
-/// Logical pixel dimensions of one filmstrip thumbnail image.
-pub const FILMSTRIP_LOGICAL: (f32, f32) = (96.0, 54.0);
-
 const MIN_VISIBLE: u32 = 3;
 const MAX_VISIBLE: u32 = 24;
+const MAX_FILMSTRIP_FAILURES: usize = 2048;
 
 /// User interaction with the Analyze thumbnail filmstrip.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,8 +70,6 @@ pub enum FilmstripCellState {
     Picture,
     /// Decoding this ordinal failed; not retried automatically.
     Unavailable,
-    /// The stream has no displayable output for this slot.
-    NoOutput,
 }
 
 /// Display view of one visible filmstrip cell.
@@ -109,14 +107,57 @@ pub struct FilmstripView<'a> {
     pub total: u64,
     /// First visible zero-based ordinal.
     pub first_visible: u64,
-    /// Visible cell count.
-    pub visible_count: u32,
     /// Whether the viewport follows active frame changes automatically.
     pub following: bool,
     /// Concise status line for the filmstrip header.
     pub status: String,
     /// Visible cells in ascending output order.
     pub items: Vec<FilmstripCellView<'a>>,
+}
+
+type FailureKey = (u64, PictureOptions, PictureBox);
+
+#[derive(Debug, Default)]
+pub(super) struct FilmstripFailures {
+    set: HashSet<FailureKey>,
+    order: VecDeque<FailureKey>,
+}
+
+impl FilmstripFailures {
+    fn from_key(key: &Key) -> Option<FailureKey> {
+        match key.frame {
+            PictureFrame::Index { index } => Some((index, key.options, key.size)),
+            PictureFrame::Poster => None,
+        }
+    }
+
+    pub(super) fn record(&mut self, key: &Key) {
+        let Some(entry) = Self::from_key(key) else {
+            return;
+        };
+        if !self.set.insert(entry) {
+            return;
+        }
+        self.order.push_back(entry);
+        while self.order.len() > MAX_FILMSTRIP_FAILURES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.set.remove(&oldest);
+            }
+        }
+    }
+
+    pub(super) fn contains(&self, key: &Key) -> bool {
+        Self::from_key(key).is_some_and(|entry| self.set.contains(&entry))
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.set.clear();
+        self.order.clear();
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.set.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -126,7 +167,7 @@ pub(super) struct FilmstripState {
     pub(super) first_visible: u64,
     pub(super) visible_count: u32,
     pub(super) following: bool,
-    pub(super) failures: Vec<Key>,
+    pub(super) failures: FilmstripFailures,
     pub(super) timeline_total: Option<u64>,
     pub(super) meta: BTreeMap<u64, FilmstripMeta>,
 }
@@ -139,7 +180,7 @@ impl Default for FilmstripState {
             first_visible: 0,
             visible_count: 8,
             following: true,
-            failures: Vec::new(),
+            failures: FilmstripFailures::default(),
             timeline_total: None,
             meta: BTreeMap::new(),
         }
@@ -162,9 +203,6 @@ impl Preview {
     }
 
     pub(super) fn reset_filmstrip(&mut self, document: Option<u64>) {
-        if self.filmstrip.document == document {
-            return;
-        }
         self.filmstrip.document = document;
         self.filmstrip.first_visible = 0;
         self.filmstrip.following = true;
@@ -187,6 +225,7 @@ impl Preview {
         &mut self,
         document: u64,
         total_outputs: Option<u64>,
+        complete: bool,
         meta: Vec<FilmstripMeta>,
     ) -> Vec<Effect> {
         if self.document_id() != Some(document) {
@@ -196,6 +235,14 @@ impl Preview {
         self.filmstrip.enabled = true;
         if self.filmstrip.timeline_total != total_outputs {
             self.filmstrip.timeline_total = total_outputs;
+            changed = true;
+        }
+        if complete
+            && self.frames.is_none()
+            && let Some(total) = total_outputs.filter(|&n| n > 0)
+        {
+            self.frames = Some(total);
+            self.dirty.view = true;
             changed = true;
         }
         let mut map = BTreeMap::new();
@@ -269,7 +316,9 @@ impl Preview {
                 self.filmstrip.following = true;
                 let mut out = self.pause_document();
                 if to_end {
-                    out.extend(self.input(super::Input::End));
+                    if let Some(last) = self.filmstrip_total().checked_sub(1) {
+                        out.extend(self.input(super::Input::Seek(last)));
+                    }
                 } else {
                     out.extend(self.input(super::Input::SeekOutput(1)));
                 }
@@ -324,7 +373,7 @@ impl Preview {
         )
     }
 
-    fn filmstrip_total(&self) -> u64 {
+    pub(super) fn filmstrip_total(&self) -> u64 {
         if self.document_id().is_none() {
             return 0;
         }
@@ -377,14 +426,12 @@ impl Preview {
 
     /// Current display state of the Analyze thumbnail filmstrip.
     #[must_use]
-    #[allow(clippy::too_many_lines)]
     pub fn filmstrip(&self) -> FilmstripView<'_> {
         let Some(_doc) = self.document_id() else {
             return FilmstripView {
                 available: false,
                 total: 0,
                 first_visible: 0,
-                visible_count: self.filmstrip.visible_count,
                 following: true,
                 status: String::new(),
                 items: Vec::new(),
@@ -415,96 +462,124 @@ impl Preview {
         let mut cached_in_view = 0_u64;
         let mut items = Vec::with_capacity(usize::try_from(end - first_visible).unwrap_or(0));
         for ordinal in first_visible..end {
-            let key = self.filmstrip_key(ordinal);
-            let cached = key.as_ref().and_then(|k| self.cache.peek(k));
-            let failed = key
-                .as_ref()
-                .is_some_and(|k| self.filmstrip.failures.contains(k));
-            let state = if cached.is_some() {
+            let item = self.filmstrip_cell(ordinal, committed, pending, decoding_ordinal);
+            if item.state == FilmstripCellState::Picture {
                 cached_in_view += 1;
-                FilmstripCellState::Picture
-            } else if failed {
-                FilmstripCellState::Unavailable
-            } else if decoding_ordinal == Some(ordinal) {
-                FilmstripCellState::Decoding
-            } else {
-                FilmstripCellState::Queued
-            };
-            let meta = self.filmstrip.meta.get(&ordinal);
-            let rap = meta.is_some_and(|m| m.rap);
-            let redisplay = meta.is_some_and(|m| m.redisplay)
-                || cached.and_then(|p| p.header.output).is_some_and(|o| {
-                    o.showing_offset.is_some() && o.showing_offset != o.coded_offset
-                });
-            let time_text = meta
-                .and_then(|m| m.time_text.clone())
-                .or_else(|| {
-                    cached
-                        .and_then(|p| p.header.time)
-                        .map(text::time)
-                        .filter(|s| !s.is_empty())
-                })
-                .unwrap_or_default();
-            let is_committed = committed == Some(ordinal);
-            let is_pending = pending == Some(ordinal);
-            let one_based = ordinal.saturating_add(1);
-            let label = format!("#{one_based}");
-            let mut accessible = format!("Output {one_based}");
-            if !time_text.is_empty() {
-                accessible.push_str(", ");
-                accessible.push_str(&time_text);
             }
-            if rap {
-                accessible.push_str(", random access point");
-            }
-            if redisplay {
-                accessible.push_str(", redisplayed frame");
-            }
-            if is_committed {
-                accessible.push_str(", showing");
-            } else if is_pending {
-                accessible.push_str(", loading");
-            }
-            items.push(FilmstripCellView {
-                ordinal,
-                label,
-                time_text,
-                rap,
-                redisplay,
-                committed: is_committed,
-                pending: is_pending,
-                state,
-                picture: cached,
-                accessible,
-            });
+            items.push(item);
         }
-        let status = if total == 0 {
-            "Waiting for decoded outputs…".to_owned()
-        } else if decoding_ordinal.is_some() {
-            format!(
-                "Outputs {}–{} of {} · decoding thumbnails ({}/{})",
-                first_visible.saturating_add(1),
-                end,
-                total,
-                cached_in_view,
-                end.saturating_sub(first_visible)
-            )
-        } else {
-            format!(
-                "Outputs {}–{} of {}",
-                first_visible.saturating_add(1),
-                end,
-                total
-            )
-        };
+        let status = filmstrip_status(
+            total,
+            first_visible,
+            end,
+            decoding_ordinal.is_some(),
+            cached_in_view,
+        );
         FilmstripView {
             available: true,
             total,
             first_visible,
-            visible_count,
             following: self.filmstrip.following,
             status,
             items,
         }
+    }
+
+    fn filmstrip_cell(
+        &self,
+        ordinal: u64,
+        committed: Option<u64>,
+        pending: Option<u64>,
+        decoding_ordinal: Option<u64>,
+    ) -> FilmstripCellView<'_> {
+        let key = self.filmstrip_key(ordinal);
+        let cached = key.as_ref().and_then(|k| self.cache.peek(k));
+        let failed = key
+            .as_ref()
+            .is_some_and(|k| self.filmstrip.failures.contains(k));
+        let state = if cached.is_some() {
+            FilmstripCellState::Picture
+        } else if failed {
+            FilmstripCellState::Unavailable
+        } else if decoding_ordinal == Some(ordinal) {
+            FilmstripCellState::Decoding
+        } else {
+            FilmstripCellState::Queued
+        };
+        let meta = self.filmstrip.meta.get(&ordinal);
+        let rap = meta.is_some_and(|m| m.rap);
+        let redisplay = meta.is_some_and(|m| m.redisplay)
+            || cached
+                .and_then(|p| p.header.output)
+                .is_some_and(|o| o.showing_offset.is_some() && o.showing_offset != o.coded_offset);
+        let time_text = meta
+            .and_then(|m| m.time_text.clone())
+            .or_else(|| {
+                cached
+                    .and_then(|p| p.header.time)
+                    .map(text::time)
+                    .filter(|s| !s.is_empty())
+            })
+            .unwrap_or_default();
+        let is_committed = committed == Some(ordinal);
+        let is_pending = pending == Some(ordinal);
+        let one_based = ordinal.saturating_add(1);
+        let label = format!("#{one_based}");
+        let mut accessible = format!("Output {one_based}");
+        if !time_text.is_empty() {
+            accessible.push_str(", ");
+            accessible.push_str(&time_text);
+        }
+        if rap {
+            accessible.push_str(", random access point");
+        }
+        if redisplay {
+            accessible.push_str(", redisplayed frame");
+        }
+        if is_committed {
+            accessible.push_str(", showing");
+        } else if is_pending {
+            accessible.push_str(", loading");
+        }
+        FilmstripCellView {
+            ordinal,
+            label,
+            time_text,
+            rap,
+            redisplay,
+            committed: is_committed,
+            pending: is_pending,
+            state,
+            picture: cached,
+            accessible,
+        }
+    }
+}
+
+fn filmstrip_status(
+    total: u64,
+    first_visible: u64,
+    end: u64,
+    decoding: bool,
+    cached_in_view: u64,
+) -> String {
+    if total == 0 {
+        "Waiting for decoded outputs…".to_owned()
+    } else if decoding {
+        format!(
+            "Outputs {}–{} of {} · decoding thumbnails ({}/{})",
+            first_visible.saturating_add(1),
+            end,
+            total,
+            cached_in_view,
+            end.saturating_sub(first_visible)
+        )
+    } else {
+        format!(
+            "Outputs {}–{} of {}",
+            first_visible.saturating_add(1),
+            end,
+            total
+        )
     }
 }

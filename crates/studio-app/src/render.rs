@@ -639,7 +639,6 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
     ui.set_available(strip.available);
     ui.set_total(i32::try_from(strip.total).unwrap_or(i32::MAX));
     ui.set_first_visible(i32::try_from(strip.first_visible).unwrap_or(i32::MAX));
-    ui.set_visible_count(i32::try_from(strip.visible_count).unwrap_or(8));
     ui.set_following(strip.following);
     ui.set_status(strip.status.into());
     let items: Vec<FilmstripItem> = strip
@@ -658,7 +657,6 @@ pub fn render_filmstrip(window: &AppWindow, preview: &Preview) {
                 crate::preview::FilmstripCellState::Decoding => FilmstripCellState::Decoding,
                 crate::preview::FilmstripCellState::Picture => FilmstripCellState::Picture,
                 crate::preview::FilmstripCellState::Unavailable => FilmstripCellState::Unavailable,
-                crate::preview::FilmstripCellState::NoOutput => FilmstripCellState::NoOutput,
             },
             image: image(item.picture),
             accessible: item.accessible.into(),

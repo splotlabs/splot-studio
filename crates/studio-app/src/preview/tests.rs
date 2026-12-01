@@ -1487,7 +1487,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
     assert!(preview.cached_bytes() > 0);
 
     // Enable filmstrip viewport for 4 outputs starting at ordinal 0.
-    let start = preview.sync_filmstrip_timeline(7, Some(4), Vec::new());
+    let start = preview.sync_filmstrip_timeline(7, Some(4), true, Vec::new());
     let first = only(&start);
     assert!(matches!(
         first.command,
@@ -1555,7 +1555,7 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
 fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
-    let first = only(&preview.sync_filmstrip_timeline(7, Some(3), Vec::new())).request_id;
+    let first = only(&preview.sync_filmstrip_timeline(7, Some(3), false, Vec::new())).request_id;
     assert_eq!(preview.document_request_generation(), None);
 
     // Foreground stage seek preempts in-flight filmstrip decode immediately.
@@ -1566,14 +1566,188 @@ fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     none(preview.picture(output_picture(first, 0, None)));
     // Once stage settles, background filmstrip resumes.
     let resumed = preview.picture(output_picture(seek, 1, None));
-    assert_eq!(resumed.len(), 1);
+    let resumed_id = only(&resumed).request_id;
 
-    // Changing grain policy triggers stage decode under the new policy and drops old filmstrip failures.
+    // Fail the resumed filmstrip decode and verify cell 0 becomes Unavailable.
+    let next = preview.unavailable(resumed_id, PictureFailure::Unreadable, "bad grain");
+    assert_eq!(next.len(), 1);
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Unavailable
+    );
+
+    // Changing grain policy triggers stage decode under the new policy and clears old filmstrip failures.
     let grain = only(&preview.input(Input::Grain(GrainPolicy::Skip))).request_id;
     assert_ne!(grain, seek);
+    let mut grain_pic = output_picture(grain, 1, None);
+    grain_pic.header.options.grain = GrainPolicy::Skip;
+    let retried = preview.picture(grain_pic);
+    assert!(matches!(
+        only(&retried).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Decoding
+    );
 
     // Closing the document evicts all cached document pictures.
     let _ = preview.sync(Scene::default());
     assert_eq!(preview.cached_bytes(), 0);
     assert!(!preview.filmstrip().available);
+}
+
+#[test]
+fn filmstrip_worker_crash_records_failure_without_looping_max_deaths() {
+    let (mut preview, opening) = shown(document_subject(9));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let first_effects = preview.sync_filmstrip_timeline(9, Some(3), true, Vec::new());
+    let first = only(&first_effects);
+    assert!(matches!(
+        first.command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+
+    // Crash during filmstrip cell 0 marks cell 0 failed and advances to cell 1.
+    let after_crash = preview.process_ended("signal 11", false);
+    assert!(matches!(
+        only(&after_crash).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 1 },
+            ..
+        }
+    ));
+    assert_eq!(
+        preview.filmstrip().items[0].state,
+        FilmstripCellState::Unavailable
+    );
+    assert_eq!(preview.view().state, StageState::Picture);
+}
+
+#[test]
+fn filmstrip_allows_stage_inspection_and_sample_preempts_and_resumes_filmstrip() {
+    let (mut preview, opening) = shown(document_subject(11));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let film_effects = preview.sync_filmstrip_timeline(11, Some(3), true, Vec::new());
+    let film_req = only(&film_effects);
+    assert!(preview.view().viewer.can_sample);
+    assert!(preview.block_picture().is_some());
+
+    // Foreground sample preempts in-flight filmstrip decode.
+    let sample_effects = preview.input(Input::ReadSample {
+        x: Some(2),
+        y: Some(3),
+    });
+    assert_eq!(sample_effects.len(), 2);
+    assert_eq!(sample_effects[0].request_id, film_req.request_id);
+    assert!(matches!(sample_effects[0].command, Command::StopPlayback));
+    let sample_gen = sample_effects[1].request_id;
+    assert!(matches!(
+        sample_effects[1].command,
+        Command::PictureSample { .. }
+    ));
+
+    // Answering the sample resumes background filmstrip decoding.
+    let resumed = preview.sample_answer(
+        sample_gen,
+        0,
+        GrainPolicy::Apply,
+        SamplePoint {
+            plane: SamplePlane::Y,
+            x: 2,
+            y: 3,
+        },
+        120,
+    );
+    assert!(matches!(
+        only(&resumed).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 0 },
+            ..
+        }
+    ));
+
+    // ZoomToSample replaces the resumed filmstrip decode and preserves the answered sample.
+    let zoom_effects = preview.input(Input::ZoomToSample);
+    assert_eq!(zoom_effects.len(), 1);
+    assert!(matches!(zoom_effects[0].command, Command::Picture { .. }));
+    assert!(preview.view().viewer.sample_point.is_some());
+    let mut zoomed = output_picture(zoom_effects[0].request_id, 0, None);
+    zoomed.header.view = PictureView::Zoom {
+        x: 0,
+        y: 0,
+        factor: 8,
+    };
+    let _ = preview.picture(zoomed);
+    assert_eq!(
+        preview.view().viewer.sample_point,
+        Some(SamplePoint {
+            plane: SamplePlane::Y,
+            x: 2,
+            y: 3,
+        })
+    );
+}
+
+#[test]
+fn read_sample_while_playing_stops_playback_before_sending_sample() {
+    let (mut preview, opening) = shown(document_subject(12));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let play_effects = preview.input(Input::PlayPause);
+    let play = only(&play_effects);
+    assert!(matches!(play.command, Command::Play { .. }));
+    assert!(preview.view().playing);
+
+    let effects = preview.input(Input::ReadSample {
+        x: Some(1),
+        y: Some(1),
+    });
+    assert!(!preview.view().playing);
+    assert_eq!(effects.len(), 2);
+    assert!(matches!(effects[0].command, Command::StopPlayback));
+    assert!(matches!(effects[1].command, Command::PictureSample { .. }));
+}
+
+#[test]
+fn letterboxed_zoom_at_preserves_cursor_stage_position_and_small_stage_fits() {
+    // 512x256 frame letterboxed inside a 512x512 stage at Fit paints at y=128..384.
+    let stage = PictureBox::clamped(512, 512);
+    let frac = super::zoom_anchor_fraction(stage, 4, (512, 256), 256, 64, 512, 256);
+    // Pointer stage_y = 128 + 64.5 = 192.5 -> 192.5 / 512 = 0.3759765625
+    assert!((frac.1 - (192.5 / 512.0)).abs() < 1e-6, "frac={frac:?}");
+
+    // Tiny stage boxes clamp zoom > min(w, h) safely back to Fit.
+    let (mut preview, opening) = shown(document_subject(14));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.input(Input::Zoom(16));
+    let _ = preview.input(Input::Resized {
+        stage: PictureBox::clamped(8, 8),
+        thumb: PictureBox::clamped(8, 8),
+    });
+    assert_eq!(
+        preview.viewer.view(PictureBox::clamped(8, 8)),
+        PictureView::Fit
+    );
+}
+
+#[test]
+fn filmstrip_jump_end_seeks_last_known_output_without_container_frame_count() {
+    let (mut preview, opening) = shown(document_subject(13));
+    preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.sync_filmstrip_timeline(13, Some(5), false, Vec::new());
+
+    let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
+    assert!(matches!(
+        only(&jumped).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 4 },
+            ..
+        }
+    ));
 }
