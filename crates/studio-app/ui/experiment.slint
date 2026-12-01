@@ -8,7 +8,7 @@
 
 import { LineEdit, ScrollView } from "std-widgets.slint";
 import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 // One trial. `rank` says in words why it is not ranked, so the state does
@@ -367,7 +367,7 @@ export component ExperimentPanel inherits Rectangle {
                         };
                     }
 
-                    table := KeyboardFocus {
+                    table := PressFocus {
                         visible: Experiment.rows.length > 0;
                         enabled: self.visible;
                         height: self.visible ? rows.preferred-height : 0px;
@@ -453,7 +453,7 @@ export component ExperimentPanel inherits Rectangle {
                                     touch := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => {
-                                            table.focus();
+                                            table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                                             Experiment.select(row.index);
                                         }
                                     }

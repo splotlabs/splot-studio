@@ -38,9 +38,15 @@ export component KeyboardFocus inherits FocusScope {
 // of the element shows (`publish_focus_item` in i-slint-core 1.19.0). Thus
 // the child `point` holds the focus: after a press it is a zero-size point
 // at the press position, after Tab it is the whole control. The keys go
-// from `point` to this scope, which never takes the focus itself.
+// from `point` to this scope, which never takes the focus itself:
+// `focus()` focuses `point` at the full size, as Tab does. A guard
+// TouchArea sits above `point` (and beneath `@children`) to catch presses
+// between the control's touch areas while `point` keeps `focus-on-click: true`
+// for AccessKit's `Action::Focus` (`FocusReason::PointerClick`).
 export component PressFocus inherits FocusScope {
     out property <bool> ring: point.ring;
+    // The control has the focus: `has-focus` of this scope stays false.
+    out property <bool> focused: point.has-focus;
     // The press position, in the coordinates of this control.
     property <length> press-x;
     property <length> press-y;
@@ -49,6 +55,7 @@ export component PressFocus inherits FocusScope {
     callback focus-ended();
     focus-on-click: false;
     focus-on-tab-navigation: false;
+    forward-focus: point;
 
     // Focuses the control at the press position `x`, `y` in window
     // coordinates. A position outside the control, such as a row that the
@@ -57,6 +64,22 @@ export component PressFocus inherits FocusScope {
         self.press-x = max(0px, min(self.width, x - self.absolute-position.x));
         self.press-y = max(0px, min(self.height, y - self.absolute-position.y));
         self.pressed = true;
+        point.focus();
+    }
+
+    // Focuses the control at an unclamped press position `x`, `y` in window
+    // coordinates, for a sibling trigger (such as a graph above a table) that
+    // may be visible while the control itself is outside the viewport.
+    public function focus-point(x: length, y: length) {
+        self.press-x = x - self.absolute-position.x;
+        self.press-y = y - self.absolute-position.y;
+        self.pressed = true;
+        point.focus();
+    }
+
+    // Focuses the whole control, as Tab does, even if a press already focused it.
+    public function focus-all() {
+        self.pressed = false;
         point.focus();
     }
 
@@ -70,11 +93,22 @@ export component PressFocus inherits FocusScope {
         width: root.pressed ? 0 : root.width;
         height: root.pressed ? 0 : root.height;
         enabled: root.enabled;
-        // A press between the control's touch areas would focus all of it.
-        focus-on-click: false;
         focus-lost => {
             root.pressed = false;
             root.focus-ended();
         }
     }
+
+    // Catches a press between the control's touch areas before it reaches
+    // `point`, while `point` keeps `focus-on-click: true` for AccessKit's
+    // `Action::Focus` (`FocusReason::PointerClick`).
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        enabled: root.enabled;
+    }
+
+    @children
 }

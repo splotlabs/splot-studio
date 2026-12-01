@@ -11,7 +11,7 @@ import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 import {
     ActionButton,
     Caption,
@@ -330,7 +330,7 @@ component Inspector inherits KeyboardFocus {
 }
 
 // One page of the active evidence list. Rust owns its selection and paging.
-component EvidenceList inherits KeyboardFocus {
+component EvidenceList inherits PressFocus {
     callback copy(string);
 
     height: max(26px, Analysis.evidence-rows.length * 26px);
@@ -417,7 +417,7 @@ component EvidenceList inherits KeyboardFocus {
         hit := TouchArea {
             mouse-cursor: pointer;
             clicked => {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 Analysis.evidence-pick(i);
             }
         }

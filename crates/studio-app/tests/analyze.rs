@@ -809,6 +809,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     motion::inspect(&mut rig, &scratch);
     stages::inspect(&mut rig, &scratch, &clipboard);
     workbench::inspect(&mut rig, &scratch);
+    press_focus_keeps_analyze_scrolls(&mut rig);
 
     let stable_size = rig.window.window().size();
     for tab in 0..8 {
@@ -1314,4 +1315,368 @@ fn reference_picture(session: &Session, zoom: i32) -> bool {
                 && output.showing_offset == Some(71)
                 && output.sequence_offset == Some(47)
         })
+}
+
+/// Clicks the active `WorkspaceSwitch` tab (outside every `ScrollView`,
+/// unbound in this harness) to move focus off the current control without
+/// scrolling any pane.
+fn unfocus_via_workspace(rig: &Rig) {
+    let frame = rig.pixels();
+    let width = SIZE.0 as usize;
+    let is_accent = |x: usize, y: usize| {
+        let p = frame[y * width + x];
+        (p.r, p.g, p.b) == (0x63, 0x42, 0xD6)
+    };
+    let (ax, ay) = (0..90)
+        .flat_map(|y| (80..480).map(move |x| (x, y)))
+        .find(|&(x, y)| (0..14).all(|d| is_accent(x + d, y)))
+        .unwrap_or_else(|| unreachable!("WorkspaceSwitch active tab accent underline"));
+    rig.click((ax + 7, ay.saturating_sub(10)));
+    rig.animate();
+    assert!(
+        !rig.pixels()
+            .iter()
+            .any(|p| (p.r, p.g, p.b) == (0x0B, 0x72, 0xA8)),
+        "WorkspaceSwitch click at ({}, {}) did not move focus",
+        ax + 7,
+        ay.saturating_sub(10)
+    );
+}
+
+/// Scrolls the enclosing pane `ScrollView` (using wheel events at `scroll_pos`
+/// relative to the focused control's ring) until the pane clips the focused
+/// control, moves focus away, clicks the visible slice, and verifies the pane
+/// stayed still while `key` shows the control took keyboard focus (#223).
+fn click_cut_in_pane(
+    rig: &mut Rig,
+    at_top: bool,
+    scroll_offset_y: i32,
+    (x, depth): (usize, usize),
+    key: impl Into<SharedString>,
+) {
+    rig.animate();
+    let full = rig.ring();
+    let full_h = full.3.saturating_sub(full.1);
+    let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let scroll_x = full.0 + 3 + x;
+    let scroll_y = (at(full.1) + scroll_offset_y).max(4);
+    let window = rig.window.window();
+    let wheel = |delta: i32| {
+        #[allow(clippy::cast_precision_loss)]
+        window.dispatch_event(WindowEvent::PointerScrolled {
+            position: slint::LogicalPosition::new(scroll_x as f32, scroll_y as f32),
+            delta_x: 0.0,
+            delta_y: delta as f32,
+        });
+    };
+    let step = if at_top { -12 } else { 12 };
+    let mut cut = full;
+    for _ in 0..80 {
+        wheel(step);
+        let now = rig.ring();
+        let moved = if at_top {
+            at(now.3) - at(full.3)
+        } else {
+            at(now.1) - at(full.1)
+        };
+        let y = if at_top {
+            at(full.3) - 2 - at(depth) + moved
+        } else {
+            at(full.1) + 3 + at(depth) + moved
+        };
+        if (now.0, now.2) == (full.0, full.2)
+            && at(now.1) < y
+            && y < at(now.3)
+            && now.3.saturating_sub(now.1) <= full_h.saturating_sub(8)
+        {
+            cut = now;
+            break;
+        }
+    }
+    let moved = if at_top {
+        at(cut.3) - at(full.3)
+    } else {
+        at(cut.1) - at(full.1)
+    };
+    let y = if at_top {
+        at(full.3) - 2 - at(depth) + moved
+    } else {
+        at(full.1) + 3 + at(depth) + moved
+    };
+    assert!(
+        (cut.0, cut.2) == (full.0, full.2)
+            && at(cut.1) < y
+            && y < at(cut.3)
+            && cut.3.saturating_sub(cut.1) <= full_h.saturating_sub(8),
+        "the pane ScrollView did not cut the control: {full:?} moved by {moved} is {cut:?}"
+    );
+    // Unfocus without touching any ScrollView by clicking WorkspaceSwitch in
+    // the top chrome bar (unbound in this harness).
+    unfocus_via_workspace(rig);
+    rig.inputs.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let position = slint::LogicalPosition::new((full.0 + 3 + x) as f32, y as f32);
+    window.dispatch_event(WindowEvent::PointerMoved { position });
+    let before_press = rig.pixels();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    assert!(rig.animate() == before_press, "the pane scrolled on press");
+    rig.press(key);
+    assert_eq!(rig.ring(), cut, "the pane scrolled on press");
+    // Scroll back so later steps see the unscrolled pane.
+    wheel(-moved);
+    rig.animate();
+}
+
+/// Checks press-focus scroll stability for `EvidenceList` (inside
+/// `EvidencePane`'s `ScrollView`) and `ByteView` (inside `ByteWindowCard`'s
+/// horizontal `byte-scroll`) (#223).
+fn press_focus_keeps_analyze_scrolls(rig: &mut Rig) {
+    click_cut_byte_view(rig);
+    click_cut_evidence_list(rig);
+}
+
+fn click_cut_byte_view(rig: &mut Rig) {
+    // ByteView inside InspectInspectorPane's horizontal `byte-scroll`:
+    // at 320 px inspector width, the ~510 px ByteView is horizontally cut.
+    rig.session.analysis_input(Input::ChooseTask(0));
+    rig.session.analysis_input(Input::SetInspectorOpen(true));
+    rig.session.analysis_input(Input::SetInspectBytesOpen(true));
+    rig.idle("Inspect with inline bytes");
+    rig.tab_to(Key::RightArrow, |input| {
+        *input == Input::Cursor(studio_app::analysis::Step::Right)
+    });
+    rig.animate();
+    let full_bytes = rig.ring();
+    let window = rig.window.window();
+    // Scroll byte-scroll horizontally so ByteView is cut on both left and right,
+    // keeping part of the 64 px offset gutter visible on the left.
+    #[allow(clippy::cast_precision_loss)]
+    let scroll_pos = slint::LogicalPosition::new(
+        (full_bytes.0 + 40) as f32,
+        usize::midpoint(full_bytes.1, full_bytes.3) as f32,
+    );
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: scroll_pos,
+        delta_x: -16.0,
+        delta_y: 0.0,
+    });
+    rig.animate();
+    let cut_bytes = rig.ring();
+    // Unfocus ByteView via WorkspaceSwitch (outside every ScrollView, leaving
+    // no FocusRing anywhere in the window).
+    unfocus_via_workspace(rig);
+    // A press in the non-cell offset gutter (local x ~ 22 px inside 0..64 px)
+    // is caught by PressFocus's guard TouchArea without focusing `point` at
+    // full size or scrolling byte-scroll.
+    rig.inputs.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let gutter_pos =
+        slint::LogicalPosition::new((full_bytes.0 + 8) as f32, (full_bytes.1 + 3 + 10) as f32);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: gutter_pos,
+    });
+    let before_gutter = rig.pixels();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: gutter_pos,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: gutter_pos,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        rig.animate() == before_gutter,
+        "byte-scroll scrolled on non-cell ByteView press"
+    );
+    rig.press(Key::RightArrow);
+    assert!(
+        rig.inputs.borrow().is_empty(),
+        "non-cell gutter press should not focus ByteView: {:?}",
+        rig.inputs.borrow()
+    );
+    // Click byte cell 0 inside ByteView (local x ~ 80 px inside 72..92 px).
+    // Row 0's cursor cell updates its focus border on press; row 1 stays
+    // visually unchanged unless byte-scroll scrolled.
+    rig.inputs.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let byte_pos =
+        slint::LogicalPosition::new((full_bytes.0 + 66) as f32, (full_bytes.1 + 3 + 10) as f32);
+    window.dispatch_event(WindowEvent::PointerMoved { position: byte_pos });
+    let before_byte_press = rig.pixels();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: byte_pos,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: byte_pos,
+        button: PointerEventButton::Left,
+    });
+    let after_byte_click = rig.animate();
+    let width = SIZE.0 as usize;
+    let row1 = cut_bytes.1 + 3 + 27;
+    assert_eq!(
+        after_byte_click[row1 * width..(row1 + 1) * width],
+        before_byte_press[row1 * width..(row1 + 1) * width],
+        "byte-scroll scrolled horizontally on ByteView press"
+    );
+    rig.press(Key::RightArrow);
+    assert_eq!(
+        rig.ring(),
+        cut_bytes,
+        "byte-scroll scrolled horizontally on ByteView press"
+    );
+    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert!(
+        sent.contains(&Input::ByteClicked(0))
+            && sent.contains(&Input::Cursor(studio_app::analysis::Step::Right)),
+        "expected ByteClicked(0) and Cursor::Right after ByteView press, got {sent:?}"
+    );
+    // Native AccessKit Action::Focus (FocusReason::PointerClick) targeting the
+    // ByteView PressFocus node must focus ByteView and deliver keyboard input.
+    check_accesskit_focus_byte_view(rig);
+    rig.session
+        .analysis_input(Input::SetInspectBytesOpen(false));
+    rig.idle("close inline bytes");
+}
+
+fn find_accessible_item(
+    root: &slint::private_unstable_api::re_exports::ItemRc,
+    match_label: &impl Fn(&str) -> bool,
+) -> Option<slint::private_unstable_api::re_exports::ItemRc> {
+    use slint::private_unstable_api::re_exports::AccessibleStringProperty;
+    if root.is_visible()
+        && root
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|label| match_label(label.as_str()))
+    {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(item) = child {
+        if let Some(found) = find_accessible_item(&item, match_label) {
+            return Some(found);
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
+fn check_accesskit_focus_byte_view(rig: &Rig) {
+    use slint::private_unstable_api::re_exports::{FocusReason, ItemRc, WindowInner};
+    unfocus_via_workspace(rig);
+    rig.inputs.borrow_mut().clear();
+    let inner = WindowInner::from_pub(rig.window.window());
+    let root = ItemRc::new_root(
+        inner
+            .try_component()
+            .unwrap_or_else(|| unreachable!("window root component")),
+    );
+    let bytes = find_accessible_item(&root, &|label| label == "Bytes")
+        .unwrap_or_else(|| unreachable!("visible accessible ByteView"));
+    inner.set_focus_item(&bytes, true, FocusReason::PointerClick);
+    rig.animate();
+    rig.press(Key::RightArrow);
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::Cursor(studio_app::analysis::Step::Right)],
+        "AccessKit Action::Focus did not focus ByteView for keyboard input"
+    );
+}
+
+fn click_cut_evidence_list(rig: &mut Rig) {
+    // EvidenceList inside EvidencePane's ScrollView: grab a real EvidenceRow
+    // template from Syntax, switch to Findings (where EvidencePane is the sole
+    // list in the window), and populate 32 rows (832 px) so EvidencePane's
+    // ScrollView cuts EvidenceList.
+    rig.session.analysis_input(Input::ChooseTask(1));
+    rig.global().invoke_evidence_view(1);
+    rig.idle("Bitstream syntax rows");
+    let template = rig
+        .global()
+        .get_evidence_rows()
+        .row_data(0)
+        .unwrap_or_else(|| unreachable!("at least one syntax row"));
+    rig.session.analysis_input(Input::ChooseTask(3));
+    rig.idle("Findings task");
+    let rows: Vec<_> = (0..32)
+        .map(|i| {
+            let mut row = template.clone();
+            row.label = format!("finding {i}").into();
+            row.selected = i == 0;
+            row
+        })
+        .collect();
+    rig.global()
+        .set_evidence_rows(Rc::new(slint::VecModel::from(rows)).into());
+    rig.animate();
+    rig.tab_to(Key::DownArrow, |input| {
+        matches!(input, Input::EvidenceMove(_))
+    });
+    rig.animate();
+    let (ev_x, ev_y) = {
+        let frame = rig.pixels();
+        let width = SIZE.0 as usize;
+        let is_accent = |x: usize, y: usize| {
+            let p = frame[y * width + x];
+            (p.r, p.g, p.b) == (0x63, 0x42, 0xD6)
+        };
+        (0..SIZE.1 as usize - 18)
+            .flat_map(|y| (1..120).map(move |x| (x, y)))
+            .find(|&(x, y)| {
+                !is_accent(x - 1, y) && !is_accent(x + 4, y) && (0..18).all(|d| is_accent(x, y + d))
+            })
+            .unwrap_or_else(|| unreachable!("EvidenceList selected row accent bar"))
+    };
+    let window = rig.window.window();
+    // Scroll EvidencePane's ScrollView down by 60 px so row 0 is scrolled off
+    // the top edge while rows below remain visible.
+    #[allow(clippy::cast_precision_loss)]
+    let ev_scroll = slint::LogicalPosition::new((ev_x + 40) as f32, (ev_y + 40) as f32);
+    window.dispatch_event(WindowEvent::PointerScrolled {
+        position: ev_scroll,
+        delta_x: 0.0,
+        delta_y: -60.0,
+    });
+    rig.animate();
+    // Confirm row 0's accent bar moved off the top of EvidencePane's ScrollView.
+    let scrolled_frame = rig.pixels();
+    let scrolled_top = scrolled_frame[ev_y * SIZE.0 as usize + ev_x];
+    assert_ne!(
+        (scrolled_top.r, scrolled_top.g, scrolled_top.b),
+        (0x63, 0x42, 0xD6),
+        "EvidencePane ScrollView did not scroll row 0 off-screen"
+    );
+    // Unfocus EvidenceList via WorkspaceSwitch (outside every ScrollView).
+    unfocus_via_workspace(rig);
+    rig.inputs.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let ev_click = slint::LogicalPosition::new((ev_x + 40) as f32, (ev_y + 36) as f32);
+    window.dispatch_event(WindowEvent::PointerMoved { position: ev_click });
+    let before_ev_press = rig.pixels();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: ev_click,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: ev_click,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        rig.animate() == before_ev_press,
+        "EvidencePane ScrollView scrolled on EvidenceList press"
+    );
+    rig.press(Key::DownArrow);
+    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert!(
+        sent.contains(&Input::EvidencePick(3))
+            && sent.contains(&Input::EvidenceMove(studio_app::analysis::Step::Down)),
+        "expected EvidencePick(3) and EvidenceMove::Down, got {sent:?}"
+    );
 }

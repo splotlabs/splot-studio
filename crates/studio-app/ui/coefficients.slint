@@ -2,7 +2,7 @@
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import { ActionButton, Caption } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct CoefficientRow {
@@ -117,7 +117,7 @@ export component CoefficientsPane inherits VerticalLayout {
             values: ["X", "Y", "Scan", "Quantized", "Dequantized"];
         }
 
-        table := KeyboardFocus {
+        table := PressFocus {
             height: CoefficientView.rows.length * 24px;
             accessible-role: list;
             accessible-label: "Exact transform coefficients";
@@ -158,7 +158,7 @@ export component CoefficientsPane inherits VerticalLayout {
                 hit := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        table.focus();
+                        table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         CoefficientView.select(row.index);
                     }
                 }
