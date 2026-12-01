@@ -366,6 +366,7 @@ fn click_cut_trial_table_keeps_scroll(window: &AppWindow, platform: &MinimalSoft
     #[allow(clippy::cast_precision_loss)]
     let position = LogicalPosition::new((full.0 + 3 + 40) as f32, y as f32);
     native.dispatch_event(WindowEvent::PointerMoved { position });
+    let before_press = pixels(window, platform);
     native.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -375,6 +376,12 @@ fn click_cut_trial_table_keeps_scroll(window: &AppWindow, platform: &MinimalSoft
         button: PointerEventButton::Left,
     });
     animate(window, platform);
+    let width = SIZE.0 as usize;
+    assert_eq!(
+        pixels(window, platform)[cut.1 * width..cut.3 * width],
+        before_press[cut.1 * width..cut.3 * width],
+        "ExperimentPanel scrolled on press"
+    );
     press(window, Key::DownArrow);
     assert_eq!(
         ring(window, platform),
@@ -383,7 +390,7 @@ fn click_cut_trial_table_keeps_scroll(window: &AppWindow, platform: &MinimalSoft
     );
     let got: Vec<_> = events.borrow_mut().drain(..).collect();
     assert!(
-        got.iter().any(|(kind, _)| *kind == "select") && got.contains(&("step", 1)),
-        "expected select and step after click + DownArrow, got {got:?}"
+        got.contains(&("select", 0)) && got.contains(&("step", 1)),
+        "expected select(0) and step(1) after click + DownArrow, got {got:?}"
     );
 }

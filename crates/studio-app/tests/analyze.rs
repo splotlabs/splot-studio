@@ -1317,6 +1317,32 @@ fn reference_picture(session: &Session, zoom: i32) -> bool {
         })
 }
 
+/// Clicks the active `WorkspaceSwitch` tab (outside every `ScrollView`,
+/// unbound in this harness) to move focus off the current control without
+/// scrolling any pane.
+fn unfocus_via_workspace(rig: &Rig) {
+    let frame = rig.pixels();
+    let width = SIZE.0 as usize;
+    let is_accent = |x: usize, y: usize| {
+        let p = frame[y * width + x];
+        (p.r, p.g, p.b) == (0x63, 0x42, 0xD6)
+    };
+    let (ax, ay) = (0..90)
+        .flat_map(|y| (80..480).map(move |x| (x, y)))
+        .find(|&(x, y)| (0..14).all(|d| is_accent(x + d, y)))
+        .unwrap_or_else(|| unreachable!("WorkspaceSwitch active tab accent underline"));
+    rig.click((ax + 7, ay.saturating_sub(10)));
+    rig.animate();
+    assert!(
+        !rig.pixels()
+            .iter()
+            .any(|p| (p.r, p.g, p.b) == (0x0B, 0x72, 0xA8)),
+        "WorkspaceSwitch click at ({}, {}) did not move focus",
+        ax + 7,
+        ay.saturating_sub(10)
+    );
+}
+
 /// Scrolls the enclosing pane `ScrollView` (using wheel events at `scroll_pos`
 /// relative to the focused control's ring) until the pane clips the focused
 /// control, moves focus away, clicks the visible slice, and verifies the pane
@@ -1386,12 +1412,12 @@ fn click_cut_in_pane(
     );
     // Unfocus without touching any ScrollView by clicking WorkspaceSwitch in
     // the top chrome bar (unbound in this harness).
-    rig.click((200, 22));
-    rig.animate();
+    unfocus_via_workspace(rig);
     rig.inputs.borrow_mut().clear();
     #[allow(clippy::cast_precision_loss)]
     let position = slint::LogicalPosition::new((full.0 + 3 + x) as f32, y as f32);
     window.dispatch_event(WindowEvent::PointerMoved { position });
+    let before_press = rig.pixels();
     window.dispatch_event(WindowEvent::PointerPressed {
         position,
         button: PointerEventButton::Left,
@@ -1400,8 +1426,7 @@ fn click_cut_in_pane(
         position,
         button: PointerEventButton::Left,
     });
-    let after_click = rig.pixels();
-    assert!(rig.animate() == after_click, "the pane scrolled on press");
+    assert!(rig.animate() == before_press, "the pane scrolled on press");
     rig.press(key);
     assert_eq!(rig.ring(), cut, "the pane scrolled on press");
     // Scroll back so later steps see the unscrolled pane.
@@ -1430,7 +1455,8 @@ fn click_cut_byte_view(rig: &mut Rig) {
     rig.animate();
     let full_bytes = rig.ring();
     let window = rig.window.window();
-    // Scroll byte-scroll horizontally so ByteView is cut on both left and right.
+    // Scroll byte-scroll horizontally so ByteView is cut on both left and right,
+    // keeping part of the 64 px offset gutter visible on the left.
     #[allow(clippy::cast_precision_loss)]
     let scroll_pos = slint::LogicalPosition::new(
         (full_bytes.0 + 40) as f32,
@@ -1438,19 +1464,52 @@ fn click_cut_byte_view(rig: &mut Rig) {
     );
     window.dispatch_event(WindowEvent::PointerScrolled {
         position: scroll_pos,
-        delta_x: -48.0,
+        delta_x: -16.0,
         delta_y: 0.0,
     });
     rig.animate();
     let cut_bytes = rig.ring();
-    rig.press(Key::Backtab);
-    rig.animate();
-    // Click a visible byte cell inside ByteView.
+    // Unfocus ByteView via WorkspaceSwitch (outside every ScrollView, leaving
+    // no FocusRing anywhere in the window).
+    unfocus_via_workspace(rig);
+    // A press in the non-cell offset gutter (local x ~ 22 px inside 0..64 px)
+    // is caught by PressFocus's guard TouchArea without focusing `point` at
+    // full size or scrolling byte-scroll.
+    rig.inputs.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let gutter_pos =
+        slint::LogicalPosition::new((full_bytes.0 + 8) as f32, (full_bytes.1 + 3 + 10) as f32);
+    window.dispatch_event(WindowEvent::PointerMoved {
+        position: gutter_pos,
+    });
+    let before_gutter = rig.pixels();
+    window.dispatch_event(WindowEvent::PointerPressed {
+        position: gutter_pos,
+        button: PointerEventButton::Left,
+    });
+    window.dispatch_event(WindowEvent::PointerReleased {
+        position: gutter_pos,
+        button: PointerEventButton::Left,
+    });
+    assert!(
+        rig.animate() == before_gutter,
+        "byte-scroll scrolled on non-cell ByteView press"
+    );
+    rig.press(Key::RightArrow);
+    assert!(
+        rig.inputs.borrow().is_empty(),
+        "non-cell gutter press should not focus ByteView: {:?}",
+        rig.inputs.borrow()
+    );
+    // Click byte cell 0 inside ByteView (local x ~ 80 px inside 72..92 px).
+    // Row 0's cursor cell updates its focus border on press; row 1 stays
+    // visually unchanged unless byte-scroll scrolled.
     rig.inputs.borrow_mut().clear();
     #[allow(clippy::cast_precision_loss)]
     let byte_pos =
-        slint::LogicalPosition::new((cut_bytes.0 + 3 + 48) as f32, (cut_bytes.1 + 3 + 10) as f32);
+        slint::LogicalPosition::new((full_bytes.0 + 66) as f32, (full_bytes.1 + 3 + 10) as f32);
     window.dispatch_event(WindowEvent::PointerMoved { position: byte_pos });
+    let before_byte_press = rig.pixels();
     window.dispatch_event(WindowEvent::PointerPressed {
         position: byte_pos,
         button: PointerEventButton::Left,
@@ -1459,18 +1518,25 @@ fn click_cut_byte_view(rig: &mut Rig) {
         position: byte_pos,
         button: PointerEventButton::Left,
     });
-    let after_byte_click = rig.pixels();
-    assert!(
-        rig.animate() == after_byte_click,
+    let after_byte_click = rig.animate();
+    let width = SIZE.0 as usize;
+    let row1 = cut_bytes.1 + 3 + 27;
+    assert_eq!(
+        after_byte_click[row1 * width..(row1 + 1) * width],
+        before_byte_press[row1 * width..(row1 + 1) * width],
         "byte-scroll scrolled horizontally on ByteView press"
     );
     rig.press(Key::RightArrow);
+    assert_eq!(
+        rig.ring(),
+        cut_bytes,
+        "byte-scroll scrolled horizontally on ByteView press"
+    );
+    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
     assert!(
-        rig.inputs
-            .borrow_mut()
-            .drain(..)
-            .any(|input| input == Input::Cursor(studio_app::analysis::Step::Right)),
-        "ByteView did not take keyboard focus after press"
+        sent.contains(&Input::ByteClicked(0))
+            && sent.contains(&Input::Cursor(studio_app::analysis::Step::Right)),
+        "expected ByteClicked(0) and Cursor::Right after ByteView press, got {sent:?}"
     );
     rig.session
         .analysis_input(Input::SetInspectBytesOpen(false));
@@ -1541,12 +1607,12 @@ fn click_cut_evidence_list(rig: &mut Rig) {
         "EvidencePane ScrollView did not scroll row 0 off-screen"
     );
     // Unfocus EvidenceList via WorkspaceSwitch (outside every ScrollView).
-    rig.click((200, 22));
-    rig.animate();
+    unfocus_via_workspace(rig);
     rig.inputs.borrow_mut().clear();
     #[allow(clippy::cast_precision_loss)]
     let ev_click = slint::LogicalPosition::new((ev_x + 40) as f32, (ev_y + 36) as f32);
     window.dispatch_event(WindowEvent::PointerMoved { position: ev_click });
+    let before_ev_press = rig.pixels();
     window.dispatch_event(WindowEvent::PointerPressed {
         position: ev_click,
         button: PointerEventButton::Left,
@@ -1555,16 +1621,15 @@ fn click_cut_evidence_list(rig: &mut Rig) {
         position: ev_click,
         button: PointerEventButton::Left,
     });
-    let after_ev_click = rig.pixels();
     assert!(
-        rig.animate() == after_ev_click,
+        rig.animate() == before_ev_press,
         "EvidencePane ScrollView scrolled on EvidenceList press"
     );
     rig.press(Key::DownArrow);
     let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
     assert!(
-        sent.iter().any(|i| matches!(i, Input::EvidencePick(_)))
+        sent.contains(&Input::EvidencePick(3))
             && sent.contains(&Input::EvidenceMove(studio_app::analysis::Step::Down)),
-        "expected EvidencePick and EvidenceMove::Down, got {sent:?}"
+        "expected EvidencePick(3) and EvidenceMove::Down, got {sent:?}"
     );
 }

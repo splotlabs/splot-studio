@@ -161,17 +161,18 @@ fn click_cut_block_overlay(
 ) {
     // Clicking a BlockOverlayPanel row while summary-col's ScrollView cuts
     // `records` focuses `records` without scrolling (#223).
+    let expected = view(rig).get_first_row();
     super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
     assert!(
         actions
             .borrow()
             .iter()
-            .any(|action| matches!(action, BlockOverlayInput::Select(_)))
+            .any(|action| matches!(action, BlockOverlayInput::Select(row) if *row == expected))
             && actions
                 .borrow()
                 .iter()
                 .any(|action| matches!(action, BlockOverlayInput::Move(1))),
-        "BlockOverlayPanel records did not handle click + DownArrow: {:?}",
+        "BlockOverlayPanel records did not handle click({expected}) + DownArrow: {:?}",
         actions.borrow()
     );
     settle(rig, "cut block overlay row selection");
@@ -323,11 +324,11 @@ fn navigate_coefficient_table(
     let got = actions.take();
     assert!(
         got.iter()
-            .any(|action| matches!(action, BlockOverlayInput::SelectCoefficient(_)))
+            .any(|action| matches!(action, BlockOverlayInput::SelectCoefficient(0)))
             && got
                 .iter()
                 .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(1))),
-        "CoefficientsPane table did not handle click + DownArrow: {got:?}"
+        "CoefficientsPane table did not handle click(0) + DownArrow: {got:?}"
     );
     settle(rig, "cut coefficient row selection");
 }

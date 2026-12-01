@@ -39,7 +39,10 @@ export component KeyboardFocus inherits FocusScope {
 // the child `point` holds the focus: after a press it is a zero-size point
 // at the press position, after Tab it is the whole control. The keys go
 // from `point` to this scope, which never takes the focus itself:
-// `focus()` focuses `point` at the full size, as Tab does.
+// `focus()` focuses `point` at the full size, as Tab does. A guard
+// TouchArea sits above `point` (and beneath `@children`) to catch presses
+// between the control's touch areas while `point` keeps `focus-on-click: true`
+// for AccessKit's `Action::Focus` (`FocusReason::PointerClick`).
 export component PressFocus inherits FocusScope {
     out property <bool> ring: point.ring;
     // The control has the focus: `has-focus` of this scope stays false.
@@ -90,11 +93,22 @@ export component PressFocus inherits FocusScope {
         width: root.pressed ? 0 : root.width;
         height: root.pressed ? 0 : root.height;
         enabled: root.enabled;
-        // A press between the control's touch areas would focus all of it.
-        focus-on-click: false;
         focus-lost => {
             root.pressed = false;
             root.focus-ended();
         }
     }
+
+    // Catches a press between the control's touch areas before it reaches
+    // `point`, while `point` keeps `focus-on-click: true` for AccessKit's
+    // `Action::Focus` (`FocusReason::PointerClick`).
+    TouchArea {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        enabled: root.enabled;
+    }
+
+    @children
 }
