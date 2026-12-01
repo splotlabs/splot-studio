@@ -181,6 +181,14 @@ impl Timeline {
         })
     }
 
+    fn has_pending_explicit_target(&self) -> bool {
+        self.queued_target
+            .is_some_and(|(_, from_preview)| !from_preview)
+            || self
+                .next_selection
+                .is_some_and(|(_, _, from_preview)| !from_preview)
+    }
+
     pub(super) fn history(&self) -> Option<(u64, TimelineSelection)> {
         self.scan.zip(self.selection)
     }
@@ -382,7 +390,8 @@ impl Analysis {
 
     fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
         let timeline = &mut self.documents[at].timeline;
-        if timeline.scan.is_none() || timeline.cancelling {
+        if timeline.scan.is_none() || timeline.cancelling || timeline.has_pending_explicit_target()
+        {
             return;
         }
         let target = TimelineTarget::Output { index };
@@ -428,6 +437,9 @@ impl Analysis {
         let doc = &mut self.documents[at];
         let timeline = &mut doc.timeline;
         let Some(scan) = timeline.scan else { return };
+        if from_preview && timeline.has_pending_explicit_target() {
+            return;
+        }
         if timeline.collecting && !timeline.has_indexed_target(target) {
             if !from_preview {
                 timeline.notice = Some("Choose a frame from the indexed range.".into());

@@ -2369,3 +2369,46 @@ fn pending_goto_defers_auto_init_selection_sync_until_located() {
         commands(&resolved)
     );
 }
+
+#[test]
+fn preview_sync_does_not_overwrite_pending_explicit_timeline_selection() {
+    use studio_domain::timeline::{TimelineSelection, TimelineTarget};
+
+    let (mut analysis, engine) = opened(6);
+    let scan = start_timeline(&mut analysis);
+
+    let explicit = analysis.input(Input::TimelineSelect(TimelineTarget::Output { index: 2 }));
+    let locate_id = explicit[0].request_id;
+    assert!(matches!(
+        commands(&explicit)[..],
+        [Command::AnalysisTimelineLocate {
+            target: TimelineTarget::Output { index: 2 },
+            ..
+        }]
+    ));
+
+    // Preview sync while explicit request is in queued_target is ignored.
+    assert_eq!(analysis.input(Input::SyncTimelineOutput(0)), []);
+
+    let selection = TimelineSelection {
+        coded_ordinal: 2,
+        output_ordinal: Some(2),
+        coded_offset: 19,
+        showing_offset: Some(19),
+        time: None,
+    };
+    let link_effects = analysis.event(locate_id, timeline_reply(scan, selection));
+    assert!(
+        commands(&link_effects)
+            .iter()
+            .any(|cmd| matches!(cmd, Command::AnalysisLocate { .. })),
+        "expected AnalysisLocate for explicit selection, got {:?}",
+        commands(&link_effects)
+    );
+
+    // Preview sync while explicit request is awaiting AnalysisLocated in next_selection is ignored.
+    assert_eq!(analysis.input(Input::SyncTimelineOutput(0)), []);
+
+    engine.settle(&mut analysis, link_effects);
+    assert_eq!(doc(&analysis).timeline().selection(), Some(&selection));
+}
