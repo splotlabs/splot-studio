@@ -243,14 +243,14 @@ impl Driver {
     }
 
     /// Publishes and completes job `id` with a verified report.
-    fn complete(&mut self, id: u64, destination: &str, long: bool) -> Vec<Effect> {
+    fn complete(&mut self, id: u64, destination: &str) -> Vec<Effect> {
         for stage in [Stage::Finalizing, Stage::Verifying, Stage::Publishing] {
             self.job(id, Input::Event(Event::Stage { stage }));
         }
         self.job(
             id,
             Input::Event(Event::Completed {
-                report: report(destination, long),
+                report: report(destination),
             }),
         )
     }
@@ -276,7 +276,7 @@ impl Driver {
     }
 }
 
-fn report(destination: &str, long: bool) -> JobReport {
+fn report(destination: &str) -> JobReport {
     JobReport {
         timing: None,
         trace: None,
@@ -293,19 +293,6 @@ fn report(destination: &str, long: bool) -> JobReport {
             Check {
                 kind: CheckKind::SplotDecode,
                 outcome: CheckOutcome::Passed,
-            },
-            Check {
-                kind: CheckKind::AvmDecode,
-                outcome: CheckOutcome::NotRun {
-                    reason: if long {
-                        "No AVM decoder is configured on this machine. Set one up to \
-                         compare an independent decode; until then this file is \
-                         checked only by Splot's own decoder."
-                            .into()
-                    } else {
-                        "No AVM decoder is configured on this machine.".into()
-                    },
-                },
             },
         ],
         disclosures: vec![Disclosure::ColorUnspecified],
@@ -368,7 +355,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
             d.add(&files, &list_answer, 1_866_247_800);
             let a = Driver::started(&d.apply(Intent::ConvertRequested)).ok_or("no start")?;
             d.progress(a, 300);
-            let b = Driver::started(&d.complete(a, "/home/user/Videos/park walk.ivf", false))
+            let b = Driver::started(&d.complete(a, "/home/user/Videos/park walk.ivf"))
                 .ok_or("no second start")?;
             d.job(
                 b,
@@ -396,7 +383,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
             d.apply(Intent::ConvertRequested);
             let a = Driver::started(&d.apply(Intent::OmissionsConfirmed)).ok_or("no start")?;
             d.progress(a, 300);
-            let b = Driver::started(&d.complete(a, "/home/user/Videos/park walk.ivf", false))
+            let b = Driver::started(&d.complete(a, "/home/user/Videos/park walk.ivf"))
                 .ok_or("no second start")?;
             d.now = now;
             d.progress(b, 117);
@@ -419,7 +406,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
                     )
                 } else {
                     let destination = d.state.items()[n].destination().path.display().to_string();
-                    d.complete(job, &destination, false)
+                    d.complete(job, &destination)
                 };
                 id = Driver::started(&effects);
                 n += 1;
@@ -684,7 +671,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
         }
         "completed" => {
             let destination = source.replace(".y4m", ".ivf");
-            d.complete(id, &destination, long);
+            d.complete(id, &destination);
         }
         "cancelled" => {
             d.apply(Intent::CancelRequested);

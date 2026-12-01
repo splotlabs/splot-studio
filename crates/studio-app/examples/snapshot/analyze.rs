@@ -17,7 +17,7 @@
 //! from `STUDIO_PLAYBACK_FIXTURE` with the real preview engine. `analyze-sample`
 //! shows a decoded Y plane at 4× and an exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
-//! `analyze-layers` shows the layer inspector on an AVM content-interpretation fixture.
+//! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
 //! `analyze-overlay`, `analyze-transforms` and `analyze-quantizer` show a selected
 //! region on the decoded picture from `STUDIO_PLAYBACK_FIXTURE`.

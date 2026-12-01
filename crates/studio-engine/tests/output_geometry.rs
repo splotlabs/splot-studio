@@ -9,7 +9,7 @@ use std::fs;
 use std::sync::atomic::AtomicBool;
 
 use splot_encode::{BitDepth, Config, CroppingWindow, Encoder, Preset, SourceFrame, ThreadCount};
-use studio_domain::job::{CheckKind, CheckOutcome};
+use studio_domain::job::{Check, CheckKind, CheckOutcome};
 use studio_domain::settings::OutputKind;
 use studio_engine::output::PacketSink;
 use studio_engine::verify::{Expected, run};
@@ -86,11 +86,20 @@ fn check_output(depth: BitDepth, chroma: &'static str, sample_bytes: usize) -> T
             },
             &AtomicBool::new(false),
         )?;
-        for check in checks {
-            if matches!(check.kind, CheckKind::Structure | CheckKind::SplotDecode) {
-                assert_eq!(check.outcome, CheckOutcome::Passed, "{kind:?} {depth:?}");
-            }
-        }
+        assert_eq!(
+            checks,
+            vec![
+                Check {
+                    kind: CheckKind::Structure,
+                    outcome: CheckOutcome::Passed,
+                },
+                Check {
+                    kind: CheckKind::SplotDecode,
+                    outcome: CheckOutcome::Passed,
+                },
+            ],
+            "{kind:?} {depth:?}"
+        );
         let raw = common::decode(&path)?;
         // The crop leaves 31 × 23 luma samples and two 16 × 12 chroma planes.
         assert_eq!(

@@ -652,7 +652,7 @@ fn another_operating_point_reads_its_side_again() {
     );
 }
 
-/// The declared operating points and output counts of the AVM fixture
+/// The declared operating points and output counts of the AV2 conformance fixture
 /// `syn-msdo-ops-random-access.obu` (`studio-engine/tests/preview/fixtures`):
 /// 12 pictures at the stream default, 6 at global set 0, point 1. No Studio
 /// encode declares more than one operating point, so a test job claims the

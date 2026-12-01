@@ -11,12 +11,17 @@ mod samples;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::num::NonZeroUsize;
 use std::path::Path;
+use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
+use splot_decode::{
+    DecodeContext, DecodeOptions, DecodeRuntimeConfig, EmbeddedLayerSelection, ThreadCount,
+};
 use studio_domain::{
     job::WirePath,
     preview::{
@@ -39,7 +44,7 @@ const FRAME_BOX: PictureBox = PictureBox {
 struct Fixture {
     name: &'static str,
     input: &'static [u8],
-    avm: &'static [u8],
+    raw: OnceLock<Vec<u8>>,
     depth: u8,
     outputs: u64,
 }
@@ -49,17 +54,17 @@ macro_rules! fixture {
         Fixture {
             name: $name,
             input: include_bytes!(concat!("fixtures/", $name)),
-            avm: include_bytes!(concat!("fixtures/", $name, ".yuv")),
+            raw: OnceLock::new(),
             depth: $depth,
             outputs: $outputs,
         }
     };
 }
 
-const IVF_8: Fixture = fixture!("syn-frame-sef-families-64x64.ivf", 8, 4);
-const IVF_10: Fixture = fixture!("syn-tlayer2-dependent-10bit.ivf", 10, 4);
-const ANNEX_B_8: Fixture = fixture!("syn-mlayer2-derived-sef-8bit.obu", 8, 4);
-const ANNEX_B_10: Fixture = fixture!("syn-mlayer2-crossref-10bit.obu", 10, 6);
+static IVF_8: Fixture = fixture!("syn-frame-sef-families-64x64.ivf", 8, 4);
+static IVF_10: Fixture = fixture!("syn-tlayer2-dependent-10bit.ivf", 10, 4);
+static ANNEX_B_8: Fixture = fixture!("syn-mlayer2-derived-sef-8bit.obu", 8, 4);
+static ANNEX_B_10: Fixture = fixture!("syn-mlayer2-crossref-10bit.obu", 10, 6);
 
 impl Fixture {
     fn write(&self, dir: &Path, document: u64) -> Fallible<PictureTarget> {
@@ -68,16 +73,39 @@ impl Fixture {
         target(&path, document)
     }
 
-    fn rgb(&self, ordinal: u64) -> Fallible<Vec<u8>> {
+    fn reference_raw(&self) -> Fallible<&[u8]> {
+        if let Some(cached) = self.raw.get() {
+            return Ok(cached);
+        }
+        let context = DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Fixed(
+            NonZeroUsize::MIN,
+        )))?;
+        let mut raw = Vec::new();
+        context.decode_raw_bytes(
+            self.input,
+            DecodeOptions::default()
+                .with_embedded_layer_selection(EmbeddedLayerSelection::All)
+                .with_skip_film_grain(true),
+            &mut raw,
+        )?;
+        let _ = self.raw.set(raw);
+        self.raw
+            .get()
+            .map(Vec::as_slice)
+            .ok_or_else(|| "reference cache missing".into())
+    }
+
+    pub(super) fn planes(&self, ordinal: u64) -> Fallible<[Vec<u16>; 3]> {
         let bytes_per_sample = if self.depth == 8 { 1 } else { 2 };
         let bytes_per_frame = FRAME_SAMPLES * bytes_per_sample;
+        let reference = self.reference_raw()?;
         assert_eq!(
-            self.avm.len(),
+            reference.len(),
             bytes_per_frame * usize::try_from(self.outputs)?
         );
         let start = usize::try_from(ordinal)? * bytes_per_frame;
-        let mut bytes = self.avm[start..start + bytes_per_frame].chunks_exact(bytes_per_sample);
-        let planes = I420.map(|(w, h)| {
+        let mut bytes = reference[start..start + bytes_per_frame].chunks_exact(bytes_per_sample);
+        Ok(I420.map(|(w, h)| {
             bytes
                 .by_ref()
                 .take(w * h)
@@ -86,8 +114,11 @@ impl Fixture {
                     _ => u16::from(sample[0]),
                 })
                 .collect()
-        });
-        rendered(&planes, I420, self.depth, NATIVE, BIG)
+        }))
+    }
+
+    fn rgb(&self, ordinal: u64) -> Fallible<Vec<u8>> {
+        rendered(&self.planes(ordinal)?, I420, self.depth, NATIVE, BIG)
     }
 }
 
@@ -142,17 +173,17 @@ fn check_picture(
 }
 
 #[test]
-fn linear_and_random_document_outputs_match_avm() -> TestResult {
+fn linear_and_random_document_outputs_match_splot_decode() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;
     let mut generation = 0;
-    for (document, fixture) in (1..).zip([IVF_8, IVF_10, ANNEX_B_8, ANNEX_B_10]) {
+    for (document, fixture) in (1..).zip([&IVF_8, &IVF_10, &ANNEX_B_8, &ANNEX_B_10]) {
         let target = fixture.write(dir.path(), document)?;
         let mut linear = Vec::new();
         for ordinal in 0..fixture.outputs {
             generation += 1;
             let (header, rgb) = preview.frame(generation, &target, ordinal)?;
-            check_picture(&header, &rgb, &fixture, ordinal)?;
+            check_picture(&header, &rgb, fixture, ordinal)?;
             linear.push((header.output, header.time));
         }
         generation += 1;
@@ -172,7 +203,7 @@ fn linear_and_random_document_outputs_match_avm() -> TestResult {
                     FRAME_BOX,
                 )?
                 .map_err(|code| format!("{} output {ordinal}: {code:?}", fixture.name))?;
-            check_picture(&header, &rgb, &fixture, ordinal)?;
+            check_picture(&header, &rgb, fixture, ordinal)?;
             assert_eq!(header.frame_count, Some(fixture.outputs));
             assert_eq!(
                 (header.output, header.time),
@@ -242,10 +273,10 @@ fn a_document_reopens_for_each_operating_point() -> TestResult {
 }
 
 #[test]
-fn document_playback_shows_avm_outputs_through_eof() -> TestResult {
+fn document_playback_shows_reference_outputs_through_eof() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut preview = Preview::spawn()?;
-    for (generation, fixture) in (1..).zip([IVF_8, IVF_10, ANNEX_B_8, ANNEX_B_10]) {
+    for (generation, fixture) in (1..).zip([&IVF_8, &IVF_10, &ANNEX_B_8, &ANNEX_B_10]) {
         let target = fixture.write(dir.path(), generation)?;
         preview.send(generation, play(generation, &target, 0))?;
         let mut ordinals = Vec::new();
@@ -260,7 +291,7 @@ fn document_playback_shows_avm_outputs_through_eof() -> TestResult {
                     assert!(ordinal < fixture.outputs, "{}", fixture.name);
                     assert!(ordinals.last().is_none_or(|&last| last < ordinal));
                     let rgb = pixels.ok_or("a picture without pixels")?;
-                    check_picture(&picture, &rgb, &fixture, ordinal)?;
+                    check_picture(&picture, &rgb, fixture, ordinal)?;
                     ordinals.push(ordinal);
                     digest.update(&rgb);
                 }

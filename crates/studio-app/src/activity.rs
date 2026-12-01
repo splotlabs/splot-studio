@@ -464,10 +464,8 @@ mod tests {
             bytes: 12_345,
             published: None,
             checks: vec![Check {
-                kind: CheckKind::AvmDecode,
-                outcome: CheckOutcome::NotRun {
-                    reason: "AVM not available".into(),
-                },
+                kind: CheckKind::SplotDecode,
+                outcome: CheckOutcome::Passed,
             }],
             disclosures: Vec::new(),
         }

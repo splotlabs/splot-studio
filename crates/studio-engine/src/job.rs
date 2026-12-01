@@ -564,7 +564,7 @@ fn checked(
         .iter()
         .filter_map(|check| match &check.outcome {
             CheckOutcome::Failed { detail } => Some(format!("{:?}: {detail}", check.kind)),
-            _ => None,
+            CheckOutcome::Passed => None,
         })
         .collect();
     if failures.is_empty() {

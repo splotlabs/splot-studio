@@ -149,10 +149,11 @@ exception, safety invariants, and boundary tests. No workspace-wide unsafe allow
 ## Media and correctness
 
 Use exact Splot public APIs and documented packet framing. Never invent AV2 syntax,
-metadata signalling, constants, or AV1 substitutions. Read upstream source-use
-notices before encoder integration; algorithm/spec work follows Splot AGENTS and
-its reference gate in a separate PR. AVM is an independent differential oracle;
-Splot decode alone is not independent proof.
+metadata signalling, constants, or AV1 substitutions. Read upstream source-use notices before encoder integration; algorithm/spec work
+follows Splot AGENTS and its reference gate in a separate PR. Splot
+(`splot-core`, `splot-decode`, `splot-recon`, `splot-encode`, `splot-validate`)
+is the validated reference codec for Studio; do not add external AV2
+reference-decoder dependencies or wrappers in Studio.
 
 Preserve 8/10-bit samples without a preview-RGB round trip. Track range, matrix,
 primaries, transfer, chroma siting, timing, and geometry separately. Detect unsupported

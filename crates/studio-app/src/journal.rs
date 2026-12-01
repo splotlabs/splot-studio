@@ -38,6 +38,8 @@
 //! the reader does not report as null, not as 0. Version 20 adds optional
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
+//! Version 21 removes retired third-party decode checks from completed job
+//! reports.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -70,8 +72,8 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
-    Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile, SourceFacts,
-    SourceFingerprint, WirePath,
+    CheckKind, CheckOutcome, Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile,
+    SourceFacts, SourceFingerprint, WirePath,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
@@ -90,7 +92,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -896,9 +898,9 @@ pub fn load(path: &Path) -> Loaded {
             format!("unknown version {version}")
         }
         // Serde supplies additions and converts legacy Simple requests.
-        Ok(_) => match serde_json::from_slice::<Journal>(&bytes) {
+        Ok(Header { version }) => match parse_journal(&bytes, version) {
             Ok(journal) => return Loaded::Found(migrate(journal, &bytes)),
-            Err(e) => match without_view(&bytes) {
+            Err(e) => match without_view(&bytes, version) {
                 Some(journal) => {
                     // The copy is synced before any save can replace the file.
                     return match free_name(path).and_then(|copy| {
@@ -980,10 +982,65 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
     journal
 }
 
+/// Parses `bytes` for a journal of `version`, stripping retired check kinds
+/// from completed reports of versions earlier than 21.
+fn parse_journal(bytes: &[u8], version: u32) -> serde_json::Result<Journal> {
+    if version >= 21 {
+        return serde_json::from_slice(bytes);
+    }
+    let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
+    strip_retired_checks(&mut value);
+    serde_json::from_value(value)
+}
+
+/// Drops well-formed check records whose string `kind` is no longer a known
+/// [`CheckKind`] from completed items in pre-v21 journals. Malformed entries
+/// (non-string `kind`, missing or invalid `outcome`) are left untouched so
+/// deserialization still flags corruption.
+fn strip_retired_checks(value: &mut serde_json::Value) {
+    let Some(items) = value
+        .get_mut("items")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for item in items {
+        let Some(checks) = item
+            .pointer_mut("/state/report/checks")
+            .and_then(serde_json::Value::as_array_mut)
+        else {
+            continue;
+        };
+        checks.retain(|entry| !is_retired_check(entry));
+    }
+}
+
+fn is_retired_check(entry: &serde_json::Value) -> bool {
+    let Some(kind) = entry.get("kind").and_then(serde_json::Value::as_str) else {
+        return false;
+    };
+    let Some(outcome) = entry.get("outcome") else {
+        return false;
+    };
+    if serde_json::from_value::<CheckKind>(serde_json::Value::String(kind.to_owned())).is_ok() {
+        return false;
+    }
+    if serde_json::from_value::<CheckOutcome>(outcome.clone()).is_ok() {
+        return true;
+    }
+    outcome.get("outcome").and_then(serde_json::Value::as_str) == Some("not_run")
+        && outcome
+            .get("reason")
+            .is_some_and(serde_json::Value::is_string)
+}
+
 /// The journal in `bytes` with its view left out, when the rest parses.
-fn without_view(bytes: &[u8]) -> Option<Journal> {
+fn without_view(bytes: &[u8], version: u32) -> Option<Journal> {
     let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     value.as_object_mut()?.remove("view")?;
+    if version < 21 {
+        strip_retired_checks(&mut value);
+    }
     serde_json::from_value(value).ok()
 }
 
@@ -2350,6 +2407,55 @@ mod tests {
         assert_eq!(layout.navigator_width, WorkbenchLayout::NAV_RANGE.1);
         assert_eq!(layout.inspector_width, WorkbenchLayout::INSPECTOR_RANGE.0);
         assert_eq!(layout.dock_height, WorkbenchLayout::DOCK_RANGE.1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_20_journal_drops_retired_report_checks_on_migration() -> serde_json::Result<()> {
+        use studio_domain::job::Check;
+
+        let dir = Scratch::new("version-21");
+        let path = dir.path(FILE_NAME);
+        let mut old: serde_json::Value = serde_json::from_str(VERSION_1)?;
+        old["version"] = serde_json::json!(20);
+        old["items"][0]["state"]["report"]["checks"] = serde_json::json!([
+            {"kind": "structure", "outcome": {"outcome": "passed"}},
+            {"kind": "splot_decode", "outcome": {"outcome": "passed"}},
+            {"kind": "retired_external_decode", "outcome": {"outcome": "not_run", "reason": "not installed"}}
+        ]);
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let loaded = load(&path);
+        let Loaded::Found(migrated) = loaded else {
+            unreachable!("{loaded:?}");
+        };
+        assert_eq!(migrated.version, VERSION);
+        let JournalState::Completed { report, .. } = &migrated.items[0].state else {
+            unreachable!("{:?}", migrated.items[0].state);
+        };
+        assert_eq!(
+            report.checks,
+            vec![
+                Check {
+                    kind: CheckKind::Structure,
+                    outcome: CheckOutcome::Passed,
+                },
+                Check {
+                    kind: CheckKind::SplotDecode,
+                    outcome: CheckOutcome::Passed,
+                },
+            ]
+        );
+
+        // A pre-v21 journal with a malformed check entry is still moved aside.
+        let mut corrupt = old.clone();
+        corrupt["items"][0]["state"]["report"]["checks"] = serde_json::json!([{"kind": 123}]);
+        assert!(fs::write(&path, serde_json::to_vec(&corrupt)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+
+        // A current-version journal does not silently strip unknown check kinds.
+        old["version"] = serde_json::json!(VERSION);
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
         Ok(())
     }
 }

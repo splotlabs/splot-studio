@@ -57,7 +57,6 @@ fn encode_ok(
             [
                 (CheckKind::Structure, CheckOutcome::Passed),
                 (CheckKind::SplotDecode, CheckOutcome::Passed),
-                (CheckKind::AvmDecode, CheckOutcome::NotRun { .. }),
             ]
         ),
         "{outcomes:?}"

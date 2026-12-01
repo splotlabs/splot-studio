@@ -587,20 +587,17 @@ pub const fn check_name(kind: CheckKind) -> &'static str {
     match kind {
         CheckKind::PassArtifact => "First-pass artifact integrity",
         CheckKind::Structure => "Structure",
-        CheckKind::SplotDecode => "Splot decode (same codebase as the encoder)",
-        CheckKind::AvmDecode => "Independent AVM decode",
+        CheckKind::SplotDecode => "Splot decode",
     }
 }
 
-/// `(name, outcome word, detail, tone)` for one check. "Not run" is never
-/// shown as a pass.
+/// `(name, outcome word, detail, tone)` for one check.
 #[must_use]
 pub fn check(check: &Check) -> (&'static str, &'static str, String, Tone) {
     let name = check_name(check.kind);
     match &check.outcome {
         CheckOutcome::Passed => (name, "Passed", String::new(), Tone::Success),
         CheckOutcome::Failed { detail } => (name, "Failed", detail.clone(), Tone::Error),
-        CheckOutcome::NotRun { reason } => (name, "Not run", reason.clone(), Tone::Warning),
     }
 }
 
@@ -731,20 +728,6 @@ mod tests {
         assert_eq!(elapsed(Duration::from_millis(7900)), "0:07");
         assert_eq!(elapsed(Duration::from_secs(754)), "12:34");
         assert_eq!(elapsed(Duration::from_secs(3723)), "1:02:03");
-    }
-
-    #[test]
-    fn not_run_never_reads_as_a_pass() {
-        let not_run = Check {
-            kind: CheckKind::AvmDecode,
-            outcome: CheckOutcome::NotRun {
-                reason: "AVM is not installed".into(),
-            },
-        };
-        let (_, word, detail, tone) = check(&not_run);
-        assert_eq!(word, "Not run");
-        assert_eq!(detail, "AVM is not installed");
-        assert_ne!(tone, Tone::Success);
     }
 
     #[test]

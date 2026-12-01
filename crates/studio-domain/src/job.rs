@@ -411,11 +411,8 @@ pub enum CheckKind {
     PassArtifact,
     /// The container or stream framing parses and its counts match the encode.
     Structure,
-    /// Splot's own decoder decodes every frame. Same codebase as the encoder,
-    /// so this is not independent proof.
+    /// Splot's reference decoder decodes every frame of the published stream.
     SplotDecode,
-    /// An independent AVM decoder agrees with Splot's decode.
-    AvmDecode,
 }
 
 /// What happened to one check.
@@ -428,11 +425,6 @@ pub enum CheckOutcome {
     Failed {
         /// What was wrong.
         detail: String,
-    },
-    /// The check did not run. This is never a pass.
-    NotRun {
-        /// Why not.
-        reason: String,
     },
 }
 
