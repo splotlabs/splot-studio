@@ -6,7 +6,7 @@
 
 import { ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { ActionButton, Caption, MicroText, PanelCard } from "controls.slint";
 
 // What the shown document is doing; `empty` when none is open.
@@ -224,7 +224,7 @@ export global Analysis {
     }
 }
 
-export component ByteView inherits KeyboardFocus {
+export component ByteView inherits PressFocus {
     in property <length> cell-width: 20px;
     in property <length> line-height: 18px;
     callback cursor-moved();
@@ -283,8 +283,8 @@ export component ByteView inherits KeyboardFocus {
                 for cell[c] in line.cells: Rectangle {
                     width: root.cell-width;
                     background: cell.evidence ? Tokens.row-selected : Analysis.tint(cell.region);
-                    border-width: cell.cursor ? (root.has-focus ? 2px : 1px) : 0px;
-                    border-color: root.has-focus ? Tokens.focus-ring : Tokens.text-secondary;
+                    border-width: cell.cursor ? (root.focused ? 2px : 1px) : 0px;
+                    border-color: root.focused ? Tokens.focus-ring : Tokens.text-secondary;
                     border-radius: 2px;
 
                     if cell.evidence: Rectangle {
@@ -309,7 +309,7 @@ export component ByteView inherits KeyboardFocus {
                     TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
-                            root.focus();
+                            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                             Analysis.byte-clicked(l * 16 + c);
                         }
                     }
@@ -345,7 +345,7 @@ export component ByteWindowCard inherits PanelCard {
     }
 
     public function focus-bytes() {
-        byte-view.focus();
+        byte-view.focus-all();
     }
 
     vertical-stretch: 0;

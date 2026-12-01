@@ -3,7 +3,7 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 export struct AdvancedOptionRow {
@@ -22,7 +22,7 @@ export struct FieldRow {
     help: string,
 }
 
-component SettingRow inherits KeyboardFocus {
+component SettingRow inherits PressFocus {
     in property <AdvancedOptionRow> item;
     in property <bool> selected;
     callback chosen();
@@ -71,7 +71,7 @@ component SettingRow inherits KeyboardFocus {
     touch := TouchArea {
         mouse-cursor: pointer;
         clicked => {
-            root.focus();
+            root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
             root.chosen();
         }
     }

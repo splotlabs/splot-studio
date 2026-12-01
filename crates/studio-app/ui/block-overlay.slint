@@ -5,7 +5,7 @@ import { ComboBox } from "std-widgets.slint";
 import { BlockMotionPane, BlockMotionView, MotionDrawing } from "block-motion.slint";
 import { CoefficientsPane, CoefficientView } from "coefficients.slint";
 import { ActionButton, Caption } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 import { EncoderDecisions } from "decisions.slint";
 
@@ -122,7 +122,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
     if BlockOverlay.rows.length > 0: VerticalLayout {
         spacing: Tokens.space-2;
 
-        records := KeyboardFocus {
+        records := PressFocus {
             horizontal-stretch: 1;
             height: BlockOverlay.rows.length * 24px;
             accessible-role: list;
@@ -165,7 +165,7 @@ export component BlockOverlayPanel inherits VerticalLayout {
                 touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        records.focus();
+                        records.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         BlockOverlay.select(BlockOverlay.first-row + index);
                     }
                     scroll-event(event) => {

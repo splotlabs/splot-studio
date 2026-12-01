@@ -7,7 +7,7 @@
 import { Caption } from "controls.slint";
 import { BlockDrawing, BlockOverlay } from "block-overlay.slint";
 import { Tokens } from "tokens.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 
 // What the picture area shows: nothing (no file), a quiet placeholder, a
 // picture, or why there is none.
@@ -147,7 +147,7 @@ export component ToggleChip inherits KeyboardFocus {
 // knob. Left and Right step one frame, Page Up and Page Down a tenth, Home
 // and End go to the ends; dragging asks for frames as it goes (Rust keeps
 // one request in flight and asks for the latest position next).
-export component Scrubber inherits KeyboardFocus {
+export component Scrubber inherits PressFocus {
     // The frame count, at least 2.
     in property <int> count;
     // The frame asked for, zero-based.
@@ -265,7 +265,7 @@ export component Scrubber inherits KeyboardFocus {
         mouse-cursor: root.enabled ? pointer : default;
         changed pressed => {
             if self.pressed {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 root.drag = root.at(self.mouse-x);
                 root.go(root.drag);
             }
@@ -306,7 +306,7 @@ export component Badge inherits Rectangle {
 // drive it. Press and hold (or hold O) shows the original; Space plays or
 // pauses, Left and Right step, Home and End jump. Nothing here animates
 // forever: the placeholder is still text.
-export component Stage inherits KeyboardFocus {
+export component Stage inherits PressFocus {
     in property <StageState> state;
     in property <image> picture;
     in property <bool> native;
@@ -442,7 +442,7 @@ export component Stage inherits KeyboardFocus {
         }
         reject
     }
-    focus-lost => {
+    focus-ended => {
         root.left-down = false;
         root.middle-down = false;
         root.dragged = false;
@@ -544,7 +544,7 @@ export component Stage inherits KeyboardFocus {
 
         pointer-event(event) => {
             if event.kind == PointerEventKind.down {
-                root.focus();
+                root.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 root.drag-x = self.mouse-x;
                 root.drag-y = self.mouse-y;
                 root.dragged = false;
@@ -690,7 +690,7 @@ export component PlaybackPanel inherits VerticalLayout {
     spacing: Tokens.space-1;
 
     public function focus-stage() {
-        stage.focus();
+        stage.focus-all();
     }
 
     stage := Stage {

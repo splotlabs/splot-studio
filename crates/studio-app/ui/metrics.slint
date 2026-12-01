@@ -7,7 +7,7 @@
 // the graph. This view computes no number.
 
 import { ActionButton, Caption, SectionTitle } from "controls.slint";
-import { FocusRing, KeyboardFocus } from "focus.slint";
+import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
 // One line of the aggregate.
@@ -276,7 +276,7 @@ export component MetricsSection inherits VerticalLayout {
         TouchArea {
             mouse-cursor: crosshair;
             clicked => {
-                table.focus();
+                table.focus-point(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                 QualityMetrics.select-at(self.mouse-x / self.width);
             }
         }
@@ -299,7 +299,7 @@ export component MetricsSection inherits VerticalLayout {
         };
     }
 
-    table := KeyboardFocus {
+    table := PressFocus {
         visible: QualityMetrics.frames.length > 0;
         enabled: self.visible;
         height: self.visible ? rows.preferred-height : 0px;
@@ -375,7 +375,7 @@ export component MetricsSection inherits VerticalLayout {
                 touch := TouchArea {
                     mouse-cursor: pointer;
                     clicked => {
-                        table.focus();
+                        table.focus-at(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
                         QualityMetrics.select(frame.index);
                     }
                 }

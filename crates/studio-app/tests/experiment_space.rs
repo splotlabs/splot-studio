@@ -12,6 +12,7 @@
 //! Runs headless on Slint's software renderer. Build the engine first
 //! (`cargo build -p studio-engine`, same profile).
 
+use std::cell::RefCell;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -20,13 +21,16 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Platform, WindowAdapter};
-use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    VecModel,
+};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::queue::ItemState;
 use studio_app::session::{ExperimentInput, Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
-use studio_app::{AppWindow, Experiment, Opening};
+use studio_app::{AppWindow, Experiment, Opening, Palette, TrialRow};
 use studio_domain::protocol::BuildIdentity;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -213,4 +217,173 @@ fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
          ready. (os error 21). You can still queue the trials."
     );
     assert!(warning && queue, "{space}");
+
+    click_cut_trial_table_keeps_scroll(&window, &platform);
+}
+
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+
+fn pixels(window: &AppWindow, platform: &MinimalSoftwareWindow) -> Vec<Rgb8Pixel> {
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (SIZE.0 * SIZE.1) as usize];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, SIZE.0 as usize);
+    });
+    buffer
+}
+
+fn animate(window: &AppWindow, platform: &MinimalSoftwareWindow) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        slint::platform::update_timers_and_animations();
+        let _ = pixels(window, platform);
+        if !window.window().has_active_animations() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the animations did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn press(window: &AppWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    let native = window.window();
+    native.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    native.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn ring(window: &AppWindow, platform: &MinimalSoftwareWindow) -> (usize, usize, usize, usize) {
+    let width = SIZE.0 as usize;
+    let spots: Vec<(usize, usize)> = pixels(window, platform)
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == RING)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    let left = spots.iter().map(|s| s.0).min();
+    let top = spots.iter().map(|s| s.1).min();
+    let right = spots.iter().map(|s| s.0).max();
+    let bottom = spots.iter().map(|s| s.1).max();
+    match (left, top, right, bottom) {
+        (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
+        _ => unreachable!("no focus ring"),
+    }
+}
+
+fn sample_trial_rows() -> Vec<TrialRow> {
+    (0..16)
+        .map(|i| TrialRow {
+            index: i,
+            trial: format!("{}", i + 1).into(),
+            crf: format!("{}", 20 + i).into(),
+            preset: "10".into(),
+            status: "Done".into(),
+            size: "12 KB".into(),
+            psnr: "42.10".into(),
+            coverage: "4 / 4".into(),
+            timing: "0.2 s".into(),
+            rank: "".into(),
+            ranked: true,
+            label: format!("Trial {}", i + 1).into(),
+        })
+        .collect()
+}
+
+/// Clicking a trial row while `ExperimentPanel`'s `ScrollView` cuts the table
+/// focuses the table without scrolling the panel (#223).
+fn click_cut_trial_table_keeps_scroll(window: &AppWindow, platform: &MinimalSoftwareWindow) {
+    window
+        .global::<Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let panel = window.global::<Experiment>();
+    panel.set_shown(true);
+    panel.set_summary("16 trials measured".into());
+    panel.set_rows(Rc::new(VecModel::from(sample_trial_rows())).into());
+    panel.set_selected(0);
+
+    let events: Rc<RefCell<Vec<(&'static str, i32)>>> = Rc::default();
+    panel.on_select({
+        let events = events.clone();
+        move |idx| events.borrow_mut().push(("select", idx))
+    });
+    panel.on_step({
+        let events = events.clone();
+        move |delta| events.borrow_mut().push(("step", delta))
+    });
+    animate(window, platform);
+
+    let mut found = false;
+    for _ in 0..32 {
+        press(window, Key::Tab);
+        press(window, Key::DownArrow);
+        if events
+            .borrow_mut()
+            .drain(..)
+            .any(|(kind, delta)| kind == "step" && delta == 1)
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "could not Tab to ExperimentPanel table");
+    animate(window, platform);
+
+    // Tabbing brought the full table into view; scroll upward (positive delta_y)
+    // so the bottom edge of ExperimentPanel's ScrollView cuts the table.
+    let full = ring(window, platform);
+    let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let native = window.window();
+    let scroll_x = full.0 + 40;
+    let wheel = |delta: i32| {
+        #[allow(clippy::cast_precision_loss)]
+        native.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(scroll_x as f32, (full.1 + 30) as f32),
+            delta_x: 0.0,
+            delta_y: delta as f32,
+        });
+    };
+    // Push content down so only the top ~40 px of the table stays above the scroll bottom.
+    let target_bottom = at(full.3) - 10;
+    let point = at(full.1) + 3 + 12;
+    wheel(target_bottom - point);
+    let cut = ring(window, platform);
+    let moved = at(cut.1) - at(full.1);
+    let y = point + moved;
+    assert!(
+        (cut.0, cut.2) == (full.0, full.2)
+            && at(cut.1) < y
+            && y < at(cut.3)
+            && at(cut.3) < at(full.3) + moved,
+        "ExperimentPanel ScrollView did not cut the table: {full:?} moved by {moved} is {cut:?}"
+    );
+    wheel(-moved);
+    press(window, Key::Backtab);
+    animate(window, platform);
+    wheel(moved);
+    animate(window, platform);
+
+    events.borrow_mut().clear();
+    #[allow(clippy::cast_precision_loss)]
+    let position = LogicalPosition::new((full.0 + 3 + 40) as f32, y as f32);
+    native.dispatch_event(WindowEvent::PointerMoved { position });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    animate(window, platform);
+    press(window, Key::DownArrow);
+    assert_eq!(
+        ring(window, platform),
+        cut,
+        "ExperimentPanel scrolled on press"
+    );
+    let got: Vec<_> = events.borrow_mut().drain(..).collect();
+    assert!(
+        got.iter().any(|(kind, _)| *kind == "select") && got.contains(&("step", 1)),
+        "expected select and step after click + DownArrow, got {got:?}"
+    );
 }

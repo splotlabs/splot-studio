@@ -125,6 +125,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     );
     settle(rig, "keyboard block selection");
     assert!(view(rig).get_rows().iter().any(|row| row.selected));
+    click_cut_block_overlay(rig, &actions, &settle);
 
     view(rig).invoke_choose(2);
     settle(rig, "transform geometry");
@@ -151,6 +152,29 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     inspect_edge(rig, scratch, &settle);
     inspect_chroma(rig, scratch, &settle);
     inspect_dense(rig, scratch, &settle);
+}
+
+fn click_cut_block_overlay(
+    rig: &mut Rig,
+    actions: &RefCell<Vec<BlockOverlayInput>>,
+    settle: &impl Fn(&mut Rig, &str),
+) {
+    // Clicking a BlockOverlayPanel row while summary-col's ScrollView cuts
+    // `records` focuses `records` without scrolling (#223).
+    super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
+    assert!(
+        actions
+            .borrow()
+            .iter()
+            .any(|action| matches!(action, BlockOverlayInput::Select(_)))
+            && actions
+                .borrow()
+                .iter()
+                .any(|action| matches!(action, BlockOverlayInput::Move(1))),
+        "BlockOverlayPanel records did not handle click + DownArrow: {:?}",
+        actions.borrow()
+    );
+    settle(rig, "cut block overlay row selection");
 }
 
 fn inspect_coefficients(
@@ -277,6 +301,35 @@ fn navigate_coefficient_table(
         clipboard.borrow().as_str(),
         rig.window.global::<CoefficientView>().get_report().as_str()
     );
+
+    // Clicking a CoefficientsPane row while summary-col's ScrollView cuts
+    // `table` focuses `table` without scrolling (#223).
+    let mut found_coeff = false;
+    for _ in 0..16 {
+        rig.press(Key::Tab);
+        rig.press(Key::DownArrow);
+        if actions
+            .take()
+            .iter()
+            .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(1)))
+        {
+            found_coeff = true;
+            break;
+        }
+        rig.inputs.take();
+    }
+    assert!(found_coeff, "could not re-focus CoefficientsPane table");
+    super::click_cut_in_pane(rig, false, -14, (40, 12), Key::DownArrow);
+    let got = actions.take();
+    assert!(
+        got.iter()
+            .any(|action| matches!(action, BlockOverlayInput::SelectCoefficient(_)))
+            && got
+                .iter()
+                .any(|action| matches!(action, BlockOverlayInput::MoveCoefficient(1))),
+        "CoefficientsPane table did not handle click + DownArrow: {got:?}"
+    );
+    settle(rig, "cut coefficient row selection");
 }
 
 fn zoom_and_pan(rig: &mut Rig, settle: &impl Fn(&mut Rig, &str)) {

@@ -93,6 +93,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
         rig.inputs.borrow_mut().clear();
     }
     assert_eq!(clipboard.borrow().as_str(), exact.as_str());
+    click_cut_stage_image(rig);
     rig.snapshot(ColorScheme::Light, 1.0, "stages-light-1x.ppm");
     rig.snapshot(ColorScheme::Dark, 2.0, "stages-dark-2x.ppm");
 
@@ -118,6 +119,36 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
         view(rig).get_status().contains("stopped"),
         "{}",
         view(rig).get_status()
+    );
+}
+
+fn click_cut_stage_image(rig: &mut Rig) {
+    // Clicking StageImage while StageControls's ScrollView cuts it focuses
+    // StageImage without scrolling StageControls (#223).
+    let mut found_stage_image = false;
+    for _ in 0..48 {
+        rig.press(Key::Tab);
+        rig.animate();
+        rig.inputs.borrow_mut().clear();
+        rig.press("d");
+        if rig
+            .inputs
+            .borrow_mut()
+            .drain(..)
+            .any(|input| input == Input::Stage(StageInput::Pan(1, 0)))
+        {
+            found_stage_image = true;
+            break;
+        }
+    }
+    assert!(found_stage_image, "could not Tab to StageImage");
+    super::click_cut_in_pane(rig, false, -14, (24, 16), "d");
+    assert!(
+        rig.inputs
+            .borrow_mut()
+            .drain(..)
+            .any(|input| input == Input::Stage(StageInput::Pan(1, 0))),
+        "StageImage did not take keyboard focus after press"
     );
 }
 

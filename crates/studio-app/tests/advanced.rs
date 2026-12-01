@@ -19,11 +19,16 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{self, EventLoopProxy, Platform, WindowAdapter};
-use slint::{ComponentHandle, EventLoopError, LogicalSize, Model, PlatformError};
+use slint::platform::{
+    self, EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+};
+use slint::{
+    ComponentHandle, EventLoopError, LogicalPosition, LogicalSize, Model, PlatformError, Rgb8Pixel,
+    SharedString,
+};
 use studio_app::engine::ENGINE_NAME;
 use studio_app::journal::{self, Journal, JournalState, Loaded};
-use studio_app::{AppWindow, Prepared, Studio};
+use studio_app::{AppWindow, Palette, Prepared, Studio};
 use studio_domain::options::OptionValue;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -434,6 +439,7 @@ fn advanced_edits_and_submits_the_displayed_policy() {
     window.set_advanced_open(true);
     rig.until("the option catalog", || !keys(window).is_empty());
     assert!(simple != rig.pixels(), "The window did not show Advanced.");
+    check_cut_setting_row_keeps_scroll(&rig);
     check_native_width(&rig);
     coverage::check_catalog(&rig).unwrap_or_else(|error| unreachable!("{error}"));
     coverage::check_explicit_values(&rig);
@@ -505,4 +511,163 @@ fn advanced_edits_and_submits_the_displayed_policy() {
     assert_eq!(u64::try_from(output.len()), Ok(report.bytes));
     assert_eq!(fs::read(source).unwrap_or_default(), y4m());
     passes::workflow(rig, &scratch.0).unwrap_or_else(|error| unreachable!("{error}"));
+}
+
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+
+fn animate(rig: &Rig) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        platform::update_timers_and_animations();
+        let _ = rig.pixels();
+        if !rig.window().window().has_active_animations() {
+            return;
+        }
+        assert!(Instant::now() < deadline, "the animations did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn press_key(window: &AppWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    let native = window.window();
+    native.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    native.dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn focus_ring(rig: &Rig) -> Option<(usize, usize, usize, usize)> {
+    let width = rig.window().window().size().width as usize;
+    let spots: Vec<(usize, usize)> = rig
+        .pixels()
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == RING)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    Some((
+        spots.iter().map(|s| s.0).min()?,
+        spots.iter().map(|s| s.1).min()?,
+        spots.iter().map(|s| s.0).max()?,
+        spots.iter().map(|s| s.1).max()?,
+    ))
+}
+
+/// Clicking a `SettingRow` cut by `index-scroll` selects and focuses it
+/// without scrolling the option list (#223).
+fn check_cut_setting_row_keeps_scroll(rig: &Rig) {
+    let window = rig.window();
+    window
+        .global::<Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let options = keys(window);
+    assert!(options.len() >= 4, "need at least 4 options in catalog");
+    window.invoke_advanced_select(options[0].clone().into());
+    rig.until("first option selected", || {
+        window.get_advanced_selected() == options[0]
+    });
+    animate(rig);
+
+    // Tab until focus lands on SettingRow 1 (width ~160 px inside the 184 px
+    // index-scroll column) and Return selects options[1], without activating
+    // dialog buttons like Open… or Save preset….
+    let mut found = false;
+    for _ in 0..48 {
+        press_key(window, Key::Tab);
+        animate(rig);
+        let Some(r) = focus_ring(rig) else {
+            continue;
+        };
+        let w = r.2.saturating_sub(r.0);
+        let h = r.3.saturating_sub(r.1);
+        if (140..=184).contains(&w) && (24..=80).contains(&h) {
+            press_key(window, Key::Return);
+            if window.get_advanced_selected() == options[1] {
+                found = true;
+                break;
+            }
+        }
+    }
+    assert!(found, "could not Tab to the second SettingRow");
+    // Focus the next row and return so both rows are already inside the outer
+    // ScrollView before measuring coordinates.
+    for stop in [Key::Tab, Key::Backtab] {
+        animate(rig);
+        press_key(window, stop);
+    }
+    animate(rig);
+
+    let full = focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow focus ring"));
+    let full_height = full.3 - full.1;
+    let native = window.window();
+    let wheel = |delta: i32| {
+        #[allow(clippy::cast_precision_loss)]
+        native.dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new((full.0 + 24) as f32, (full.1 + 10) as f32),
+            delta_x: 0.0,
+            delta_y: delta as f32,
+        });
+    };
+
+    // Scroll content up in small steps until the top edge of `index-scroll`
+    // clips SettingRow 1 while at least 12 px of its bottom remain visible.
+    let mut steps = 0_i32;
+    let mut cut = full;
+    for _ in 0..40 {
+        wheel(-8);
+        steps += 1;
+        if let Some(now) = focus_ring(rig)
+            && (now.3 - now.1) < full_height.saturating_sub(4)
+            && (now.3 - now.1) >= 12
+        {
+            cut = now;
+            break;
+        }
+    }
+    assert!(
+        (cut.3 - cut.1) < full_height.saturating_sub(4) && (cut.3 - cut.1) >= 12,
+        "index-scroll did not cut SettingRow 1: full={full:?}, cut={cut:?}"
+    );
+
+    // Scroll back, move focus to SettingRow 2 below it, then restore the exact cut.
+    wheel(8 * steps);
+    press_key(window, Key::Tab);
+    press_key(window, Key::Return);
+    assert_eq!(window.get_advanced_selected(), options[2]);
+    animate(rig);
+    wheel(-8 * steps);
+    animate(rig);
+    let ring_next_before =
+        focus_ring(rig).unwrap_or_else(|| unreachable!("SettingRow 2 focus ring"));
+
+    // Click the visible bottom slice of cut SettingRow 1.
+    #[allow(clippy::cast_precision_loss)]
+    let position = LogicalPosition::new((cut.0 + 24) as f32, (cut.3 - 6) as f32);
+    native.dispatch_event(WindowEvent::PointerMoved { position });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position,
+        button: PointerEventButton::Left,
+    });
+    animate(rig);
+    assert_eq!(
+        window.get_advanced_selected(),
+        options[1],
+        "clicking cut SettingRow 1 did not select it"
+    );
+
+    // Tab advances from focused SettingRow 1 right back to SettingRow 2; its
+    // focus ring must still sit at the exact same pixel if index-scroll stayed still.
+    press_key(window, Key::Tab);
+    animate(rig);
+    assert_eq!(
+        focus_ring(rig),
+        Some(ring_next_before),
+        "index-scroll scrolled when clicking cut SettingRow 1"
+    );
+    // Scroll back to the top so later checks start from the default scroll position.
+    wheel(8 * steps);
+    animate(rig);
 }

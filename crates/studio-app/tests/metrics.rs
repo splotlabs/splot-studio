@@ -22,8 +22,10 @@ use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+};
 use studio_app::compare::{Input as CompareInput, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
@@ -536,6 +538,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     assert!(by_graph.contains("Picture 2 of side A and picture 2 of side B."));
     // The picture views show the same aligned pair.
     assert_eq!(rig.session.compare_position(), Some(pair(2, 2)));
+    press_focus_keeps_compare_scroll(&mut rig);
     rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
@@ -838,4 +841,210 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.settle("the closed comparison", ANSWER_TIMEOUT, |_| true);
     assert_eq!(rig.metrics().get_status(), "");
     assert!(!rig.session.measuring());
+}
+
+const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const ACCENT: Rgb8Pixel = Rgb8Pixel::new(0x63, 0x42, 0xD6);
+
+fn render_pixels(rig: &Rig) -> Vec<Rgb8Pixel> {
+    rig.window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (SIZE.0 * SIZE.1) as usize];
+    rig.platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, SIZE.0 as usize);
+    });
+    buffer
+}
+
+fn animate_window(rig: &Rig) -> Vec<Rgb8Pixel> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        slint::platform::update_timers_and_animations();
+        let frame = render_pixels(rig);
+        if !rig.window.window().has_active_animations() {
+            return frame;
+        }
+        assert!(Instant::now() < deadline, "the animations did not end");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn ring_box(rig: &Rig) -> Option<(usize, usize, usize, usize)> {
+    let width = SIZE.0 as usize;
+    let spots: Vec<(usize, usize)> = render_pixels(rig)
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == RING)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    Some((
+        spots.iter().map(|s| s.0).min()?,
+        spots.iter().map(|s| s.1).min()?,
+        spots.iter().map(|s| s.0).max()?,
+        spots.iter().map(|s| s.1).max()?,
+    ))
+}
+
+/// Clicking a cut metrics table row or clicking the PSNR graph above an
+/// off-screen table focuses the table without scrolling `CompareView` (#223).
+fn press_focus_keeps_compare_scroll(rig: &mut Rig) {
+    rig.window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let _ = animate_window(rig);
+
+    // Tab until MetricsSection's table answers DownArrow.
+    let mut found = false;
+    for _ in 0..48 {
+        rig.press(Key::Tab);
+        rig.press(Key::DownArrow);
+        if rig
+            .inputs
+            .borrow_mut()
+            .drain(..)
+            .any(|sent| sent == Sent::Metrics(Input::Step(Step::Down)))
+        {
+            found = true;
+            break;
+        }
+    }
+    assert!(found, "could not Tab to MetricsSection table");
+    let _ = animate_window(rig);
+
+    click_cut_metrics_table(rig);
+    click_psnr_graph_above_table(rig);
+}
+
+fn wheel_compare(rig: &Rig, delta: i32) {
+    #[allow(clippy::cast_precision_loss)]
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(20.0, 300.0),
+            delta_x: 0.0,
+            delta_y: delta as f32,
+        });
+}
+
+fn click_cut_metrics_table(rig: &mut Rig) {
+    let full = ring_box(rig).unwrap_or_else(|| unreachable!("MetricsSection table focus ring"));
+    let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let height = at(SIZE.1 as usize);
+
+    // Cut the metrics table at the bottom edge of CompareView and click its top row.
+    let point = at(full.1) + 3 + 12;
+    wheel_compare(rig, (height - 10) - point);
+    let cut = ring_box(rig).unwrap_or_else(|| unreachable!("cut table focus ring"));
+    let moved = at(cut.1) - at(full.1);
+    let y = point + moved;
+    assert!(
+        (cut.0, cut.2) == (full.0, full.2)
+            && at(cut.1) < y
+            && y < at(cut.3)
+            && at(cut.3) < at(full.3) + moved,
+        "CompareView did not cut the metrics table: {full:?} moved by {moved} is {cut:?}"
+    );
+    wheel_compare(rig, -moved);
+    rig.press(Key::Backtab);
+    let _ = animate_window(rig);
+    wheel_compare(rig, moved);
+    let _ = animate_window(rig);
+
+    rig.inputs.borrow_mut().clear();
+    let native = rig.window.window();
+    #[allow(clippy::cast_precision_loss)]
+    let row_pos = LogicalPosition::new((full.0 + 3 + 40) as f32, y as f32);
+    native.dispatch_event(WindowEvent::PointerMoved { position: row_pos });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: row_pos,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: row_pos,
+        button: PointerEventButton::Left,
+    });
+    let _ = animate_window(rig);
+    rig.press(Key::DownArrow);
+    assert_eq!(
+        ring_box(rig),
+        Some(cut),
+        "CompareView scrolled on metrics table row click"
+    );
+    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert!(
+        sent.iter()
+            .any(|item| matches!(item, Sent::Metrics(Input::Select(_))))
+            && sent.contains(&Sent::Metrics(Input::Step(Step::Down))),
+        "expected Select and Step::Down after clicking metrics row, got {sent:?}"
+    );
+}
+
+fn click_psnr_graph_above_table(rig: &mut Rig) {
+    let at = |v: usize| i32::try_from(v).unwrap_or(i32::MAX);
+    let height = at(SIZE.1 as usize);
+
+    // Scroll back to full table view, locate the PSNR graph directly above it,
+    // then push the table below the viewport while keeping the graph visible.
+    rig.press(Key::Backtab);
+    rig.press(Key::Tab);
+    let _ = animate_window(rig);
+    let full = ring_box(rig).unwrap_or_else(|| unreachable!("full table focus ring"));
+    let frame = render_pixels(rig);
+    let width = SIZE.0 as usize;
+    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    let graph_w = (rig.metrics().get_graph_width() as usize).max(40);
+    let graph_left = full.0 + 3;
+    let graph_right = (graph_left + graph_w).min(width);
+    let graph_spot = (0..full.1.saturating_sub(12))
+        .rev()
+        .find_map(|gy| {
+            (graph_left..graph_right)
+                .find(|&gx| frame[gy * width + gx] == ACCENT)
+                .map(|gx| (gx, gy))
+        })
+        .unwrap_or_else(|| unreachable!("PSNR graph accent curve above table"));
+
+    // Move focus away before pushing the table below the bottom edge.
+    rig.press(Key::Backtab);
+    let _ = animate_window(rig);
+    let graph_delta = (height - 24) - at(graph_spot.1);
+    wheel_compare(rig, graph_delta);
+    let _ = animate_window(rig);
+    assert!(
+        at(full.1) + graph_delta >= height - 10,
+        "table should be cut or below viewport when clicking PSNR graph"
+    );
+
+    rig.inputs.borrow_mut().clear();
+    let native = rig.window.window();
+    #[allow(clippy::cast_precision_loss)]
+    let graph_pos =
+        LogicalPosition::new(graph_spot.0 as f32, (at(graph_spot.1) + graph_delta) as f32);
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: graph_pos,
+    });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: graph_pos,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: graph_pos,
+        button: PointerEventButton::Left,
+    });
+    let clicked = render_pixels(rig);
+    assert!(
+        animate_window(rig) == clicked,
+        "CompareView scrolled when clicking the PSNR graph above the table"
+    );
+    rig.press(Key::DownArrow);
+    let sent: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert!(
+        sent.iter()
+            .any(|item| matches!(item, Sent::Metrics(Input::SelectAt(_))))
+            && sent.contains(&Sent::Metrics(Input::Step(Step::Down))),
+        "expected SelectAt and Step::Down after clicking PSNR graph, got {sent:?}"
+    );
+
+    // Restore scroll position for subsequent checks and snapshots.
+    wheel_compare(rig, -graph_delta);
+    let _ = animate_window(rig);
 }
