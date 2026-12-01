@@ -284,9 +284,7 @@ fn binaries(
             let plist_path = app.join("Contents/Info.plist");
             let plist = fs::read_to_string(&plist_path)
                 .map_err(|e| format!("cannot read {}: {e}", plist_path.display()))?;
-            if !plist.contains("<key>CFBundleIconFile</key>")
-                || !plist.contains("<string>AppIcon</string>")
-            {
+            if inspect::plist_string(&plist, "CFBundleIconFile") != Some("AppIcon") {
                 return Err(format!(
                     "{} does not declare CFBundleIconFile AppIcon",
                     plist_path.display()

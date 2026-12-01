@@ -325,7 +325,10 @@ pub fn build_with_engine(
 /// Returns a [`slint::PlatformError`] when no window can be created.
 pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let window = AppWindow::new()?;
-    let _ = slint::set_xdg_app_id(APP_ID);
+    // Slint 1.19's `set_xdg_app_id` requires an existing `SlintContext`
+    // (created by `::new()`), while the winit backend reads `xdg_app_id`
+    // lazily when `.show()` / `.run()` creates the OS window.
+    slint::set_xdg_app_id(APP_ID)?;
     window.set_app_version(display_version().into());
     window.set_output_labels(render::output_labels());
     let labels = |all: &[&str]| render::model(all.iter().map(|&l| SharedString::from(l)).collect());
@@ -964,7 +967,9 @@ pub const ALREADY_OPEN: (&str, &str) = (
 /// Returns a [`slint::PlatformError`] when no window can be created.
 pub fn show_notice(heading: &str, message: &str) -> Result<(), slint::PlatformError> {
     let window = NoticeWindow::new()?;
-    let _ = slint::set_xdg_app_id(APP_ID);
+    // Must run after `::new()` creates the `SlintContext` and before `.run()`
+    // creates the OS window (see `new_window`).
+    slint::set_xdg_app_id(APP_ID)?;
     window.set_heading(heading.into());
     window.set_message(message.into());
     window.on_quit_requested(|| {

@@ -388,6 +388,17 @@ fn pe_has_icon_inner(bytes: &[u8]) -> Option<bool> {
     Some(has_icon && has_group)
 }
 
+/// The `<string>` value immediately following `<key>{key}</key>` in a macOS
+/// XML property list, if present.
+#[must_use]
+pub fn plist_string<'a>(plist: &'a str, key: &str) -> Option<&'a str> {
+    let needle = format!("<key>{key}</key>");
+    let rest = plist.split_once(&needle)?.1.trim_start();
+    let after_open = rest.strip_prefix("<string>")?;
+    let (value, _) = after_open.split_once("</string>")?;
+    Some(value)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -526,14 +537,59 @@ mod tests {
 
         let plist = fs::read_to_string(root.join("packaging/macos/Info.plist"))
             .unwrap_or_else(|e| unreachable!("{e}"));
-        assert!(plist.contains("<key>CFBundleIconFile</key>"));
-        assert!(plist.contains("<string>AppIcon</string>"));
-        assert!(plist.contains("<string>io.github.splotlabs.studio</string>"));
+        assert_eq!(plist_string(&plist, "CFBundleIconFile"), Some("AppIcon"));
+        assert_eq!(
+            plist_string(&plist, "CFBundleIdentifier"),
+            Some("io.github.splotlabs.studio")
+        );
 
         let desktop =
             fs::read_to_string(root.join("packaging/linux/io.github.splotlabs.studio.desktop"))
                 .unwrap_or_else(|e| unreachable!("{e}"));
-        assert!(desktop.contains("StartupWMClass=io.github.splotlabs.studio"));
-        assert!(desktop.contains("Icon=io.github.splotlabs.studio"));
+        assert_eq!(
+            desktop_entry_value(&desktop, "StartupWMClass"),
+            Some("io.github.splotlabs.studio")
+        );
+        assert_eq!(
+            desktop_entry_value(&desktop, "Icon"),
+            Some("io.github.splotlabs.studio")
+        );
+        assert_eq!(
+            desktop_entry_value(&desktop, "Exec"),
+            Some("splot-studio %F")
+        );
+    }
+
+    #[test]
+    fn metadata_parsers_bind_values_to_their_keys() {
+        let plist = "<dict>\n\t<key>CFBundleName</key>\n\t<string>AppIcon</string>\n\
+                     \t<key>CFBundleIconFile</key>\n\t<string>Other</string>\n</dict>";
+        assert_eq!(plist_string(plist, "CFBundleIconFile"), Some("Other"));
+        assert_eq!(plist_string(plist, "CFBundleIdentifier"), None);
+
+        let desktop = "# Icon=io.github.splotlabs.studio\n[Other]\nIcon=wrong\n\
+                       [Desktop Entry]\nName=Splot Studio\nIcon=real-icon\n";
+        assert_eq!(desktop_entry_value(desktop, "Icon"), Some("real-icon"));
+        assert_eq!(desktop_entry_value(desktop, "StartupWMClass"), None);
+    }
+
+    fn desktop_entry_value<'a>(desktop: &'a str, key: &str) -> Option<&'a str> {
+        let mut in_desktop_entry = false;
+        for line in desktop.lines().map(str::trim) {
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            if line.starts_with('[') && line.ends_with(']') {
+                in_desktop_entry = line == "[Desktop Entry]";
+                continue;
+            }
+            if in_desktop_entry
+                && let Some((k, v)) = line.split_once('=')
+                && k.trim() == key
+            {
+                return Some(v.trim());
+            }
+        }
+        None
     }
 }
