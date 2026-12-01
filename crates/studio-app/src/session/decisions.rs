@@ -223,8 +223,13 @@ impl Session {
         };
         self.decisions.input(Input::Close);
         let mut outcome = self.show_place(at, range.offset, None, now);
+        if self.analysis.workbench().task == crate::analysis::AnalyzeTask::Statistics {
+            outcome.merge(self.analysis_input(crate::analysis::Input::ChooseTask(0)));
+        }
         if self.analysis.workbench().task == crate::analysis::AnalyzeTask::Inspect {
             outcome.merge(self.analysis_input(crate::analysis::Input::SetInspectBytesOpen(true)));
+        } else if !self.analysis.bytes_visible(at) {
+            outcome.merge(self.analysis_input(crate::analysis::Input::ToggleBytes));
         }
         outcome
     }

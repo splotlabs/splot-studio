@@ -63,10 +63,18 @@ impl Facts {
         let obu_types = (0_u8..)
             .zip(self.types)
             .filter(|(_, count)| *count > 0)
-            .map(|(obu_type, count)| ObuTypeCount {
-                obu_type,
-                count,
-                type_name: ObuType::from_raw(obu_type).spec_name().to_owned(),
+            .map(|(obu_type, count)| {
+                let kind = ObuType::from_raw(obu_type);
+                let frame_bearing = kind.is_tile_group()
+                    || kind.is_tip_frame()
+                    || kind.is_sef()
+                    || kind == ObuType::BridgeFrame;
+                ObuTypeCount {
+                    obu_type,
+                    count,
+                    type_name: kind.spec_name().to_owned(),
+                    frame_bearing,
+                }
             })
             .collect();
         let mut layers = Vec::new();

@@ -183,6 +183,8 @@ export component TimelineGraph inherits PressFocus {
 export component TimelinePane inherits VerticalLayout {
     in property <bool> active;
     in property <bool> full-view: false;
+    property <bool> compact-toolbar: root.width < 880px;
+    property <bool> ultra-compact: root.width < 580px;
     callback copy(string);
     spacing: Tokens.space-2;
 
@@ -243,10 +245,12 @@ export component TimelinePane inherits VerticalLayout {
                 vertical-stretch: root.full-view ? 1 : 0;
                 spacing: Tokens.space-2;
 
-                HorizontalLayout {
+                if !root.compact-toolbar: HorizontalLayout {
                     spacing: Tokens.space-1;
                     ComboBox {
-                        width: 128px;
+                        min-width: 108px;
+                        preferred-width: 128px;
+                        max-width: 136px;
                         model: ["Coded order", "Output order"];
                         current-index: TimelineUi.order;
                         accessible-label: "Timeline order";
@@ -288,7 +292,9 @@ export component TimelinePane inherits VerticalLayout {
                     Rectangle { horizontal-stretch: 1; }
 
                     kind := ComboBox {
-                        width: 126px;
+                        min-width: 108px;
+                        preferred-width: 126px;
+                        max-width: 136px;
                         model: TimelineUi.can-go-to-time
                             ? ["Coded index", "Output index", "Time"]
                             : ["Coded index", "Output index"];
@@ -306,6 +312,89 @@ export component TimelinePane inherits VerticalLayout {
                         text: "Go";
                         description: "Select the requested timeline position.";
                         clicked => { TimelineUi.go-to(kind.current-index, target.text); }
+                    }
+                }
+
+                // Compact 2-row timeline toolbar so every navigation control remains reachable at 460px.
+                if root.compact-toolbar: VerticalLayout {
+                    spacing: Tokens.space-1;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+                        ComboBox {
+                            min-width: 96px;
+                            preferred-width: 118px;
+                            max-width: 132px;
+                            model: ["Coded order", "Output order"];
+                            current-index: TimelineUi.order;
+                            accessible-label: "Timeline order";
+                            selected => { TimelineUi.reorder(self.current-index); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "Prev" : "Prev Range";
+                            description: "Show the previous timeline range.";
+                            enabled: TimelineUi.can-pan-back;
+                            clicked => { TimelineUi.pan(-1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "Next" : "Next Range";
+                            description: "Show the next timeline range.";
+                            enabled: TimelineUi.can-pan-forward;
+                            clicked => { TimelineUi.pan(1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "+" : "Zoom In";
+                            description: "Zoom into the timeline range.";
+                            enabled: TimelineUi.can-zoom-in;
+                            clicked => { TimelineUi.zoom(1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: root.ultra-compact ? "−" : "Zoom Out";
+                            description: "Zoom out of the timeline range.";
+                            enabled: TimelineUi.can-zoom-out;
+                            clicked => { TimelineUi.zoom(-1); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            active: TimelineUi.show-table;
+                            text: root.ultra-compact ? "Table" : (TimelineUi.show-table ? "Hide Table" : "Table");
+                            description: TimelineUi.show-table ? "Hide the timeline frame table." : "Show the timeline frame table.";
+                            accessible-expandable: true;
+                            accessible-expanded: TimelineUi.show-table;
+                            clicked => { TimelineUi.layout(TimelineUi.expanded, !TimelineUi.show-table); }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+                        compact-kind := ComboBox {
+                            min-width: 104px;
+                            preferred-width: 124px;
+                            max-width: 136px;
+                            model: TimelineUi.can-go-to-time
+                                ? ["Coded index", "Output index", "Time"]
+                                : ["Coded index", "Output index"];
+                            accessible-label: "Go to timeline target";
+                        }
+                        compact-target := LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 84px;
+                            max-width: 180px;
+                            placeholder-text: compact-kind.current-index == 2 ? "Sec or frac" : "Index from 0";
+                            accessible-label: compact-kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                            accessible-description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                            accepted(text) => { TimelineUi.go-to(compact-kind.current-index, text); }
+                        }
+                        ActionButton {
+                            compact: true;
+                            text: "Go";
+                            description: "Select the requested timeline position.";
+                            clicked => { TimelineUi.go-to(compact-kind.current-index, compact-target.text); }
+                        }
                     }
                 }
 

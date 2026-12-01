@@ -611,6 +611,7 @@ mod tests {
             obu_types: vec![ObuTypeCount {
                 obu_type: 2,
                 type_name: "OBU_TEMPORAL_DELIMITER".into(),
+                frame_bearing: false,
                 count: 2,
             }],
             layers: vec![

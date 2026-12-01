@@ -963,10 +963,11 @@ impl Pictures {
     }
 
     fn current_zoom_anchor(&self) -> Option<(u32, u32)> {
-        if self.zoom == 0
-            && let Some(sample) = &self.sample
-        {
-            return Some((sample.point.x, sample.point.y));
+        if self.zoom == 0 {
+            return self
+                .sample
+                .as_ref()
+                .map(|sample| (sample.point.x, sample.point.y));
         }
         let pane = self.pane()?;
         if let Some(geom) = self.shown_plane_geometry() {

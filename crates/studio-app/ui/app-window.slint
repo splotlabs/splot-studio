@@ -509,7 +509,7 @@ export component AppWindow inherits Window {
 
         // Unified Apple-like top chrome bar: Workspace switcher first in Tab
         // order, followed by Investigation, Jobs, and Experiment.
-        Rectangle {
+        chrome-bar := Rectangle {
             property <bool> compact-chrome: root.width < 640px;
             height: self.compact-chrome ? Tokens.toolbar-height * 2 - 12px : Tokens.toolbar-height;
             background: Tokens.chrome;
@@ -989,7 +989,7 @@ export component AppWindow inherits Window {
         width: min(480px, root.width - 2 * Tokens.space-3);
         height: min(640px, root.height - 2 * Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
-        y: Tokens.toolbar-height + Tokens.space-2;
+        y: chrome-bar.height + Tokens.space-2;
 
         InvestigationPanel {
             init => {
@@ -1043,7 +1043,7 @@ export component AppWindow inherits Window {
         width: min(440px, root.width - 2 * Tokens.space-3);
         height: min(min(540px, 260px + 108px * root.jobs.length), root.height - 2 * Tokens.space-6);
         x: root.width - self.width - Tokens.space-3;
-        y: Tokens.toolbar-height + Tokens.space-2;
+        y: chrome-bar.height + Tokens.space-2;
 
         JobsPanel {
             jobs: root.jobs;

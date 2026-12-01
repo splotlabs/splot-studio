@@ -139,10 +139,18 @@ export component FilmstripBar inherits VerticalLayout {
         }
 
         TouchArea {
+            property <length> scroll-accum: 0px;
             scroll-event(event) => {
                 let delta = event.delta-x != 0 ? event.delta-x : event.delta-y;
                 if delta != 0 {
-                    FilmstripUi.scroll-by(delta < 0 ? 2 : -2);
+                    self.scroll-accum += delta;
+                    let steps = self.scroll-accum >= 0px
+                        ? floor(self.scroll-accum / 48px)
+                        : ceil(self.scroll-accum / 48px);
+                    if steps != 0 {
+                        self.scroll-accum -= steps * 48px;
+                        FilmstripUi.scroll-by(-steps);
+                    }
                     return accept;
                 }
                 reject

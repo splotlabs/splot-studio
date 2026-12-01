@@ -357,6 +357,7 @@ fn render_bytes(
 ) {
     let element = selected.map(|s| &s.row.element);
     global.set_bytes_shown(shown);
+    global.set_cursor_column(int(bytes.cursor % LINE_BYTES));
     if let Some(legend) = refill(&global.get_legend(), legend(element)) {
         global.set_legend(legend);
     }

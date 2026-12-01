@@ -24,6 +24,7 @@ import { Analysis, ByteWindowCard } from "analyze-state.slint";
 export component ViewerPane inherits PanelCard {
     in property <bool> playback-open;
     in property <bool> modal-open;
+    in-out property <bool> return-to-focus-btn;
     callback stage-resized(length, length);
 
     property <bool> single-row-toolbar: root.width >= 820px;
@@ -55,15 +56,21 @@ export component ViewerPane inherits PanelCard {
                 spacing: Tokens.space-1 + 2px;
 
                 property <bool> focus-viewer-active: Analysis.focus-viewer;
-                property <bool> return-to-focus-btn;
+
+                init => {
+                    if root.return-to-focus-btn && !Analysis.focus-viewer {
+                        focus-btn.focus();
+                        root.return-to-focus-btn = false;
+                    }
+                }
 
                 changed focus-viewer-active => {
                     if self.focus-viewer-active {
-                        self.return-to-focus-btn = focus-btn.has-focus;
+                        root.return-to-focus-btn = focus-btn.has-focus;
                         panel.focus-stage();
-                    } else if self.return-to-focus-btn {
+                    } else if root.return-to-focus-btn {
                         focus-btn.focus();
-                        self.return-to-focus-btn = false;
+                        root.return-to-focus-btn = false;
                     } else {
                         panel.focus-stage();
                     }

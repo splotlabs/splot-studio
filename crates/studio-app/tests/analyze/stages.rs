@@ -83,6 +83,7 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
     assert!(view(rig).get_can_copy());
     for _ in 0..48 {
         rig.press(Key::Tab);
+        rig.animate();
         rig.press(Key::Return);
         rig.inputs.borrow_mut().clear();
         if clipboard.borrow().as_str() == exact.as_str() {

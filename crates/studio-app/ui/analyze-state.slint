@@ -165,6 +165,7 @@ export global Analysis {
     in property <int> inspector-width: 320;
     in property <int> dock-height: 188;
     in property <bool> focus-viewer;
+    in property <int> cursor-column;
 
     callback choose-task(int);
     callback choose-inspect-detail(int);
@@ -226,6 +227,7 @@ export global Analysis {
 export component ByteView inherits KeyboardFocus {
     in property <length> cell-width: 20px;
     in property <length> line-height: 18px;
+    callback cursor-moved();
 
     // A read-only text field with a caret is the closest role that takes
     // keyboard focus; the value is the byte under the cursor, in words.
@@ -246,6 +248,7 @@ export component ByteView inherits KeyboardFocus {
         }
         root.keyboard-used();
         Analysis.cursor(step);
+        root.cursor-moved();
         accept
     }
 
@@ -329,6 +332,23 @@ export component ByteView inherits KeyboardFocus {
 export component ByteWindowCard inherits PanelCard {
     in property <bool> shown: true;
     in property <bool> show-hide-button: true;
+    property <bool> follow-cursor: false;
+    property <int> active-col: Analysis.cursor-column;
+
+    changed active-col => {
+        if root.follow-cursor {
+            root.follow-cursor = false;
+            let left = 72px + root.active-col * byte-view.cell-width;
+            let right = left + byte-view.cell-width + 8px;
+            let view-left = -byte-scroll.content-x;
+            let view-right = view-left + byte-scroll.visible-width;
+            if left < view-left {
+                byte-scroll.content-x = root.active-col == 0 ? 0px : -left;
+            } else if right > view-right {
+                byte-scroll.content-x = min(0px, byte-scroll.visible-width - right);
+            }
+        }
+    }
 
     public function focus-bytes() {
         byte-view.focus();
@@ -405,7 +425,7 @@ export component ByteWindowCard inherits PanelCard {
             border-width: 1px;
             border-color: Tokens.border-subtle;
 
-            ScrollView {
+            byte-scroll := ScrollView {
                 x: 1px;
                 y: 1px;
                 width: parent.width - 2px;
@@ -419,6 +439,9 @@ export component ByteWindowCard inherits PanelCard {
 
                     byte-view := ByteView {
                         enabled: root.shown;
+                        cursor-moved => {
+                            root.follow-cursor = true;
+                        }
                     }
                 }
             }

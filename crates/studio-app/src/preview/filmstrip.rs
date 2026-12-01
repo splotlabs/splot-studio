@@ -245,13 +245,11 @@ impl Preview {
             self.dirty.view = true;
             changed = true;
         }
-        let mut map = BTreeMap::new();
         for item in meta {
-            map.insert(item.ordinal, item);
-        }
-        if self.filmstrip.meta != map {
-            self.filmstrip.meta = map;
-            changed = true;
+            if self.filmstrip.meta.get(&item.ordinal) != Some(&item) {
+                self.filmstrip.meta.insert(item.ordinal, item);
+                changed = true;
+            }
         }
         if changed {
             self.clamp_filmstrip_viewport();
@@ -359,7 +357,7 @@ impl Preview {
         self.position.or_else(|| self.committed_output_ordinal())
     }
 
-    fn committed_output_ordinal(&self) -> Option<u64> {
+    pub(super) fn committed_output_ordinal(&self) -> Option<u64> {
         let shown = self.shown.as_ref()?;
         if !matches!(shown.target, Some(PictureTarget::Document { .. })) {
             return None;
@@ -379,11 +377,11 @@ impl Preview {
         }
         let from_frames = self.frames.unwrap_or(0);
         let from_timeline = self.filmstrip.timeline_total.unwrap_or(0);
-        let from_active = self
-            .active_output_ordinal()
+        let from_committed = self
+            .committed_output_ordinal()
             .and_then(|o| o.checked_add(1))
             .unwrap_or(0);
-        from_frames.max(from_timeline).max(from_active)
+        from_frames.max(from_timeline).max(from_committed)
     }
 
     fn filmstrip_key(&self, ordinal: u64) -> Option<Key> {

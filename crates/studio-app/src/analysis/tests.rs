@@ -77,11 +77,13 @@ fn summary(elements: u64) -> DocumentSummary {
             ObuTypeCount {
                 obu_type: 2,
                 type_name: "TYPE_2".into(),
+                frame_bearing: false,
                 count: elements.div_ceil(2),
             },
             ObuTypeCount {
                 obu_type: 7,
                 type_name: "TYPE_7".into(),
+                frame_bearing: true,
                 count: elements / 2,
             },
         ],

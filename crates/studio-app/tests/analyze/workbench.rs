@@ -248,6 +248,8 @@ fn dominant_stage_splitters_focus_and_tasks(rig: &mut Rig) {
     for task in [0, 1, 2, 3, 0] {
         rig.session.analysis_input(Input::ChooseTask(task));
         rig.idle("switch Analyze task");
+        render_all(rig);
+        assert_eq!(rig.global().get_task(), task);
         draw_at(rig, desktop.width, desktop.height);
         assert_eq!(
             rig.window.window().size(),

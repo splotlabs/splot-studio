@@ -822,9 +822,10 @@ export component AnalyzeView inherits VerticalLayout {
     out property <length> stage-width: root.measured-stage-width;
     out property <length> playback-height: root.measured-stage-height;
     property <bool> compact-header: root.width < 720px;
-    property <bool> compact-inspect: root.width < 680px;
+    property <bool> compact-inspect: root.width < (Analysis.navigator-open && Analysis.inspector-open ? 780px : 680px);
     property <bool> compact-bitstream: root.width < 640px;
     property <int> compact-pane: 0;
+    property <bool> restore-focus-btn: false;
     property <bool> show-nav: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.navigator-open && !root.compact-inspect;
     property <bool> show-inspector: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.inspector-open && !root.compact-inspect;
     property <bool> show-dock: Analysis.task == 0 && !Analysis.focus-viewer && Analysis.dock-open && (FilmstripUi.available || TimelineUi.available);
@@ -1192,7 +1193,7 @@ export component AnalyzeView inherits VerticalLayout {
                 value: clamp(Analysis.navigator-width, 220, root.nav-max);
                 minimum: 220;
                 maximum: root.nav-max;
-                resize-delta(delta) => { Analysis.resize-navigator(round(delta / 1px)); }
+                resize-delta(delta) => { Analysis.resize-navigator((self.value - Analysis.navigator-width) + round(delta / 1px)); }
                 reset => { Analysis.reset-layout(); }
             }
 
@@ -1201,6 +1202,7 @@ export component AnalyzeView inherits VerticalLayout {
                 vertical-stretch: 1;
                 playback-open: root.playback-open;
                 modal-open: root.modal-open;
+                return-to-focus-btn <=> root.restore-focus-btn;
                 stage-resized(w, h) => {
                     root.measured-stage-width = w;
                     root.measured-stage-height = h;
@@ -1213,7 +1215,7 @@ export component AnalyzeView inherits VerticalLayout {
                 minimum: 260;
                 maximum: root.inspector-max;
                 invert: true;
-                resize-delta(delta) => { Analysis.resize-inspector(round(delta / 1px)); }
+                resize-delta(delta) => { Analysis.resize-inspector((self.value - Analysis.inspector-width) + round(delta / 1px)); }
                 reset => { Analysis.reset-layout(); }
             }
 
@@ -1230,6 +1232,7 @@ export component AnalyzeView inherits VerticalLayout {
             vertical-stretch: 1;
             playback-open: root.playback-open;
             modal-open: root.modal-open;
+            return-to-focus-btn <=> root.restore-focus-btn;
             stage-resized(w, h) => {
                 root.measured-stage-width = w;
                 root.measured-stage-height = h;
@@ -1280,7 +1283,7 @@ export component AnalyzeView inherits VerticalLayout {
             value: clamp(Analysis.navigator-width, 220, root.bitstream-nav-max);
             minimum: 220;
             maximum: root.bitstream-nav-max;
-            resize-delta(delta) => { Analysis.resize-navigator(round(delta / 1px)); }
+            resize-delta(delta) => { Analysis.resize-navigator((self.value - Analysis.navigator-width) + round(delta / 1px)); }
             reset => { Analysis.reset-layout(); }
         }
 
@@ -1449,9 +1452,17 @@ export component AnalyzeView inherits VerticalLayout {
 
                     if !Analysis.bytes-shown: ActionButton {
                         compact: true;
-                        text: "Show Bytes";
+                        text: "Bytes";
                         description: "Show the linked hex byte window below.";
                         clicked => { Analysis.toggle-bytes(); }
+                    }
+
+                    ActionButton {
+                        compact: true;
+                        text: Analysis.clearing-cache ? "Clearing…" : "Clear Cache";
+                        description: "Remove saved indexes from Studio's cache";
+                        enabled: !Analysis.clearing-cache;
+                        clicked => { Analysis.clear-cache(); }
                     }
 
                     ActionButton {
@@ -1462,11 +1473,60 @@ export component AnalyzeView inherits VerticalLayout {
                     }
                 }
 
-                if Analysis.evidence-tab != 1: Inspector {
+                if Analysis.evidence-tab != 1: VerticalLayout {
                     vertical-stretch: 1;
-                    min-height: 80px;
-                    preferred-height: 140px;
-                    copy(text) => { root.copy(text); }
+                    spacing: Tokens.space-1;
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-1;
+
+                        Text {
+                            horizontal-stretch: 1;
+                            text: Analysis.inspector-title;
+                            color: Tokens.text;
+                            font-size: Tokens.type-caption * 1rem;
+                            font-weight: Tokens.weight-semibold;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+
+                        ActionButton {
+                            compact: true;
+                            text: "Value";
+                            description: "Copy the chosen property's value";
+                            enabled: Analysis.properties.length > 0;
+                            clicked => {
+                                root.copy(Analysis.properties[min(compact-inspector.current, Analysis.properties.length - 1)].value);
+                            }
+                        }
+
+                        ActionButton {
+                            compact: true;
+                            text: "Row";
+                            description: "Copy the selected element's row";
+                            enabled: Analysis.selected-line != "";
+                            clicked => {
+                                root.copy(Analysis.selected-line);
+                            }
+                        }
+
+                        ActionButton {
+                            compact: true;
+                            text: "Offset";
+                            description: "Copy the selected element's first byte offset";
+                            enabled: Analysis.selected-offset != "";
+                            clicked => {
+                                root.copy(Analysis.selected-offset);
+                            }
+                        }
+                    }
+
+                    compact-inspector := Inspector {
+                        vertical-stretch: 1;
+                        min-height: 80px;
+                        preferred-height: 140px;
+                        copy(text) => { root.copy(text); }
+                    }
                 }
 
                 if Analysis.evidence-tab == 1: EvidencePane {

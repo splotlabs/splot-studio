@@ -311,8 +311,8 @@ impl Decisions {
                 Vec::new()
             }
             Some((Some((offset, block)), _)) => self.explain(offset, block),
-            Some((None, _)) => self.input(Input::Open),
-            None => Vec::new(),
+            Some((None, _)) if self.open => self.input(Input::Open),
+            Some((None, _)) | None => Vec::new(),
         }
     }
 

@@ -253,6 +253,40 @@ export component BlockDrawing inherits Rectangle {
     clip: true;
     accessible-role: none;
 
+    // Distinct visual indicator for regions still unrefined beyond the capture budget,
+    // drawn beneath block outlines so selected blocks and labels stay unobstructed.
+    for gap in BlockOverlay.uncovered: Rectangle {
+        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
+        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
+        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
+        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
+        background: #10101578;
+        border-width: 1phx;
+        border-color: #f5b94a88;
+        clip: true;
+        accessible-role: none;
+
+        if parent.width >= 72px && parent.height >= 24px: Rectangle {
+            x: 4px;
+            y: 4px;
+            width: min(parent.width - 8px, gap-tag.preferred-width + 8px);
+            height: gap-tag.preferred-height + 2px;
+            border-radius: 3px;
+            background: #101015cc;
+            accessible-role: none;
+
+            gap-tag := Text {
+                x: 4px;
+                y: 1px;
+                text: "Uncaptured";
+                color: #f5b94a;
+                font-size: Tokens.type-micro * 1rem;
+                font-weight: Tokens.weight-semibold;
+                accessible-role: none;
+            }
+        }
+    }
+
     // Rust supplies only records in the bounded query that meet this crop.
     for outline in BlockOverlay.outlines: Rectangle {
         x: root.width * outline.x / max(1, BlockOverlay.sample-width);
@@ -303,39 +337,6 @@ export component BlockDrawing inherits Rectangle {
                 vertical-alignment: center;
                 text: outline.label;
                 overflow: elide;
-                accessible-role: none;
-            }
-        }
-    }
-
-    // Distinct visual indicator for regions still unrefined beyond the capture budget.
-    for gap in BlockOverlay.uncovered: Rectangle {
-        x: root.width * gap.x / max(1, BlockOverlay.sample-width);
-        y: root.height * gap.y / max(1, BlockOverlay.sample-height);
-        width: root.width * gap.width / max(1, BlockOverlay.sample-width);
-        height: root.height * gap.height / max(1, BlockOverlay.sample-height);
-        background: #10101578;
-        border-width: 1phx;
-        border-color: #f5b94a88;
-        clip: true;
-        accessible-role: none;
-
-        if parent.width >= 72px && parent.height >= 24px: Rectangle {
-            x: 4px;
-            y: 4px;
-            width: min(parent.width - 8px, gap-tag.preferred-width + 8px);
-            height: gap-tag.preferred-height + 2px;
-            border-radius: 3px;
-            background: #101015cc;
-            accessible-role: none;
-
-            gap-tag := Text {
-                x: 4px;
-                y: 1px;
-                text: "Uncaptured";
-                color: #f5b94a;
-                font-size: Tokens.type-micro * 1rem;
-                font-weight: Tokens.weight-semibold;
                 accessible-role: none;
             }
         }

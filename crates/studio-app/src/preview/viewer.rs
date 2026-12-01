@@ -86,7 +86,9 @@ pub(crate) fn anchored_origin(
     let max_y = frame.1.saturating_sub(visible_h);
     let clamp_axis = |sample: u32, visible: u32, max_origin: u32, fraction: f64| -> u32 {
         let f = fraction.clamp(0.0, 1.0);
-        let desired = (f64::from(sample) - f * f64::from(visible)).floor();
+        let max_offset = f64::from(visible.saturating_sub(1));
+        let cursor_offset = (f * f64::from(visible)).floor().min(max_offset);
+        let desired = f64::from(sample) - cursor_offset;
         if !desired.is_finite() || desired <= 0.0 {
             0
         } else {
@@ -117,7 +119,7 @@ pub(crate) fn zoom_anchor_fraction(
         let stage = f64::from(stage_px);
         let old_p = f64::from(old_paint.max(1));
         let old_offset = ((stage - old_p) * 0.5).floor();
-        let cursor_in_stage = old_offset + f64::from(pos) + 0.5;
+        let cursor_in_stage = old_offset + f64::from(pos);
         let visible = (u32::from(stage_px) / factor).max(1).min(frame_len.max(1));
         let new_p = f64::from(visible.saturating_mul(factor).max(1));
         let new_offset = ((stage - new_p) * 0.5).floor();
@@ -500,10 +502,12 @@ impl Preview {
     }
 
     fn current_zoom_anchor(&self) -> Option<(u32, u32)> {
-        if self.viewer.zoom == 0
-            && let Some(sample) = &self.viewer.sample
-        {
-            return Some((sample.point.x, sample.point.y));
+        if self.viewer.zoom == 0 {
+            return self
+                .viewer
+                .sample
+                .as_ref()
+                .map(|sample| (sample.point.x, sample.point.y));
         }
         if let Some(shown) = &self.shown {
             let header = &shown.picture.header;
@@ -1119,5 +1123,30 @@ mod tests {
         let (cx, cy) = chroma_origin.unwrap_or_else(|| unreachable!("expected chroma origin"));
         assert!(cx <= 248 && cx + 50 >= 252, "cx={cx}");
         assert!(cy <= 120 && cy + 30 >= 124, "cy={cy}");
+    }
+
+    #[test]
+    fn zoom_anchor_preserves_discrete_sample_under_cursor() {
+        let frame = (1024_u32, 512_u32);
+        let stage = PictureBox::clamped(512, 256);
+        let sample = position_in_view(PictureView::Fit, frame, 256, 128, 512, 256)
+            .unwrap_or_else(|| unreachable!("sample under cursor"));
+        assert_eq!(sample, (512, 256));
+
+        for factor in [1_u8, 2, 4, 8] {
+            let fraction = zoom_anchor_fraction(stage, factor, frame, 256, 128, 512, 256);
+            let (ox, oy) = anchored_origin(frame, stage, factor, sample, fraction);
+            let view = PictureView::Zoom {
+                x: ox,
+                y: oy,
+                factor,
+            };
+            let after = position_in_view(view, frame, 256, 128, 512, 256);
+            assert_eq!(
+                after,
+                Some(sample),
+                "factor={factor} origin=({ox},{oy}) fraction={fraction:?}"
+            );
+        }
     }
 }

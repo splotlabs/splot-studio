@@ -240,9 +240,20 @@ pub struct Bytes {
 /// Whether the Analyze picture viewer is open for a document.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(super) enum ViewerVisibility {
+    /// Not yet chosen by user or auto-initialization.
     #[default]
+    Unset,
     Closed,
     Open,
+}
+
+/// Progress of zero-click open initialization for one document read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum AutoInit {
+    #[default]
+    Pending,
+    Done,
+    SyncSelectionAfterScan,
 }
 
 /// One open, opening or failed document.
@@ -297,8 +308,8 @@ pub struct Document {
     pub(super) restore: Option<Restore>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,
-    /// True once zero-click open initialization (timeline build) ran for this read.
-    pub(super) auto_initialized: bool,
+    /// Zero-click open initialization state for this read.
+    pub(super) auto_init: AutoInit,
     /// True once the user made an explicit navigation/selection on this document.
     pub(super) user_selected: bool,
     /// Whether the picture viewer is open for this document in Analyze.
@@ -349,9 +360,9 @@ impl Document {
             caution: None,
             restore,
             output_target: None,
-            auto_initialized: false,
+            auto_init: AutoInit::Pending,
             user_selected: false,
-            playback: ViewerVisibility::Closed,
+            playback: ViewerVisibility::Unset,
             shown_picture: None,
         }
     }
@@ -380,6 +391,14 @@ impl Document {
         (selection == self.layer_decode_selection())
             .then(|| output.showing_offset.or(output.coded_offset))
             .flatten()
+    }
+
+    pub(super) fn selected_coded_offset(&self) -> Option<u64> {
+        let selected = self.selected.as_ref()?;
+        match &selected.row.element {
+            Element::Obu { obu } => Some(obu.header.offset),
+            _ => None,
+        }
     }
 
     pub(super) fn remember_selection(&mut self) {

@@ -263,6 +263,19 @@ impl Analysis {
         }
         match task {
             AnalyzeTask::Inspect => {
+                if self.workbench.inspect_detail != InspectDetail::Summary {
+                    self.apply_evidence_tab(
+                        at,
+                        self.workbench.inspect_detail.as_index(),
+                        false,
+                        out,
+                    );
+                    if self.workbench.inspect_detail == InspectDetail::References
+                        && self.documents[at].references.evidence().is_none()
+                    {
+                        self.request_references(at, out);
+                    }
+                }
                 self.fetch_bytes(at, out);
             }
             AnalyzeTask::Bitstream => {
@@ -352,24 +365,29 @@ impl Analysis {
     pub(crate) fn auto_init_shown(&mut self) -> Option<(u64, Vec<Effect>)> {
         let at = self.open_index()?;
         let doc = &mut self.documents[at];
-        if doc.auto_initialized {
+        if doc.auto_init != super::document::AutoInit::Pending {
             return None;
         }
         let summary = doc.summary()?;
         let playable = summary.digest.is_some()
-            && summary.obu_types.iter().any(|t| t.obu_type == 1)
             && summary
                 .obu_types
                 .iter()
-                .any(|t| matches!(t.obu_type, 4 | 5 | 6 | 7 | 10 | 11 | 12 | 13 | 14 | 19 | 21));
+                .any(|t| t.type_name == "OBU_SEQUENCE_HEADER")
+            && summary.obu_types.iter().any(|t| t.frame_bearing);
         if !playable {
             return None;
         }
         let document_id = doc.id;
-        doc.auto_initialized = true;
-        // Skip opening output-0 preview when Compare already queued an explicit output target.
-        if doc.output_target.is_none() {
-            doc.playback = super::document::ViewerVisibility::Open;
+        doc.auto_init = super::document::AutoInit::Done;
+        // Preserve explicit user viewer close, Compare output targets, and
+        // pre-existing restored/manual selections instead of forcing output 0.
+        if doc.playback == super::document::ViewerVisibility::Unset && doc.output_target.is_none() {
+            if doc.selected.is_none() && doc.locating.is_none() {
+                doc.playback = super::document::ViewerVisibility::Open;
+            } else {
+                doc.auto_init = super::document::AutoInit::SyncSelectionAfterScan;
+            }
         }
         let mut out = Vec::new();
         if doc.layer_decode_selection() == LayerDecodeSelection::Default
@@ -415,7 +433,8 @@ impl Analysis {
         let doc = self.documents.get_mut(self.shown)?;
         doc.playback = match doc.playback {
             super::document::ViewerVisibility::Open => super::document::ViewerVisibility::Closed,
-            super::document::ViewerVisibility::Closed => super::document::ViewerVisibility::Open,
+            super::document::ViewerVisibility::Unset
+            | super::document::ViewerVisibility::Closed => super::document::ViewerVisibility::Open,
         };
         self.dirty = true;
         doc.playback_open().then_some(doc.id)

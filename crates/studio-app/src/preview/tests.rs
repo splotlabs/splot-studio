@@ -1719,8 +1719,8 @@ fn letterboxed_zoom_at_preserves_cursor_stage_position_and_small_stage_fits() {
     // 512x256 frame letterboxed inside a 512x512 stage at Fit paints at y=128..384.
     let stage = PictureBox::clamped(512, 512);
     let frac = super::zoom_anchor_fraction(stage, 4, (512, 256), 256, 64, 512, 256);
-    // Pointer stage_y = 128 + 64.5 = 192.5 -> 192.5 / 512 = 0.3759765625
-    assert!((frac.1 - (192.5 / 512.0)).abs() < 1e-6, "frac={frac:?}");
+    // Pointer stage_y = 128 + 64 = 192 -> 192 / 512 = 0.375
+    assert!((frac.1 - (192.0 / 512.0)).abs() < 1e-6, "frac={frac:?}");
 
     // Tiny stage boxes clamp zoom > min(w, h) safely back to Fit.
     let (mut preview, opening) = shown(document_subject(14));
@@ -1742,6 +1742,142 @@ fn filmstrip_jump_end_seeks_last_known_output_without_container_frame_count() {
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let _ = preview.sync_filmstrip_timeline(13, Some(5), false, Vec::new());
 
+    let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
+    assert!(matches!(
+        only(&jumped).command,
+        Command::Picture {
+            frame: PictureFrame::Index { index: 4 },
+            ..
+        }
+    ));
+}
+
+#[test]
+fn cached_document_frame_restores_valid_export_generation_and_rejects_stale_reply() {
+    let subject = document_subject(15);
+    let Subject::Document {
+        document,
+        ref path,
+        fingerprint,
+        ref digest,
+        ..
+    } = subject
+    else {
+        unreachable!("document subject");
+    };
+    let source = crate::export_jobs::ExportSource {
+        document,
+        source: studio_domain::export::ExportSource {
+            path: path.clone(),
+            fingerprint,
+            digest: (**digest).clone(),
+            framing: studio_domain::analysis::Framing::Ivf,
+        },
+        ivf_header: None,
+    };
+    let (mut preview, opening) = shown(subject);
+    let gen_a = only(&opening).request_id;
+    let _ = preview.picture(output_picture(gen_a, 0, None));
+    assert_eq!(
+        preview
+            .export_frame_source(source.clone())
+            .map(|s| s.ordinal),
+        Some(0)
+    );
+
+    let seek_b = preview.input(Input::SeekOutput(2));
+    let gen_b = only(&seek_b).request_id;
+    let _ = preview.picture(output_picture(gen_b, 1, None));
+    assert_eq!(
+        preview
+            .export_frame_source(source.clone())
+            .map(|s| s.ordinal),
+        Some(1)
+    );
+
+    // Return to cached output A: export must accept the restored frame with a fresh generation.
+    let back_to_a = preview.input(Input::SeekOutput(1));
+    assert_eq!(back_to_a.len(), 0);
+    let exported = preview
+        .export_frame_source(source.clone())
+        .unwrap_or_else(|| unreachable!("cached output A must remain exportable"));
+    assert_eq!(exported.ordinal, 0);
+    assert!(exported.generation > gen_b);
+
+    // A stale picture carrying an earlier generation cannot overwrite cached output A.
+    let _ = preview.picture(output_picture(gen_b, 1, None));
+    assert_eq!(
+        preview.export_frame_source(source).map(|s| s.ordinal),
+        Some(0)
+    );
+}
+
+#[test]
+fn repeated_filmstrip_worker_crashes_do_not_break_foreground_preview() {
+    let (mut preview, opening) = shown(document_subject(16));
+    let _ = preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let mut effects = preview.sync_filmstrip_timeline(16, Some(6), true, Vec::new());
+
+    // Crash more than MAX_DEATHS consecutive background filmstrip requests.
+    for _ in 0..(MAX_DEATHS + 2) {
+        assert!(!effects.is_empty(), "expected filmstrip work");
+        effects = preview.process_ended("worker crashed", false);
+    }
+
+    assert_eq!(preview.view().state, StageState::Picture);
+    assert!(preview.broken.is_none());
+    assert_eq!(preview.deaths, 0);
+    assert!(
+        preview
+            .filmstrip()
+            .items
+            .iter()
+            .any(|item| item.state == FilmstripCellState::Unavailable)
+    );
+}
+
+#[test]
+fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflate_total() {
+    let (mut preview, opening) = shown(document_subject(17));
+    let _ = preview.picture(output_picture(only(&opening).request_id, 0, None));
+    let _ = preview.sync_filmstrip_timeline(
+        17,
+        Some(5),
+        false,
+        vec![super::FilmstripMeta {
+            ordinal: 0,
+            rap: true,
+            redisplay: false,
+            time_text: Some("0:00.00".to_owned()),
+        }],
+    );
+    // Second page contains only ordinal 1; ordinal 0's metadata must remain cached.
+    let _ = preview.sync_filmstrip_timeline(
+        17,
+        Some(5),
+        false,
+        vec![super::FilmstripMeta {
+            ordinal: 1,
+            rap: false,
+            redisplay: true,
+            time_text: Some("0:00.04".to_owned()),
+        }],
+    );
+    let items = preview.filmstrip().items;
+    assert!(items[0].rap);
+    assert_eq!(items[0].time_text, "0:00.00");
+    assert!(items[1].redisplay);
+    assert_eq!(items[1].time_text, "0:00.04");
+
+    // Seeking beyond the stream must not inflate filmstrip_total before confirmation or after OutOfRange.
+    let bad_seek = preview.input(Input::SeekOutput(100));
+    assert_eq!(preview.filmstrip_total(), 5);
+    let _ = preview.unavailable(
+        only(&bad_seek).request_id,
+        PictureFailure::OutOfRange,
+        "past end",
+    );
+    assert_eq!(preview.filmstrip_total(), 5);
     let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
     assert!(matches!(
         only(&jumped).command,

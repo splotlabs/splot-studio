@@ -193,7 +193,10 @@ impl Preview {
 
     fn stage_failed(&mut self, key: Key, code: PictureFailure, message: &str) {
         if code == PictureFailure::PartialCoverage {
-            if let Some(previous) = self.before_next.take() {
+            if let Some(mut previous) = self.before_next.take() {
+                let generation = self.take_generation();
+                self.stage_generation = generation;
+                previous.picture.header.generation = generation;
                 self.position = Some(previous.picture.header.frame);
                 self.show(previous);
             }
@@ -201,9 +204,12 @@ impl Preview {
             return;
         }
         if let (PictureFailure::OutOfRange, PictureFrame::Index { index }) = (code, key.frame)
-            && let Some(previous) = self.before_next.take()
+            && let Some(mut previous) = self.before_next.take()
             && previous.picture.header.frame.checked_add(1) == Some(index)
         {
+            let generation = self.take_generation();
+            self.stage_generation = generation;
+            previous.picture.header.generation = generation;
             self.position = Some(previous.picture.header.frame);
             self.frames = Some(index);
             self.show(previous);
@@ -317,15 +323,17 @@ impl Preview {
         if incompatible {
             return self.give_up(text::incompatible(why));
         }
+        // Background filmstrip crashes must not exhaust the shared death counter
+        // or tear down foreground document viewing.
+        if filmstrip_key.is_some() {
+            return self.pump();
+        }
         self.deaths += 1;
         if self.deaths > MAX_DEATHS {
             return self.give_up(text::stopped(why));
         }
         if reference {
             self.set_reference_error(text::stopped(why));
-            return self.pump();
-        }
-        if filmstrip_key.is_some() {
             return self.pump();
         }
         if self.document_id().is_some() {
@@ -469,7 +477,24 @@ impl Preview {
                     self.dirty.view = true;
                 }
                 if !shown && self.failed.as_ref() != Some(&key) {
-                    if let Some(picture) = self.cache.get(&key) {
+                    if let Some(mut picture) = self.cache.get(&key) {
+                        if matches!(key.target, PictureTarget::Document { .. })
+                            && let Some(Sent::Picture {
+                                generation,
+                                purpose: Purpose::Stage,
+                                ..
+                            }) = &self.inflight
+                        {
+                            out.push(Effect {
+                                request_id: *generation,
+                                command: Command::StopPlayback,
+                            });
+                            self.inflight = None;
+                            self.document_progress.clear();
+                        }
+                        let generation = self.take_generation();
+                        self.stage_generation = generation;
+                        picture.header.generation = generation;
                         self.show(Shown {
                             poster: key.frame == PictureFrame::Poster,
                             size: key.size,

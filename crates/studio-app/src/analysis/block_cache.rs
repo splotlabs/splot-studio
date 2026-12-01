@@ -170,8 +170,9 @@ impl FrameBlockCache {
         }
     }
 
-    /// Inserts records from a bounded query covering `rect`.
-    pub(crate) fn insert(&mut self, rect: BlockRect, evidence: &BlockEvidence) {
+    /// Inserts records from a bounded query covering `rect`, returning any
+    /// previously complete regions evicted to stay within cache bounds.
+    pub(crate) fn insert(&mut self, rect: BlockRect, evidence: &BlockEvidence) -> Vec<BlockRect> {
         if evidence.frame.is_some() {
             self.frame = evidence.frame;
         }
@@ -190,7 +191,7 @@ impl FrameBlockCache {
         }
 
         if !complete && self.is_rect_covered(rect) && evidence.records.is_empty() {
-            return;
+            return Vec::new();
         }
 
         if complete {
@@ -239,7 +240,7 @@ impl FrameBlockCache {
             keys: region_keys,
             bytes: region_bytes,
         });
-        self.evict_to_budget();
+        self.evict_to_budget()
     }
 
     fn release_keys(&mut self, keys: &[RecordKey]) {
@@ -256,7 +257,8 @@ impl FrameBlockCache {
         }
     }
 
-    fn evict_to_budget(&mut self) {
+    fn evict_to_budget(&mut self) -> Vec<BlockRect> {
+        let mut evicted = Vec::new();
         while (self.regions.len() > MAX_CACHED_REGIONS
             || self.records.len() > self.max_records
             || self.total_bytes > self.max_bytes)
@@ -265,8 +267,12 @@ impl FrameBlockCache {
             if let Some(oldest) = self.regions.pop_front() {
                 self.total_bytes = self.total_bytes.saturating_sub(oldest.bytes);
                 self.release_keys(&oldest.keys);
+                if oldest.complete {
+                    evicted.push(oldest.rect);
+                }
             }
         }
+        evicted
     }
 
     /// Iterates over all deduplicated cached records.

@@ -323,6 +323,9 @@ pub struct ObuTypeCount {
     pub obu_type: u8,
     /// The specification's name for the type, or `Reserved`.
     pub type_name: String,
+    /// Whether this OBU type carries a coded or redisplayed video frame according to Splot.
+    #[serde(default)]
+    pub frame_bearing: bool,
     /// The number of OBUs.
     pub count: u64,
 }

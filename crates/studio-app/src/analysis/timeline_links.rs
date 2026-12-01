@@ -64,6 +64,7 @@ pub struct Timeline {
     refresh_after_finish: bool,
     locating: Option<u64>,
     queued_target: Option<(TimelineTarget, bool)>,
+    pending_sync_output: Option<u64>,
     next_selection: Option<(TimelineSelection, u64, bool)>,
     page: Option<Box<TimelinePage>>,
     selection: Option<TimelineSelection>,
@@ -140,14 +141,18 @@ impl Timeline {
     /// Total decoded outputs indexed so far across the entire stream.
     #[must_use]
     pub fn total_outputs(&self) -> Option<u64> {
-        if let Some(page) = self.page() {
-            return Some(if page.view == TimelineView::Output {
-                page.total
-            } else {
-                page.outputs
-            });
+        if let Some(outcome) = &self.outcome {
+            return Some(outcome.outputs);
         }
-        self.outcome.as_ref().map(|outcome| outcome.outputs)
+        let page = self.page()?;
+        if page.view == TimelineView::Output {
+            return Some(page.total);
+        }
+        if page.outputs > 0 || page.total == 0 {
+            Some(page.outputs)
+        } else {
+            None
+        }
     }
 
     /// The selection in the active navigator and byte view.
@@ -229,6 +234,7 @@ impl Analysis {
     pub(super) fn cancel_timeline_location(&mut self, at: usize) {
         if let Some(doc) = self.documents.get_mut(at) {
             doc.timeline.queued_target = None;
+            doc.timeline.pending_sync_output = None;
             if doc.timeline.next_selection.take().is_some() {
                 doc.locating = None;
             }
@@ -306,6 +312,10 @@ impl Analysis {
                 if let Some(scan) = doc.timeline.scan {
                     let document = doc.id;
                     doc.timeline.cancelling = true;
+                    doc.timeline.pending_sync_output = None;
+                    if doc.auto_init == super::document::AutoInit::SyncSelectionAfterScan {
+                        doc.auto_init = super::document::AutoInit::Done;
+                    }
                     self.send(
                         document,
                         Asked::Timeline(Request::Cancel),
@@ -334,11 +344,7 @@ impl Analysis {
                 self.request_timeline_range(at, out);
             }
             Input::TimelineSelect(target) => self.request_timeline_target(at, target, false, out),
-            Input::SyncTimelineOutput(index) => {
-                if !doc.timeline.collecting && doc.timeline.scan.is_some() {
-                    self.request_timeline_target(at, TimelineTarget::Output { index }, true, out);
-                }
-            }
+            Input::SyncTimelineOutput(index) => self.sync_timeline_output(at, index, out),
             Input::TimelineStep(delta) => {
                 let t = &doc.timeline;
                 let index = match t.range.view {
@@ -371,6 +377,20 @@ impl Analysis {
                 self.ensure_syntax(at, out);
             }
             _ => {}
+        }
+    }
+
+    fn sync_timeline_output(&mut self, at: usize, index: u64, out: &mut Vec<Effect>) {
+        let timeline = &mut self.documents[at].timeline;
+        if timeline.scan.is_none() || timeline.cancelling {
+            return;
+        }
+        let target = TimelineTarget::Output { index };
+        if !timeline.collecting || timeline.has_indexed_target(target) {
+            timeline.pending_sync_output = None;
+            self.request_timeline_target(at, target, true, out);
+        } else {
+            timeline.pending_sync_output = Some(index);
         }
     }
 
@@ -459,15 +479,13 @@ impl Analysis {
                     && summary.selection == requested
                     && summary.schema == IDENTITY_SCHEMA =>
             {
-                timeline.collecting = false;
-                timeline.cancelling = false;
-                timeline.outcome = Some(ScanOutcome {
-                    completion: summary.completion,
-                    matches_structure: summary.matches_structure,
-                    outputs: summary.outputs,
-                });
-                timeline.refresh_after_finish = timeline.reading.is_some();
-                self.request_timeline_range(at, out);
+                self.finish_timeline_scan(
+                    at,
+                    summary.outputs,
+                    summary.completion,
+                    summary.matches_structure,
+                    out,
+                );
             }
             (
                 Request::Range { scan, range },
@@ -490,6 +508,17 @@ impl Analysis {
                 {
                     timeline.page = Some(page);
                     timeline.notice = None;
+                    if let Some(index) = timeline.pending_sync_output
+                        && timeline.has_indexed_target(TimelineTarget::Output { index })
+                    {
+                        timeline.pending_sync_output = None;
+                        self.request_timeline_target(
+                            at,
+                            TimelineTarget::Output { index },
+                            true,
+                            out,
+                        );
+                    }
                 } else {
                     timeline.notice =
                         Some("The engine returned a different timeline range.".into());
@@ -538,6 +567,43 @@ impl Analysis {
                 );
                 self.retry_timeline_after_failure(at, Asked::Timeline(request), out);
             }
+        }
+    }
+
+    fn finish_timeline_scan(
+        &mut self,
+        at: usize,
+        outputs: u64,
+        completion: IdentityCompletion,
+        matches_structure: bool,
+        out: &mut Vec<Effect>,
+    ) {
+        let doc = &mut self.documents[at];
+        doc.timeline.collecting = false;
+        doc.timeline.cancelling = false;
+        doc.timeline.outcome = Some(ScanOutcome {
+            completion,
+            matches_structure,
+            outputs,
+        });
+        doc.timeline.refresh_after_finish = doc.timeline.reading.is_some();
+        let pending_sync = doc.timeline.pending_sync_output.take();
+        let sync_selected = doc.auto_init == super::document::AutoInit::SyncSelectionAfterScan;
+        if sync_selected {
+            doc.auto_init = super::document::AutoInit::Done;
+        }
+        self.request_timeline_range(at, out);
+        if let Some(index) = pending_sync
+            && index < outputs
+        {
+            self.request_timeline_target(at, TimelineTarget::Output { index }, true, out);
+        } else if sync_selected
+            && self.documents[at].output_target.is_none()
+            && self.documents[at].timeline.queued_target.is_none()
+            && self.documents[at].timeline.selection.is_none()
+            && let Some(offset) = self.documents[at].selected_coded_offset()
+        {
+            self.request_timeline_target(at, TimelineTarget::CodedOffset { offset }, false, out);
         }
     }
 

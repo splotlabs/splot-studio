@@ -1233,6 +1233,7 @@ fn filter_to_bridge_type(rig: &mut Rig) {
 fn activate_analyze_key(rig: &mut Rig, expected: &Input) {
     for _ in 0..64 {
         rig.press(Key::Tab);
+        rig.animate();
         rig.press(Key::Return);
         rig.inputs.borrow_mut().retain(|input| input == expected);
         if !rig.inputs.borrow().is_empty() {

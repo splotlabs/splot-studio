@@ -36,7 +36,7 @@ const STAGING_PREFIX: &str = ".stage-";
 const RANDOM_LEN: usize = 16;
 const MAGIC: &[u8; 18] = b"SplotStudio/index\0";
 // Increase this version when the structure or meaning of an index changes.
-const SCHEMA: u32 = 1;
+const SCHEMA: u32 = 2;
 const SPEC: &str = "AV2 v1.0.0";
 const POLICY: &str = "structural/all-layers/grain-not-applied";
 const VERIFY_BYTES: u64 = 4 << 20;

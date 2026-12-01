@@ -1077,7 +1077,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(lines[2].ends_with("(8 bits), output 6"), "{lines:?}");
     assert_eq!(lines[3], "No difference: the row has one side.");
     // Zooming at the right pane on an unmatched Side-B-only row uses Side B's geometry.
-    rig.pictured(
+    let zoomed = rig.pictured(
         "right-pane zoom on unmatched row",
         &[PictureInput::ZoomAt {
             step: 1,
@@ -1087,11 +1087,28 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
             height: 36,
         }],
     );
+    assert_eq!(tail.magnification, 0);
+    assert_eq!(
+        zoomed.zoom, 1,
+        "expected 1x zoom index, got {}",
+        zoomed.zoom
+    );
+    assert_eq!(
+        zoomed.magnification, 1,
+        "expected Native (1x) magnification from Side B geometry, got {}",
+        zoomed.magnification
+    );
+    assert!(zoomed.panes[0].pixels.is_none());
+    assert!(zoomed.panes[1].pixels.is_some());
+    assert_eq!(zoomed.panes[1].label, "Side B · output 6");
     // Switching surface from Y to U chroma clears stale luma geometry safely before zoom.
-    rig.pictured(
+    let chroma = rig.pictured(
         "chroma surface on unmatched row",
         &[PictureInput::Surface(2)],
     );
+    assert_eq!(chroma.surface, 2);
+    assert_eq!(chroma.magnification, 1);
+    assert!(chroma.panes[0].pixels.is_none() && chroma.panes[1].pixels.is_some());
     rig.pictured(
         "back to Y luma Fit",
         &[PictureInput::Surface(1), PictureInput::Zoom(0)],
