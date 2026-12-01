@@ -11,7 +11,6 @@ mod samples;
 use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, Read, Write};
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -19,9 +18,6 @@ use std::thread;
 use std::time::Duration;
 
 use sha2::{Digest, Sha256};
-use splot_decode::{
-    DecodeContext, DecodeOptions, DecodeRuntimeConfig, EmbeddedLayerSelection, ThreadCount,
-};
 use studio_domain::{
     job::WirePath,
     preview::{
@@ -44,7 +40,7 @@ const FRAME_BOX: PictureBox = PictureBox {
 struct Fixture {
     name: &'static str,
     input: &'static [u8],
-    raw: OnceLock<Vec<u8>>,
+    raw: OnceLock<Result<Vec<u8>, String>>,
     depth: u8,
     outputs: u64,
 }
@@ -74,25 +70,12 @@ impl Fixture {
     }
 
     fn reference_raw(&self) -> Fallible<&[u8]> {
-        if let Some(cached) = self.raw.get() {
-            return Ok(cached);
-        }
-        let context = DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Fixed(
-            NonZeroUsize::MIN,
-        )))?;
-        let mut raw = Vec::new();
-        context.decode_raw_bytes(
-            self.input,
-            DecodeOptions::default()
-                .with_embedded_layer_selection(EmbeddedLayerSelection::All)
-                .with_skip_film_grain(true),
-            &mut raw,
-        )?;
-        let _ = self.raw.set(raw);
         self.raw
-            .get()
-            .map(Vec::as_slice)
-            .ok_or_else(|| "reference cache missing".into())
+            .get_or_init(|| {
+                super::common::decode_reference(self.input).map_err(|error| error.to_string())
+            })
+            .as_deref()
+            .map_err(|error| error.clone().into())
     }
 
     pub(super) fn planes(&self, ordinal: u64) -> Fallible<[Vec<u16>; 3]> {

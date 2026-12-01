@@ -62,18 +62,20 @@
 //! the window. Report writers on other threads record their temporary files
 //! through [`Staging`]; the writer adds them to every journal it writes.
 
+use std::collections::HashSet;
+use std::fmt;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
-use serde::de::IgnoredAny;
-use serde::{Deserialize, Serialize};
+use serde::de::{self, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
 use studio_domain::job::{
-    CheckKind, CheckOutcome, Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile,
-    SourceFacts, SourceFingerprint, WirePath,
+    Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile, SourceFacts,
+    SourceFingerprint, WirePath,
 };
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest};
@@ -982,21 +984,110 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
     journal
 }
 
-/// Parses `bytes` for a journal of `version`, stripping retired check kinds
-/// from completed reports of versions earlier than 21.
+/// Parses `bytes` for a journal of `version`, stripping only the retired
+/// pre-v21 external decode check from completed reports while preserving
+/// strict duplicate-key rejection across the document.
 fn parse_journal(bytes: &[u8], version: u32) -> serde_json::Result<Journal> {
     if version >= 21 {
         return serde_json::from_slice(bytes);
     }
+    reject_duplicate_keys(bytes, false)?;
     let mut value: serde_json::Value = serde_json::from_slice(bytes)?;
     strip_retired_checks(&mut value);
     serde_json::from_value(value)
 }
 
-/// Drops well-formed check records whose string `kind` is no longer a known
-/// [`CheckKind`] from completed items in pre-v21 journals. Malformed entries
-/// (non-string `kind`, missing or invalid `outcome`) are left untouched so
-/// deserialization still flags corruption.
+/// Validates that no JSON object in `bytes` repeats a key (which
+/// `serde_json::Value` would otherwise collapse). When `ignore_view` is set,
+/// the top-level `"view"` subtree is skipped so corrupt view recovery still
+/// runs while duplicate keys in queue/settings data remain rejected.
+fn reject_duplicate_keys(bytes: &[u8], ignore_view: bool) -> serde_json::Result<()> {
+    struct UniqueValue;
+    struct UniqueVisitor;
+
+    impl<'de> Deserialize<'de> for UniqueValue {
+        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+            deserializer.deserialize_any(UniqueVisitor).map(|()| Self)
+        }
+    }
+
+    impl<'de> Visitor<'de> for UniqueVisitor {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("any JSON value with unique object keys")
+        }
+
+        fn visit_bool<E>(self, _: bool) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_str<E>(self, _: &str) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_unit<E>(self) -> Result<(), E> {
+            Ok(())
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+            while seq.next_element::<UniqueValue>()?.is_some() {}
+            Ok(())
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key.clone()) {
+                    return Err(de::Error::custom(format!("duplicate field `{key}`")));
+                }
+                let _: UniqueValue = map.next_value()?;
+            }
+            Ok(())
+        }
+    }
+
+    struct RootVisitor {
+        ignore_view: bool,
+    }
+
+    impl<'de> Visitor<'de> for RootVisitor {
+        type Value = ();
+
+        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            formatter.write_str("a JSON object with unique keys")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut seen = HashSet::new();
+            while let Some(key) = map.next_key::<String>()? {
+                if !seen.insert(key.clone()) {
+                    return Err(de::Error::custom(format!("duplicate field `{key}`")));
+                }
+                if self.ignore_view && key == "view" {
+                    let _: IgnoredAny = map.next_value()?;
+                } else {
+                    let _: UniqueValue = map.next_value()?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_slice(bytes);
+    deserializer.deserialize_map(RootVisitor { ignore_view })?;
+    deserializer.end()
+}
+
+/// Drops the exact retired pre-v21 external decode check from completed items.
+/// Any other unknown kind, failed outcome, or malformed entry is left
+/// untouched so deserialization still flags corruption and moves the file
+/// aside.
 fn strip_retired_checks(value: &mut serde_json::Value) {
     let Some(items) = value
         .get_mut("items")
@@ -1016,19 +1107,19 @@ fn strip_retired_checks(value: &mut serde_json::Value) {
 }
 
 fn is_retired_check(entry: &serde_json::Value) -> bool {
-    let Some(kind) = entry.get("kind").and_then(serde_json::Value::as_str) else {
+    let Some(object) = entry.as_object() else {
         return false;
     };
-    let Some(outcome) = entry.get("outcome") else {
+    if object.len() != 2
+        || object.get("kind").and_then(serde_json::Value::as_str) != Some("avm_decode")
+    {
+        return false;
+    }
+    let Some(outcome) = object.get("outcome").and_then(serde_json::Value::as_object) else {
         return false;
     };
-    if serde_json::from_value::<CheckKind>(serde_json::Value::String(kind.to_owned())).is_ok() {
-        return false;
-    }
-    if serde_json::from_value::<CheckOutcome>(outcome.clone()).is_ok() {
-        return true;
-    }
-    outcome.get("outcome").and_then(serde_json::Value::as_str) == Some("not_run")
+    outcome.len() == 2
+        && outcome.get("outcome").and_then(serde_json::Value::as_str) == Some("not_run")
         && outcome
             .get("reason")
             .is_some_and(serde_json::Value::is_string)
@@ -1036,6 +1127,7 @@ fn is_retired_check(entry: &serde_json::Value) -> bool {
 
 /// The journal in `bytes` with its view left out, when the rest parses.
 fn without_view(bytes: &[u8], version: u32) -> Option<Journal> {
+    reject_duplicate_keys(bytes, true).ok()?;
     let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
     value.as_object_mut()?.remove("view")?;
     if version < 21 {
@@ -2412,7 +2504,7 @@ mod tests {
 
     #[test]
     fn a_version_20_journal_drops_retired_report_checks_on_migration() -> serde_json::Result<()> {
-        use studio_domain::job::Check;
+        use studio_domain::job::{Check, CheckKind, CheckOutcome};
 
         let dir = Scratch::new("version-21");
         let path = dir.path(FILE_NAME);
@@ -2421,8 +2513,19 @@ mod tests {
         old["items"][0]["state"]["report"]["checks"] = serde_json::json!([
             {"kind": "structure", "outcome": {"outcome": "passed"}},
             {"kind": "splot_decode", "outcome": {"outcome": "passed"}},
-            {"kind": "retired_external_decode", "outcome": {"outcome": "not_run", "reason": "not installed"}}
+            {"kind": "avm_decode", "outcome": {"outcome": "not_run", "reason": "not installed"}}
         ]);
+        let expected_checks = vec![
+            Check {
+                kind: CheckKind::Structure,
+                outcome: CheckOutcome::Passed,
+            },
+            Check {
+                kind: CheckKind::SplotDecode,
+                outcome: CheckOutcome::Passed,
+            },
+        ];
+
         assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
         let loaded = load(&path);
         let Loaded::Found(migrated) = loaded else {
@@ -2432,19 +2535,28 @@ mod tests {
         let JournalState::Completed { report, .. } = &migrated.items[0].state else {
             unreachable!("{:?}", migrated.items[0].state);
         };
-        assert_eq!(
-            report.checks,
-            vec![
-                Check {
-                    kind: CheckKind::Structure,
-                    outcome: CheckOutcome::Passed,
-                },
-                Check {
-                    kind: CheckKind::SplotDecode,
-                    outcome: CheckOutcome::Passed,
-                },
-            ]
-        );
+        assert_eq!(report.checks, expected_checks);
+
+        // Pre-v21 with the retired check and a corrupt view recovers the queue.
+        let mut bad_view = old.clone();
+        bad_view["view"] = serde_json::json!({"workspace": "invalid"});
+        assert!(fs::write(&path, serde_json::to_vec(&bad_view)?).is_ok());
+        let recovered = load(&path);
+        let Loaded::ViewUnreadable { journal, .. } = recovered else {
+            unreachable!("{recovered:?}");
+        };
+        let JournalState::Completed { report, .. } = &journal.items[0].state else {
+            unreachable!("{:?}", journal.items[0].state);
+        };
+        assert_eq!(report.checks, expected_checks);
+
+        // Any other unknown check kind in pre-v21 is still moved aside.
+        let mut unknown_kind = old.clone();
+        unknown_kind["items"][0]["state"]["report"]["checks"] = serde_json::json!([
+            {"kind": "bogus_check", "outcome": {"outcome": "failed", "detail": "broken"}}
+        ]);
+        assert!(fs::write(&path, serde_json::to_vec(&unknown_kind)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
 
         // A pre-v21 journal with a malformed check entry is still moved aside.
         let mut corrupt = old.clone();
@@ -2452,7 +2564,13 @@ mod tests {
         assert!(fs::write(&path, serde_json::to_vec(&corrupt)?).is_ok());
         assert!(matches!(load(&path), Loaded::MovedAside { .. }));
 
-        // A current-version journal does not silently strip unknown check kinds.
+        // Duplicate top-level keys in pre-v21 are rejected rather than collapsed.
+        let duplicate =
+            serde_json::to_string(&old)?.replacen("\"items\":", "\"items\":[],\"items\":", 1);
+        assert!(fs::write(&path, duplicate.as_bytes()).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+
+        // A current-version journal does not silently strip the retired check.
         old["version"] = serde_json::json!(VERSION);
         assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
         assert!(matches!(load(&path), Loaded::MovedAside { .. }));

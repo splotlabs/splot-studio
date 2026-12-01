@@ -392,20 +392,46 @@ pub fn leftovers(dir: &Path, keep: &[&Path]) -> Vec<PathBuf> {
     found
 }
 
-/// Splot's raw decode of an output file.
-pub fn decode(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
-    use splot_decode::{DecodeContext, DecodeOptions, DecodeRuntimeConfig, ThreadCount};
-    let bytes = fs::read(path)?;
+/// Splot's raw decode of an in-memory stream on a 16 MiB codec stack.
+pub fn decode_bytes(
+    bytes: Vec<u8>,
+    options: &splot_decode::DecodeOptions,
+    threads: splot_decode::ThreadCount,
+) -> Result<Vec<u8>, Box<dyn Error>> {
+    use splot_decode::{DecodeContext, DecodeRuntimeConfig};
+    let options = *options;
     let handle = studio_engine::job::spawn(move || {
-        let context = DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Auto))?;
+        let context = DecodeContext::new(DecodeRuntimeConfig::new(threads))?;
         let mut out = Vec::new();
-        context.decode_raw_bytes(&bytes, DecodeOptions::default(), &mut out)?;
+        context.decode_raw_bytes(&bytes, options, &mut out)?;
         Ok::<_, splot_decode::DecodeError>(out)
     })?;
     match handle.join() {
         Ok(result) => Ok(result?),
         Err(_) => Err("the decode thread panicked".into()),
     }
+}
+
+/// Deterministic single-threaded `splot-decode` reference output with film
+/// grain skipped, run on the 16 MiB codec stack.
+pub fn decode_reference(bytes: &[u8]) -> Result<Vec<u8>, Box<dyn Error>> {
+    use splot_decode::{DecodeOptions, ThreadCount};
+    use std::num::NonZeroUsize;
+    decode_bytes(
+        bytes.to_vec(),
+        &DecodeOptions::default().with_skip_film_grain(true),
+        ThreadCount::Fixed(NonZeroUsize::MIN),
+    )
+}
+
+/// Splot's raw decode of an output file.
+pub fn decode(path: &Path) -> Result<Vec<u8>, Box<dyn Error>> {
+    use splot_decode::{DecodeOptions, ThreadCount};
+    decode_bytes(
+        fs::read(path)?,
+        &DecodeOptions::default(),
+        ThreadCount::Auto,
+    )
 }
 
 /// The path `Working` announced, asserting it came exactly once, after

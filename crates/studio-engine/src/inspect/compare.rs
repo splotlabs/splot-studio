@@ -381,19 +381,12 @@ mod tests {
     /// IVF records hold more than one temporal unit.
     #[test]
     fn reordered_coded_frames_count_as_presented_pictures() -> TestResult {
-        use splot_decode::{DecodeContext, DecodeOptions, DecodeRuntimeConfig, ThreadCount};
         use studio_domain::identity::{IdentityKind, IdentityRow};
 
         use crate::inspect::document::Document;
         use crate::inspect::identity::IdentityIndex;
 
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
-        let mut reference = Vec::new();
-        DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Auto))?.decode_raw_bytes(
-            bytes,
-            DecodeOptions::default().with_skip_film_grain(true),
-            &mut reference,
-        )?;
         let (_directory, path) = fixture(bytes)?;
         let wire = WirePath::from_path(&path);
 
@@ -433,8 +426,7 @@ mod tests {
             &mut |_, _| {},
         )
         .map_err(|e| e.message)?;
-        // Splot's reference decode holds one 64 x 64 I420 picture per output.
-        let outputs = (reference.len() / (64 * 64 * 3 / 2)) as u64;
+        let outputs = 4;
         assert_eq!(outputs, coded_of_outputs.len() as u64);
         assert_eq!(facts.outputs, Some(outputs));
         assert_eq!(

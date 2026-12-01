@@ -5,13 +5,10 @@
 
 use std::error::Error;
 use std::fs;
-use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
-use splot_decode::{
-    DecodeContext, DecodeOptions, DecodeRuntimeConfig, EmbeddedLayerSelection, ThreadCount,
-};
 use splot_encode::PixelFormat;
 use splot_encode::y4m::{Y4mHeader, Y4mReader};
 use studio_domain::export::{
@@ -42,18 +39,15 @@ const CROPPED: &[u8] = include_bytes!("../preview/fixtures/syn-2seq-crop-intra-6
 const DERIVED_SEF: &[u8] = include_bytes!("../preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
 
 fn reference_raw(bytes: &[u8]) -> Answer<Vec<u8>> {
-    let context = DecodeContext::new(DecodeRuntimeConfig::new(ThreadCount::Fixed(
-        NonZeroUsize::MIN,
-    )))?;
-    let mut raw = Vec::new();
-    context.decode_raw_bytes(
-        bytes,
-        DecodeOptions::default()
-            .with_embedded_layer_selection(EmbeddedLayerSelection::All)
-            .with_skip_film_grain(true),
-        &mut raw,
-    )?;
-    Ok(raw)
+    super::common::decode_reference(bytes)
+}
+
+fn ref_10() -> Answer<&'static [u8]> {
+    static CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| reference_raw(IVF_10).map_err(|error| error.to_string()))
+        .as_deref()
+        .map_err(|error| error.clone().into())
 }
 
 fn inspected_source(path: &Path) -> Answer<ExportSource> {
@@ -442,7 +436,7 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
     let (header, frames, hash) = reopen_y4m(&dest)?;
     assert_eq!(header.frame_rate, (15, 1));
     assert_eq!(frames, 2);
-    let ref_10 = reference_raw(IVF_10)?;
+    let ref_10 = ref_10()?;
     assert_eq!(hash, sha(&ref_10[12_288..36_864]));
 
     let source = input(dir.path(), "variable.ivf", &ivf_timing([0, 1, 3, 4])?)?;
@@ -475,7 +469,7 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
     done(&run(export)?, 4, 1);
     let (header, frames, hash) = reopen_y4m(&dest)?;
     assert_eq!(header.frame_rate, (24_000, 1001));
-    assert_eq!((frames, hash), (4, sha(&ref_10)));
+    assert_eq!((frames, hash), (4, sha(ref_10)));
     Ok(())
 }
 
@@ -483,7 +477,7 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
 fn raw_ranges_follow_reference_output_order_without_extra_decode_prerequisites() -> TestResult {
     let dir = tempfile::tempdir()?;
     let ref_8 = reference_raw(IVF_8)?;
-    let ref_10 = reference_raw(IVF_10)?;
+    let ref_10 = ref_10()?;
     let cases = [
         (
             "reordered.ivf",
@@ -499,7 +493,7 @@ fn raw_ranges_follow_reference_output_order_without_extra_decode_prerequisites()
             annex_b()?,
             10,
             12_288,
-            &ref_10[..],
+            ref_10,
             2,
             Some("unknown"),
         ),
@@ -508,7 +502,7 @@ fn raw_ranges_follow_reference_output_order_without_extra_decode_prerequisites()
             ivf_timing([0, 1, 3, 4])?,
             10,
             12_288,
-            &ref_10[..],
+            ref_10,
             3,
             Some("variable"),
         ),
@@ -679,7 +673,7 @@ fn hashes_keep_absolute_ordinals_through_the_layer_filter() -> TestResult {
         temporal: 1,
     });
     done(&run(export.clone())?, 2, 1);
-    let ref_10 = reference_raw(IVF_10)?;
+    let ref_10 = ref_10()?;
     check_hashes(
         &dest,
         [1, 3].map(|ordinal| {
@@ -943,7 +937,7 @@ fn publication_permission_rejects_a_following_cancel() -> TestResult {
         }
     }
     let (_, frames, hash) = reopen_y4m(&destination)?;
-    assert_eq!((frames, hash), (4, sha(&reference_raw(IVF_10)?)));
+    assert_eq!((frames, hash), (4, sha(ref_10()?)));
     close(worker)?;
     assert_eq!(
         leftovers(dir.path(), &[&source, &destination]),
