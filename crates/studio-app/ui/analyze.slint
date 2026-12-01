@@ -260,12 +260,8 @@ component Inspector inherits KeyboardFocus {
                 accessible-item-selected: i == root.current;
                 accessible-item-index: i;
                 accessible-item-count: root.count;
-
-                prop-hit := TouchArea {
-                    clicked => {
-                        root.focus();
-                        root.current = i;
-                    }
+                accessible-action-default => {
+                    root.current = i;
                 }
 
                 Rectangle {
@@ -318,6 +314,14 @@ component Inspector inherits KeyboardFocus {
                             wrap: word-wrap;
                             accessible-role: none;
                         }
+                    }
+                }
+
+                prop-hit := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => {
+                        root.focus();
+                        root.current = i;
                     }
                 }
             }

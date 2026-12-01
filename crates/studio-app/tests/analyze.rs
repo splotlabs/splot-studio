@@ -705,6 +705,26 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     rig.chord(Key::Control, "c");
     assert_eq!(*clipboard.borrow(), "0", "the OBU index");
 
+    // Clicking the label column of a property row chooses that property and
+    // focuses the inspector (#225).
+    let inspector_ring = rig.ring();
+    rig.press(Key::Tab);
+    clipboard.borrow_mut().clear();
+    rig.chord(Key::Control, "c");
+    assert!(
+        clipboard.borrow().is_empty(),
+        "focus left the inspector before the label click"
+    );
+    // 24 px from the left edge of the inspector hits the 112 px label column
+    // of the first property row ("Element", value "2").
+    rig.click((inspector_ring.0 + 3 + 24, inspector_ring.1 + 3 + 10));
+    rig.chord(Key::Control, "c");
+    assert_eq!(
+        *clipboard.borrow(),
+        "2",
+        "clicking a property label chooses that property and focuses the inspector"
+    );
+
     // A filter that hides the selection keeps it, and says so.
     let types: Vec<String> = rig
         .global()
