@@ -280,6 +280,13 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     let mut state = assert_scrolled_round_trip(&platform, &window);
 
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
+
+    assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
+    drop(window);
+    assert!(
+        studio_app::NoticeWindow::new().is_ok(),
+        "NoticeWindow with embedded icon did not build"
+    );
 }
 
 fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {

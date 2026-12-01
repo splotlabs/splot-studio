@@ -379,6 +379,7 @@ export component AppWindow inherits Window {
     out property <length> fitted-height: root.height;
     callback fit-changed();
 
+    icon: @image-url("../../../packaging/icons/splot-studio.png");
     title: root.view-mode == ViewMode.list ? root.list-title + " — Splot Studio"
         : root.has-source ? root.source-name + " — Splot Studio" : "Splot Studio";
     background: Tokens.background;
@@ -1147,6 +1148,7 @@ export component NoticeWindow inherits Window {
     in property <string> message;
     callback quit-requested();
 
+    icon: @image-url("../../../packaging/icons/splot-studio.png");
     title: "Splot Studio";
     background: Tokens.raised;
     min-width: 420px;

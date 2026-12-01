@@ -117,6 +117,10 @@ mod ui {
 /// The executable name, as sent to the engine.
 pub const APP_NAME: &str = "splot-studio";
 
+/// Reverse-DNS application identifier shared by the macOS bundle (`Info.plist`)
+/// and XDG desktops (Wayland `app_id`, X11 `WM_CLASS`, and `.desktop` entry).
+pub const APP_ID: &str = "io.github.splotlabs.studio";
+
 /// The commit a packaged build was made from (`cargo xtask package` sets
 /// `SPLOT_STUDIO_BUILD_COMMIT`, with `-dirty` for uncommitted changes);
 /// `None` for a development build.
@@ -321,6 +325,10 @@ pub fn build_with_engine(
 /// Returns a [`slint::PlatformError`] when no window can be created.
 pub fn new_window() -> Result<AppWindow, slint::PlatformError> {
     let window = AppWindow::new()?;
+    // Slint 1.19's `set_xdg_app_id` requires an existing `SlintContext`
+    // (created by `::new()`), while the winit backend reads `xdg_app_id`
+    // lazily when `.show()` / `.run()` creates the OS window.
+    slint::set_xdg_app_id(APP_ID)?;
     window.set_app_version(display_version().into());
     window.set_output_labels(render::output_labels());
     let labels = |all: &[&str]| render::model(all.iter().map(|&l| SharedString::from(l)).collect());
@@ -959,6 +967,9 @@ pub const ALREADY_OPEN: (&str, &str) = (
 /// Returns a [`slint::PlatformError`] when no window can be created.
 pub fn show_notice(heading: &str, message: &str) -> Result<(), slint::PlatformError> {
     let window = NoticeWindow::new()?;
+    // Must run after `::new()` creates the `SlintContext` and before `.run()`
+    // creates the OS window (see `new_window`).
+    slint::set_xdg_app_id(APP_ID)?;
     window.set_heading(heading.into());
     window.set_message(message.into());
     window.on_quit_requested(|| {

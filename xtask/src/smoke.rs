@@ -248,9 +248,9 @@ fn binaries(
     }
     match target.os {
         Os::Windows => {
-            for (name, want, label) in [
-                ("splot-studio", 2, "window (no console)"),
-                ("splot-studio-engine", 3, "console"),
+            for (name, want, want_icon, label) in [
+                ("splot-studio", 2, true, "window (no console)"),
+                ("splot-studio-engine", 3, false, "console"),
             ] {
                 let path = layout.bin.join(target.exe(name));
                 let bytes =
@@ -262,10 +262,35 @@ fn binaries(
                     ));
                 }
                 println!("ok: {name} is a {label} program");
+                let has_icon = inspect::pe_has_icon(&bytes);
+                if has_icon != want_icon {
+                    return Err(format!(
+                        "{name}: embedded PE icon resource is {has_icon}, want {want_icon}"
+                    ));
+                }
+                if want_icon {
+                    println!("ok: {name} embeds an application icon resource");
+                }
             }
         }
         Os::Macos => {
             let app = folder.join(package::MAC_APP);
+            let icon = app.join("Contents/Resources/AppIcon.icns");
+            let icon_bytes =
+                fs::read(&icon).map_err(|e| format!("cannot read {}: {e}", icon.display()))?;
+            if !icon_bytes.starts_with(b"icns") {
+                return Err(format!("{} is not an icns file", icon.display()));
+            }
+            let plist_path = app.join("Contents/Info.plist");
+            let plist = fs::read_to_string(&plist_path)
+                .map_err(|e| format!("cannot read {}: {e}", plist_path.display()))?;
+            if inspect::plist_string(&plist, "CFBundleIconFile") != Some("AppIcon") {
+                return Err(format!(
+                    "{} does not declare CFBundleIconFile AppIcon",
+                    plist_path.display()
+                ));
+            }
+            println!("ok: the bundle carries AppIcon.icns and declares CFBundleIconFile");
             let status = Command::new("codesign")
                 .args(["--verify", "--deep", "--strict"])
                 .arg(&app)

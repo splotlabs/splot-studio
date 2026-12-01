@@ -736,7 +736,7 @@ fn layout_text(target: &Target) -> &'static str {
         Os::Macos => {
             "  Splot Studio.app       the app; move it to Applications or anywhere else.
                          Contents/MacOS holds the app, its engine, ffmpeg and
-                         ffprobe; Contents/Resources holds LICENSE.md,
+                         ffprobe; Contents/Resources holds AppIcon.icns, LICENSE.md,
                          THIRD-PARTY-NOTICES.md, the Rust crate licence texts
                          (licenses/) and the FFmpeg manifest and licences (ffmpeg/)
   BUILD.json             exact build identity: version, commit, compiler, CPU
@@ -763,6 +763,10 @@ fn bundle(stage: &Path, version: &str) -> Result<(), String> {
     let path = app.join("Contents/Info.plist");
     write(&path, &plist)?;
     capture("plutil", &["-lint", &path.to_string_lossy()])?;
+    copy(
+        &root().join("packaging/macos/AppIcon.icns"),
+        &app.join("Contents/Resources/AppIcon.icns"),
+    )?;
     let macos = app.join("Contents/MacOS");
     for nested in ["ffmpeg", "ffprobe", "splot-studio-engine"] {
         let file = macos.join(nested);
