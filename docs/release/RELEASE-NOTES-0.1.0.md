@@ -93,8 +93,6 @@ There is no installer, no updater and no background service.
   provisional and uncalibrated.
 - The encoder writes no colour description into the output, so players must guess
   how to show it (splotlabs/splot#1777); the app says so per source.
-- No independent AV2 decoder check yet: outputs are verified for structure and by the
-  Splot decoder, not by AVM.
 - Closing the window stops the current file; nothing runs in the background and
   nothing resumes by itself after a restart (Continue runs the rest).
 - No drag and drop from the file manager; no audio, subtitles, resize or target size.

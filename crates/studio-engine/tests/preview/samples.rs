@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Native sample and display checks against AVM output.
+//! Native sample and display checks against `splot-decode` reference output.
 
 use std::fs;
 use std::path::Path;
@@ -143,7 +143,7 @@ const fn rect(x: u32, y: u32, width: u32, height: u32) -> SampleRect {
 
 #[test]
 #[allow(clippy::too_many_lines)]
-fn visible_plane_edges_match_avm_at_both_depths() -> TestResult {
+fn visible_plane_edges_match_reference_at_both_depths() -> TestResult {
     use ChromaLayout::{Monochrome, Yuv420, Yuv422, Yuv444};
     use SamplePlane::{U, V, Y};
 

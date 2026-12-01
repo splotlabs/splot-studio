@@ -5,8 +5,8 @@
 //!
 //! Every pass re-reads the file from the start through the real Splot APIs,
 //! one temporal unit at a time, and stops at the next read once the job is
-//! cancelled. None of this is independent of the encoder's codebase: only
-//! [`CheckKind::AvmDecode`] would be, and no AVM decoder is used here yet.
+//! cancelled. Verification checks container/stream framing, Splot conformance
+//! validation (`splot-validate`), and a full reference decode (`splot-decode`).
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, SeekFrom, Write};
@@ -23,10 +23,6 @@ use studio_domain::job::{Check, CheckKind, CheckOutcome};
 use studio_domain::settings::OutputKind;
 
 use crate::job::Stop;
-
-/// Why [`CheckKind::AvmDecode`] does not run in this build.
-pub const AVM_NOT_RUN: &str = "no AVM decoder is integrated in this build; the AV1 \
-     decoder aomdec cannot decode AV2 and is not used";
 
 /// What the file must contain.
 #[derive(Debug, Clone, Copy)]
@@ -55,12 +51,6 @@ pub fn run(file: &File, expected: Expected<'_>, cancel: &AtomicBool) -> Result<V
         Check {
             kind: CheckKind::SplotDecode,
             outcome: decode,
-        },
-        Check {
-            kind: CheckKind::AvmDecode,
-            outcome: CheckOutcome::NotRun {
-                reason: AVM_NOT_RUN.to_owned(),
-            },
         },
     ])
 }

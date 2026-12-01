@@ -44,7 +44,7 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const SIZE: (u32, u32) = (960, 680);
 
-/// An AVM stream of the engine tests: four 64 x 64 pictures, no encode job.
+/// An AV2 conformance stream of the engine tests: four 64 x 64 pictures, no encode job.
 const FOREIGN: &[u8] =
     include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-lcr-64x64.ivf");
 

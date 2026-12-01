@@ -91,13 +91,12 @@ cargo xtask doctor          # check toolchain and native prerequisites
 cargo xtask run --release   # build app and matching engine, then launch
 ```
 
-Run checks, build unsigned test packages, or verify against an independent AVM `avmdec` build:
+Run checks or build unsigned test packages:
 
 ```sh
 cargo xtask ci --fast       # fmt, SPDX & crate-boundary checks, clippy, unit tests
 cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
-SPLOT_STUDIO_AVMDEC=/path/to/avmdec cargo test -p studio-engine --test avm -- --ignored --nocapture
 ```
 
 Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).

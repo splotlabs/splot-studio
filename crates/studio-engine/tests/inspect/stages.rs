@@ -55,7 +55,8 @@ fn stage_replay_distinguishes_reference_from_grain_at_exact_coordinates() -> Tes
     };
     assert!(evidence.matches(query));
     assert_eq!(evidence.coverage, BlockCoverage::Complete);
-    // The AVM results and fixture revision are in preview/fixtures/README.md.
+    // Expected post-reference and post-grain sample values for this fixture
+    // are documented in preview/fixtures/README.md.
     for (kind, sample) in [(DecodeStage::Reference, 120), (DecodeStage::Grain, 110)] {
         let stage = evidence
             .stages

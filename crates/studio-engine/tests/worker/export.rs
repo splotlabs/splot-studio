@@ -6,6 +6,7 @@
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use sha2::{Digest, Sha256};
 use splot_encode::PixelFormat;
@@ -25,9 +26,7 @@ type Answer<T> = Result<T, Box<dyn Error>>;
 
 const REQUEST: u64 = 51;
 const IVF_8: &[u8] = include_bytes!("../preview/fixtures/syn-frame-sef-families-64x64.ivf");
-const AVM_8: &[u8] = include_bytes!("../preview/fixtures/syn-frame-sef-families-64x64.ivf.yuv");
 const IVF_10: &[u8] = include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf");
-const AVM_10: &[u8] = include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf.yuv");
 const MONO: &[u8] = include_bytes!("../preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf");
 const EDGE_422: &[u8] =
     include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
@@ -38,8 +37,18 @@ const GRAIN: &[u8] =
 const PQ: &[u8] = include_bytes!("../preview/fixtures/syn-pq-420-10bit-64x64.ivf");
 const CROPPED: &[u8] = include_bytes!("../preview/fixtures/syn-2seq-crop-intra-64x64.obu");
 const DERIVED_SEF: &[u8] = include_bytes!("../preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
-const AVM_DERIVED_SEF: &[u8] =
-    include_bytes!("../preview/fixtures/syn-mlayer2-derived-sef-8bit.obu.yuv");
+
+fn reference_raw(bytes: &[u8]) -> Answer<Vec<u8>> {
+    super::common::decode_reference(bytes)
+}
+
+fn ref_10() -> Answer<&'static [u8]> {
+    static CACHE: OnceLock<Result<Vec<u8>, String>> = OnceLock::new();
+    CACHE
+        .get_or_init(|| reference_raw(IVF_10).map_err(|error| error.to_string()))
+        .as_deref()
+        .map_err(|error| error.clone().into())
+}
 
 fn inspected_source(path: &Path) -> Answer<ExportSource> {
     let path = WirePath::from_path(path);
@@ -331,7 +340,7 @@ fn check_hashes<'a>(
 }
 
 #[test]
-fn y4m_reopens_with_avm_samples_and_declared_geometry() -> TestResult {
+fn y4m_reopens_with_reference_samples_and_declared_geometry() -> TestResult {
     let dir = tempfile::tempdir()?;
     let cases = [
         (
@@ -427,7 +436,8 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
     let (header, frames, hash) = reopen_y4m(&dest)?;
     assert_eq!(header.frame_rate, (15, 1));
     assert_eq!(frames, 2);
-    assert_eq!(hash, sha(&AVM_10[12_288..36_864]));
+    let ref_10 = ref_10()?;
+    assert_eq!(hash, sha(&ref_10[12_288..36_864]));
 
     let source = input(dir.path(), "variable.ivf", &ivf_timing([0, 1, 3, 4])?)?;
     let dest = dir.path().join("variable.y4m");
@@ -459,21 +469,31 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
     done(&run(export)?, 4, 1);
     let (header, frames, hash) = reopen_y4m(&dest)?;
     assert_eq!(header.frame_rate, (24_000, 1001));
-    assert_eq!((frames, hash), (4, sha(AVM_10)));
+    assert_eq!((frames, hash), (4, sha(ref_10)));
     Ok(())
 }
 
 #[test]
-fn raw_ranges_follow_avm_output_order_without_extra_decode_prerequisites() -> TestResult {
+fn raw_ranges_follow_reference_output_order_without_extra_decode_prerequisites() -> TestResult {
     let dir = tempfile::tempdir()?;
+    let ref_8 = reference_raw(IVF_8)?;
+    let ref_10 = ref_10()?;
     let cases = [
-        ("reordered.ivf", IVF_8.to_vec(), 8, 6144, AVM_8, 2, None),
+        (
+            "reordered.ivf",
+            IVF_8.to_vec(),
+            8,
+            6144,
+            &ref_8[..],
+            2,
+            None,
+        ),
         (
             "unknown.obu",
             annex_b()?,
             10,
             12_288,
-            AVM_10,
+            ref_10,
             2,
             Some("unknown"),
         ),
@@ -482,7 +502,7 @@ fn raw_ranges_follow_avm_output_order_without_extra_decode_prerequisites() -> Te
             ivf_timing([0, 1, 3, 4])?,
             10,
             12_288,
-            AVM_10,
+            ref_10,
             3,
             Some("variable"),
         ),
@@ -570,13 +590,14 @@ fn annex_b_same_unit_outputs_require_raw_or_hashes_unless_the_layer_is_narrowed(
     done(&run(export)?, 1, 1);
     let (header, frames, hash) = reopen_y4m(&dest)?;
     assert_eq!(header.frame_rate, (24, 1));
-    assert_eq!((frames, hash), (1, sha(&AVM_DERIVED_SEF[6144..12_288])));
+    let ref_derived_sef = reference_raw(DERIVED_SEF)?;
+    assert_eq!((frames, hash), (1, sha(&ref_derived_sef[6144..12_288])));
 
     let samples = dir.path().join("all-outputs.yuv");
     let layout = dir.path().join("all-outputs.json");
     let export = request(&source, 8, ChromaLayout::Yuv420, raw(&samples, &layout))?;
     done(&run(export)?, 4, 2);
-    assert_eq!(fs::read(samples)?, AVM_DERIVED_SEF);
+    assert_eq!(fs::read(samples)?, ref_derived_sef);
     let layout: serde_json::Value = serde_json::from_reader(fs::File::open(layout)?)?;
     assert_eq!(layout["timing"]["kind"], "variable");
     assert_eq!(layout["outputs"][2]["unit_offset"], 783);
@@ -592,7 +613,7 @@ fn annex_b_same_unit_outputs_require_raw_or_hashes_unless_the_layer_is_narrowed(
         },
     )?;
     done(&run(export)?, 4, 1);
-    let (frames, tail) = AVM_DERIVED_SEF.as_chunks::<6144>();
+    let (frames, tail) = ref_derived_sef.as_chunks::<6144>();
     assert_eq!(tail, [] as [u8; 0]);
     check_hashes(
         &hashes,
@@ -652,11 +673,12 @@ fn hashes_keep_absolute_ordinals_through_the_layer_filter() -> TestResult {
         temporal: 1,
     });
     done(&run(export.clone())?, 2, 1);
+    let ref_10 = ref_10()?;
     check_hashes(
         &dest,
         [1, 3].map(|ordinal| {
             let start = ordinal * 12_288;
-            (ordinal, &AVM_10[start..start + 12_288])
+            (ordinal, &ref_10[start..start + 12_288])
         }),
     )?;
 
@@ -915,7 +937,7 @@ fn publication_permission_rejects_a_following_cancel() -> TestResult {
         }
     }
     let (_, frames, hash) = reopen_y4m(&destination)?;
-    assert_eq!((frames, hash), (4, sha(AVM_10)));
+    assert_eq!((frames, hash), (4, sha(ref_10()?)));
     close(worker)?;
     assert_eq!(
         leftovers(dir.path(), &[&source, &destination]),

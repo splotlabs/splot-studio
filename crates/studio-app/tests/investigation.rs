@@ -46,7 +46,7 @@ const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 const SIZE: (u32, u32) = (960, 680);
 
-/// AVM streams of the engine tests. `A` has four 64 x 64 pictures.
+/// AV2 conformance streams of the engine tests. `A` has four 64 x 64 pictures.
 const A: &[u8] = include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-lcr-64x64.ivf");
 const B: &[u8] =
     include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-output-ci-2frame-64x64.ivf");

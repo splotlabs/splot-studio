@@ -452,18 +452,14 @@ fn happy_path(rig: &Rig, depth: u8) {
     rig.until("the first encode", JOB_TIMEOUT, |_| {
         window.get_job_view() == JobView::Completed
     });
-    // Post-encode verification: every check that ran passed. The
-    // independent AVM decode is not in this build (#24) and says so.
+    // Post-encode verification: every check passed.
     let checks: Vec<_> = window.get_job_checks().iter().collect();
-    assert!(checks.iter().any(|check| check.outcome == "Passed"));
+    assert_ne!(checks.len(), 0);
     for check in &checks {
-        let independent = check.name.contains("AVM") && check.outcome == "Not run";
-        assert!(
-            check.outcome == "Passed" || independent,
+        assert_eq!(
+            check.outcome, "Passed",
             "{}: {} {}",
-            check.name,
-            check.outcome,
-            check.detail
+            check.name, check.outcome, check.detail
         );
     }
     let first = rig.saved("the first job", |j| {

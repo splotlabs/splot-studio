@@ -38,6 +38,8 @@
 //! the reader does not report as null, not as 0. Version 20 adds optional
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
+//! Version 21 removes retired third-party decode checks from completed job
+//! reports.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -69,6 +71,8 @@ use std::thread::{self, JoinHandle};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
+
+mod compat;
 use studio_domain::job::{
     Failure, FailureCode, JobReport, JobSpec, Omissions, PublishedFile, SourceFacts,
     SourceFingerprint, WirePath,
@@ -90,7 +94,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 20;
+pub const VERSION: u32 = 21;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -896,9 +900,9 @@ pub fn load(path: &Path) -> Loaded {
             format!("unknown version {version}")
         }
         // Serde supplies additions and converts legacy Simple requests.
-        Ok(_) => match serde_json::from_slice::<Journal>(&bytes) {
+        Ok(Header { version }) => match compat::parse_journal(&bytes, version) {
             Ok(journal) => return Loaded::Found(migrate(journal, &bytes)),
-            Err(e) => match without_view(&bytes) {
+            Err(e) => match compat::without_view(&bytes, version) {
                 Some(journal) => {
                     // The copy is synced before any save can replace the file.
                     return match free_name(path).and_then(|copy| {
@@ -978,13 +982,6 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
     }
     journal.version = VERSION;
     journal
-}
-
-/// The journal in `bytes` with its view left out, when the rest parses.
-fn without_view(bytes: &[u8]) -> Option<Journal> {
-    let mut value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    value.as_object_mut()?.remove("view")?;
-    serde_json::from_value(value).ok()
 }
 
 /// Renames `path` to the first free `<name>.corrupt-<n>` beside it.
@@ -2350,6 +2347,87 @@ mod tests {
         assert_eq!(layout.navigator_width, WorkbenchLayout::NAV_RANGE.1);
         assert_eq!(layout.inspector_width, WorkbenchLayout::INSPECTOR_RANGE.0);
         assert_eq!(layout.dock_height, WorkbenchLayout::DOCK_RANGE.1);
+        Ok(())
+    }
+
+    #[test]
+    fn a_version_20_journal_drops_retired_report_checks_on_migration() -> serde_json::Result<()> {
+        use studio_domain::job::{Check, CheckKind, CheckOutcome};
+
+        let dir = Scratch::new("version-21");
+        let path = dir.path(FILE_NAME);
+        let mut old: serde_json::Value = serde_json::from_str(VERSION_1)?;
+        old["version"] = serde_json::json!(20);
+        old["items"][0]["state"]["report"]["checks"] = serde_json::json!([
+            {"kind": "structure", "outcome": {"outcome": "passed"}},
+            {"kind": "splot_decode", "outcome": {"outcome": "passed"}},
+            {"kind": "avm_decode", "outcome": {"outcome": "not_run", "reason": "not installed"}}
+        ]);
+        let expected_checks = vec![
+            Check {
+                kind: CheckKind::Structure,
+                outcome: CheckOutcome::Passed,
+            },
+            Check {
+                kind: CheckKind::SplotDecode,
+                outcome: CheckOutcome::Passed,
+            },
+        ];
+
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let loaded = load(&path);
+        let Loaded::Found(migrated) = loaded else {
+            unreachable!("{loaded:?}");
+        };
+        assert_eq!(migrated.version, VERSION);
+        let JournalState::Completed { report, .. } = &migrated.items[0].state else {
+            unreachable!("{:?}", migrated.items[0].state);
+        };
+        assert_eq!(report.checks, expected_checks);
+
+        // Pre-v21 with the retired check and a corrupt view recovers the queue.
+        let mut bad_view = old.clone();
+        bad_view["view"] = serde_json::json!({"workspace": "invalid"});
+        assert!(fs::write(&path, serde_json::to_vec(&bad_view)?).is_ok());
+        let recovered = load(&path);
+        let Loaded::ViewUnreadable { journal, .. } = recovered else {
+            unreachable!("{recovered:?}");
+        };
+        let JournalState::Completed { report, .. } = &journal.items[0].state else {
+            unreachable!("{:?}", journal.items[0].state);
+        };
+        assert_eq!(report.checks, expected_checks);
+
+        // A duplicate top-level view field still discards the view and recovers the queue.
+        let dup_view =
+            serde_json::to_string(&bad_view)?.replacen("\"view\":", "\"view\":{},\"view\":", 1);
+        assert!(fs::write(&path, dup_view.as_bytes()).is_ok());
+        assert!(matches!(load(&path), Loaded::ViewUnreadable { .. }));
+
+        // Any other unknown check kind in pre-v21 is still moved aside.
+        let mut unknown_kind = old.clone();
+        unknown_kind["items"][0]["state"]["report"]["checks"] = serde_json::json!([
+            {"kind": "bogus_check", "outcome": {"outcome": "failed", "detail": "broken"}}
+        ]);
+        assert!(fs::write(&path, serde_json::to_vec(&unknown_kind)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+
+        // A pre-v21 journal with a malformed check entry is still moved aside.
+        let mut corrupt = old.clone();
+        corrupt["items"][0]["state"]["report"]["checks"] = serde_json::json!([{"kind": 123}]);
+        assert!(fs::write(&path, serde_json::to_vec(&corrupt)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+
+        // Duplicate top-level keys in pre-v21 are rejected rather than collapsed.
+        let duplicate =
+            serde_json::to_string(&old)?.replacen("\"items\":", "\"items\":[],\"items\":", 1);
+        assert!(fs::write(&path, duplicate.as_bytes()).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+
+        // A current-version journal does not silently strip the retired check.
+        old["version"] = serde_json::json!(VERSION);
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
         Ok(())
     }
 }

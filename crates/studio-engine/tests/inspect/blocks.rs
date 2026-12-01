@@ -203,12 +203,12 @@ fn block_query_preserves_compound_motion_and_stops_after_a_missing_target() -> T
 }
 
 #[test]
-fn coefficient_replay_preserves_avm_levels_scan_and_depth() -> TestResult {
+fn coefficient_replay_preserves_levels_scan_and_depth() -> TestResult {
     const CHROMA: &[u8] =
         include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
     let dir = tempfile::tempdir()?;
 
-    // AVM a1ec4594d97028ebc34083ec8346616d697c2fc9, before inverse transforms.
+    // Expected quantized/dequantized levels before inverse transforms.
     for (fixture, source, ordinal, plane, x, depth, extent, qindex, quant, dc, raster, ac) in [
         (
             1,
@@ -363,9 +363,8 @@ fn entropy_replay_keeps_the_coded_frame_and_exact_transform_scope() -> TestResul
 
     const FILTERS: &[u8] =
         include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
-    // AVM a1ec4594d97028ebc34083ec8346616d697c2fc9, before the first coefficient read.
-    // AVM stores inverse CDF entries. Each expected cutoff is 32768 minus the AVM entry,
-    // which is the ascending Q15 form of the Splot entropy schema.
+    // Expected ascending Q15 CDF cutoffs of the Splot entropy schema before
+    // the first coefficient read.
     for (name, bytes, offset, x, skip_context, skip_cutoff) in [
         ("eight.ivf", MULTI_TILE, 60, 64, 0, 32683),
         // The first packet starts after the 32-byte IVF and 12-byte packet headers.

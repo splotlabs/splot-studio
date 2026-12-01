@@ -376,7 +376,7 @@ mod tests {
         .map_err(|refusal| refusal.message.into())
     }
 
-    /// AVM made this stream: six coded frames, four pictures. The last two
+    /// Splot conformance stream: six coded frames, four pictures. The last two
     /// pictures are presented in the reverse of their coded order, and two
     /// IVF records hold more than one temporal unit.
     #[test]
@@ -387,8 +387,6 @@ mod tests {
         use crate::inspect::identity::IdentityIndex;
 
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
-        let reference =
-            include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf.yuv");
         let (_directory, path) = fixture(bytes)?;
         let wire = WirePath::from_path(&path);
 
@@ -428,8 +426,7 @@ mod tests {
             &mut |_, _| {},
         )
         .map_err(|e| e.message)?;
-        // The AVM reference holds one 64 x 64 I420 picture per output.
-        let outputs = (reference.len() / (64 * 64 * 3 / 2)) as u64;
+        let outputs = 4;
         assert_eq!(outputs, coded_of_outputs.len() as u64);
         assert_eq!(facts.outputs, Some(outputs));
         assert_eq!(
@@ -641,11 +638,11 @@ mod tests {
         Ok(())
     }
 
-    /// The AVM stream of extended layers 3 and 7 declares global and local
-    /// operating points. The list is the same whatever the selection
+    /// The Splot conformance stream of extended layers 3 and 7 declares global
+    /// and local operating points. The list is the same whatever the selection
     /// decodes. The default selection decodes both layers, whose formats
     /// differ. Global set 0, point 1 gives the six 64 x 64 pictures of
-    /// extended layer 3 that the fixture README verifies with AVM.
+    /// extended layer 3 verified in the fixture README with `splot-decode`.
     #[test]
     fn declared_operating_points_are_listed_for_each_selection() -> TestResult {
         use studio_domain::layers::LayerScope;

@@ -60,7 +60,6 @@ fn encode_ok(src: &Path, stream: u32, kind: OutputKind, frames: u64) -> Fallible
             [
                 (CheckKind::Structure, CheckOutcome::Passed),
                 (CheckKind::SplotDecode, CheckOutcome::Passed),
-                (CheckKind::AvmDecode, CheckOutcome::NotRun { .. }),
             ]
         ),
         "{outcomes:?}"

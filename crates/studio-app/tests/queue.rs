@@ -47,7 +47,7 @@ use studio_domain::validation::{ReportFormat, ValidationSettings};
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
 
-/// An AVM stream of the engine tests.
+/// An AV2 conformance stream of the engine tests.
 const FOREIGN: &[u8] =
     include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-lcr-64x64.ivf");
 

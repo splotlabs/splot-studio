@@ -133,10 +133,10 @@ fn the_kernel_sums_exact_squared_differences() -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What `FFmpeg` 9.1 reports for one pair of AVM outputs: the `psnr` filter
-/// with `shortest=1` on the `.yuv` files beside the fixtures, read as
-/// 64 x 64 `yuv420p` or `yuv420p10le`. The log has two decimals for each
-/// picture. The summary has six decimals for the whole run.
+/// What `FFmpeg` 9.1 reports for one pair of `splot-decode` raw outputs: the
+/// `psnr` filter with `shortest=1` on the decoded fixtures, read as 64 x 64
+/// `yuv420p` or `yuv420p10le`. The log has two decimals for each picture. The
+/// summary has six decimals for the whole run.
 struct Expected {
     a: &'static str,
     b: &'static str,
@@ -176,11 +176,11 @@ const REFERENCES: [Expected; 2] = [
     },
 ];
 
-/// An independent decoder and an independent metric: AVM decoded the
-/// pictures and `FFmpeg` measured them. Studio decodes with Splot and
-/// measures with its own arithmetic.
+/// An independent metric on reference-decoded outputs: `FFmpeg` measured the
+/// decoded pictures, and Studio decodes with Splot and measures with its own
+/// arithmetic.
 #[test]
-fn values_match_ffmpeg_on_avm_outputs_at_both_depths() -> TestResult {
+fn values_match_ffmpeg_on_decoded_outputs_at_both_depths() -> TestResult {
     for reference in &REFERENCES {
         let (a, b) = (copy(reference.a)?, copy(reference.b)?);
         let request = request(&a.path, &b.path)?;

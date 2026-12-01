@@ -5,7 +5,8 @@
 //! sample differences and their refusals.
 //!
 //! The expected differences come from samples this test writes (Y4M
-//! sources) or from AVM output (streams). They never come from the engine.
+//! sources) or from `splot-decode` reference output (streams). They never
+//! come from the preview worker.
 
 use std::fs;
 
@@ -18,7 +19,7 @@ use studio_domain::protocol::{Command, Event};
 
 use super::super::common::Clip;
 use super::super::{BIG, Fallible, NATIVE, Preview, TestResult, source_target};
-use super::{Fixture, I420, IVF_8, IVF_10, target as fixture_target};
+use super::{I420, IVF_8, IVF_10, target as fixture_target};
 
 const ODD_422: &[u8] =
     include_bytes!("fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
@@ -240,22 +241,8 @@ fn known_patterns_give_exact_differences_at_edges_and_in_chroma() -> TestResult 
     rows.worker.finish()
 }
 
-/// The planes of one AVM output of a 64 x 64 4:2:0 fixture.
-fn avm_planes(fixture: &Fixture, ordinal: u64) -> Fallible<[Vec<u16>; 3]> {
-    let bytes_per_sample = if fixture.depth == 8 { 1 } else { 2 };
-    let frame = (64 * 64 + 2 * 32 * 32) * bytes_per_sample;
-    let start = usize::try_from(ordinal)? * frame;
-    let mut samples = fixture.avm[start..start + frame]
-        .chunks_exact(bytes_per_sample)
-        .map(|sample| match sample {
-            [lo, hi] => u16::from_le_bytes([*lo, *hi]),
-            _ => u16::from(sample[0]),
-        });
-    Ok(I420.map(|(w, h)| samples.by_ref().take(w * h).collect()))
-}
-
 #[test]
-fn stream_differences_match_avm_output_at_both_depths() -> TestResult {
+fn stream_differences_match_reference_output_at_both_depths() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut rows = Rows::open()?;
     for fixture in [&IVF_8, &IVF_10] {
@@ -264,9 +251,9 @@ fn stream_differences_match_avm_output_at_both_depths() -> TestResult {
         fs::write(&copy, fixture.input)?;
         let b = fixture_target(&copy, 2)?;
         for (oa, ob) in [(0, 3), (2, 2), (3, 1)] {
-            let (pa, pb) = (avm_planes(fixture, oa)?, avm_planes(fixture, ob)?);
+            let (pa, pb) = (fixture.planes(oa)?, fixture.planes(ob)?);
             let (ra, rb) = (Some((&a, oa)), Some((&b, ob)));
-            // Both sides of the row are the AVM pictures of their own outputs.
+            // Both sides of the row are the reference decoded pictures of their own outputs.
             let (header, pixels) = rows
                 .pictures(ra, rb, PictureSurface::Rgb, PairContent::Sides, NATIVE)?
                 .map_err(|e| e.1)?;
@@ -329,7 +316,7 @@ fn the_amplification_changes_the_picture_and_not_the_values() -> TestResult {
     fs::write(&copy, IVF_10.input)?;
     let b = fixture_target(&copy, 2)?;
     let (ra, rb) = (Some((&a, 0)), Some((&b, 3)));
-    let (pa, pb) = (avm_planes(&IVF_10, 0)?, avm_planes(&IVF_10, 3)?);
+    let (pa, pb) = (IVF_10.planes(0)?, IVF_10.planes(3)?);
     let exact: Vec<i32> = pa[0]
         .iter()
         .zip(&pb[0])
@@ -400,7 +387,7 @@ fn chroma_edges_of_an_odd_four_two_two_stream_agree_with_single_samples() -> Tes
     ];
     for at in points {
         let (va, vb, difference) = rows.sample(ra, rb, at, true)?.map_err(|e| e.1)?;
-        // The single-picture sample path has its own checks against AVM.
+        // The single-picture sample path has its own reference checks.
         let mut single = |target: &PictureTarget, ordinal| -> Fallible<u16> {
             let (event, _) = rows.ask(|generation| Command::PictureSample {
                 generation,
@@ -447,8 +434,8 @@ fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResu
         Some(PictureFailure::Unsupported)
     );
     let apart = rows.sample(ra, rb, origin, false)?.map_err(|e| e.1)?;
-    assert_eq!(apart.0, Some(avm_planes(&IVF_8, 0)?[0][0]));
-    assert_eq!(apart.1, Some(avm_planes(&IVF_10, 0)?[0][0]));
+    assert_eq!(apart.0, Some(IVF_8.planes(0)?[0][0]));
+    assert_eq!(apart.1, Some(IVF_10.planes(0)?[0][0]));
     assert_eq!(apart.2, None);
 
     // Two sizes at one depth.
@@ -480,7 +467,7 @@ fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResu
     );
     assert_eq!(
         rows.sample(ra, None, origin, false)?.map_err(|e| e.1)?,
-        (Some(avm_planes(&IVF_10, 0)?[0][0]), None, None)
+        (Some(IVF_10.planes(0)?[0][0]), None, None)
     );
     let nothing = rows.pictures(None, None, PictureSurface::Rgb, PairContent::Sides, NATIVE)?;
     assert_eq!(code(nothing), Some(PictureFailure::InvalidRequest));

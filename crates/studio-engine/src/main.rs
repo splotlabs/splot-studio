@@ -230,7 +230,6 @@ fn line(event: &Event, started: Instant) {
                 let outcome = match &check.outcome {
                     CheckOutcome::Passed => "passed".to_owned(),
                     CheckOutcome::Failed { detail } => format!("FAILED {detail}"),
-                    CheckOutcome::NotRun { reason } => format!("not run: {reason}"),
                 };
                 let _ = write!(text, "\n          check {:?}: {outcome}", check.kind);
             }
