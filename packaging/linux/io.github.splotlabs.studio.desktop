@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Splot Studio
+Comment=Encode, inspect and compare AV2 video
+Exec=splot-studio %F
+Icon=io.github.splotlabs.studio
+Terminal=false
+Categories=AudioVideo;Video;
+StartupWMClass=io.github.splotlabs.studio

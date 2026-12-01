@@ -2,3 +2,5 @@
 # and Windows Git would otherwise convert to CRLF and fail `cargo fmt --check`.
 * text=auto eol=lf
 *.png binary
+*.icns binary
+*.ico binary

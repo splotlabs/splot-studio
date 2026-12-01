@@ -300,8 +300,100 @@ pub fn pe_subsystem(bytes: &[u8]) -> Option<u16> {
     Some(u16::from_le_bytes(at(optional + 68, 2)?.try_into().ok()?))
 }
 
+/// Whether a PE image's `.rsrc` root directory contains both `RT_ICON` (3) and
+/// `RT_GROUP_ICON` (14) entries. Returns `false` for non-PE or truncated bytes.
+#[must_use]
+pub fn pe_has_icon(bytes: &[u8]) -> bool {
+    pe_has_icon_inner(bytes).unwrap_or(false)
+}
+
+fn pe_has_icon_inner(bytes: &[u8]) -> Option<bool> {
+    let read_u16 = |offset: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(
+            bytes.get(offset..offset + 2)?.try_into().ok()?,
+        ))
+    };
+    let read_u32 = |offset: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            bytes.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
+    if bytes.get(0..2)? != b"MZ" {
+        return Some(false);
+    }
+    let pe = usize::try_from(read_u32(0x3c)?).ok()?;
+    if bytes.get(pe..pe + 4)? != b"PE\0\0" {
+        return Some(false);
+    }
+    let sections = usize::from(read_u16(pe + 6)?);
+    let optional_size = usize::from(read_u16(pe + 20)?);
+    let optional = pe.checked_add(24)?;
+    let magic = read_u16(optional)?;
+    // Resource Table is DataDirectory[2]: offset 96 in PE32, 112 in PE32+.
+    let (count_offset, dir_offset) = match magic {
+        0x10b => (92usize, 96usize),
+        0x20b => (108usize, 112usize),
+        _ => return Some(false),
+    };
+    if optional_size < dir_offset + 24 {
+        return Some(false);
+    }
+    if read_u32(optional.checked_add(count_offset)?)? < 3 {
+        return Some(false);
+    }
+    let rsrc_entry = optional.checked_add(dir_offset + 16)?;
+    let rsrc_rva = read_u32(rsrc_entry)?;
+    let rsrc_size = read_u32(rsrc_entry + 4)?;
+    if rsrc_rva == 0 || rsrc_size < 16 {
+        return Some(false);
+    }
+
+    let section_table = optional.checked_add(optional_size)?;
+    let mut root_offset = None;
+    for index in 0..sections {
+        let header = section_table.checked_add(index.checked_mul(40)?)?;
+        let virtual_size = read_u32(header + 8)?;
+        let virtual_addr = read_u32(header + 12)?;
+        let raw_size = read_u32(header + 16)?;
+        let raw_ptr = read_u32(header + 20)?;
+        let span = virtual_size.max(raw_size);
+        let end = virtual_addr.checked_add(span)?;
+        if rsrc_rva >= virtual_addr && rsrc_rva < end {
+            let delta = rsrc_rva - virtual_addr;
+            if delta < raw_size {
+                root_offset = usize::try_from(raw_ptr.checked_add(delta)?).ok();
+                break;
+            }
+        }
+    }
+    let root = root_offset?;
+    let named = usize::from(read_u16(root + 12)?);
+    let by_id = usize::from(read_u16(root + 14)?);
+    let total = named.checked_add(by_id)?;
+    let entries_start = root.checked_add(16)?;
+    let mut has_icon = false;
+    let mut has_group = false;
+    for index in 0..total {
+        let entry = entries_start.checked_add(index.checked_mul(8)?)?;
+        let name_or_id = read_u32(entry)?;
+        // High bit clear indicates an integer resource type ID.
+        if name_or_id & 0x8000_0000 == 0 {
+            if name_or_id == 3 {
+                has_icon = true;
+            } else if name_or_id == 14 {
+                has_group = true;
+            }
+        }
+    }
+    Some(has_icon && has_group)
+}
+
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use crate::run::root;
+
     use super::*;
 
     #[test]
@@ -325,5 +417,123 @@ mod tests {
         assert_eq!(pe_subsystem(&image), None);
         assert_eq!(pe_subsystem(b"\x7fELF"), None);
         assert_eq!(pe_subsystem(&image[..0x90]), None);
+    }
+
+    fn synthetic_pe_with_rsrc_types(type_ids: &[u32]) -> Vec<u8> {
+        let mut image = vec![0_u8; 0x400];
+        image[..2].copy_from_slice(b"MZ");
+        image[0x3c..0x40].copy_from_slice(&0x80_u32.to_le_bytes());
+        image[0x80..0x84].copy_from_slice(b"PE\0\0");
+        // COFF header: 1 section, 0xf0-byte PE32+ optional header.
+        image[0x86..0x88].copy_from_slice(&1_u16.to_le_bytes());
+        image[0x94..0x96].copy_from_slice(&0xf0_u16.to_le_bytes());
+        let opt = 0x98;
+        image[opt..opt + 2].copy_from_slice(&0x20b_u16.to_le_bytes());
+        image[opt + 108..opt + 112].copy_from_slice(&16_u32.to_le_bytes());
+        // DataDirectory[2] (.rsrc): RVA 0x2000, size 0x100.
+        image[opt + 112 + 16..opt + 112 + 20].copy_from_slice(&0x2000_u32.to_le_bytes());
+        image[opt + 112 + 20..opt + 112 + 24].copy_from_slice(&0x100_u32.to_le_bytes());
+        // Section header at opt + 0xf0 = 0x188: .rsrc mapped from RVA 0x2000 to raw 0x200.
+        let sec = opt + 0xf0;
+        image[sec..sec + 5].copy_from_slice(b".rsrc");
+        image[sec + 8..sec + 12].copy_from_slice(&0x100_u32.to_le_bytes());
+        image[sec + 12..sec + 16].copy_from_slice(&0x2000_u32.to_le_bytes());
+        image[sec + 16..sec + 20].copy_from_slice(&0x100_u32.to_le_bytes());
+        image[sec + 20..sec + 24].copy_from_slice(&0x200_u32.to_le_bytes());
+        // IMAGE_RESOURCE_DIRECTORY at raw offset 0x200.
+        let rsrc = 0x200;
+        let id_count = u16::try_from(type_ids.len()).unwrap_or(0);
+        image[rsrc + 14..rsrc + 16].copy_from_slice(&id_count.to_le_bytes());
+        for (i, &id) in type_ids.iter().enumerate() {
+            let entry = rsrc + 16 + i * 8;
+            image[entry..entry + 4].copy_from_slice(&id.to_le_bytes());
+            image[entry + 4..entry + 8].copy_from_slice(&0x8000_0040_u32.to_le_bytes());
+        }
+        image
+    }
+
+    #[test]
+    fn pe_icon_resource_detection() {
+        assert!(pe_has_icon(&synthetic_pe_with_rsrc_types(&[3, 14])));
+        assert!(!pe_has_icon(&synthetic_pe_with_rsrc_types(&[3])));
+        assert!(!pe_has_icon(&synthetic_pe_with_rsrc_types(&[14])));
+        assert!(!pe_has_icon(&synthetic_pe_with_rsrc_types(&[])));
+        assert!(!pe_has_icon(b"\x7fELF"));
+        assert!(!pe_has_icon(&[]));
+    }
+
+    #[test]
+    fn packaging_icon_assets_are_present_and_well_formed() {
+        let root = root();
+
+        let svg = fs::read_to_string(root.join("packaging/icons/splot-studio.svg"))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(svg.contains("PolyForm-Noncommercial-1.0.0"));
+        assert!(svg.contains("<path "));
+        assert!(
+            !svg.contains("<text"),
+            "SVG icon must not depend on system fonts"
+        );
+
+        let png = fs::read(root.join("packaging/icons/splot-studio.png"))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        assert_eq!(
+            u32::from_be_bytes([png[16], png[17], png[18], png[19]]),
+            512
+        );
+        assert_eq!(
+            u32::from_be_bytes([png[20], png[21], png[22], png[23]]),
+            512
+        );
+        assert_eq!((png[24], png[25]), (8, 6), "PNG must be 8-bit RGBA");
+
+        let icns = fs::read(root.join("packaging/macos/AppIcon.icns"))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(icns.starts_with(b"icns"));
+        let declared = u32::from_be_bytes([icns[4], icns[5], icns[6], icns[7]]) as usize;
+        assert_eq!(declared, icns.len());
+        let mut pos = 8;
+        let mut types = Vec::new();
+        while pos + 8 <= icns.len() {
+            let tag = std::str::from_utf8(&icns[pos..pos + 4]).unwrap_or("");
+            let len =
+                u32::from_be_bytes([icns[pos + 4], icns[pos + 5], icns[pos + 6], icns[pos + 7]])
+                    as usize;
+            assert!(len >= 8 && pos + len <= icns.len());
+            types.push(tag.to_owned());
+            pos += len;
+        }
+        assert_eq!(pos, icns.len());
+        assert!(
+            types.iter().any(|t| t == "ic10"),
+            "missing 1024px ic10 entry"
+        );
+
+        let ico = fs::read(root.join("packaging/windows/splot-studio.ico"))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert_eq!(u16::from_le_bytes([ico[0], ico[1]]), 0);
+        assert_eq!(u16::from_le_bytes([ico[2], ico[3]]), 1);
+        let count = usize::from(u16::from_le_bytes([ico[4], ico[5]]));
+        assert_eq!(count, 7);
+        let sizes: Vec<u16> = (0..count)
+            .map(|i| {
+                let w = u16::from(ico[6 + i * 16]);
+                if w == 0 { 256 } else { w }
+            })
+            .collect();
+        assert_eq!(sizes, [16, 24, 32, 48, 64, 128, 256]);
+
+        let plist = fs::read_to_string(root.join("packaging/macos/Info.plist"))
+            .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(plist.contains("<key>CFBundleIconFile</key>"));
+        assert!(plist.contains("<string>AppIcon</string>"));
+        assert!(plist.contains("<string>io.github.splotlabs.studio</string>"));
+
+        let desktop =
+            fs::read_to_string(root.join("packaging/linux/io.github.splotlabs.studio.desktop"))
+                .unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(desktop.contains("StartupWMClass=io.github.splotlabs.studio"));
+        assert!(desktop.contains("Icon=io.github.splotlabs.studio"));
     }
 }
