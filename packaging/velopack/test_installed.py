@@ -373,14 +373,25 @@ class Installation:
             run("codesign", "--verify", "--deep", "--strict", self.place / APP)
         else:
             payload = bin_dir = self.bin
-        for path, digest in metadata["payload_files"].items():
+        files = metadata["payload_files"]
+        stub = "Splot Studio_ExecutionStub.exe"
+        if sys.platform == "win32" and stub not in files:
+            raise ValueError("The Windows package manifest must list the execution stub.")
+        for path, digest in files.items():
+            installed_file = payload / path
+            if sys.platform == "win32" and path == stub:
+                # Setup and Update.exe extract the archive stub into the
+                # install root and remove the archive-only suffix.
+                if installed_file.exists():
+                    raise ValueError("The Windows execution stub remains in current.")
+                installed_file = self.place / "Splot Studio.exe"
             # The macOS installer adds a compatibility copy. The full
             # package retains the signed manifest in Contents/Resources.
             if (sys.platform == "darwin" and label == "upgraded"
                     and path == f"{APP}/Contents/MacOS/sq.version" and not (payload / path).exists()):
                 continue
-            if sha(payload / path) != digest:
-                raise ValueError(f"Check the installed payload digest. {path}")
+            if sha(installed_file) != digest:
+                raise ValueError(f"Check the installed payload digest. {installed_file}")
         hashes = folder / "outputs.json"
         run("cargo", "xtask", "installed-smoke", bin_dir, manifest,
             folder / "smoke", hashes, cwd=source, timeout=600)
