@@ -71,7 +71,7 @@ Check the download first: each archive has a `.sha256` file
 (`sha256sum -c <file>.sha256` on Linux, `shasum -a 256` on macOS,
 `Get-FileHash -Algorithm SHA256` on Windows).
 
-## Install, update, uninstall (by hand)
+## Install, update and remove a test archive
 
 - **Install:** unpack the archive anywhere you can write to. Linux and Windows: keep
   the folder together and start `splot-studio` (`splot-studio.exe`). macOS: move
@@ -84,7 +84,35 @@ Check the download first: each archive has a `.sha256` file
   Windows `%LOCALAPPDATA%\SplotStudio`. Your videos and converted files are never
   touched.
 
-There is no installer, no updater and no background service.
+These raw test archives have no updater. When a managed release becomes available,
+finish active work and quit Studio. Install the managed version once.
+Keep the existing per-user `SplotStudio` folder for the queue and settings. The
+first managed release must verify this migration on each supported system.
+
+## Stable release contract
+
+The Velopack package ID is `SplotLabs.SplotStudio`. The macOS bundle ID is
+`io.github.splotlabs.studio`. The display name is Splot Studio. The executable
+is `splot-studio.exe` on Windows and `splot-studio` on macOS and Linux.
+
+The Cargo workspace supplies the Studio version. The first version is `0.1.0`.
+A stable tag has the form
+`vX.Y.Z` and must exceed the previous stable version. Stable downloads use the
+same installer names on each complete release. The package workflow checks the
+native target and executable versions before staging.
+
+| Target | Stable channel | Installer alias |
+| --- | --- | --- |
+| Windows x86_64 | `win-x64-stable` | `splot-studio-windows-x86_64-setup.exe` |
+| macOS arm64 | `osx-arm64-stable` | `splot-studio-macos-arm64.pkg` |
+| Linux x86_64 | `linux-x64-stable` | `splot-studio-linux-x86_64.AppImage` |
+
+Read the IDs, version, channel and installer alias for a target with
+`cargo xtask release-contract --target <rust-target-triple>`.
+Use `--tag <tag> --previous-stable <tag>` to check a proposed release.
+For a tagged package workflow run, enter the previous stable tag. Enter
+`none` only for the first stable release.
+Drafts and prereleases do not supply stable downloads.
 
 ## Known limitations
 

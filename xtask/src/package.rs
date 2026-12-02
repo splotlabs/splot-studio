@@ -22,32 +22,11 @@ use serde_json::{Value, json};
 
 use crate::inspect::{self, Linked};
 use crate::notices;
+use crate::release::{self, MACOS_BUNDLE_ID, PACKAGE_ID, VERSION};
 use crate::run::{capture, root};
 use crate::sha256;
 
-/// The operating system of a package target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Os {
-    /// Linux, glibc.
-    Linux,
-    /// macOS.
-    Macos,
-    /// Windows, MSVC.
-    Windows,
-}
-
-/// A target a package can be made for.
-#[derive(Debug)]
-pub struct Target {
-    /// The Rust target triple.
-    pub triple: &'static str,
-    /// The name used by `native/ffmpeg/build.sh` and in archive names.
-    pub name: &'static str,
-    /// Its operating system.
-    pub os: Os,
-    /// The engine's `-C target-cpu`, `None` for the target's default.
-    pub engine_cpu: Option<&'static str>,
-}
+pub(crate) use crate::release_contract::{Os, TARGETS, Target};
 
 impl Target {
     /// `name` plus `.exe` on Windows.
@@ -66,29 +45,6 @@ impl Target {
         }
     }
 }
-
-/// The three release lanes. x86-64 engines require x86-64-v3 (owner
-/// decision, 2026-11-21); the app checks it before starting one.
-const TARGETS: [Target; 3] = [
-    Target {
-        triple: "x86_64-unknown-linux-gnu",
-        name: "linux-x86_64",
-        os: Os::Linux,
-        engine_cpu: Some("x86-64-v3"),
-    },
-    Target {
-        triple: "x86_64-pc-windows-msvc",
-        name: "windows-x86_64",
-        os: Os::Windows,
-        engine_cpu: Some("x86-64-v3"),
-    },
-    Target {
-        triple: "aarch64-apple-darwin",
-        name: "macos-arm64",
-        os: Os::Macos,
-        engine_cpu: None,
-    },
-];
 
 /// The oldest macOS the bundle declares and every executable is built for:
 /// the oldest release Apple still ships security updates for in 2026-11 and
@@ -152,9 +108,9 @@ pub struct Package {
 /// Builds, stages and archives the package for the host target.
 pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let target = host()?;
+    release::check_workspace()?;
     let root = root();
     let out = root.join("target").join("package");
-    let version = env!("CARGO_PKG_VERSION");
     let commit = capture("git", &["rev-parse", "HEAD"])?.trim().to_owned();
     let dirty = !capture("git", &["status", "--porcelain"])?
         .trim()
@@ -181,10 +137,12 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
         target.engine_cpu,
         &build_commit,
     )?;
-    check_cpu_list(target, &app)?;
+    let app_version = release::executable_version(&app, "splot-studio")?;
+    release::executable_version(&engine, "splot-studio-engine")?;
+    check_cpu_list(target, &app_version)?;
 
     let name = format!(
-        "splot-studio-{version}-unsigned-test{}-{}",
+        "splot-studio-{VERSION}-unsigned-test{}-{}",
         if placeholder {
             "-placeholder-ffmpeg"
         } else {
@@ -198,13 +156,17 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let files = hashes(&stage)?;
     let build = json!({
         "name": "Splot Studio",
-        "version": version,
+        "version": VERSION,
+        "package_id": PACKAGE_ID,
+        "bundle_id": MACOS_BUNDLE_ID,
         "label": "unsigned test build",
         "commit": commit,
         "dirty": dirty,
         "commit_time_unix": stamp,
         "target": target.triple,
         "package_target": target.name,
+        "channel": target.channel,
+        "download_alias": target.download_alias,
         "rustc": rustc,
         "profile": "release",
         "protocol_version": protocol,
@@ -239,7 +201,6 @@ fn stage_folder(
     ffmpeg: &Ffmpeg,
 ) -> Result<(Layout, notices::Written, &'static str), String> {
     let root = root();
-    let version = env!("CARGO_PKG_VERSION");
     if stage.exists() {
         fs::remove_dir_all(stage).map_err(|e| format!("cannot clear {}: {e}", stage.display()))?;
     }
@@ -268,14 +229,14 @@ fn stage_folder(
     );
     let signing = match target.os {
         Os::Macos => {
-            bundle(stage, version)?;
+            bundle(stage)?;
             "unsigned: ad-hoc signature only (codesign --sign -); no Developer ID, not notarized"
         }
         Os::Linux | Os::Windows => "unsigned",
     };
     let readme = fs::read_to_string(root.join("packaging/README.txt"))
         .map_err(|e| format!("cannot read packaging/README.txt: {e}"))?
-        .replace("@VERSION@", version)
+        .replace("@VERSION@", VERSION)
         .replace("@TARGET@", target.name)
         .replace(
             "@SIGNING_NOTE@",
@@ -500,11 +461,10 @@ fn cargo_home() -> PathBuf {
 }
 
 /// The app's list of checked features must be rustc's `x86-64-v3` set.
-fn check_cpu_list(target: &Target, app: &Path) -> Result<(), String> {
+fn check_cpu_list(target: &Target, text: &str) -> Result<(), String> {
     let Some(cpu) = target.engine_cpu else {
         return Ok(());
     };
-    let text = capture(app.as_os_str(), &["--version"])?;
     let prefix = format!("engine CPU floor: {cpu}; checked: ");
     let checked: Vec<&str> = text
         .lines()
@@ -746,22 +706,26 @@ fn layout_text(target: &Target) -> &'static str {
     }
 }
 
+/// Renders the macOS property list from the stable release contract.
+pub(crate) fn macos_plist() -> Result<String, String> {
+    let plist = include_str!("../../packaging/macos/Info.plist")
+        .replace("@BUNDLE_ID@", MACOS_BUNDLE_ID)
+        .replace("@VERSION@", VERSION)
+        .replace("@MIN_MACOS@", MIN_MACOS);
+    if let Some(left) = placeholder_in(&plist) {
+        return Err(format!("Replace {left} in the Info.plist template."));
+    }
+    Ok(plist)
+}
+
 /// Writes `Info.plist`, then signs ad hoc from the inside out: every nested
 /// executable, then the bundle, which seals the main executable and the
 /// resources. Apple silicon runs no unsigned code at all; an ad-hoc
 /// signature is not an identity and does not satisfy Gatekeeper.
-fn bundle(stage: &Path, version: &str) -> Result<(), String> {
+fn bundle(stage: &Path) -> Result<(), String> {
     let app = stage.join(MAC_APP);
-    let template = fs::read_to_string(root().join("packaging/macos/Info.plist"))
-        .map_err(|e| format!("cannot read packaging/macos/Info.plist: {e}"))?;
-    let plist = template
-        .replace("@VERSION@", version)
-        .replace("@MIN_MACOS@", MIN_MACOS);
-    if let Some(left) = placeholder_in(&plist) {
-        return Err(format!("Info.plist template: {left} was not replaced"));
-    }
     let path = app.join("Contents/Info.plist");
-    write(&path, &plist)?;
+    write(&path, &macos_plist()?)?;
     capture("plutil", &["-lint", &path.to_string_lossy()])?;
     copy(
         &root().join("packaging/macos/AppIcon.icns"),

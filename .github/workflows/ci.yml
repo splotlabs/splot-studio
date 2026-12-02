@@ -101,6 +101,10 @@ jobs:
           restore-keys: |
             cargo-ci-v2-${{ matrix.name }}-
 
+      - name: Test release download verification
+        if: runner.os == 'Linux'
+        run: python3 -B .github/scripts/test_verify_stable_downloads.py
+
       - name: Doctor
         run: cargo xtask doctor
 
