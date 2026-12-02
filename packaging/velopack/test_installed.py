@@ -803,6 +803,10 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
                 "will attempt to elevate permissions" in log.read_text(encoding="utf-8")
                 if log.is_file() else None
             )
+        # The updater can write preferences during a check. Take this hash
+        # after its last operation and before running the native uninstaller.
+        preferences = install.data / "updates.json"
+        copies[preferences] = sha(preferences)
     verify_removal(install, copies)
     return {"old": VERSIONS[0], "old_commit": previous["commit"],
             "new": desired, "commit": metadata["commit"],
