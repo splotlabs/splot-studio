@@ -1704,6 +1704,7 @@ impl Session {
                 str::to_owned,
             )
         })?;
+        writer.flush();
         let (send, receive) = std::sync::mpsc::sync_channel(1);
         writer.submit_confirmed(self.journal_snapshot(self.view()), move |result| {
             let _ = send.send(result);
@@ -1823,6 +1824,10 @@ mod tests {
             Some(writer),
         );
 
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
         assert!(session.shutdown().is_err());
         assert_eq!(fs::read(&folder)?, b"cannot write into this file");
         fs::remove_file(&folder)?;
@@ -1832,6 +1837,7 @@ mod tests {
         let journal::Loaded::Found(saved) = journal::load(&path) else {
             return Err(io::Error::other("The final journal does not load.").into());
         };
+        assert_eq!(saved.view.workspace, journal::JournalWorkspace::Compare);
         assert_eq!(saved, session.journal_snapshot(session.view()));
         Ok(())
     }
