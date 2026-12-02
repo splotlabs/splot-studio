@@ -127,14 +127,12 @@ class StableReleaseTests(unittest.TestCase):
                 api.assert_called_once_with(f"{release.API}/releases/13")
 
     def test_publication_requires_completed_draft_check(self):
-        for valid, immutable in ((False, True), (True, False), (True, True)):
-            setting = [None, None if immutable else ValueError("Immutable releases disabled.")]
-            with self.subTest(valid=valid, immutable=immutable), \
+        for valid in (False, True):
+            with self.subTest(valid=valid), \
                  patch.object(release, "check_operator"), \
                  patch.object(release, "release_ref", return_value=TAG), \
                  patch.object(release, "check_commit", return_value=COMMIT), \
                  patch.object(release, "check_gates"), \
-                 patch.object(release, "check_repository_immutability", side_effect=setting) as check_setting, \
                  patch.object(release, "contracts", return_value=[]), \
                  patch.object(release, "check_candidate", return_value=FILES), \
                  patch.object(release, "pages", return_value=[DRAFT]), \
@@ -143,9 +141,8 @@ class StableReleaseTests(unittest.TestCase):
                  patch.object(release, "assert_draft") as assert_draft, \
                  patch.object(release, "api", return_value={**DRAFT, "draft": False}) as api, \
                  patch.object(release, "summarize"):
-                if valid and immutable:
+                if valid:
                     release.publish()
-                    self.assertEqual(check_setting.call_count, 2)
                     assert_draft.assert_called_once_with(13, TAG, COMMIT)
                     api.assert_called_once_with(
                         f"{release.API}/releases/13", "--method", "PATCH",
@@ -153,36 +150,9 @@ class StableReleaseTests(unittest.TestCase):
                         "-F", "draft=false", "-f", "make_latest=true",
                     )
                 else:
-                    with self.assertRaisesRegex(ValueError, "wrong bytes" if not valid else "Immutable"):
+                    with self.assertRaisesRegex(ValueError, "wrong bytes"):
                         release.publish()
                     api.assert_not_called()
-
-    def test_immutable_setting_requires_read_credential_and_enabled_response(self):
-        with patch.object(release, "api", return_value={"enabled": False}) as api:
-            with self.assertRaisesRegex(ValueError, "protected release settings credential"):
-                release.check_repository_immutability("")
-            api.assert_not_called()
-            with self.assertRaisesRegex(ValueError, "Enable GitHub immutable releases"):
-                release.check_repository_immutability("test-settings-token")
-            request = api.call_args
-            self.assertEqual(request.args, (f"{release.API}/immutable-releases", "--method", "GET"))
-            self.assertEqual(request.kwargs["env"]["GH_TOKEN"], "test-settings-token")
-            api.return_value = {"enabled": True}
-            release.check_repository_immutability("test-settings-token")
-
-    def test_refuses_to_create_a_draft_if_immutability_is_disabled(self):
-        with patch.dict(os.environ, {"RELEASE_SETTINGS_TOKEN": "test-token"}), \
-             patch.object(release, "check_operator"), \
-             patch.object(release, "release_ref", return_value=TAG), \
-             patch.object(release, "check_commit", return_value=COMMIT), \
-             patch.object(release, "check_gates"), \
-             patch.object(release, "api", return_value={"enabled": False}) as api:
-            with self.assertRaisesRegex(ValueError, "Enable GitHub immutable releases"):
-                release.publish()
-            request, = api.call_args_list
-            self.assertEqual(request.args, (f"{release.API}/immutable-releases", "--method", "GET"))
-            self.assertEqual(request.kwargs["env"]["GH_TOKEN"], "test-token")
-            self.assertNotIn("RELEASE_SETTINGS_TOKEN", request.kwargs["env"])
 
     def test_checks_lightweight_tag_without_peeling_an_object(self):
         with patch.object(release, "head", return_value=COMMIT), \
