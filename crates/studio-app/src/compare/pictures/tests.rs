@@ -642,6 +642,21 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
 }
 
 #[test]
+fn a_failed_engine_start_releases_the_sample_update_gate() {
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    sample_asked(&pictures.input(Input::Pick {
+        x: 32,
+        y: 24,
+        width: 64,
+        height: 48,
+    }));
+    assert!(pictures.update_busy());
+    pictures.spawn_failed("test");
+    assert!(!pictures.update_busy());
+}
+
+#[test]
 fn sample_values_are_exact_checked_and_follow_the_row() {
     let session = alike(0);
     let (mut pictures, effects) = shown(&session);

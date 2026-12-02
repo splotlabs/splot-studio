@@ -29,7 +29,7 @@ use windows_sys::Win32::{
         DACL_SECURITY_INFORMATION, EqualSid, GetAce, GetTokenInformation, INHERIT_ONLY_ACE,
         IsValidAcl, IsValidSid, IsWellKnownSid, OWNER_SECURITY_INFORMATION, PSID,
         SECURITY_ATTRIBUTES, TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid,
-        WinLocalSystemSid,
+        WinCreatorOwnerRightsSid, WinLocalSystemSid,
     },
     Storage::FileSystem::{
         CreateDirectoryW, DELETE, FILE_ADD_FILE, FILE_ADD_SUBDIRECTORY,
@@ -285,7 +285,15 @@ fn check_permissions(file: &File, principals: &Principals, leaf: bool) -> io::Re
                 let sid = sid.cast();
                 let mask = if leaf { PRIVATE_CHANGE } else { PATH_CHANGE };
                 if allowed.Mask & mask != 0 && !principals.trusted(sid) {
-                    return Err(insecure());
+                    // Owner Rights refers to this object's owner. Reject
+                    // untrusted owners before evaluating any of its ACEs.
+                    // SAFETY: The SID is within the validated ACE bounds.
+                    let owner_rights = unsafe {
+                        IsValidSid(sid) != 0 && IsWellKnownSid(sid, WinCreatorOwnerRightsSid) != 0
+                    };
+                    if !owner_rights {
+                        return Err(insecure());
+                    }
                 }
             }
             // Conditional and object ACEs need an access evaluator. Fail closed.
@@ -387,6 +395,22 @@ mod tests {
         ] {
             assert!(local_drive(Path::new(invalid)).is_err(), "{invalid}");
         }
+    }
+
+    #[test]
+    fn protected_python_fixture_accepts_owner_rights_for_a_trusted_owner() {
+        let scratch = Scratch::new("windows-owner-rights");
+        let fixture = scratch.path("python-fixture");
+        let private = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)";
+        create_with_acl(&fixture, private).unwrap_or_else(|error| unreachable!("{error}"));
+        let cache = fixture.join("cache");
+        create_private_directory(&cache).unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(check_directory(&cache).is_ok());
+
+        let shared = scratch.path("shared-python-fixture");
+        create_with_acl(&shared, &format!("{private}(A;OICI;FA;;;WD)"))
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(create_private_directory(&shared.join("cache")).is_err());
     }
 
     #[test]

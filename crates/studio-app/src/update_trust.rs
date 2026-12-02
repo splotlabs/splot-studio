@@ -749,18 +749,16 @@ impl VerifiedSource {
             None,
         )
         .map_err(|_| TrustError::Manager)?;
+        check_cancelled(cancel)?;
+        self.verify_ready_for(manager)?;
         #[cfg(windows)]
         {
-            check_cancelled(cancel)?;
-            self.verify_ready()?;
-            publish_helper(
-                &staged_helper.0,
-                &manager.locator.UpdateExePath,
-                self.helper_digest()?,
-            )?;
+            windows_acl::check_file(&staged_helper.0)?;
+            let expected = self.extract_helper("tmp")?;
+            if digest_file(&staged_helper.0)? != digest_file(&expected.0)? {
+                return Err(TrustError::Integrity);
+            }
         }
-        #[cfg(not(windows))]
-        self.verify_ready_for(manager)?;
         Ok(())
     }
 
@@ -865,7 +863,6 @@ impl VerifiedSource {
         restart: bool,
     ) -> Result<(), TrustError> {
         let manager = self.manager(manager.locator.clone())?;
-        let sdk = self.sdk(manager.locator.clone(), None)?;
         let asset = self.verify_ready_for(&manager)?;
         #[cfg(not(studio_installed_update_test))]
         let restart_args = std::iter::empty::<std::ffi::OsString>();
@@ -892,8 +889,25 @@ impl VerifiedSource {
         if !crate::update_install::can_replace(&manager.locator) {
             return Err(TrustError::InstallationReadOnly);
         }
-        sdk.wait_exit_then_apply_updates(asset, true, restart, restart_args)
-            .map_err(|_| TrustError::Manager)
+        let locator = manager.locator.clone();
+        #[cfg(windows)]
+        let (locator, helper) = {
+            if !crate::update_install::can_replace(&locator) {
+                return Err(TrustError::InstallationReadOnly);
+            }
+            // The helper uses the explicit install root and cache path. It
+            // copies itself to the install root only after applying the package.
+            let helper = self.extract_helper("exe")?;
+            let mut locator = locator;
+            locator.UpdateExePath.clone_from(&helper.0);
+            (locator, helper)
+        };
+        self.sdk(locator, None)?
+            .wait_exit_then_apply_updates(asset, true, restart, restart_args)
+            .map_err(|_| TrustError::Manager)?;
+        #[cfg(windows)]
+        helper.keep_for_handoff();
+        Ok(())
     }
 
     fn stage(
@@ -945,15 +959,17 @@ impl VerifiedSource {
     }
 
     #[cfg(windows)]
-    fn helper_digest(&self) -> Result<[u8; 32], TrustError> {
+    fn extract_helper(&self, extension: &str) -> Result<StagingFile, TrustError> {
         let bundle = velopack::bundle::load_bundle_from_file(self.package_path())
             .map_err(|_| TrustError::Metadata)?;
-        let (staging, file) = StagingFile::new(&self.directory)?;
+        let (staging, file) = StagingFile::with_extension(&self.directory, extension)?;
         drop(file);
         bundle
             .extract_zip_idx_to_path(unique_helper(&bundle)?, &staging.0)
             .map_err(|_| TrustError::Integrity)?;
-        digest_file(&staging.0)
+        windows_acl::check_file(&staging.0)?;
+        digest_file(&staging.0)?;
+        Ok(staging)
     }
 
     fn verify_ready_for(&self, manager: &VerifiedManager) -> Result<VelopackAsset, TrustError> {
@@ -968,10 +984,6 @@ impl VerifiedSource {
         }
         #[cfg(windows)]
         windows_acl::check_file(&manager.locator.UpdateExePath)?;
-        #[cfg(windows)]
-        if digest_file(&manager.locator.UpdateExePath)? != self.helper_digest()? {
-            return Err(TrustError::Integrity);
-        }
         Ok(asset)
     }
 }
@@ -997,31 +1009,10 @@ fn unique_helper(bundle: &velopack::bundle::BundleZip<'_>) -> Result<usize, Trus
         .ok_or(TrustError::Integrity)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 const HELPER_LIMIT: u64 = 64 * 1024 * 1024;
 
-#[cfg(any(windows, test))]
-fn publish_helper(source: &Path, installed: &Path, expected: [u8; 32]) -> Result<(), TrustError> {
-    if digest_file(source)? != expected {
-        return Err(TrustError::Integrity);
-    }
-    let directory = installed.parent().ok_or(TrustError::Storage)?;
-    let (replacement, mut file) = StagingFile::new(directory)?;
-    let source = File::open(source).map_err(|_| TrustError::Storage)?;
-    io::copy(&mut source.take(HELPER_LIMIT + 1), &mut file)
-        .and_then(|_| file.sync_all())
-        .map_err(|_| TrustError::Storage)?;
-    drop(file);
-    #[cfg(windows)]
-    windows_acl::check_file(&replacement.0)?;
-    if digest_file(&replacement.0)? != expected {
-        return Err(TrustError::Integrity);
-    }
-    // A same-directory rename replaces the installed file only after validation.
-    fs::rename(&replacement.0, installed).map_err(|_| TrustError::Storage)
-}
-
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn digest_file(path: &Path) -> Result<[u8; 32], TrustError> {
     let file = File::open(path).map_err(|_| TrustError::Integrity)?;
     let mut hash = digest::Context::new(&digest::SHA256);
@@ -1091,10 +1082,14 @@ impl UpdateSource for Source {
     }
 }
 
-struct StagingFile(PathBuf);
+struct StagingFile(PathBuf, bool);
 
 impl StagingFile {
     fn new(directory: &Path) -> Result<(Self, File), TrustError> {
+        Self::with_extension(directory, "tmp")
+    }
+
+    fn with_extension(directory: &Path, extension: &str) -> Result<(Self, File), TrustError> {
         let mut nonce = [0; 16];
         rand::SecureRandom::fill(&rand::SystemRandom::new(), &mut nonce)
             .map_err(|_| TrustError::Storage)?;
@@ -1102,20 +1097,27 @@ impl StagingFile {
         for byte in nonce {
             write!(name, "{byte:02x}").map_err(|_| TrustError::Storage)?;
         }
-        name.push_str(".tmp");
+        name.push('.');
+        name.push_str(extension);
         let path = directory.join(name);
         let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&path)
             .map_err(|_| TrustError::Storage)?;
-        Ok((Self(path), file))
+        Ok((Self(path, false), file))
+    }
+    #[cfg(windows)]
+    fn keep_for_handoff(mut self) {
+        self.1 = true;
     }
 }
 
 impl Drop for StagingFile {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if !self.1 {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
@@ -1123,6 +1125,17 @@ fn discard_staging(directory: &Path) -> Result<(), TrustError> {
     for entry in fs::read_dir(directory).map_err(|_| TrustError::Storage)? {
         let entry = entry.map_err(|_| TrustError::Storage)?;
         let name = entry.file_name();
+        #[cfg(windows)]
+        if name
+            .to_str()
+            .and_then(|name| name.strip_prefix("verify-"))
+            .and_then(|name| name.strip_suffix(".exe"))
+            .and_then(unhex::<16>)
+            .is_some()
+        {
+            // A previous updater can still hold the executable open.
+            let _ = fs::remove_file(entry.path());
+        }
         let nonce = name
             .to_str()
             .and_then(|name| name.strip_prefix("verify-"))

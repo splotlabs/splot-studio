@@ -307,6 +307,19 @@ fn sdk_receives_only_verified_bytes_and_cached_bytes_are_checked_again() {
     source.cache_staged(&manager, &staged, &cancelled).unwrap();
     source.verify_ready().unwrap();
     source.verify_ready_for(&manager).unwrap();
+    let installed_helper = &manager.locator.UpdateExePath;
+    assert_eq!(fs::read(installed_helper).unwrap(), b"initial test helper");
+    #[cfg(windows)]
+    {
+        let extracted = source.extract_helper("exe").unwrap();
+        assert_eq!(extracted.0.extension().unwrap(), "exe");
+        assert_ne!(
+            fs::read(&extracted.0).unwrap(),
+            fs::read(installed_helper).unwrap()
+        );
+        assert_eq!(fs::read(installed_helper).unwrap(), b"initial test helper");
+    }
+
     fs::write(source.package_path(), &changed).unwrap();
     assert!(matches!(source.verify_ready(), Err(TrustError::Integrity)));
 }
@@ -385,26 +398,6 @@ fn discovery_accepts_only_canonical_root_relative_redirects() {
             .follow(tagged.path())
             .is_err()
     );
-}
-
-#[test]
-fn helper_replacement_preserves_installed_bytes_on_verification_failure() {
-    let scratch = Scratch::new("update-helper");
-    let installed = scratch.path("Update.exe");
-    let staged = scratch.path("downloaded");
-    fs::write(&installed, b"old updater").unwrap();
-    fs::write(&staged, b"incomplete extraction").unwrap();
-    let expected = unhex::<32>(&hash(b"new updater")).unwrap();
-
-    assert!(matches!(
-        publish_helper(&staged, &installed, expected),
-        Err(TrustError::Integrity)
-    ));
-    assert_eq!(fs::read(&installed).unwrap(), b"old updater");
-
-    fs::write(&staged, b"new updater").unwrap();
-    publish_helper(&staged, &installed, expected).unwrap();
-    assert_eq!(fs::read(&installed).unwrap(), b"new updater");
 }
 
 #[test]

@@ -1486,6 +1486,7 @@ impl Pictures {
 
     fn give_up(&mut self, why: String) -> Vec<Effect> {
         self.inflight = None;
+        self.unsend_sample();
         self.shown = None;
         self.progress.clear();
         self.broken = Some(why);

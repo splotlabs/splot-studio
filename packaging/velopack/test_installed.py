@@ -12,6 +12,7 @@ import plistlib
 import re
 import shutil
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
@@ -191,6 +192,18 @@ def verify_feed_routes(feed):
             raise
 
 
+def write_windows_fixture_icon(path, version):
+    # vpk embeds this resource in Update.exe. Give each fixture a different
+    # icon so digest checks can detect a premature helper replacement.
+    side = 16
+    pixels = bytes((0x40, 0x90, 0x20 + VERSIONS.index(version) * 0x40, 0xff)) * side ** 2
+    mask = bytes(4 * side)
+    dib = struct.pack("<IIIHHIIIIII", 40, side, side * 2, 1, 32, 0, len(pixels), 0, 0, 0, 0)
+    image = dib + pixels + mask
+    directory = struct.pack("<HHHBBBBHHII", 0, 1, 1, side, side, 0, 0, 1, 32, len(image), 22)
+    path.write_bytes(directory + image)
+
+
 def fixture_builds(scratch, feed, lane, target, channel):
     source = scratch / "source"
     run("git", "clone", "--shared", ROOT, source, timeout=120)
@@ -210,6 +223,7 @@ def fixture_builds(scratch, feed, lane, target, channel):
     names = {entry["name"] for entry in workspace["packages"]}
     package_block = re.compile(rb'(\[\[package\]\]\r?\nname = "([^"]+)"\r?\nversion = ")[^"]+')
     print(f"Studio source revision: {revision}", flush=True)
+    windows_helper_digests = set()
     for version in VERSIONS:
         cargo.write_bytes(re.sub(rb'(?m)^version = "[^"]+"', f'version = "{version}"'.encode(),
                                  original_cargo, count=1))
@@ -217,6 +231,8 @@ def fixture_builds(scratch, feed, lane, target, channel):
             lambda part: part[1] + version.encode() if part[2].decode() in names else part[0],
             original_lock,
         ))
+        if lane == "windows-x86_64":
+            write_windows_fixture_icon(source / "packaging/windows/splot-studio.ico", version)
         run("git", "-c", "user.name=Studio fixture", "-c", "user.email=fixture@example.invalid",
             "-c", "commit.gpgsign=false", "commit", "-am", f"Build test version {version}", cwd=source)
         if version == VERSIONS[0]:
@@ -234,6 +250,12 @@ def fixture_builds(scratch, feed, lane, target, channel):
         folder = scratch / version / "artifacts"
         folder.parent.mkdir()
         shutil.move(artifacts, folder)
+        if lane == "windows-x86_64":
+            build = json.loads((folder / "BUILD.json").read_bytes())
+            digest = build["payload_files"]["Squirrel.exe"]
+            if digest in windows_helper_digests:
+                raise ValueError("The Windows fixture helper digest must change with the version.")
+            windows_helper_digests.add(digest)
         for staged in (source / "target/managed-package").iterdir():
             shutil.rmtree(staged)
         raw = sign.manifest_bytes(folder, version, channel, target)
@@ -391,7 +413,7 @@ class Installation:
     def command(self, *args, env=None):
         return run(self.app, *args, cwd=self.scratch, env=self.env if env is None else env, capture=True)
 
-    def verify(self, source, manifest, label, *, windows_helper_digest=None):
+    def verify(self, source, manifest, label):
         # The outer AppImage is the installed file. Verify its digest before
         # extracting it to run the bundled engine directly.
         manifest = manifest.resolve()
@@ -442,8 +464,6 @@ class Installation:
                 if installed_file.exists():
                     raise ValueError(f"The Windows archive executable remains in current. {path}")
                 installed_file = self.place / WINDOWS_ROOT_EXECUTABLES[path]
-                if path == "Squirrel.exe" and windows_helper_digest is not None:
-                    digest = windows_helper_digest
             # The macOS installer adds a compatibility copy. The full
             # package retains the signed manifest in Contents/Resources.
             if (sys.platform == "darwin" and label == "upgraded"
@@ -593,26 +613,20 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
         finally:
             run("sudo", "umount", cache)
     install.service("MediaBusy")
-    # Windows publishes the authenticated helper during download. Until
-    # apply, the rest of the install still matches the original package.
-    windows_helper_digest = None
-    if sys.platform == "win32":
-        next_manifest = feed.scratch / feed.version / "artifacts/BUILD.json"
-        windows_helper_digest = json.loads(next_manifest.read_bytes())["payload_files"]["Squirrel.exe"]
     if any(cache.glob("verify-*.tmp")):
         raise ValueError("The verified retry kept stale download staging files.")
     assert_data(install, before, state)
-    install.verify(source, manifest, "after-busy", windows_helper_digest=windows_helper_digest)
+    install.verify(source, manifest, "after-busy")
     for mode in ("apply-corrupt", "apply-corrupt-same-length"):
         install.service(mode)
         assert_data(install, before, state)
-        install.verify(source, manifest, f"after-{mode}", windows_helper_digest=windows_helper_digest)
+        install.verify(source, manifest, f"after-{mode}")
     install.service("ready")
     feed.mode = "signature"
     assert_data(install, before, state)  # Restart with stale verified bytes and a pending record.
     install.service("Verification")
     assert_data(install, before, state)
-    install.verify(source, manifest, "after-stale-cache", windows_helper_digest=windows_helper_digest)
+    install.verify(source, manifest, "after-stale-cache")
 
     if sys.platform == "linux" or install.expand_pkg:
         permissions = install.place.stat().st_mode
