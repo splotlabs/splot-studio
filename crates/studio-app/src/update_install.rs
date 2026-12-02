@@ -36,6 +36,11 @@ impl Unavailable {
             Self::Development => "Updates are disabled in development builds.",
             Self::Unmanaged => "This installation has no managed updates.",
             Self::Unsupported => "Managed updates are unavailable for this build.",
+            #[cfg(target_os = "macos")]
+            Self::ReadOnly => {
+                "Studio cannot replace this app. Quit Studio. Install the latest signed macOS package."
+            }
+            #[cfg(not(target_os = "macos"))]
             Self::ReadOnly => "Studio cannot write to this installation.",
             Self::NoDataFolder => "Studio has no data folder for updates.",
         }
@@ -218,9 +223,28 @@ pub(crate) fn can_replace(locator: &VelopackLocatorConfig) -> bool {
         .create_new(true)
         .open(&probe)
         .is_ok_and(|file| {
+            #[cfg(target_os = "macos")]
+            let replaceable = {
+                use std::os::unix::fs::MetadataExt as _;
+                file.metadata()
+                    .is_ok_and(|owner| macos_bundle_owned_by(&locator.RootAppDir, owner.uid()))
+            };
+            #[cfg(not(target_os = "macos"))]
+            let replaceable = true;
             drop(file);
-            fs::remove_file(probe).is_ok()
+            fs::remove_file(probe).is_ok() && replaceable
         })
+}
+
+#[cfg(target_os = "macos")]
+fn macos_bundle_owned_by(bundle: &Path, uid: u32) -> bool {
+    use std::os::unix::fs::MetadataExt as _;
+
+    // A writable parent does not establish that Velopack can swap a managed
+    // bundle. The system-wide pkg can leave a root-owned bundle in that parent.
+    bundle
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.is_dir() && metadata.uid() == uid)
 }
 
 pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
@@ -233,4 +257,39 @@ pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(not(unix))]
     fs::DirBuilder::new().create(path)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::testing::Scratch;
+    use std::os::unix::fs::{MetadataExt as _, symlink};
+
+    #[test]
+    fn macos_bundle_must_have_the_current_installation_owner() {
+        let scratch = Scratch::new("macos-update-owner");
+        let bundle = scratch.path("Splot Studio.app");
+        let link = scratch.path("Copy.app");
+        assert!(fs::create_dir(&bundle).is_ok());
+        assert!(symlink(&bundle, &link).is_ok());
+        let probe = fs::File::create(scratch.path("probe"))
+            .and_then(|file| file.metadata())
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(macos_bundle_owned_by(&bundle, probe.uid()));
+        assert!(!macos_bundle_owned_by(&bundle, probe.uid() ^ 1));
+        assert!(!macos_bundle_owned_by(&link, probe.uid()));
+        let mut locator = VelopackLocatorConfig {
+            RootAppDir: bundle,
+            ..Default::default()
+        };
+        assert!(can_replace(&locator));
+        locator.RootAppDir = link;
+        assert!(!can_replace(&locator));
+        assert!(
+            !scratch
+                .entries()
+                .iter()
+                .any(|name| name.starts_with(".splot-studio-write-test-"))
+        );
+    }
 }

@@ -34,10 +34,10 @@ mod release_contract;
 pub(crate) use release_contract::PACKAGE_ID as APP_ID;
 use release_contract::{Os, TARGETS};
 
-#[cfg(not(studio_installed_update_test))]
 #[cfg(windows)]
 mod windows_acl;
 
+#[cfg(not(studio_installed_update_test))]
 const RELEASES: &str = "https://github.com/splotlabs/splot-studio/releases";
 #[cfg(studio_installed_update_test)]
 const RELEASES: &str = concat!(
@@ -221,6 +221,9 @@ pub enum TrustError {
     /// The exact package bytes could not be authenticated.
     #[error("The update file has an incorrect size or digest.")]
     Integrity,
+    /// Studio cannot replace the installed application.
+    #[error("Studio cannot replace this installation.")]
+    InstallationReadOnly,
     /// The app has no usable private storage.
     #[error("Cannot use the private update folder.")]
     Storage,
@@ -849,6 +852,10 @@ impl VerifiedSource {
                 .into_iter()
                 .chain(restart_args)
         };
+        #[cfg(target_os = "macos")]
+        if !crate::update_install::can_replace(&manager.locator) {
+            return Err(TrustError::InstallationReadOnly);
+        }
         sdk.wait_exit_then_apply_updates(asset, true, restart, restart_args)
             .map_err(|_| TrustError::Manager)
     }

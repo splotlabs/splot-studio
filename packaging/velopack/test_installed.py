@@ -213,17 +213,25 @@ def fixture_builds(scratch, feed, lane, target, channel):
 
 
 class Installation:
-    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg):
+    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, system_domain=False):
         self.scratch = scratch
         self.initial = initial
         self.artifact = initial / f"{APP_ID}-{channel}{suffix}"
         self.expand_pkg = expand_pkg
+        self.system_domain = system_domain
         self.fuse_launch = False
+        self.macos_permissions = None
         self.place = scratch / "installed"
         self.data = scratch / "user-data"
         self.data.mkdir(parents=True)
         shutil.copyfile(scratch.parent / "test-key.txt", self.data / ".installed-update-fixture")
         self.env = {**os.environ, "SPLOT_STUDIO_DATA_DIR": str(self.data)}
+        if sys.platform != "win32":
+            test_home = scratch / "home"
+            test_temp = scratch / "tmp"
+            (test_home / "Library/Logs").mkdir(parents=True)
+            test_temp.mkdir()
+            self.env.update(HOME=str(test_home), TMPDIR=str(test_temp))
         if sys.platform == "linux":
             self.env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
 
@@ -237,12 +245,30 @@ class Installation:
                 self.place.mkdir()
                 run("ditto", expanded / "1.pkg/Payload" / APP, self.place / APP)
             else:
-                self.place = Path("/Applications")
-                if (self.place / APP).exists():
+                user_home = Path.home()
+                target = "/" if self.system_domain else "CurrentUserHomeDirectory"
+                self.place = Path("/Applications") if self.system_domain else user_home / "Applications"
+                bundle_path = self.place / APP
+                if bundle_path.exists() or bundle_path.is_symlink():
                     raise ValueError("Use a runner without an existing copy of Splot Studio.")
-                run("sudo", "-n", "installer", "-pkg", self.artifact, "-allowUntrusted",
-                    "-target", "/", env=self.env)
-                self.stop_pkg_launch()
+                installer_env = {**self.env, "HOME": str(user_home)}
+                privilege = ("sudo", "-n") if self.system_domain else ()
+                run(*privilege, "/usr/sbin/installer", "-pkg", self.artifact, "-allowUntrusted",
+                    "-target", target, env=installer_env)
+                parent = self.place.stat()
+                bundle = (self.place / APP).stat()
+                self.macos_permissions = {
+                    "fixture_uid": os.geteuid(),
+                    "install_parent_mode": oct(parent.st_mode & 0o7777),
+                    "install_parent_uid": parent.st_uid,
+                    "install_parent_writable": os.access(self.place, os.W_OK),
+                    "installed_bundle_uid": bundle.st_uid,
+                }
+                wanted_uid = 0 if self.system_domain else os.geteuid()
+                if bundle.st_uid != wanted_uid:
+                    raise ValueError(f"Check the installed macOS bundle owner. {self.macos_permissions}")
+                if not self.system_domain and not self.macos_permissions["install_parent_writable"]:
+                    raise ValueError(f"Use a writable macOS user install folder. {self.macos_permissions}")
         else:
             self.place.mkdir()
             shutil.copy2(self.artifact, self.image)
@@ -256,18 +282,10 @@ class Installation:
         elif sys.platform == "darwin" and not self.expand_pkg:
             app = self.place / APP
             if app.is_dir():
-                self.stop_pkg_launch()
-                run("sudo", "-n", "rm", "-r", "--", app)
-
-    def stop_pkg_launch(self):
-        # The pkg postinstall starts the app outside the controlled data
-        # directory. Stop that copy before starting the fixture process.
-        pattern = "^" + re.escape(str(self.app)) + "($| )"
-        result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, timeout=15)
-        if result.returncode not in (0, 1):
-            result.check_returncode()
-        for pid in result.stdout.split():
-            run("sudo", "-n", "kill", "-TERM", str(int(pid)))
+                if self.system_domain:
+                    run("sudo", "-n", "rm", "-r", "--", app)
+                else:
+                    shutil.rmtree(app)
 
     @property
     def image(self):
@@ -533,10 +551,33 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
         install.service("Verification")
         assert_data(install, copies, state)
         previous = json.loads((initial / "BUILD.json").read_bytes())
+        if install.macos_permissions is not None:
+            log = scratch / "home/Library/Logs" / f"velopack_{APP_ID}.log"
+            install.macos_permissions["helper_requested_elevation"] = (
+                "will attempt to elevate permissions" in log.read_text(encoding="utf-8")
+                if log.is_file() else None
+            )
         return {"old": VERSIONS[0], "old_commit": previous["commit"],
                 "new": desired, "commit": metadata["commit"],
                 "handoff": result, "fuse_launch": install.fuse_launch,
+                "macos_permissions": install.macos_permissions,
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
+
+
+def test_macos_system_install(scratch, source, feed, channel, suffix):
+    initial = feed.scratch / VERSIONS[0] / "artifacts"
+    feed.mode, feed.version = "healthy", VERSIONS[1]
+    requests = len(feed.requests)
+    with Installation(scratch, initial, channel, suffix, expand_pkg=False, system_domain=True) as install:
+        media, hashes = install.verify(source, initial / "BUILD.json", "fresh")
+        state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
+        copies = saved_bytes(media, install.data)
+        install.service("ReadOnly")
+        assert_data(install, copies, state)
+        _, after = install.verify(source, initial / "BUILD.json", "after-system-rejection")
+        if after != hashes or len(feed.requests) != requests:
+            raise ValueError("The system installation used the update feed or changed the output.")
+        return install.macos_permissions
 
 
 def main():
@@ -559,6 +600,10 @@ def main():
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
         ]
+        macos_system = (
+            test_macos_system_install(scratch / "install-system", source, feed, channel, suffix)
+            if sys.platform == "darwin" and not expand_pkg else None
+        )
         for path in feed.requests:
             if not path.startswith(RELEASES + "/") or "clip" in path or "media" in path or "?" in path:
                 raise ValueError("Check the requests sent to the update host.")
@@ -569,6 +614,7 @@ def main():
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "installer": suffix,
         "pkg_expanded_without_installer": expand_pkg,
+        "macos_system_install": macos_system,
         "upgrades": evidence,
     }
     text = json.dumps(report, indent=2)

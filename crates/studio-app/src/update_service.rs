@@ -98,6 +98,8 @@ pub enum Failure {
     Server,
     /// Release verification failed.
     Verification,
+    /// Studio cannot replace the installed application.
+    InstallationReadOnly,
     /// Settings or package storage is unavailable.
     Storage,
     /// Studio could not initialize its update settings or package cache.
@@ -121,6 +123,7 @@ impl Failure {
             Self::RateLimited => "The update server is busy. Try again in five minutes.",
             Self::Server => "The update server could not provide the release. Try again later.",
             Self::Verification => "Studio could not verify the update.",
+            Self::InstallationReadOnly => Unavailable::ReadOnly.message(),
             Self::Storage => "Studio could not read or save its update data.",
             Self::SettingsUnavailable => {
                 "Studio cannot open its update data. Check the data folder. Restart Studio."
@@ -137,6 +140,7 @@ impl Failure {
             TrustError::Network => Self::Offline,
             TrustError::Http(429) => Self::RateLimited,
             TrustError::Http(_) => Self::Server,
+            TrustError::InstallationReadOnly => Self::InstallationReadOnly,
             TrustError::Storage => Self::Storage,
             _ => Self::Verification,
         }
@@ -573,6 +577,11 @@ impl Worker {
             return;
         }
         self.available = None;
+        #[cfg(target_os = "macos")]
+        if !update_install::can_replace(&self.locator) {
+            self.publish(Stage::Unavailable(Unavailable::ReadOnly));
+            return;
+        }
         self.publish(Stage::Checking);
         let result = TrustStore::production().and_then(|trust| {
             VerifiedSource::discover(

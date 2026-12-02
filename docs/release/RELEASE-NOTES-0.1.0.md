@@ -99,6 +99,8 @@ and [#23](https://github.com/splotlabs/splot-studio/issues/23).
   full packages and does not downgrade or switch channels.
 - **Continue offline or in an unmanaged installation.** Keep using the installed version
   if a check fails. For a read-only installation, ask the administrator to update it.
+  On macOS, quit Studio before you update a system-wide installation that belongs to
+  an administrator. Use the latest signed installer. Keep the per-user data folder.
   For an archive or package-manager build, use its original installation method to update.
 - **Repair.** If the installer cannot start, Studio keeps its current version available.
   Close open dialogs and finish active work before you try **Restart to Update** again.
