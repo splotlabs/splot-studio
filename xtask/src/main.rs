@@ -15,6 +15,8 @@ mod inspect;
 mod notices;
 mod package;
 mod release;
+#[path = "../../packaging/release_contract.rs"]
+mod release_contract;
 mod run;
 mod sha256;
 mod smoke;

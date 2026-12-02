@@ -8,14 +8,10 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::package::{self, TARGETS, Target};
+pub(crate) use crate::release_contract::{MACOS_BUNDLE_ID, PACKAGE_ID};
 use crate::run::{capture, capture_cargo};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-/// The Velopack package ID for all release lanes.
-pub const PACKAGE_ID: &str = "SplotLabs.SplotStudio";
-/// The macOS application bundle identifier.
-pub const MACOS_BUNDLE_ID: &str = "io.github.splotlabs.studio";
-
 /// Confirm the workspace versions and require Cargo.lock to resolve as written.
 pub fn check_workspace() -> Result<(), String> {
     stable_version(VERSION)?;
