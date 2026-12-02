@@ -252,7 +252,9 @@ impl Studio {
     /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run(self) -> Result<(), slint::PlatformError> {
         let result = self.window.run();
-        if let Err(message) = self.ctl.shutdown() {
+        let save = self.ctl.shutdown();
+        drop(self);
+        if let Err(message) = save {
             eprintln!("{APP_NAME}: cannot save the final session. {message}");
             if result.is_ok() {
                 show_notice("Splot Studio could not save the session", &message)?;

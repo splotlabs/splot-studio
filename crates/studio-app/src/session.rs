@@ -1692,7 +1692,7 @@ impl Session {
     }
 
     /// Writes and confirms the current snapshot, even after an earlier write failed.
-    fn confirm_journal(&self) -> Result<(), String> {
+    pub(crate) fn confirm_journal(&self) -> Result<(), String> {
         let writer = self.journal.as_ref().ok_or_else(|| {
             self.state.save_error().map_or_else(
                 || {
@@ -1718,20 +1718,20 @@ impl Session {
         self.shut_down
     }
 
-    /// Stops everything: the converting file is journalled as interrupted
-    /// and the journal written, then every worker is told to stop (a
-    /// running job cancels and removes its temporary file) and killed if it
-    /// has not exited within [`engine::EXIT_GRACE`]. Blocks until done.
-    ///
-    /// The temporary files that exports and reports left are removed here,
-    /// on this thread, also those whose cleanup thread did not answer yet.
-    /// The window calls this only after its event loop ended.
+    /// Stops the session workers and confirms the final journal save.
     ///
     /// # Errors
     /// Returns an error if Studio cannot confirm that it saved the final journal.
     pub fn shutdown(&mut self) -> Result<(), String> {
+        self.stop_workers();
+        self.confirm_journal()
+    }
+
+    /// Records interrupted work before it stops the workers. Then it removes
+    /// temporary report and export files. Call after the event loop stops.
+    pub(crate) fn stop_workers(&mut self) {
         if self.shut_down {
-            return self.confirm_journal();
+            return;
         }
         self.close_advanced();
         self.state.interrupt_for_shutdown();
@@ -1760,7 +1760,6 @@ impl Session {
         }
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);
-        self.confirm_journal()
     }
 }
 

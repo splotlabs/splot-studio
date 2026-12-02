@@ -848,8 +848,9 @@ impl Controller {
         self.cancel_deadline.stop();
         self.resize_settle.stop();
         self.compare_resize_settle.stop();
+        self.session.borrow_mut().stop_workers();
         self.report_writers.finish();
-        self.session.borrow_mut().shutdown()
+        self.session.borrow().confirm_journal()
     }
 }
 
