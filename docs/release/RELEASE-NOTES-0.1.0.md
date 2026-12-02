@@ -8,8 +8,8 @@ clean machine. What remains before a real release is tracked in
 ## What it does
 
 Splot Studio converts local video files to **AV2**, the successor of AV1, with the
-[Splot](https://github.com/splotlabs/splot) encoder. Processing is local; the app opens
-no network connection.
+[Splot](https://github.com/splotlabs/splot) encoder. Media processing is local and needs no network connection.
+Unsigned test archives and development builds do not contact the update server.
 
 - **Output is video only:** AV2 in an IVF file or an Annex B length-delimited `.obu`
   stream. Audio, subtitles, attachments, chapters and extra video tracks of a source
@@ -84,10 +84,43 @@ Check the download first: each archive has a `.sha256` file
   Windows `%LOCALAPPDATA%\SplotStudio`. Your videos and converted files are never
   touched.
 
-These raw test archives have no updater. When a managed release becomes available,
-finish active work and quit Studio. Install the managed version once.
-Keep the existing per-user `SplotStudio` folder for the queue and settings. The
-first managed release must verify this migration on each supported system.
+## Managed installation preview
+
+No stable installer is available yet. Managed updates require production verification keys.
+The first release must verify migration, updates and removal on each target. See [#106](https://github.com/splotlabs/splot-studio/issues/106)
+and [#23](https://github.com/splotlabs/splot-studio/issues/23).
+
+- **Install on macOS.** Open the signed package in Installer. It offers installation
+  for your account only. Open Studio from `~/Applications` for in-app updates.
+- **Migrate from an archive.** Finish active work. Quit Studio. Install the first verified
+  managed version when it becomes available. Keep the existing per-user `SplotStudio` folder
+  for your queue and settings. If you use `SPLOT_STUDIO_DATA_DIR`, use the same folder with
+  the new installation.
+- **Update or defer.** Use [Software Updates](../../README.md#software-updates) in a managed
+  installation. Studio uses the stable channel for the current target. The updater prepares
+  full packages and does not downgrade or switch channels.
+- **Continue offline or in an unmanaged installation.** Keep using the installed version
+  if a check fails. For a read-only installation, ask the administrator to update it.
+  An administrator can force a system-wide macOS installation with `sudo installer`
+  and an explicit `-target /`. For in-app updates, open the signed package in Installer
+  and use the copy in `~/Applications`. Keep your per-user Studio data folder.
+  For an archive or package-manager build, use its original installation method to update.
+- **Repair.** If Windows blocks the update, close programs that have files open in the
+  Studio installation. Finish active work and try **Restart to Update** again. If Studio
+  cannot start after an interrupted update, use the verified stable download for your target.
+  On Windows, run Setup again in the same install location. On Linux, replace the damaged
+  AppImage and give the replacement execute permission. On macOS, run the signed installer
+  again for your account. Keep the per-user data folder, source media and previous output.
+- **Remove a managed installation.** Quit Studio. Use Windows' installed-app removal for
+  Setup, remove `Splot Studio.app` on macOS, or remove the AppImage on Linux. Keep the
+  separate per-user data folder to retain the queue and settings. Keep media and results
+  in their own locations.
+
+Automatic updates check GitHub for Studio releases and download signed release information
+and the verified package over HTTPS. The updater makes no automatic network requests in
+development, unmanaged or opt-out mode. An explicit check in a managed installation can
+still use the network after you opt out. **Release Notes** opens the selected release in
+your default browser.
 
 ## Stable release contract
 
@@ -112,7 +145,9 @@ Read the IDs, version, channel and installer alias for a target with
 Use `--tag <tag> --previous-stable <tag>` to check a proposed release.
 For a tagged package workflow run, enter the previous stable tag. Enter
 `none` only for the first stable release.
-Drafts and prereleases do not supply stable downloads.
+Drafts and prereleases do not supply stable downloads. The
+[stable release workflow](PUBLISHING.md) publishes managed installers after
+the required checks. Managed builds can contact GitHub for updates.
 
 ## Known limitations
 

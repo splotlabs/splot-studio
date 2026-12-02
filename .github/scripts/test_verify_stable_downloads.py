@@ -13,7 +13,7 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from verify_stable_downloads import check_download, local_installers, verify
+from verify_stable_downloads import check_download, check_latest_response, local_installers, verify
 
 INSTALLER = b"final installer bytes"
 EXPECTED = (len(INSTALLER), hashlib.sha256(INSTALLER).hexdigest())
@@ -65,6 +65,22 @@ class LocalInstallers(unittest.TestCase):
                 local_installers("v1.2.3", Path("."))
 
 
+class AliasResponse(unittest.TestCase):
+    def test_selects_final_response_after_connect_and_early_hints(self):
+        origin = "https://example.test"
+        headers = (
+            b"HTTP/1.1 200 Connection established\r\n\r\n"
+            b"HTTP/2 103\r\nLink: </installer>; rel=preload\r\n\r\n"
+            b"HTTP/2 302\r\nLocation: " + RELEASE.encode("ascii") + b"\r\n\r\n"
+        )
+        check_latest_response(headers, origin + LATEST, origin + RELEASE)
+
+        with self.assertRaisesRegex(ValueError, "did not redirect to"):
+            check_latest_response(
+                headers.replace(b"v1.2.3", b"v1.2.2"), origin + LATEST, origin + RELEASE,
+            )
+
+
 class PublicDownloads(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Server)
@@ -103,12 +119,12 @@ class PublicDownloads(unittest.TestCase):
 
     def test_wrong_bytes_with_correct_size(self):
         self.server.responses[CDN] = (200, None, b"x" * len(INSTALLER))
-        with self.assertRaisesRegex(ValueError, "differs from the local installer"):
+        with self.assertRaisesRegex(ValueError, "differs from the finalized asset"):
             self.check()
 
     def test_short_download(self):
         self.server.responses[CDN] = (200, None, INSTALLER[:-1])
-        with self.assertRaisesRegex(ValueError, "differs from the local installer"):
+        with self.assertRaisesRegex(ValueError, "differs from the finalized asset"):
             self.check()
 
     def test_oversize_download(self):

@@ -5,7 +5,6 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::thread;
 
 use slint::ComponentHandle;
 use studio_domain::options::{OptionDescriptor, OptionRequest, OptionValue};
@@ -151,7 +150,7 @@ impl Controller {
             .add_filter("Splot presets", &["json"]);
         let weak = Rc::downgrade(self);
         let failed = ticket.clone();
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let selected = if import {
                 dialog.set_title("Import Splot Preset").pick_file().await
             } else {
@@ -215,7 +214,7 @@ impl Controller {
             );
         }
         let failed = ticket.clone();
-        let worker = thread::Builder::new()
+        let worker = crate::file_task::thread()
             .name("studio-preset-file".into())
             .spawn(move || {
                 let result = input.run(&path, import);

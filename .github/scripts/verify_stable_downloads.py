@@ -41,7 +41,7 @@ def check_latest_response(headers, latest_url, expected_url):
     blocks = response_blocks(headers)
     if not blocks:
         raise ValueError("The latest URL did not return HTTP headers.")
-    status_line, _, fields = blocks[0].partition(b"\n")
+    status_line, _, fields = blocks[-1].partition(b"\n")
     _, _, status = status_line.partition(b" ")
     status = status.partition(b" ")[0]
     locations = []
@@ -73,7 +73,7 @@ def get(url, headers, max_size, protocol, redirects):
             process.kill()
             raise
         if process.wait():
-            raise ValueError("curl could not get the public installer.")
+            raise ValueError("curl could not get the public asset.")
     return actual
 
 
@@ -86,9 +86,9 @@ def check_download(latest_url, expected_url, expected, protocol="=https"):
         actual = get(expected_url, headers, expected[0], protocol, ["--location", "--max-redirs", "3"])
         blocks = response_blocks(headers.read_bytes())
         if not blocks or blocks[-1].splitlines()[0].split()[1:2] != [b"200"]:
-            raise ValueError("The installer URL did not return HTTP 200.")
+            raise ValueError("The download URL did not return HTTP 200.")
     if actual != expected:
-        raise ValueError("The public download differs from the local installer.")
+        raise ValueError("The public download differs from the finalized asset.")
 
 
 def local_installers(tag, directory):

@@ -1,0 +1,256 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+name: stable release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      verify-only:
+        description: Check public delivery of the published tag.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Serialize all stable versions through public delivery verification.
+concurrency:
+  group: studio-stable-release
+  cancel-in-progress: false
+
+jobs:
+  identity:
+    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify-only }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      commit: ${{ steps.identity.outputs.commit }}
+      previous: ${{ steps.identity.outputs.previous }}
+      windows-runner: ${{ steps.identity.outputs.windows-runner }}
+      update-keys: ${{ steps.identity.outputs.update-keys }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check release identity
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_WINDOWS_RUNNER: ${{ vars.STUDIO_WINDOWS_SIGNING_RUNNER }}
+          SPLOT_STUDIO_UPDATE_KEYS: ${{ vars.SPLOT_STUDIO_UPDATE_KEYS }}
+          RELEASE_TAG_DELETED: ${{ github.event.deleted == true }}
+        run: python3 -B .github/scripts/stable_release.py identity
+
+  full-ci:
+    needs: identity
+    uses: ./.github/workflows/ci.yml
+    with:
+      release-commit: ${{ needs.identity.outputs.commit }}
+
+  package:
+    needs: identity
+    uses: ./.github/workflows/package.yml
+    with:
+      release-commit: ${{ needs.identity.outputs.commit }}
+      previous-stable: ${{ needs.identity.outputs.previous || 'none' }}
+      update-keys: ${{ fromJSON(needs.identity.outputs.update-keys) }}
+
+  installed-upgrades:
+    needs: identity
+    uses: ./.github/workflows/installed-updates.yml
+
+  finalize:
+    name: Finalize ${{ matrix.lane }}
+    needs: [identity, full-ci, package, installed-upgrades]
+    environment: studio-sign-${{ matrix.lane }}
+    runs-on: ${{ fromJSON(matrix.runs-on || needs.identity.outputs.windows-runner) }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: linux-x86_64
+            runs-on: '"ubuntu-24.04"'
+          - lane: macos-arm64
+            runs-on: '"macos-15"'
+          - lane: windows-x86_64
+    env:
+      LANE: ${{ matrix.lane }}
+      SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.identity.outputs.commit }}
+          persist-credentials: false
+      # actions/download-artifact v8.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: splot-studio-unsigned-test-${{ matrix.lane }}
+          path: target/release-raw
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      # actions/setup-dotnet v5.3.0
+      - uses: actions/setup-dotnet@9a946fdbd5fb07b82b2f5a4466058b876ab72bb2
+        with:
+          global-json-file: global.json
+      - name: Install AppImage tools
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends squashfs-tools
+      - name: Finalize Linux
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          stage=$(python3 -B .github/scripts/stable_release.py extract "$LANE")
+          cargo xtask managed-package --stage "$stage" --signed
+      - name: Sign and notarize macOS
+        if: runner.os == 'macOS'
+        env:
+          SPLOT_MAC_APP_IDENTITY: ${{ vars.SPLOT_MAC_APP_IDENTITY }}
+          SPLOT_MAC_INSTALLER_IDENTITY: ${{ vars.SPLOT_MAC_INSTALLER_IDENTITY }}
+          SPLOT_MAC_APP_P12_BASE64: ${{ secrets.SPLOT_MAC_APP_P12_BASE64 }}
+          SPLOT_MAC_INSTALLER_P12_BASE64: ${{ secrets.SPLOT_MAC_INSTALLER_P12_BASE64 }}
+          SPLOT_MAC_APP_P12_PASSWORD: ${{ secrets.SPLOT_MAC_APP_P12_PASSWORD }}
+          SPLOT_MAC_INSTALLER_P12_PASSWORD: ${{ secrets.SPLOT_MAC_INSTALLER_P12_PASSWORD }}
+          SPLOT_MAC_NOTARY_KEY_BASE64: ${{ secrets.SPLOT_MAC_NOTARY_KEY_BASE64 }}
+          SPLOT_MAC_NOTARY_KEY_ID: ${{ secrets.SPLOT_MAC_NOTARY_KEY_ID }}
+          SPLOT_MAC_NOTARY_ISSUER: ${{ secrets.SPLOT_MAC_NOTARY_ISSUER }}
+        shell: bash
+        run: |
+          stage=$(python3 -B .github/scripts/stable_release.py extract "$LANE")
+          python3 -B packaging/velopack/sign.py mac-ci --stage "$stage"
+      - name: Sign Windows
+        if: runner.os == 'Windows'
+        env:
+          SPLOT_WINDOWS_CERT_SHA1: ${{ vars.SPLOT_WINDOWS_CERT_SHA1 }}
+          SPLOT_WINDOWS_TIMESTAMP_URL: ${{ vars.SPLOT_WINDOWS_TIMESTAMP_URL }}
+          SPLOT_SIGNTOOL: ${{ vars.SPLOT_SIGNTOOL }}
+        shell: pwsh
+        run: |
+          $stage = python -B .github/scripts/stable_release.py extract $env:LANE
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo xtask managed-package --stage "$stage" --signed
+      - name: Select the finalized files (Linux, macOS)
+        if: runner.os != 'Windows'
+        run: python3 -B .github/scripts/stable_release.py collect "$LANE"
+      - name: Select the finalized files (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: python -B .github/scripts/stable_release.py collect $env:LANE
+      # actions/upload-artifact v7.0.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-finalized-${{ matrix.lane }}
+          path: target/release-finalized/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  assemble:
+    needs: [identity, finalize]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: studio-sign-update
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.identity.outputs.commit }}
+          persist-credentials: false
+      # actions/download-artifact v8.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: studio-finalized-*
+          path: target/release-inputs
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: splot-studio-native-source-archives
+          path: target/release-sources
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Assemble and authenticate the release
+        env:
+          SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
+          SPLOT_UPDATE_SIGNING_KEY_ID: ${{ secrets.SPLOT_UPDATE_SIGNING_KEY_ID }}
+          SPLOT_UPDATE_SIGNING_KEY_ID_2: ${{ secrets.SPLOT_UPDATE_SIGNING_KEY_ID_2 }}
+          SPLOT_UPDATE_SIGNING_KEY_BASE64: ${{ secrets.SPLOT_UPDATE_SIGNING_KEY_BASE64 }}
+          SPLOT_UPDATE_SIGNING_KEY_BASE64_2: ${{ secrets.SPLOT_UPDATE_SIGNING_KEY_BASE64_2 }}
+        run: |
+          umask 077
+          key_directory=$(mktemp -d "$RUNNER_TEMP/studio-release-keys.XXXXXX")
+          trap 'rm -rf "$key_directory"' EXIT
+          export SPLOT_UPDATE_SIGNING_KEY_FILE="$key_directory/current.pem"
+          printf '%s' "$SPLOT_UPDATE_SIGNING_KEY_BASE64" | base64 --decode > "$SPLOT_UPDATE_SIGNING_KEY_FILE"
+          if [[ -n "$SPLOT_UPDATE_SIGNING_KEY_ID_2" || -n "$SPLOT_UPDATE_SIGNING_KEY_BASE64_2" ]]; then
+            export SPLOT_UPDATE_SIGNING_KEY_FILE_2="$key_directory/bridge.pem"
+            printf '%s' "$SPLOT_UPDATE_SIGNING_KEY_BASE64_2" | base64 --decode > "$SPLOT_UPDATE_SIGNING_KEY_FILE_2"
+          fi
+          unset SPLOT_UPDATE_SIGNING_KEY_BASE64 SPLOT_UPDATE_SIGNING_KEY_BASE64_2
+          python3 -B .github/scripts/stable_release.py assemble
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: studio-release-candidate
+          path: target/release-candidate/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  publish:
+    needs: [identity, assemble]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    environment: studio-publish-stable
+    permissions:
+      contents: write
+      issues: read
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.identity.outputs.commit }}
+          persist-credentials: false
+      # actions/download-artifact v8.0.1
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: studio-release-candidate
+          path: target/release-candidate
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Verify the draft and publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SETTINGS_TOKEN: ${{ secrets.STUDIO_RELEASE_SETTINGS_TOKEN }}
+          RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
+          RELEASE_ACTOR: ${{ github.actor }}
+          RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
+        run: python3 -B .github/scripts/stable_release.py publish
+
+  public-delivery:
+    needs: [identity, publish]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.verify-only) || needs.publish.result == 'success') }}
+    runs-on: ubuntu-24.04
+    # Five batches of three assets can use 730 seconds per batch.
+    timeout-minutes: 90
+    steps:
+      # actions/checkout v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.identity.outputs.commit || github.sha }}
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: timeout 5m rustup toolchain install
+      - name: Check public installer and update downloads
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/stable_release.py public

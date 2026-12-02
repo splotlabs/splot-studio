@@ -78,7 +78,7 @@ impl Controller {
             .add_filter("All files", &["*"]);
         let picked = dialog.pick_file();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let path = picked.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| {
                 ctl.compare(|session| session.compare_picked(path));

@@ -532,6 +532,15 @@ impl Default for AppState {
 }
 
 impl AppState {
+    pub(crate) fn update_busy(&self) -> bool {
+        self.run.is_some()
+            || self.probing.is_some()
+            || self.confirmation.is_some()
+            || self.related.is_some()
+            || self.dialog.is_some()
+            || self.checks_destinations()
+    }
+
     /// The state at launch: the recovered queue, or an empty one. Nothing
     /// starts by itself; restored waiting files wait for Continue.
     #[must_use]

@@ -9,7 +9,6 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::thread;
 
 use slint::ComponentHandle;
 use studio_domain::validation::{MAX_EXTERNAL_HLS_BYTES, ReportFormat, ValidationSettings};
@@ -155,7 +154,7 @@ impl Controller {
             .add_filter("All files", &["*"]);
         let picked = dialog.pick_files();
         let weak = Rc::downgrade(self);
-        if slint::spawn_local(async move {
+        if crate::file_task::spawn_local(async move {
             let selected = picked.await;
             with(&weak, |ctl| {
                 let Some(window) = ctl.window.upgrade() else {
@@ -203,7 +202,7 @@ impl Controller {
             .add_filter("Annex B streams", &["obu"])
             .pick_file();
         let weak = Rc::downgrade(self);
-        if slint::spawn_local(async move {
+        if crate::file_task::spawn_local(async move {
             let selected = picked.await;
             with(&weak, |ctl| {
                 if !ctl.batch_files.matches(&draft) {
@@ -226,7 +225,7 @@ impl Controller {
     fn read_validation_context(&self, draft: Arc<()>, path: PathBuf) {
         *self.batch_files.reading_context.borrow_mut() = Some(Arc::clone(&draft));
         let window = self.window.clone();
-        let spawned = thread::Builder::new()
+        let spawned = crate::file_task::thread()
             .name("validation-context".into())
             .spawn(move || {
                 let name = crate::present::file_name(&path);
@@ -287,7 +286,7 @@ impl Controller {
             .set_file_name(format!("{name}.{extension}"))
             .save_file();
         let weak = Rc::downgrade(self);
-        if slint::spawn_local(async move {
+        if crate::file_task::spawn_local(async move {
             let path = selected.await;
             with(&weak, |ctl| {
                 ctl.batch_files.saving.set(false);

@@ -20,7 +20,8 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command as Process, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -279,6 +280,16 @@ pub enum Delivery {
     ExportCleaned(crate::export_jobs::ExportCleanup),
 }
 
+impl Delivery {
+    pub(crate) fn discard(self) {
+        match self {
+            Self::Pictures(slot) => drop(slot.take()),
+            Self::Pairs(slot) => drop(slot.take()),
+            _ => {}
+        }
+    }
+}
+
 /// The catalog and validation result for one Advanced generation.
 #[derive(Debug)]
 pub struct AdvancedReply {
@@ -326,6 +337,25 @@ impl From<io::Error> for SpawnError {
     }
 }
 
+// Detached workers still count until their reader has confirmed process exit.
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+static REAP_UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+struct ActiveWorker;
+
+impl ActiveWorker {
+    fn start() -> Self {
+        ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ActiveWorker {
+    fn drop(&mut self) {
+        ACTIVE_WORKERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// A running engine process.
 #[derive(Debug)]
 pub struct Worker {
@@ -333,6 +363,8 @@ pub struct Worker {
     child: Arc<Mutex<Child>>,
     /// Disconnects when the reader thread has reaped the child.
     reaped: Option<Receiver<()>>,
+    exit: Arc<AtomicBool>,
+    update_stop_requested: bool,
 }
 
 impl Worker {
@@ -355,7 +387,7 @@ impl Worker {
         engine: &Path,
         role: Role,
         data_dir: Option<&Path>,
-        mut deliver: impl FnMut(Delivery) + Send + 'static,
+        deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
         use studio_domain::analysis::INSPECT_DATA_DIR_VAR;
 
@@ -391,70 +423,21 @@ impl Worker {
         };
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let child = Arc::new(Mutex::new(child));
-        let (Some(stdin), Some(mut stdout)) = (stdin, stdout) else {
+        let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
             kill_and_reap(&child);
             return Err(io::Error::other("no pipes to the engine").into());
         };
         let (reaped_tx, reaped) = mpsc::channel::<()>();
         let reader_child = Arc::clone(&child);
+        let exit = Arc::new(AtomicBool::new(false));
+        let reader_exit = Arc::clone(&exit);
+        let active = ActiveWorker::start();
         let reader = thread::Builder::new()
             .name("engine-events".to_owned())
             .spawn(move || {
-                let slot = PictureSlot::default();
-                let pairs = PairSlot::default();
-                let error = loop {
-                    match read_event(&mut stdout) {
-                        Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
-                        Ok(Some((envelope, Some(bytes)))) => {
-                            let header = match envelope.body {
-                                Event::Picture { picture } => picture,
-                                Event::ComparePictures { pictures } => {
-                                    // `read_event` checked the length; this cannot fail.
-                                    let Some(pair) =
-                                        PairPictures::new(envelope.request_id, pictures, &bytes)
-                                    else {
-                                        break Some(ProtocolError::InvalidPicture {
-                                            width: 0,
-                                            height: 0,
-                                            bytes: bytes.len(),
-                                        });
-                                    };
-                                    drop(bytes);
-                                    if pairs.put(pair) {
-                                        deliver(Delivery::Pairs(pairs.clone()));
-                                    }
-                                    continue;
-                                }
-                                _ => continue,
-                            };
-                            let (width, height) = (header.width, header.height);
-                            // `read_event` checked the length; this cannot fail.
-                            let Some(picture) = Picture::new(envelope.request_id, header, &bytes)
-                            else {
-                                break Some(ProtocolError::InvalidPicture {
-                                    width,
-                                    height,
-                                    bytes: bytes.len(),
-                                });
-                            };
-                            drop(bytes);
-                            if slot.put(picture) {
-                                deliver(Delivery::Pictures(slot.clone()));
-                            }
-                        }
-                        Ok(None) => break None,
-                        Err(e) => break Some(e),
-                    }
-                };
-                drop(stdout);
-                let exit = if error.is_some() {
-                    // A peer that breaks the protocol is not trusted to stop.
-                    kill_and_reap(&reader_child)
-                } else {
-                    reap(&reader_child, STREAM_END_GRACE)
-                };
-                deliver(Delivery::Ended(Ending { error, exit }));
+                read_worker(stdout, &reader_child, &reader_exit, deliver);
                 drop(reaped_tx);
+                drop(active);
             });
         if let Err(e) = reader {
             kill_and_reap(&child);
@@ -464,6 +447,8 @@ impl Worker {
             stdin: Some(stdin),
             child,
             reaped: Some(reaped),
+            exit,
+            update_stop_requested: false,
         })
     }
 
@@ -486,6 +471,21 @@ impl Worker {
         self.stdin = None;
     }
 
+    pub(crate) fn close_for_update(&mut self, grace: Duration) -> Arc<AtomicBool> {
+        self.update_stop_requested |= self.stdin.is_some() && !self.exit.load(Ordering::Acquire);
+        self.close_input();
+        self.start_shutdown_watchdog(grace);
+        self.clean_exit()
+    }
+
+    pub(crate) fn stopped_cleanly_for_update(&self) -> bool {
+        self.update_stop_requested && self.exit.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn clean_exit(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.exit)
+    }
+
     /// Kills the process now. The reader thread still reaps it and delivers
     /// [`Delivery::Ended`].
     pub fn kill(&self) {
@@ -501,6 +501,20 @@ impl Worker {
             settle(&self.child, &reaped, grace);
         }
     }
+
+    fn start_shutdown_watchdog(&mut self, grace: Duration) {
+        let Some(reaped) = self.reaped.take() else {
+            return;
+        };
+        let child = Arc::clone(&self.child);
+        let watchdog = thread::Builder::new()
+            .name("engine-reaper".to_owned())
+            .spawn(move || settle(&child, &reaped, grace));
+        if watchdog.is_err() {
+            // No thread to wait with: do not leave the process behind.
+            let _ = lock(&self.child).kill();
+        }
+    }
 }
 
 impl Drop for Worker {
@@ -508,18 +522,103 @@ impl Drop for Worker {
     /// losing its input is killed from a short-lived thread.
     fn drop(&mut self) {
         self.close_input();
-        let Some(reaped) = self.reaped.take() else {
-            return;
-        };
-        let child = Arc::clone(&self.child);
-        let watchdog = thread::Builder::new()
-            .name("engine-reaper".to_owned())
-            .spawn(move || settle(&child, &reaped, EXIT_GRACE));
-        if watchdog.is_err() {
-            // No thread to wait with: do not leave the process behind.
-            let _ = lock(&self.child).kill();
-        }
+        self.start_shutdown_watchdog(EXIT_GRACE);
     }
+}
+
+fn read_worker(
+    mut stdout: ChildStdout,
+    child: &Mutex<Child>,
+    clean_exit: &AtomicBool,
+    mut deliver: impl FnMut(Delivery),
+) {
+    let slot = PictureSlot::default();
+    let pairs = PairSlot::default();
+    let error = loop {
+        match read_event(&mut stdout) {
+            Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
+            Ok(Some((envelope, Some(bytes)))) => {
+                let header = match envelope.body {
+                    Event::Picture { picture } => picture,
+                    Event::ComparePictures { pictures } => {
+                        // `read_event` checked the length; this cannot fail.
+                        let Some(pair) = PairPictures::new(envelope.request_id, pictures, &bytes)
+                        else {
+                            break Some(ProtocolError::InvalidPicture {
+                                width: 0,
+                                height: 0,
+                                bytes: bytes.len(),
+                            });
+                        };
+                        drop(bytes);
+                        if pairs.put(pair) {
+                            deliver(Delivery::Pairs(pairs.clone()));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (width, height) = (header.width, header.height);
+                // `read_event` checked the length; this cannot fail.
+                let Some(picture) = Picture::new(envelope.request_id, header, &bytes) else {
+                    break Some(ProtocolError::InvalidPicture {
+                        width,
+                        height,
+                        bytes: bytes.len(),
+                    });
+                };
+                drop(bytes);
+                if slot.put(picture) {
+                    deliver(Delivery::Pictures(slot.clone()));
+                }
+            }
+            Ok(None) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    drop(stdout);
+    let exit = if error.is_some() {
+        // A peer that breaks the protocol is not trusted to stop.
+        kill_and_reap(child)
+    } else {
+        reap(child, STREAM_END_GRACE)
+    };
+    let status = lock(child).try_wait().ok().flatten();
+    if status.is_none() {
+        REAP_UNCONFIRMED.store(true, Ordering::Release);
+    }
+    clean_exit.store(
+        error.is_none() && status.is_some_and(|status| status.success()),
+        Ordering::Release,
+    );
+    deliver(Delivery::Ended(Ending { error, exit }));
+}
+
+/// Runs off the event loop after admission freezes and idle workers receive EOF.
+pub(crate) fn wait_for_update(workers: &[Arc<AtomicBool>]) -> Result<(), String> {
+    let deadline = Instant::now() + EXIT_GRACE + STREAM_END_GRACE;
+    loop {
+        if ACTIVE_WORKERS.load(Ordering::Acquire) == 0 {
+            return check_update_exits(workers, REAP_UNCONFIRMED.load(Ordering::Acquire));
+        }
+        if Instant::now() >= deadline {
+            return Err("An engine worker did not stop in time. Try the update again.".into());
+        }
+        thread::sleep(EXIT_POLL);
+    }
+}
+
+fn check_update_exits(workers: &[Arc<AtomicBool>], reap_unconfirmed: bool) -> Result<(), String> {
+    if reap_unconfirmed {
+        return Err(
+            "Studio cannot confirm that an engine worker stopped. Quit Studio before trying again."
+                .into(),
+        );
+    }
+    if workers.iter().any(|worker| !worker.load(Ordering::Acquire)) {
+        return Err("An engine worker stopped with an error. Try the update again.".into());
+    }
+    Ok(())
 }
 
 /// Waits for the reader thread to reap the child, killing it after `grace`.
@@ -757,14 +856,16 @@ mod tests {
         assert!(matches!(status, Ok(EngineStatus::Failed(_))), "{status:?}");
     }
 
-    /// A process that ignores its input and keeps its output open is killed
-    /// once the grace period runs out; shutdown returns and `Ended` follows.
     #[cfg(unix)]
-    #[test]
-    fn shutdown_kills_a_worker_that_does_not_exit() {
+    fn script_worker(
+        name: &str,
+        body: &str,
+    ) -> (Worker, Receiver<Delivery>, crate::testing::Scratch) {
         use std::os::unix::fs::PermissionsExt;
-        let script = std::env::temp_dir().join(format!("studio-hang-{}", std::process::id()));
-        let written = std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").and_then(|()| {
+
+        let scratch = crate::testing::Scratch::new(name);
+        let script = scratch.path("worker");
+        let written = std::fs::write(&script, body).and_then(|()| {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
         });
         assert!(written.is_ok(), "{written:?}");
@@ -777,25 +878,77 @@ mod tests {
             let worker = Worker::spawn(&script, Role::Worker, move |d| {
                 let _ = tx.send(d);
             });
-            match &worker {
-                Err(e) if e.to_string().contains("busy") && tries < 50 => {
+            match worker {
+                Err(error) if error.to_string().contains("busy") && tries < 50 => {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                _ => break worker,
+                Ok(worker) => break worker,
+                Err(error) => unreachable!("{error}"),
             }
         };
+        (worker, rx, scratch)
+    }
+
+    /// A process that ignores its input and keeps its output open is killed
+    /// once the grace period runs out; shutdown returns and `Ended` follows.
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_kills_a_worker_that_does_not_exit() {
+        let (worker, rx, _scratch) = script_worker("shutdown-hang", "#!/bin/sh\nexec sleep 30\n");
         let started = Instant::now();
-        match worker {
-            Ok(worker) => worker.shutdown(Duration::from_millis(200)),
-            Err(e) => unreachable!("{e}"),
-        }
+        worker.shutdown(Duration::from_millis(200));
         let got = rx.recv_timeout(Duration::from_secs(10));
-        let _ = std::fs::remove_file(&script);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(
             matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("signal")),
             "{got:?}"
+        );
+    }
+
+    #[test]
+    fn discarded_comparison_pictures_leave_the_slot_ready_to_notify_again() {
+        let slot = PairSlot::default();
+        let row = || PairPictures {
+            generation: 1,
+            a: None,
+            b: None,
+            difference: None,
+        };
+        assert!(slot.put(row()));
+        Delivery::Pairs(slot.clone()).discard();
+        assert!(slot.put(row()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_marks_only_a_successful_requested_worker_exit_as_intentional() {
+        let (mut worker, rx, _scratch) =
+            script_worker("update-eof", "#!/bin/sh\nwhile read -r line; do :; done\n");
+        assert!(!worker.stopped_cleanly_for_update());
+        let exit = worker.close_for_update(Duration::from_secs(2));
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(got, Ok(Delivery::Ended(_))), "{got:?}");
+        assert!(exit.load(Ordering::Acquire));
+        assert!(worker.stopped_cleanly_for_update());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_reaps_a_hung_worker_and_rejects_an_unclean_exit() {
+        let (mut worker, rx, _scratch) = script_worker("update-hang", "#!/bin/sh\nexec sleep 30\n");
+        // The session keeps the worker until its Ended delivery even if
+        // the application must cancel the updater handoff.
+        let exit = worker.close_for_update(Duration::from_millis(200));
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert!(
+            matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("signal")),
+            "{got:?}"
+        );
+        assert!(!worker.stopped_cleanly_for_update());
+        assert_eq!(
+            check_update_exits(&[exit], false),
+            Err("An engine worker stopped with an error. Try the update again.".into())
         );
     }
 }

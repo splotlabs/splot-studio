@@ -642,6 +642,21 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
 }
 
 #[test]
+fn a_failed_engine_start_releases_the_sample_update_gate() {
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    sample_asked(&pictures.input(Input::Pick {
+        x: 32,
+        y: 24,
+        width: 64,
+        height: 48,
+    }));
+    assert!(pictures.update_busy());
+    pictures.spawn_failed("test");
+    assert!(!pictures.update_busy());
+}
+
+#[test]
 fn sample_values_are_exact_checked_and_follow_the_row() {
     let session = alike(0);
     let (mut pictures, effects) = shown(&session);
@@ -655,6 +670,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     }));
     assert_eq!((point.plane, point.x, point.y), (SamplePlane::Y, 32, 24));
     assert_eq!((ordinals, difference), ([Some(0), Some(0)], true));
+    assert!(pictures.update_busy());
     let waiting = view(&pictures);
     assert_eq!(waiting.sample_lines[1], "Studio reads the values.");
     let marker = waiting.marker.unwrap_or_default();
@@ -671,6 +687,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     let (generation, _, point, _) = sample_asked(&pictures.input(Input::MoveSample(1, -1)));
     assert_eq!((point.x, point.y), (33, 23));
     pictures.sample_answer(generation, point, Some(512), Some(520), Some(-8));
+    assert!(!pictures.update_busy());
     let read = view(&pictures);
     assert_eq!(
         read.sample_lines,

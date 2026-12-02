@@ -81,6 +81,43 @@ splot-studio-engine encode clip.mp4 clip.obu --output obu --crf 28 --preset 8 --
 splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --option preset.rdoq false
 ```
 
+## Software updates
+
+The update controls are for future managed installations. Studio has no public stable release.
+Source builds and unsigned test archives do not use managed updates.
+
+In a supported, writable managed installation, open **Help → Software Updates…**.
+The panel shows the installed version, update status and download progress.
+On macOS, open the signed package in Installer. It installs Studio for your
+account in `~/Applications`. Open that copy for in-app updates. If an administrator
+used `sudo installer` with an explicit `-target /` to install a system-wide copy,
+install the signed package in Installer for your account. Keep your per-user
+Studio data folder to retain your settings and queue.
+On Linux, Studio must identify the running AppImage before it can update it.
+If Studio cannot identify it in FUSE mode, launch it with
+`APPIMAGE_EXTRACT_AND_RUN=1 ./splot-studio-linux-x86_64.AppImage`.
+You can still process media when updates are unavailable.
+
+- Automatic checks and downloads are on by default. Studio checks after startup when a check is due.
+  It waits for active media work to finish before it starts a download.
+- Clear **Check for and download updates automatically** to stop automatic checks and downloads.
+  This also prevents automatic installation on exit. Select **Check for Updates** to check manually
+  and prepare a verified update. The preference persists across restarts.
+- Select **Defer** to stay on the installed version. A manual check can select the same release
+  again. Automatic checks can select a newer release.
+- Select **Restart to Update** when Studio shows that the update is ready. Close open dialogs and
+  finish active work first. With automatic updates on, a normal exit can install a ready update
+  if Studio is idle. Studio does not restart on a timer or apply an update at startup.
+  Before it starts the installer, Studio saves its session and stops idle workers.
+  Pending jobs stay in the queue and wait for you to continue them.
+
+Media processing is local. The updater uses HTTPS to check the Studio release on GitHub and
+fetch signed update information and a verified package from GitHub release assets.
+The updater sends no telemetry, media, filenames or local file paths.
+If a check fails or the network is unavailable, you can still use the installed version.
+See the [draft release notes](./docs/release/RELEASE-NOTES-0.1.0.md#managed-installation-preview)
+for migration, repair and removal.
+
 ## Build. From source.
 
 You need [rustup](https://rustup.rs) (`rust-toolchain.toml` pins Rust `1.100.0`), `ffmpeg` and `ffprobe` on `PATH` during development for non-Y4M containers and tests (packages ship an audited LGPL build; see [`native/ffmpeg/README.md`](./native/ffmpeg/README.md)), and on Linux `pkg-config` plus Fontconfig development headers (`libfontconfig-dev` on Debian/Ubuntu).
@@ -105,11 +142,15 @@ Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worke
 
 ## Where it stands.
 
-Version `0.1.0` — pre-alpha, unsigned test builds only; nothing is released yet. Release blockers live in [#30](https://github.com/splotlabs/splot-studio/issues/30), the workbench roadmap in [#33](https://github.com/splotlabs/splot-studio/issues/33), and build details in [`docs/release/RELEASE-NOTES-0.1.0.md`](./docs/release/RELEASE-NOTES-0.1.0.md).
+Version `0.1.0` is pre-alpha. The current packages are unsigned test builds. Release blockers live in [#30](https://github.com/splotlabs/splot-studio/issues/30), the workbench roadmap in [#33](https://github.com/splotlabs/splot-studio/issues/33), and build details in [`docs/release/RELEASE-NOTES-0.1.0.md`](./docs/release/RELEASE-NOTES-0.1.0.md).
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
 - **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
 - **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, SSIM/VMAF metrics, target file size, mid-encode pause, and background conversion after closing the window.
+
+The [stable release procedure](./docs/release/PUBLISHING.md) covers managed
+installers and updates. Studio processes local media offline. Managed builds
+can contact GitHub to check for and download updates.
 
 ## License.
 

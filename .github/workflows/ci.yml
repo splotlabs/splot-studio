@@ -12,6 +12,11 @@
 name: ci
 
 on:
+  workflow_call:
+    inputs:
+      release-commit:
+        type: string
+        required: true
   push:
     branches: [main]
   pull_request:
@@ -47,6 +52,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ inputs.release-commit || github.sha }}
 
       # The runner's preinstalled rustup installs exactly what rust-toolchain.toml
       # pins (channel, profile, components). rustup >= 1.28 needs this explicit step.
@@ -101,9 +107,12 @@ jobs:
           restore-keys: |
             cargo-ci-v2-${{ matrix.name }}-
 
-      - name: Test release download verification
+      - name: Test release publication and public downloads
         if: runner.os == 'Linux'
-        run: python3 -B .github/scripts/test_verify_stable_downloads.py
+        run: |
+          python3 -B .github/scripts/test_verify_stable_downloads.py
+          python3 -B .github/scripts/test_stable_release.py
+          python3 -B packaging/velopack/test_sign.py
 
       - name: Doctor
         run: cargo xtask doctor

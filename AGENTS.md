@@ -52,6 +52,13 @@ excluded with acknowledgement. MKV/audio/subtitle output is a later gated phase.
 Eight-bit and ten-bit SDR are equal targets. HDR/HLG, unproven VFR, live capture,
 network sources, and partial-bitstream resume are not silently implemented.
 
+Keep media processing local. Limit updater network use to Studio release discovery and
+downloads. Do not send telemetry, media, filenames or local paths to the update host.
+Use managed updates only for supported stable installations. Preserve manual checking
+when automatic updates are off. Keep the user data folder separate from the install
+location and preserve it on update and removal. Do not claim release support before
+the first published packages pass the installation and update gates.
+
 Track planned work in GitHub issues. Use the `release-blocker` label for release blockers.
 Keep one issue per change. Fix authorized defects during the session.
 For a deferred fix, open or update an issue in the owning repository before handover.
@@ -65,6 +72,8 @@ Preserve user changes. Confirm this is splot-studio, not the codec checkout. Use
 phase/issue ID for nontrivial changes and Conventional Commit subjects. Do not
 change visibility, publish a release, or change organization settings without
 explicit permission. Never expose credentials or signing material.
+Use the [stable release workflow](docs/release/PUBLISHING.md) for publication
+after the owner initiates an authorized release tag.
 
 ## Autonomous work
 

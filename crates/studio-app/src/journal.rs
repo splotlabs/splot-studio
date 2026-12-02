@@ -1016,8 +1016,14 @@ fn free_name(path: &Path) -> io::Result<PathBuf> {
 /// the folder is synced too, so the new name survives a power loss.
 ///
 /// # Errors
-/// Any I/O error; `path` then still holds its previous contents.
+/// Returns an I/O error. If the directory sync fails, the new contents are
+/// visible, but their durability is uncertain.
 pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    replace_atomically(path, bytes)?;
+    sync_parent(path)
+}
+
+pub(crate) fn replace_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("the journal path has no file name"))?;
@@ -1039,6 +1045,13 @@ pub fn write_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
         let _ = fs::remove_file(&temp);
         return Err(e);
     }
+    Ok(())
+}
+
+#[cfg_attr(not(unix), allow(clippy::unnecessary_wraps))]
+pub(crate) fn sync_parent(path: &Path) -> io::Result<()> {
+    #[cfg(not(unix))]
+    let _ = path;
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::File::open(dir)?.sync_all()?;

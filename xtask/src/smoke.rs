@@ -85,6 +85,43 @@ fn smoke(target: &Target, archive: &Path, base: &Path) -> Result<(), String> {
     binaries(target, &layout, &folder, placeholder)
 }
 
+/// Verifies a native installation with the same media and process checks as
+/// the archive smoke test. Return output hashes for comparison across builds.
+pub fn installed(bin: &Path, manifest: &Path, scratch: &Path, hashes: &Path) -> Result<(), String> {
+    let target = package::host()?;
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| format!("Cannot resolve {}. {error}", path.display()))
+    };
+    let bin = absolute(bin)?;
+    let scratch = absolute(scratch)?;
+    fs::create_dir(&scratch).map_err(|e| format!("Cannot create {}: {e}", scratch.display()))?;
+    for dir in ["home/tmp", "media ä"] {
+        fs::create_dir_all(scratch.join(dir)).map_err(|e| format!("Cannot create {dir}: {e}"))?;
+    }
+    let build: Value = serde_json::from_slice(
+        &fs::read(manifest).map_err(|e| format!("Cannot read {}: {e}", manifest.display()))?,
+    )
+    .map_err(|e| format!("Cannot parse {}: {e}", manifest.display()))?;
+    let app = bin.join(target.exe("splot-studio"));
+    let engine = bin.join(target.exe("splot-studio-engine"));
+    let env = CleanEnv::new(target.os, &scratch.join("home"));
+
+    identity(target, &env, [&app, &engine], &build, &scratch)?;
+    encodes(&env, &engine, &scratch)?;
+    let mut outputs = std::collections::BTreeMap::new();
+    for output in [
+        "clip 8-bit ü out.ivf",
+        "clip 10-bit ü out.obu",
+        "clip ü out.ivf",
+        "clip ü out.obu",
+    ] {
+        outputs.insert(output, sha256::file(&scratch.join("media ä").join(output))?);
+    }
+    let json = serde_json::to_string_pretty(&outputs).map_err(|e| e.to_string())?;
+    fs::write(hashes, json).map_err(|e| format!("Cannot write {}: {e}", hashes.display()))
+}
+
 /// Both executables report this build's version, commit and protocol, the
 /// engine the bundled `FFmpeg`, and the app a processor that passes.
 fn identity(
@@ -457,7 +494,7 @@ fn unpack(target: &Target, archive: &Path, into: &Path) -> Result<(), String> {
 
 /// Every file `BUILD.json` lists has its recorded hash, and no other file
 /// is present.
-fn check_files(folder: &Path) -> Result<Value, String> {
+pub fn check_files(folder: &Path) -> Result<Value, String> {
     let path = folder.join("BUILD.json");
     let text =
         fs::read_to_string(&path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -509,12 +546,12 @@ fn check_files(folder: &Path) -> Result<Value, String> {
 
 /// An environment with nothing from the developer's: the OS's own `PATH`
 /// directories, a fresh home and temporary directory, nothing else.
-struct CleanEnv {
+pub struct CleanEnv {
     vars: Vec<(String, String)>,
 }
 
 impl CleanEnv {
-    fn new(os: Os, home: &Path) -> Self {
+    pub fn new(os: Os, home: &Path) -> Self {
         let home_text = home.display().to_string();
         let tmp = home.join("tmp").display().to_string();
         let mut vars = vec![("HOME".to_owned(), home_text.clone())];
@@ -575,7 +612,7 @@ impl CleanEnv {
     }
 
     /// Runs `program` and returns its output; failure is an error.
-    fn run(&self, program: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
+    pub fn run(&self, program: &Path, args: &[&str], cwd: &Path) -> Result<String, String> {
         let args: Vec<&std::ffi::OsStr> = args.iter().map(std::convert::AsRef::as_ref).collect();
         let (ok, text) = self.output(program, &args, cwd)?;
         print!("{text}");

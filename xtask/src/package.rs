@@ -108,9 +108,36 @@ pub struct Package {
 /// Builds, stages and archives the package for the host target.
 pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let target = host()?;
+    let out = root().join("target/package");
+    let placeholder = ffmpeg_dir.is_some();
+    let name = format!(
+        "splot-studio-{VERSION}-unsigned-test{}-{}",
+        if placeholder {
+            "-placeholder-ffmpeg"
+        } else {
+            ""
+        },
+        target.name
+    );
+    let stage = out.join(&name);
+    let (stamp, mut build) = stage_build(target, &stage, ffmpeg_dir)?;
+    build["files"] = json!(hashes(&stage)?);
+    write_build(&stage.join("BUILD.json"), &build)?;
+    let archive = archive(target, &out, &name, &stamp)?;
+    if placeholder {
+        println!("WARNING: this package contains placeholder FFmpeg. Do not distribute it.");
+    }
+    Ok(Package { archive })
+}
+
+/// Build and audit the common native payload for raw and managed packages.
+pub fn stage_build(
+    target: &Target,
+    stage: &Path,
+    ffmpeg_dir: Option<PathBuf>,
+) -> Result<(String, Value), String> {
     release::check_workspace()?;
     let root = root();
-    let out = root.join("target").join("package");
     let commit = capture("git", &["rev-parse", "HEAD"])?.trim().to_owned();
     let dirty = !capture("git", &["status", "--porcelain"])?
         .trim()
@@ -141,19 +168,8 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     release::executable_version(&engine, "splot-studio-engine")?;
     check_cpu_list(target, &app_version)?;
 
-    let name = format!(
-        "splot-studio-{VERSION}-unsigned-test{}-{}",
-        if placeholder {
-            "-placeholder-ffmpeg"
-        } else {
-            ""
-        },
-        target.name
-    );
-    let stage = out.join(&name);
-    let (layout, written, signing) = stage_folder(target, &stage, [&app, &engine], &ffmpeg)?;
-    let (executables, platform) = executables(target, &stage, &layout, placeholder)?;
-    let files = hashes(&stage)?;
+    let (layout, written, signing) = stage_folder(target, stage, [&app, &engine], &ffmpeg)?;
+    let (executables, platform) = executables(target, stage, &layout, placeholder)?;
     let build = json!({
         "name": "Splot Studio",
         "version": VERSION,
@@ -176,20 +192,13 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
         "ffmpeg": ffmpeg.record(&root),
         "rust_crates": written.crates,
         "rust_crates_without_licence_file": written.without_text,
-        "files": files,
     });
-    let text = serde_json::to_string_pretty(&build).map_err(|e| e.to_string())?;
-    write(&stage.join("BUILD.json"), &format!("{text}\n"))?;
+    Ok((stamp, build))
+}
 
-    let archive = archive(target, &out, &name, &stamp)?;
-    if placeholder {
-        println!(
-            "WARNING: placeholder FFmpeg from {}; this package is for testing only and must \
-             not be distributed",
-            tools_from.display()
-        );
-    }
-    Ok(Package { archive })
+pub fn write_build(path: &Path, build: &Value) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(build).map_err(|e| e.to_string())?;
+    write(path, &format!("{text}\n"))
 }
 
 /// Stages the package folder: executables, the `FFmpeg` pair, licences,
@@ -828,7 +837,7 @@ pub fn system_tar() -> PathBuf {
 }
 
 /// SHA-256 of every file under `dir`, by forward-slash relative path.
-fn hashes(dir: &Path) -> Result<BTreeMap<String, String>, String> {
+pub fn hashes(dir: &Path) -> Result<BTreeMap<String, String>, String> {
     let mut files = BTreeMap::new();
     let mut stack = vec![dir.to_path_buf()];
     while let Some(next) = stack.pop() {
@@ -889,7 +898,7 @@ fn copy(from: &Path, to: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot copy {} to {}: {e}", from.display(), to.display()))
 }
 
-fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+pub fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
     mkdir(to)?;
     let entries = fs::read_dir(from).map_err(|e| format!("cannot list {}: {e}", from.display()))?;
     for entry in entries {

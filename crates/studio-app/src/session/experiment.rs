@@ -12,7 +12,6 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::Instant;
 
 use studio_domain::compare::metrics::PictureFormat;
@@ -722,7 +721,7 @@ impl Session {
         let post = Arc::clone(&self.post);
         // A file on a slow or network disk must not stop the window. Without
         // a thread the mark stays as it was, and the next show checks again.
-        let _ = thread::Builder::new()
+        let _ = crate::file_task::thread()
             .name("experiment-source-check".into())
             .spawn(move || {
                 let found = RealDisk.fingerprint(&path);
@@ -782,7 +781,7 @@ impl Session {
         let post = Arc::clone(&self.post);
         let path = folder.clone();
         // A slow or network disk must not stop the window.
-        let spawned = thread::Builder::new()
+        let spawned = crate::file_task::thread()
             .name("experiment-space-check".into())
             .spawn(move || {
                 let found = free_space::available_bytes(&path).map_err(|e| e.to_string());

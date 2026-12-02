@@ -45,6 +45,9 @@ const ALLOWED: [&str; 16] = [
     "PolyForm-Noncommercial-1.0.0",
 ];
 
+// The owner reviewed this exact certificate dataset for redistribution.
+const REVIEWED_WEBPKI_ROOTS: (&str, &str, &str) = ("webpki-roots", "1.0.12", "CDLA-Permissive-2.0");
+
 /// Licence exceptions (`X WITH exception`) that only add permissions.
 const EXCEPTIONS: [&str; 1] = ["LLVM-exception"];
 
@@ -277,8 +280,14 @@ fn accept(package: &Value) -> Result<Crate, String> {
             ))
         ));
     };
+    let registry = package.get("source").and_then(Value::as_str)
+        == Some("registry+https://github.com/rust-lang/crates.io-index");
     match allowed(&license) {
         Ok(true) => {}
+        Ok(false)
+            if registry
+                && (name.as_str(), version.as_str(), license.as_str()) == REVIEWED_WEBPKI_ROOTS => {
+        }
         Ok(false) => return Err(format!("{name} {version}: unreviewed licence {license:?}")),
         Err(why) => return Err(format!("{name} {version}: licence {license:?}: {why}")),
     }
@@ -345,7 +354,7 @@ fn licence_files(krate: &Crate) -> Result<Vec<(String, String)>, String> {
     if let Some(file) = &krate.license_file {
         paths.insert(krate.dir.join(file));
     }
-    paths
+    let mut files: Vec<_> = paths
         .into_iter()
         .map(|path| {
             let bytes =
@@ -357,7 +366,31 @@ fn licence_files(krate: &Crate) -> Result<Vec<(String, String)>, String> {
                 .replace('\\', "/");
             Ok((name, String::from_utf8_lossy(&bytes).into_owned()))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    if krate.source == "crates.io"
+        && (
+            krate.name.as_str(),
+            krate.version.as_str(),
+            krate.license.as_str(),
+        ) == REVIEWED_WEBPKI_ROOTS
+        && !files.iter().any(|(name, text)| {
+            name == "LICENSE"
+                && text.starts_with("# Community Data License Agreement - Permissive - Version 2.0")
+        })
+    {
+        return Err("webpki-roots 1.0.12: the CDLA-Permissive-2.0 licence text is missing".into());
+    }
+    if files.is_empty()
+        && krate.name == "velopack"
+        && krate.version == "1.2.161"
+        && krate.source == "crates.io"
+    {
+        files.push((
+            "LICENSE (from Velopack tag 1.2.161)".into(),
+            include_str!("../../packaging/velopack/LICENSE.txt").into(),
+        ));
+    }
+    Ok(files)
 }
 
 /// Whether an SPDX expression can be satisfied from [`ALLOWED`]: `OR` needs
@@ -478,6 +511,41 @@ mod tests {
             .err()
             .unwrap_or_default();
         assert!(error.contains("gpl 1.0.0: unreviewed licence"), "{error}");
+    }
+
+    #[test]
+    fn cdla_approval_is_limited_to_the_reviewed_registry_version() {
+        let mut metadata = serde_json::json!({
+            "name": "webpki-roots", "version": "1.0.12",
+            "source": "registry+https://github.com/rust-lang/crates.io-index",
+            "license": "CDLA-Permissive-2.0",
+        });
+        assert!(accept(&metadata).is_ok());
+        metadata["version"] = "1.0.13".into();
+        assert!(accept(&metadata).is_err());
+        metadata["version"] = "1.0.12".into();
+        metadata["source"] = "git+https://example.com/roots".into();
+        assert!(accept(&metadata).is_err());
+    }
+
+    #[test]
+    fn velopack_mit_text_is_included_when_the_registry_package_omits_it() {
+        let krate = Crate {
+            name: "velopack".into(),
+            version: "1.2.161".into(),
+            license: "MIT".into(),
+            source: "crates.io".into(),
+            repository: "https://github.com/velopack/velopack".into(),
+            dir: PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../packaging/macos"),
+            license_file: None,
+        };
+        let files = licence_files(&krate).unwrap_or_else(|e| unreachable!("{e}"));
+        assert!(
+            files
+                .iter()
+                .any(|(label, text)| label.contains("Velopack tag 1.2.161")
+                    && text.contains("Copyright © 2024 Velopack Ltd."))
+        );
     }
 
     #[test]

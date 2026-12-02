@@ -12,6 +12,30 @@ const WINDOW_ICON_PNG: &str = "../../packaging/icons/splot-studio.png";
 const WINDOWS_ICON_ICO: &str = "../../packaging/windows/splot-studio.ico";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    const ORIGIN: &str = "SPLOT_STUDIO_TEST_UPDATE_ORIGIN";
+    const KEYS: &str = "SPLOT_STUDIO_TEST_UPDATE_KEYS";
+    println!("cargo:rustc-check-cfg=cfg(studio_installed_update_test)");
+    println!("cargo:rerun-if-env-changed={ORIGIN}");
+    println!("cargo:rerun-if-env-changed={KEYS}");
+    println!("cargo:rerun-if-env-changed=SPLOT_STUDIO_UPDATE_KEYS");
+    match (env::var(ORIGIN), env::var(KEYS)) {
+        (Ok(origin), Ok(keys))
+            if origin
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+                .is_some_and(|port| port != 0)
+                && PathBuf::from(&keys).is_absolute() =>
+        {
+            println!("cargo:rustc-cfg=studio_installed_update_test");
+            println!("cargo:rerun-if-changed={keys}");
+        }
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => {}
+        _ => {
+            return Err(
+                io::Error::other("Supply a loopback test origin and absolute key path.").into(),
+            );
+        }
+    }
     println!("cargo:rerun-if-changed={WINDOW_ICON_PNG}");
     println!("cargo:rerun-if-changed={WINDOWS_ICON_ICO}");
 
@@ -30,9 +54,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // the same for DLLs loaded while the app runs.
     if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        // opengl32.dll imports GLU32.dll with the standard search order.
-        // `dll_search::restrict` loads it from System32 instead.
-        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
+        // A system DLL can have imports of its own. Load the graphics and
+        // crypto modules only after main sets the process search policy.
+        for dll in ["opengl32.dll", "advapi32.dll", "bcrypt.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         // MSVC link.exe converts .res files to COFF resources via cvtres.
         println!("cargo:rustc-link-arg-bins={}", res_path.display());

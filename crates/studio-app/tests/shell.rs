@@ -14,12 +14,17 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{
+    EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+};
 use slint::{
-    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedString,
 };
 use studio_app::analysis::Analysis;
 use studio_app::recovery::{Disk, Kind};
@@ -30,11 +35,28 @@ use studio_domain::job::{
     ChromaLayout, Omissions, Rational, SourceColor, SourceFacts, SourceFingerprint, SourceReader,
 };
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+struct Headless(Rc<MinimalSoftwareWindow>, Arc<AtomicUsize>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(ExitRequests(Arc::clone(&self.1))))
+    }
+}
+
+struct ExitRequests(Arc<AtomicUsize>);
+
+impl EventLoopProxy for ExitRequests {
+    fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, _: Box<dyn FnOnce() + Send>) -> Result<(), EventLoopError> {
+        Err(EventLoopError::EventLoopTerminated)
     }
 }
 
@@ -200,8 +222,12 @@ fn workspace(state: &mut AppState, workspace: Workspace) {
 #[test]
 fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(platform.clone())))
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    let exit_requests = Arc::new(AtomicUsize::new(0));
+    slint::platform::set_platform(Box::new(Headless(
+        platform.clone(),
+        Arc::clone(&exit_requests),
+    )))
+    .unwrap_or_else(|e| unreachable!("{e}"));
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
@@ -281,12 +307,91 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
 
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
 
+    update_controls_use_the_keyboard(&window);
+
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
     assert!(
         studio_app::NoticeWindow::new().is_ok(),
         "NoticeWindow with embedded icon did not build"
     );
+    closing_studio_requests_event_loop_exit(&exit_requests);
+}
+
+fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
+    let studio = studio_app::build_with_engine(
+        studio_app::Prepared {
+            instance: None,
+            journal: None,
+            startup: studio_app::state::Startup::default(),
+        },
+        vec![],
+        Err("No engine for this test.".into()),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    studio
+        .window()
+        .show()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    studio
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::CloseRequested);
+    assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
+    assert!(studio.window().window().is_visible());
+}
+
+fn update_controls_use_the_keyboard(window: &AppWindow) {
+    window.set_advanced_open(true);
+    assert!(window.get_update_draft_open());
+    window.set_advanced_open(false);
+    assert!(!window.get_update_draft_open());
+
+    let events = Rc::new(RefCell::new(Vec::new()));
+    window.on_automatic_updates_changed({
+        let events = events.clone();
+        move |enabled| {
+            events
+                .borrow_mut()
+                .push(if enabled { "automatic" } else { "manual" });
+        }
+    });
+    let listen = |event| {
+        let events = events.clone();
+        move || events.borrow_mut().push(event)
+    };
+    window.on_check_updates(listen("check"));
+    window.on_update_notes_failed(listen("notes"));
+    window.on_defer_update(listen("defer"));
+    window.on_restart_for_update(listen("restart"));
+    window.set_update_available(true);
+    window.set_update_check_enabled(true);
+    window.set_update_notes_url(
+        "https://github.com/splotlabs/splot-studio/releases/tag/v1.2.3".into(),
+    );
+    window.set_update_defer_enabled(true);
+    window.set_update_restart_enabled(true);
+    window.set_automatic_updates(true);
+    window.invoke_show_updates();
+
+    // The popup gives Close the initial focus. Move through its controls.
+    for _ in 0..5 {
+        press(window, Key::Backtab);
+        press(window, Key::Return);
+    }
+    assert_eq!(
+        &*events.borrow(),
+        &["defer", "restart", "notes", "check", "manual"]
+    );
+    events.borrow_mut().clear();
+    press(window, Key::Escape);
+    window.set_update_restart_enabled(false);
+    window.invoke_show_updates();
+    press(window, Key::Backtab);
+    press(window, Key::Backtab);
+    press(window, Key::Return);
+    assert_eq!(&*events.borrow(), &["notes"]);
+    press(window, Key::Escape);
 }
 
 fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {

@@ -288,6 +288,18 @@ impl Default for Preview {
 }
 
 impl Preview {
+    #[cfg(test)]
+    pub(crate) const fn stage_box(&self) -> PictureBox {
+        self.stage_box
+    }
+
+    pub(crate) fn update_busy(&self) -> bool {
+        self.playing
+            || self.inflight.is_some()
+            || self.reference_preview_pending()
+            || self.viewer.pending_sample().is_some()
+    }
+
     /// Nothing selected, nothing requested.
     #[must_use]
     pub fn new() -> Self {

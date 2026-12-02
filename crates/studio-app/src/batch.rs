@@ -107,8 +107,12 @@ impl Batch {
         self.run.is_some()
     }
 
+    pub const fn update_busy(&self) -> bool {
+        self.active() || self.report.is_some()
+    }
+
     pub fn needs_worker(&self) -> bool {
-        self.active() || self.report.is_some() || self.files.iter().any(|file| file.archived)
+        self.update_busy() || self.files.iter().any(|file| file.archived)
     }
 
     pub fn start(&mut self, paths: Vec<PathBuf>, settings: ValidationSettings) -> Option<Effect> {

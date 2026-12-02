@@ -1426,7 +1426,13 @@ impl Session {
                 _ => Vec::new(),
             },
             Delivery::Ended(ending) => {
-                self.previewer = None;
+                let intentional = self
+                    .previewer
+                    .take()
+                    .is_some_and(|(_, worker)| worker.stopped_cleanly_for_update());
+                if intentional {
+                    return self.preview_outcome();
+                }
                 let incompatible = matches!(
                     ending.error,
                     Some(ProtocolError::IncompatibleVersion { .. })
@@ -1691,6 +1697,72 @@ impl Session {
         snapshot
     }
 
+    pub(crate) fn update_busy(&self) -> bool {
+        self.state.update_busy()
+            || self.job.is_some()
+            || self.hello.is_some()
+            || self.probe.is_some()
+            || self.preflight.is_some()
+            || !self.preflight_queue.is_empty()
+            || self.prepared.is_some()
+            || self.encode_save.is_some()
+            || self.confirming.is_some()
+            || !self.records.is_empty()
+            || self.batch.update_busy()
+            || self.export_active()
+            || self.compare_worker.is_some()
+            || self.metrics.update_busy()
+            || self.lab_worker.is_some()
+            || self.analysis.waiting()
+            || matches!(
+                self.trace.last_verdict(),
+                Some(crate::trace::Verdict::Checking)
+            )
+            || self.decisions.busy()
+            || self.preview.update_busy()
+            || self.compare_pictures.update_busy()
+            || self.analyze_dialog
+            || self.compare_dialog.is_some()
+            || self.locating.is_some()
+    }
+
+    pub(crate) fn confirm_update_save(
+        &self,
+        notify: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        if let Some(writer) = &self.journal {
+            writer.submit_confirmed(self.journal_snapshot(self.view()), notify);
+        } else {
+            notify(Err(
+                "Studio cannot save the session. Check the data folder.".into(),
+            ));
+        }
+    }
+
+    pub(crate) fn close_idle_workers_for_update(
+        &mut self,
+    ) -> Vec<Arc<std::sync::atomic::AtomicBool>> {
+        let advanced = self.close_advanced_for_update();
+        [
+            self.previewer.as_mut(),
+            self.inspector.as_mut(),
+            self.compare_previewer.as_mut(),
+            self.trace_worker.as_mut(),
+            self.batch_worker.as_mut(),
+            self.metrics_worker.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(_, worker)| worker.close_for_update(engine::EXIT_GRACE))
+        .chain(advanced)
+        .collect()
+    }
+
+    pub(crate) fn finish_update(&mut self) {
+        self.shut_down = true;
+        self.journal.take();
+    }
+
     /// Writes and confirms the current snapshot, even after an earlier write failed.
     pub(crate) fn confirm_journal(&self) -> Result<(), String> {
         let writer = self.journal.as_ref().ok_or_else(|| {
@@ -1881,5 +1953,50 @@ mod tests {
         );
         let result = session.shutdown();
         assert!(result.is_err_and(|error| error.contains("The data folder is unavailable")));
+    }
+}
+
+#[cfg(test)]
+mod update_save_tests {
+    use std::fs;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testing::Scratch;
+
+    #[test]
+    fn update_save_requires_a_confirmed_snapshot_and_recovers_after_a_write_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("update-save");
+        let folder = scratch.path("session");
+        let path = folder.join(journal::FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {})?;
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+        let confirm = |session: &Session| {
+            let (send, receive) = mpsc::channel();
+            session.confirm_update_save(move |result| {
+                let _ = send.send(result);
+            });
+            receive.recv_timeout(Duration::from_secs(10))
+        };
+        assert!(confirm(&session)?.is_err());
+        fs::create_dir(&folder)?;
+        let _ = session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Analyze),
+            Instant::now(),
+        );
+        assert_eq!(confirm(&session)?, Ok(()));
+        let journal::Loaded::Found(restored) = journal::load(&path) else {
+            unreachable!("the confirmed snapshot is absent")
+        };
+        assert_eq!(restored.view.workspace, journal::JournalWorkspace::Analyze);
+        session.finish_update();
+        Ok(())
     }
 }

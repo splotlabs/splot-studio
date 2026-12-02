@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 #
 # Unsigned test packages for the three release lanes: build the controlled
-# FFmpeg from source, `cargo xtask package`, `cargo xtask smoke`, and keep the
-# archive as a workflow artifact for 14 days.
+# FFmpeg from source, smoke test the raw archive, and verify the managed
+# installer and full feed. Keep test artifacts for 14 days.
 #
 # Nothing is published: no tag, no release, no upload anywhere but this run's
-# artifacts. No secrets, no signing, read-only token. Runners are pinned
+# artifacts. No secrets, no production signing, read-only token. Runners are pinned
 # images; the Linux image sets the glibc floor (see BUILD.json in the archive).
 #
 # The smoke test also lists each executable's start-up libraries with the
@@ -19,6 +19,17 @@
 name: package
 
 on:
+  workflow_call:
+    inputs:
+      release-commit:
+        type: string
+        required: true
+      previous-stable:
+        type: string
+        required: false
+      update-keys:
+        type: string
+        required: true
   workflow_dispatch:
     inputs:
       previous-stable:
@@ -28,6 +39,7 @@ on:
   pull_request:
     paths:
       - "Cargo.lock"
+      - "global.json"
       - "**/Cargo.toml"
       - ".cargo/config.toml"
       - "native/ffmpeg/**"
@@ -39,7 +51,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: package-${{ github.ref }}
+  group: package-${{ inputs.release-commit && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -70,9 +82,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ inputs.release-commit || github.sha }}
 
       - name: Install pinned Rust toolchain
         run: rustup toolchain install
+
+      # actions/setup-dotnet v5.3.0
+      - name: Install pinned .NET SDK for vpk
+        uses: actions/setup-dotnet@9a946fdbd5fb07b82b2f5a4466058b876ab72bb2
+        with:
+          global-json-file: global.json
 
       # actions/cache v6.1.0
       - name: Cache Cargo
@@ -88,6 +107,7 @@ jobs:
             package-cargo-${{ matrix.name }}-
 
       - name: Check the release contract
+        id: contract
         shell: bash
         env:
           PACKAGE_LANE: ${{ matrix.name }}
@@ -107,7 +127,9 @@ jobs:
             echo "Select a stable tag to check the previous stable version." >&2
             exit 1
           fi
-          cargo xtask release-contract "${args[@]}"
+          contract="$(cargo xtask release-contract "${args[@]}")"
+          printf '%s\n' "$contract"
+          printf 'version=%s\n' "$(jq -er .version <<< "$contract")" >> "$GITHUB_OUTPUT"
 
       # GUI build (fontconfig.pc, see ci.yml) and the FFmpeg build tools from
       # native/ffmpeg/README.md.
@@ -115,7 +137,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev nasm meson ninja-build
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev nasm meson ninja-build squashfs-tools unzip
 
       - name: Install FFmpeg build tools (macOS)
         if: runner.os == 'macOS'
@@ -157,6 +179,7 @@ jobs:
           path: target/package/source-archives/
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
 
       - name: Build FFmpeg from source (Linux, macOS)
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
@@ -168,10 +191,15 @@ jobs:
         run: native/ffmpeg/build.sh ${{ matrix.name }}
 
       - name: Package
+        env:
+          SPLOT_STUDIO_UPDATE_KEYS: ${{ inputs.update-keys }}
         run: cargo xtask package
 
       - name: Smoke test the unpacked package
         run: cargo xtask smoke
+
+      - name: Build and verify the unsigned managed package
+        run: cargo xtask managed-package --stage "target/package/splot-studio-${{ steps.contract.outputs.version }}-unsigned-test-${{ matrix.name }}"
 
       # The release CPU floor must not change the output: a portable engine
       # and the packaged x86-64-v3 engine encode the same sources.
@@ -235,3 +263,13 @@ jobs:
             target/package/splot-studio-*.sha256
           if-no-files-found: error
           retention-days: 14
+          overwrite: true
+
+      - name: Keep the unsigned managed package
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: splot-studio-managed-unsigned-test-${{ matrix.name }}
+          path: target/managed-package/*/artifacts/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true

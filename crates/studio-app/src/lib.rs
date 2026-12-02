@@ -40,7 +40,11 @@ pub mod engine;
 pub mod experiment;
 pub mod export_jobs;
 pub mod export_setup;
+mod file_task;
 pub mod free_space;
+#[cfg(studio_installed_update_test)]
+#[doc(hidden)]
+pub mod installed_media_fixture;
 pub mod instance;
 pub mod investigation;
 pub mod jobs;
@@ -62,6 +66,9 @@ pub mod state;
 #[cfg(test)]
 mod testing;
 pub mod trace;
+pub mod update_install;
+pub mod update_service;
+pub mod update_trust;
 pub mod workspace;
 
 use std::path::PathBuf;
@@ -148,11 +155,12 @@ pub fn display_version() -> String {
 #[must_use]
 pub fn version_text() -> String {
     format!(
-        "{APP_NAME} {}\ncommit: {}\nprotocol version: {}\n{}\n",
+        "{APP_NAME} {}\ncommit: {}\nprotocol version: {}\n{}\nupdate trust: {}\n",
         env!("CARGO_PKG_VERSION"),
         BUILD_COMMIT.unwrap_or("not recorded (development build)"),
         studio_domain::protocol::PROTOCOL_VERSION,
-        cpu::describe()
+        cpu::describe(),
+        update_trust::build_identity()
     )
 }
 
@@ -318,7 +326,12 @@ pub fn build_with_engine(
         writer,
         instance.as_ref().map(|owner| owner.dir().to_owned()),
     );
-    let ctl = Controller::start(&window, session, files);
+    let ctl = Controller::start(
+        &window,
+        session,
+        files,
+        instance.as_ref().map(|owner| owner.dir().to_owned()),
+    );
     Ok(Studio {
         window,
         ctl,

@@ -19,12 +19,13 @@
 // Keep a console window from opening next to the GUI on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+#[cfg(studio_installed_update_test)]
+mod installed_update_test;
+
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use studio_app::instance::{self, DATA_DIR_VAR};
-use studio_app::{APP_NAME, Opening};
+use studio_app::APP_NAME;
 
 fn main() -> ExitCode {
     // First, before any other code can load a DLL (#29).
@@ -32,10 +33,11 @@ fn main() -> ExitCode {
         eprintln!("{APP_NAME}: cannot limit the DLL search to System32: {error}");
         return ExitCode::FAILURE;
     }
-    if std::env::args_os()
-        .nth(1)
-        .is_some_and(|arg| arg == "--version")
-    {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if studio_app::update_install::run_hook(&args) {
+        return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|arg| arg == "--version") {
         return match std::io::stdout().write_all(studio_app::version_text().as_bytes()) {
             Ok(()) => ExitCode::SUCCESS,
             Err(_) => ExitCode::FAILURE,
@@ -50,10 +52,28 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(4);
     }
+    #[cfg(studio_installed_update_test)]
+    {
+        installed_update_test::run(&args)
+    }
+    #[cfg(not(studio_installed_update_test))]
+    {
+        run_app(args)
+    }
+}
+
+#[cfg(not(studio_installed_update_test))]
+fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
+    use std::path::PathBuf;
+
+    use studio_app::Opening;
+    use studio_app::instance::{self, DATA_DIR_VAR};
+
+    studio_app::update_install::bootstrap(&args);
     // Absolute, so the default destinations and the display name the same
     // files the user meant; no filesystem access is involved.
-    let files: Result<Vec<PathBuf>, _> = std::env::args_os()
-        .skip(1)
+    let files: Result<Vec<PathBuf>, _> = args
+        .into_iter()
         .map(|arg| std::path::absolute(PathBuf::from(arg)))
         .collect();
     let files = match files {

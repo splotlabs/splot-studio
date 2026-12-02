@@ -1,0 +1,1 @@
+Installer installs Splot Studio for your account. Open Studio from Applications in your home folder to use in-app updates.

@@ -11,7 +11,6 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::thread;
 use std::time::Instant;
 
 use slint::ComponentHandle;
@@ -81,7 +80,7 @@ fn spawn(
     work: impl FnOnce() -> Done + Send + 'static,
     deliver: impl FnOnce(Done) + Send + 'static,
 ) -> std::io::Result<()> {
-    thread::Builder::new()
+    crate::file_task::thread()
         .name("studio-investigation-file".into())
         .spawn(move || {
             // A task that ends without a result would hold the panel busy.
@@ -250,7 +249,7 @@ impl Controller {
         window.global::<Investigation>().set_busy(true);
         let dialog = rfd::AsyncFileDialog::new().set_parent(&window.window().window_handle());
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let files = ("Splot investigations", ["json"]);
             let picked = match task {
                 Task::Open => {

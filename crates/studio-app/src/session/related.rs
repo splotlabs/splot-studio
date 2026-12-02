@@ -4,7 +4,6 @@
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::Arc;
-use std::thread;
 use std::time::Instant;
 
 use studio_domain::job::JobSpec;
@@ -68,7 +67,7 @@ impl Session {
     ) {
         let post = Arc::clone(&self.post);
         let started = self.engine.clone().and_then(|engine| {
-            thread::Builder::new()
+            crate::file_task::thread()
                 .name("related-job-preflight".into())
                 .spawn(move || {
                     let result = resolve(&engine, &job);

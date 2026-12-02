@@ -425,6 +425,18 @@ impl Default for Pictures {
 }
 
 impl Pictures {
+    pub(crate) fn update_busy(&self) -> bool {
+        self.inflight.is_some()
+            || self
+                .sample
+                .as_ref()
+                .is_some_and(|sample| matches!(sample.state, SampleState::Sent(_)))
+    }
+
+    pub(crate) fn released_for_update(&mut self) {
+        self.running = false;
+    }
+
     /// Whether the area changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.dirty, false)
@@ -1474,6 +1486,7 @@ impl Pictures {
 
     fn give_up(&mut self, why: String) -> Vec<Effect> {
         self.inflight = None;
+        self.unsend_sample();
         self.shown = None;
         self.progress.clear();
         self.broken = Some(why);
