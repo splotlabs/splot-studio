@@ -398,13 +398,15 @@ class Installation:
                 if exc[1] is None:
                     raise
                 exc[1].add_note(f"Windows fixture cleanup failed. {cleanup}")
-        elif sys.platform == "darwin" and not self.expand_pkg:
+        elif sys.platform == "darwin":
             app = self.place / APP
             if app.is_dir():
                 if self.macos_privileged_override:
                     run("sudo", "-n", "rm", "-r", "--", app)
                 else:
                     shutil.rmtree(app)
+        elif sys.platform == "linux":
+            self.image.unlink(missing_ok=True)
 
     @property
     def image(self):
@@ -528,7 +530,25 @@ def wait_restart(marker, metadata, state):
 
 
 def saved_bytes(media, data):
-    return {path: sha(path) for path in [*media.iterdir(), data / "queue.json"] if path.is_file()}
+    # The journal includes the queue, encoder settings, and open documents.
+    required = {data / "queue.json", media / "clip ü.mp4", media / "clip ü out.ivf"}
+    return {path: sha(path) for path in required.union(path for path in media.iterdir() if path.is_file())}
+
+
+def verify_removal(install, before):
+    if sys.platform == "win32":
+        # Velopack removes the app and launcher before its delayed self-delete.
+        removed = (install.bin, install.place / WINDOWS_ROOT_EXECUTABLES["Splot Studio_ExecutionStub.exe"])
+    elif sys.platform == "darwin":
+        removed = (install.place / APP,)
+    else:
+        removed = (install.image,)
+    for path in removed:
+        if os.path.lexists(path):
+            raise ValueError(f"The installation remains after removal. {path}")
+    for path, digest in before.items():
+        if not path.is_file() or sha(path) != digest:
+            raise ValueError(f"Removal deleted or changed a fixture file. {path}")
 
 
 def assert_data(install, before, state):
@@ -783,14 +803,16 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
                 "will attempt to elevate permissions" in log.read_text(encoding="utf-8")
                 if log.is_file() else None
             )
-        return {"old": VERSIONS[0], "old_commit": previous["commit"],
-                "new": desired, "commit": metadata["commit"],
-                "handoff": result, "fuse_launch": install.fuse_launch,
-                "linux_upgrade_mode": linux_upgrade_mode,
-                "windows_setup_default_destination": windows_default if sys.platform == "win32" else None,
-                "windows_locked_destination_retried": windows_default if sys.platform == "win32" else None,
-                "macos_permissions": install.macos_permissions,
-                "artifacts": metadata["artifacts"], "output_sha256": changed}
+    verify_removal(install, copies)
+    return {"old": VERSIONS[0], "old_commit": previous["commit"],
+            "new": desired, "commit": metadata["commit"],
+            "handoff": result, "fuse_launch": install.fuse_launch,
+            "linux_upgrade_mode": linux_upgrade_mode,
+            "windows_setup_default_destination": windows_default if sys.platform == "win32" else None,
+            "windows_locked_destination_retried": windows_default if sys.platform == "win32" else None,
+            "macos_permissions": install.macos_permissions,
+            "removal_preserved_user_data": True,
+            "artifacts": metadata["artifacts"], "output_sha256": changed}
 
 
 def wait_windows_switch_point(process, find, message):
