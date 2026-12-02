@@ -42,6 +42,9 @@ pub mod export_jobs;
 pub mod export_setup;
 mod file_task;
 pub mod free_space;
+#[cfg(studio_installed_update_test)]
+#[doc(hidden)]
+pub mod installed_media_fixture;
 pub mod instance;
 pub mod investigation;
 pub mod jobs;

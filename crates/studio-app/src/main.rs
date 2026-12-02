@@ -52,12 +52,14 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(4);
     }
-    run_app(args)
-}
-
-#[cfg(studio_installed_update_test)]
-fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
-    installed_update_test::run(&args)
+    #[cfg(studio_installed_update_test)]
+    {
+        installed_update_test::run(&args)
+    }
+    #[cfg(not(studio_installed_update_test))]
+    {
+        run_app(args)
+    }
 }
 
 #[cfg(not(studio_installed_update_test))]

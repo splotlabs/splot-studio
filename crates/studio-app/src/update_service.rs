@@ -392,12 +392,16 @@ impl Service {
             .is_some_and(|flight| self.send.try_send(Command::Defer(flight)).is_ok())
     }
 
+    pub(crate) fn handoff_ready(&self) -> bool {
+        !self.controls.media_busy.load(Ordering::Acquire)
+            && self.controls.apply_available.load(Ordering::Acquire)
+    }
+
     /// Requests a verified handoff. The caller must complete all shutdown
     /// checks before calling this method, and exit only after [`Stage::ApplyLaunched`].
     #[must_use]
     pub fn handoff(&self, restart: bool) -> bool {
-        !self.controls.media_busy.load(Ordering::Acquire)
-            && self.controls.apply_available.load(Ordering::Acquire)
+        self.handoff_ready()
             && self.controls.begin(Kind::Apply).is_some_and(|flight| {
                 self.send
                     .try_send(Command::Handoff(flight, restart))

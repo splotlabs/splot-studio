@@ -88,9 +88,10 @@ Source builds and unsigned test archives do not use managed updates.
 
 In a supported, writable managed installation, open **Help → Software Updates…**.
 The panel shows the installed version, update status and download progress.
-On macOS, a system-wide installation can belong to an administrator. To update it,
-quit Studio and install the latest signed macOS package. Keep your per-user
-Studio data folder to retain your settings and queue.
+On macOS, choose **Install for me only** on the **Select a Destination** page to use
+in-app updates. If an administrator owns your installation, quit Studio. Use the
+latest signed macOS package to update it. Keep your per-user Studio data folder
+to retain your settings and queue.
 On Linux, Studio must identify the running AppImage before it can update it.
 If Studio cannot identify it in FUSE mode, launch it with
 `APPIMAGE_EXTRACT_AND_RUN=1 ./splot-studio-linux-x86_64.AppImage`.

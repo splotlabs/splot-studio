@@ -1,0 +1,3 @@
+On the Select a Destination page, choose "Install for me only" to use in-app updates.
+
+If an administrator owns your installation, quit Studio. Use the latest signed Splot Studio package to update it.

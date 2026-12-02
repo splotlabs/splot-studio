@@ -328,11 +328,14 @@ fn pack(
         pack.arg("--noPortable");
     }
     match target.os {
-        Os::Macos if signing.is_none() => {
-            pack.args(["--signAppIdentity=-", "--signEntitlements"])
-                .arg(managed_files.join("unsigned-test.entitlements"));
+        Os::Macos => {
+            pack.arg("--instWelcome")
+                .arg(root().join("packaging/macos/Welcome.txt"));
+            if signing.is_none() {
+                pack.args(["--signAppIdentity=-", "--signEntitlements"])
+                    .arg(managed_files.join("unsigned-test.entitlements"));
+            }
         }
-        Os::Macos => {}
         Os::Linux => {
             pack.arg("--icon")
                 .arg(root().join("packaging/icons/splot-studio.png"));

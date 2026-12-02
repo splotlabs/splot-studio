@@ -54,9 +54,11 @@ fn main() -> Result<(), Box<dyn Error>> {
     // the same for DLLs loaded while the app runs.
     if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
-        // opengl32.dll imports GLU32.dll with the standard search order.
-        // `dll_search::restrict` loads it from System32 instead.
-        println!("cargo:rustc-link-arg-bins=/DELAYLOAD:opengl32.dll");
+        // A system DLL can have imports of its own. Load the graphics and
+        // crypto modules only after main sets the process search policy.
+        for dll in ["opengl32.dll", "advapi32.dll", "bcrypt.dll"] {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{dll}");
+        }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
         // MSVC link.exe converts .res files to COFF resources via cvtres.
         println!("cargo:rustc-link-arg-bins={}", res_path.display());

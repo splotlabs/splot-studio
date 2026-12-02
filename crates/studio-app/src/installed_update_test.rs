@@ -175,10 +175,8 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
                 let _ = service.check(false);
             }
             Stage::Ready { .. } if wanted == "MediaBusy" => {
-                service.set_media_busy(true);
-                if service.handoff(true) {
-                    return Err("The service accepted handoff during media work.".into());
-                }
+                studio_app::installed_media_fixture::verify(dir, &service)?;
+                println!("A real encode blocked handoff, completed, and released the update gate.");
                 return Ok(());
             }
             Stage::Ready { .. } if matches!(wanted, "apply" | "apply-corrupt" | "apply-exit") => {
