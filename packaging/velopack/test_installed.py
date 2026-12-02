@@ -779,6 +779,11 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
         if desired == VERSIONS[1]:
             test_rejections(install, feed, source, initial / "BUILD.json", baseline, copies, state)
         feed.mode = "healthy"
+        if desired == VERSIONS[1]:
+            active = install.data / "active-media"
+            encoded, = active.glob("*.ivf")
+            for path in (active / "queue.json", active / "source.y4m", encoded):
+                copies[path] = sha(path)
         if windows_default:
             test_windows_locked_destination(install, source, initial / "BUILD.json", baseline, copies, state)
         marker = install.data / "restart-result"

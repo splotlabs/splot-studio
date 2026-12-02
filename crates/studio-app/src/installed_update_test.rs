@@ -102,6 +102,7 @@ fn run_command(command: &str, args: &[OsString]) -> Result<(), String> {
             service(dir, wanted.to_str().ok_or("Supply an update result.")?)
         }
         ("--installed-test-restarted", [_, _]) => {
+            studio_app::installed_media_fixture::verify_recovery(dir)?;
             let contents = format!("{}\n{}\n", studio_app::version_text(), state(&prepared)?);
             let expected = dir.join("restart-result");
             drop(prepared);
@@ -178,7 +179,7 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
             }
             Stage::Ready { .. } if wanted == "MediaBusy" => {
                 studio_app::installed_media_fixture::verify(dir, &service)?;
-                println!("A real encode blocked handoff, completed, and released the update gate.");
+                println!("Real Encode and Analyze work blocked handoff and completed safely.");
                 return Ok(());
             }
             Stage::Ready { .. } if corrupt || matches!(wanted, "apply" | "apply-exit") => {
