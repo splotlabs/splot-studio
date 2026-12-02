@@ -143,7 +143,10 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
                 }
                 return Ok(());
             }
-            Stage::Ready { .. } if wanted == "apply" => {
+            Stage::Ready { .. } if matches!(wanted, "apply" | "apply-corrupt" | "apply-exit") => {
+                if wanted == "apply-corrupt" {
+                    damage_test_package(dir)?;
+                }
                 // Ready can arrive just before the download releases admission.
                 while !service.handoff(true) {
                     if Instant::now() >= deadline {
@@ -154,6 +157,17 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
             }
             Stage::Ready { .. } if wanted == "ready" => return Ok(()),
             Stage::ApplyLaunched if wanted == "apply" => return Ok(()),
+            Stage::ApplyLaunched if wanted == "apply-exit" => {
+                // Leave the native updater waiting for process exit. The OS
+                // releases resources while Studio skips graceful shutdown.
+                std::process::exit(97);
+            }
+            Stage::Current if wanted == "Current" => return Ok(()),
+            Stage::ApplyLaunched => return Err("The service accepted a changed package.".into()),
+            Stage::ApplyFailed {
+                failure: studio_app::update_service::Failure::Verification,
+                ..
+            } if wanted == "apply-corrupt" => return Ok(()),
             Stage::Unavailable(reason) if wanted == format!("{reason:?}") => return Ok(()),
             Stage::Failed(reason) if wanted == format!("{reason:?}") => return Ok(()),
             Stage::ApplyFailed { failure, .. } if wanted == format!("{failure:?}") => return Ok(()),
@@ -167,4 +181,25 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
         }
     }
     Err(format!("Waited too long for {wanted}."))
+}
+
+fn damage_test_package(dir: &Path) -> Result<(), String> {
+    let cache =
+        fs::read_dir(dir.join("verified-update-packages")).map_err(|error| error.to_string())?;
+    let packages = cache
+        .map(|entry| entry.map(|entry| entry.path()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let matches: Vec<_> = packages
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "nupkg"))
+        .collect();
+    let [path] = matches.as_slice() else {
+        return Err("Require one verified test update package.".into());
+    };
+    fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .and_then(|file| file.set_len(0))
+        .map_err(|error| error.to_string())
 }

@@ -87,7 +87,7 @@ impl Controller {
             with(&weak, |ctl| {
                 ctl.updates.notice.borrow_mut().clear();
                 if let Some(service) = ctl.updates.service.borrow().as_ref() {
-                    service.check(ctl.media_busy());
+                    let _ = service.check(ctl.media_busy());
                 }
                 ctl.draw_updates();
             });
@@ -123,7 +123,7 @@ impl Controller {
                 if !ctl.apply_on_exit() {
                     let _ = slint::quit_event_loop();
                 }
-            })
+            });
         });
         let weak = Rc::downgrade(self);
         window.window().on_close_requested(move || {

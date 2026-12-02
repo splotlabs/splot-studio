@@ -92,6 +92,13 @@ fn rejects_missing_wrong_or_changed_signature_and_allows_key_overlap() {
     assert!(new_only.authenticate(&bytes, detached.as_bytes()).is_ok());
     let old_only = TrustStore(vec![keys.0[0].clone()]);
     assert!(old_only.authenticate(&bytes, detached.as_bytes()).is_ok());
+    let duplicate = signed("old", &old, &bytes) + &signed("old", &old, &bytes);
+    assert!(keys.authenticate(&bytes, duplicate.as_bytes()).is_err());
+    assert!(
+        keys.authenticate(&bytes, detached.trim_end().as_bytes())
+            .is_err()
+    );
+
     assert!(keys.authenticate(&bytes, b"").is_err());
     assert!(
         keys.authenticate(&bytes, signed("unknown", &old, &bytes).as_bytes())

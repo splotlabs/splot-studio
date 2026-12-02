@@ -298,7 +298,7 @@ fn update_controls_use_the_keyboard(window: &AppWindow) {
         move |enabled| {
             events
                 .borrow_mut()
-                .push(if enabled { "automatic" } else { "manual" })
+                .push(if enabled { "automatic" } else { "manual" });
         }
     });
     let listen = |event| {

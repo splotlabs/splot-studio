@@ -23,4 +23,8 @@ respective artifact and payload directories.
 
 The command downloads the pinned Velopack tool package from NuGet and
 checks its SHA-256 before installation. It includes the
-[Velopack MIT notice](LICENSE.txt) with the app.
+[Velopack MIT notice](LICENSE.txt) with the app, along with the
+[Zstandard notice](ZSTANDARD-LICENSE.txt) for compiled code in the helper.
+The Linux package also carries the [AppImage runtime notices](appimage/).
+The Windows package carries notices for ring 0.17.14, which is present
+in the setup and updater binaries.

@@ -857,12 +857,21 @@ impl Controller {
     /// Cleans up when Studio drops before the normal close path.
     pub fn shutdown_if_running(&self) {
         if !self.session.borrow().is_shut_down() {
-            let _ = self.shutdown();
+            self.stop();
         }
     }
 
     /// Stops the timers and the session (see [`Session::shutdown`]).
     pub fn shutdown(&self) -> Result<(), String> {
+        self.stop();
+        if self.updates.installer_launched() {
+            Ok(())
+        } else {
+            self.session.borrow().confirm_journal()
+        }
+    }
+
+    fn stop(&self) {
         self.preset_files.invalidate();
         self.export_draft.borrow_mut().take();
         self.clock.stop();
@@ -871,11 +880,6 @@ impl Controller {
         self.compare_resize_settle.stop();
         self.session.borrow_mut().stop_workers();
         self.report_writers.finish();
-        if self.updates.installer_launched() {
-            Ok(())
-        } else {
-            self.session.borrow().confirm_journal()
-        }
     }
 }
 

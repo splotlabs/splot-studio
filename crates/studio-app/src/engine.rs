@@ -20,7 +20,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command as Process, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -376,7 +376,7 @@ impl Worker {
         engine: &Path,
         role: Role,
         data_dir: Option<&Path>,
-        mut deliver: impl FnMut(Delivery) + Send + 'static,
+        deliver: impl FnMut(Delivery) + Send + 'static,
     ) -> Result<Self, SpawnError> {
         use studio_domain::analysis::INSPECT_DATA_DIR_VAR;
 
@@ -412,7 +412,7 @@ impl Worker {
         };
         let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
         let child = Arc::new(Mutex::new(child));
-        let (Some(stdin), Some(mut stdout)) = (stdin, stdout) else {
+        let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
             kill_and_reap(&child);
             return Err(io::Error::other("no pipes to the engine").into());
         };
@@ -424,68 +424,8 @@ impl Worker {
         let reader = thread::Builder::new()
             .name("engine-events".to_owned())
             .spawn(move || {
-                let slot = PictureSlot::default();
-                let pairs = PairSlot::default();
-                let error = loop {
-                    match read_event(&mut stdout) {
-                        Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
-                        Ok(Some((envelope, Some(bytes)))) => {
-                            let header = match envelope.body {
-                                Event::Picture { picture } => picture,
-                                Event::ComparePictures { pictures } => {
-                                    // `read_event` checked the length; this cannot fail.
-                                    let Some(pair) =
-                                        PairPictures::new(envelope.request_id, pictures, &bytes)
-                                    else {
-                                        break Some(ProtocolError::InvalidPicture {
-                                            width: 0,
-                                            height: 0,
-                                            bytes: bytes.len(),
-                                        });
-                                    };
-                                    drop(bytes);
-                                    if pairs.put(pair) {
-                                        deliver(Delivery::Pairs(pairs.clone()));
-                                    }
-                                    continue;
-                                }
-                                _ => continue,
-                            };
-                            let (width, height) = (header.width, header.height);
-                            // `read_event` checked the length; this cannot fail.
-                            let Some(picture) = Picture::new(envelope.request_id, header, &bytes)
-                            else {
-                                break Some(ProtocolError::InvalidPicture {
-                                    width,
-                                    height,
-                                    bytes: bytes.len(),
-                                });
-                            };
-                            drop(bytes);
-                            if slot.put(picture) {
-                                deliver(Delivery::Pictures(slot.clone()));
-                            }
-                        }
-                        Ok(None) => break None,
-                        Err(e) => break Some(e),
-                    }
-                };
-                drop(stdout);
-                let exit = if error.is_some() {
-                    // A peer that breaks the protocol is not trusted to stop.
-                    kill_and_reap(&reader_child)
-                } else {
-                    reap(&reader_child, STREAM_END_GRACE)
-                };
-                let status = lock(&reader_child).try_wait().ok().flatten();
-                if status.is_none() {
-                    REAP_UNCONFIRMED.store(true, Ordering::Release);
-                }
-                reader_exit.store(
-                    error.is_none() && status.is_some_and(|status| status.success()),
-                    Ordering::Release,
-                );
-                deliver(Delivery::Ended(Ending { error, exit }));
+                let clean = read_worker(stdout, &reader_child, deliver);
+                reader_exit.store(clean, Ordering::Release);
                 drop(reaped_tx);
                 drop(active);
             });
@@ -559,6 +499,71 @@ impl Drop for Worker {
             let _ = lock(&self.child).kill();
         }
     }
+}
+
+fn read_worker(
+    mut stdout: ChildStdout,
+    child: &Mutex<Child>,
+    mut deliver: impl FnMut(Delivery),
+) -> bool {
+    let slot = PictureSlot::default();
+    let pairs = PairSlot::default();
+    let error = loop {
+        match read_event(&mut stdout) {
+            Ok(Some((envelope, None))) => deliver(Delivery::Event(envelope)),
+            Ok(Some((envelope, Some(bytes)))) => {
+                let header = match envelope.body {
+                    Event::Picture { picture } => picture,
+                    Event::ComparePictures { pictures } => {
+                        // `read_event` checked the length; this cannot fail.
+                        let Some(pair) = PairPictures::new(envelope.request_id, pictures, &bytes)
+                        else {
+                            break Some(ProtocolError::InvalidPicture {
+                                width: 0,
+                                height: 0,
+                                bytes: bytes.len(),
+                            });
+                        };
+                        drop(bytes);
+                        if pairs.put(pair) {
+                            deliver(Delivery::Pairs(pairs.clone()));
+                        }
+                        continue;
+                    }
+                    _ => continue,
+                };
+                let (width, height) = (header.width, header.height);
+                // `read_event` checked the length; this cannot fail.
+                let Some(picture) = Picture::new(envelope.request_id, header, &bytes) else {
+                    break Some(ProtocolError::InvalidPicture {
+                        width,
+                        height,
+                        bytes: bytes.len(),
+                    });
+                };
+                drop(bytes);
+                if slot.put(picture) {
+                    deliver(Delivery::Pictures(slot.clone()));
+                }
+            }
+            Ok(None) => break None,
+            Err(e) => break Some(e),
+        }
+    };
+    drop(stdout);
+    let exit = if error.is_some() {
+        // A peer that breaks the protocol is not trusted to stop.
+        kill_and_reap(child)
+    } else {
+        reap(child, STREAM_END_GRACE)
+    };
+    let status = lock(child).try_wait().ok().flatten();
+    if status.is_none() {
+        REAP_UNCONFIRMED.store(true, Ordering::Release);
+    }
+    let clean = error.is_none() && status.is_some_and(|status| status.success());
+    deliver(Delivery::Ended(Ending { error, exit }));
+    clean
 }
 
 /// Runs off the event loop after admission freezes and idle workers receive EOF.

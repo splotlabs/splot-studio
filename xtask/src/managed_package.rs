@@ -58,21 +58,10 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     });
     let layout = Layout::of(target, &input);
     if signed {
-        let app = layout.bin.join(target.exe("splot-studio"));
-        let identity = capture(app.as_os_str(), &["--version"])?;
-        if !identity
-            .lines()
-            .any(|line| line == "update trust: production")
-        {
-            return Err("Use a production Studio build for signed packaging.".into());
-        }
+        require_production_app(target, &layout, &work)?;
     }
     let managed_files = root().join("packaging/velopack");
-    fs::copy(
-        managed_files.join("LICENSE.txt"),
-        layout.resources.join("licenses/VELOPACK-MIT.txt"),
-    )
-    .map_err(|error| error.to_string())?;
+    stage_licences(target.os, &managed_files, &layout.resources)?;
     fs::copy(
         managed_files.join("README-payload.txt"),
         layout.resources.join("README.txt"),
@@ -130,6 +119,40 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     fs::rename(&pending, &finished).map_err(|error| error.to_string())?;
     println!("Verified managed package: {}", finished.display());
     Ok(())
+}
+
+fn require_production_app(target: &Target, layout: &Layout, work: &Path) -> Result<(), String> {
+    let home = work.join("production-check-home");
+    fs::create_dir_all(home.join("tmp")).map_err(|error| error.to_string())?;
+    let env = smoke::CleanEnv::new(target.os, &home);
+    let app = layout.bin.join(target.exe("splot-studio"));
+    let identity = env.run(&app, &["--version"], work)?;
+    if identity
+        .lines()
+        .any(|line| line == "update trust: production")
+    {
+        Ok(())
+    } else {
+        Err("Use a production Studio build for signed packaging.".into())
+    }
+}
+
+fn stage_licences(os: Os, managed_files: &Path, resources: &Path) -> Result<(), String> {
+    let licenses = resources.join("licenses");
+    for (source, name) in [
+        ("LICENSE.txt", "VELOPACK-MIT.txt"),
+        ("ZSTANDARD-LICENSE.txt", "VELOPACK-ZSTANDARD-BSD.txt"),
+    ] {
+        fs::copy(managed_files.join(source), licenses.join(name))
+            .map_err(|error| error.to_string())?;
+    }
+    match os {
+        Os::Linux => {
+            package::copy_tree(&managed_files.join("appimage"), &licenses.join("AppImage"))
+        }
+        Os::Windows => package::copy_tree(&managed_files.join("ring"), &licenses.join("Ring")),
+        Os::Macos => Ok(()),
+    }
 }
 
 fn use_stage(target: &Target, source: &Path, input: &Path) -> Result<Value, String> {

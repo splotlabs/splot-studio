@@ -43,6 +43,7 @@ const RELEASES: &str = concat!(
 );
 const SIGNING_CONTEXT: &[u8] = b"splot-studio/update-manifest/v1\0";
 const MANIFEST_LIMIT: u64 = 16 * 1024;
+const SIGNATURE_LIMIT: u64 = 4 * (32 + 1 + 128 + 1);
 const FEED_LIMIT: u64 = 256 * 1024;
 const PACKAGE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
 
@@ -130,18 +131,20 @@ impl TrustStore {
     }
 
     fn authenticate(&self, bytes: &[u8], detached: &[u8]) -> Result<(), TrustError> {
-        let signatures = std::str::from_utf8(detached).map_err(|_| TrustError::Signature)?;
+        let signatures = std::str::from_utf8(detached)
+            .ok()
+            .and_then(|text| text.strip_suffix('\n'))
+            .ok_or(TrustError::Signature)?;
         let message = [SIGNING_CONTEXT, bytes].concat();
-        if signatures.lines().count() > 4 {
-            return Err(TrustError::Signature);
-        }
+        let mut ids = Vec::new();
         let mut authenticated = false;
-        for entry in signatures.lines() {
+        for entry in signatures.split('\n') {
             let (id, value) = entry.split_once(' ').ok_or(TrustError::Signature)?;
             let raw = unhex::<64>(value).ok_or(TrustError::Signature)?;
-            if !valid_key_id(id) {
+            if !valid_key_id(id) || ids.len() >= 4 || ids.contains(&id) {
                 return Err(TrustError::Signature);
             }
+            ids.push(id);
             authenticated |= self.0.iter().any(|(key_id, public_key)| {
                 *key_id == id
                     && signature::UnparsedPublicKey::new(&signature::ED25519, public_key)
@@ -318,7 +321,10 @@ fn stable_version(text: &str) -> Option<[u64; 3]> {
 }
 
 fn transport(timeout: Duration) -> ureq::Agent {
-    ureq::Agent::config_builder()
+    let config = ureq::Agent::config_builder();
+    #[cfg(studio_installed_update_test)]
+    let config = config.proxy(None);
+    config
         .https_only(!cfg!(studio_installed_update_test))
         .max_redirects(0)
         .max_redirects_will_error(false)
@@ -359,7 +365,7 @@ impl<'a> ReleaseRedirects<'a> {
                     .ok_or(TrustError::Redirect)?
                     .to_owned(),
             );
-        } else if !release_asset_uri(next) {
+        } else if cfg!(studio_installed_update_test) || !release_asset_uri(next) {
             return Err(TrustError::Redirect);
         }
         Ok(())
@@ -478,8 +484,11 @@ impl VerifiedSource {
         let latest = format!("{RELEASES}/latest/download/{name}.json");
         let (bytes, tag) = read_asset(&latest, MANIFEST_LIMIT, cancel)?;
         let tag = tag.ok_or(TrustError::Redirect)?;
-        let (signatures, _) =
-            read_asset(&Self::asset_url(&tag, &format!("{name}.sig")), 1024, cancel)?;
+        let (signatures, _) = read_asset(
+            &Self::asset_url(&tag, &format!("{name}.sig")),
+            SIGNATURE_LIMIT,
+            cancel,
+        )?;
         let Some(release) =
             Self::check_manifest(keys, target, installed_version, &tag, &bytes, &signatures)?
         else {

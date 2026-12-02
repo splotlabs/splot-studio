@@ -120,11 +120,12 @@ class Feed:
                     return
                 size = asset.stat().st_size
                 self.send_response(200)
-                self.send_header("Content-Length", str(size))
+                content_length = min(size, 1024 * 1024) if mode == "truncated" and name.endswith(".nupkg") else size
+                self.send_header("Content-Length", str(content_length))
                 self.end_headers()
                 with asset.open("rb") as stream:
                     try:
-                        if name.endswith(".nupkg") and mode in ("truncated", "interrupted", "corrupt"):
+                        if name.endswith(".nupkg") and mode in ("truncated", "disconnected-payload", "interrupted", "corrupt"):
                             block = stream.read(min(size, 1024 * 1024))
                             if mode == "corrupt":
                                 self.wfile.write(bytes([block[0] ^ 1]) + block[1:])
@@ -182,12 +183,21 @@ def fixture_builds(scratch, feed, lane, target, channel):
             "-c", "commit.gpgsign=false", "commit", "-am", f"Build test version {version}", cwd=source)
         if version == VERSIONS[0]:
             run("cargo", "xtask", "package", cwd=source, env=environment, timeout=3600)
+            raw_stage = source / "target/package" / f"splot-studio-{version}-unsigned-test-{lane}"
+            release_guard = subprocess.run(
+                ["cargo", "xtask", "managed-package", "--signed", "--stage", raw_stage],
+                cwd=source, env=environment, capture_output=True, timeout=180,
+            )
+            if (release_guard.returncode == 0
+                    or b"Use a production Studio build for signed packaging." not in release_guard.stderr):
+                raise ValueError(f"Signed packaging did not reject the fixture. {release_guard.stderr!r}")
         run("cargo", "xtask", "managed-package", cwd=source, env=environment, timeout=3600)
-        built, = (source / "target/managed-package").iterdir()
+        artifacts, = (source / "target/managed-package").glob("*/artifacts")
         folder = scratch / version / "artifacts"
         folder.parent.mkdir()
-        shutil.move(built / "artifacts", folder)
-        shutil.rmtree(built)
+        shutil.move(artifacts, folder)
+        for staged in (source / "target/managed-package").iterdir():
+            shutil.rmtree(staged)
         raw = sign.manifest_bytes(folder, version, channel, target)
         manifest, signature = sign.manifest_paths(folder, channel)
         manifest.write_bytes(raw)
@@ -199,7 +209,6 @@ def fixture_builds(scratch, feed, lane, target, channel):
         signature.with_name(f"wrong-target-{signature.name}").write_bytes(sign_bytes(key, scratch, wrong))
         manifest.with_name(f"malformed-{manifest.name}").write_bytes(b"{")
         signature.with_name(f"signature-{signature.name}").write_bytes(b"installed-test " + b"0" * 128 + b"\n")
-    key.unlink()
     return source
 
 
@@ -226,11 +235,12 @@ class Installation:
                 self.place.mkdir()
                 run("ditto", expanded / "1.pkg/Payload" / APP, self.place / APP)
             else:
-                self.place = Path.home() / "Applications"
+                self.place = Path("/Applications")
                 if (self.place / APP).exists():
                     raise ValueError("Use a runner without an existing copy of Splot Studio.")
-                run("installer", "-pkg", self.artifact, "-target", "CurrentUserHomeDirectory",
-                    env=self.env)
+                run("sudo", "-n", "installer", "-pkg", self.artifact, "-allowUntrusted",
+                    "-target", "/", env=self.env)
+                self.stop_pkg_launch()
         else:
             self.place.mkdir()
             shutil.copy2(self.artifact, self.image)
@@ -244,7 +254,18 @@ class Installation:
         elif sys.platform == "darwin" and not self.expand_pkg:
             app = self.place / APP
             if app.is_dir():
-                shutil.rmtree(app)
+                self.stop_pkg_launch()
+                run("sudo", "-n", "rm", "-r", "--", app)
+
+    def stop_pkg_launch(self):
+        # The pkg postinstall starts the app outside the controlled data
+        # directory. Stop that copy before starting the fixture process.
+        pattern = "^" + re.escape(str(self.app)) + "($| )"
+        result = subprocess.run(["pgrep", "-f", pattern], capture_output=True, timeout=15)
+        if result.returncode not in (0, 1):
+            result.check_returncode()
+        for pid in result.stdout.split():
+            run("sudo", "-n", "kill", "-TERM", str(int(pid)))
 
     @property
     def image(self):
@@ -292,6 +313,11 @@ class Installation:
         else:
             payload = bin_dir = self.bin
         for path, digest in metadata["payload_files"].items():
+            # The macOS installer adds a compatibility copy. The full
+            # package retains the signed manifest in Contents/Resources.
+            if (sys.platform == "darwin" and label == "upgraded"
+                    and path == f"{APP}/Contents/MacOS/sq.version" and not (payload / path).exists()):
+                continue
             if sha(payload / path) != digest:
                 raise ValueError(f"Check the installed payload digest. {path}")
         hashes = folder / "outputs.json"
@@ -310,7 +336,12 @@ class Installation:
         environment = dict(self.env)
         if marker is not None:
             environment["SPLOT_STUDIO_TEST_RESTART_MARKER"] = str(marker)
-        output = self.command("--installed-test-service", result, env=environment)
+        try:
+            output = self.command("--installed-test-service", result, env=environment)
+        except subprocess.CalledProcessError as error:
+            if result != "apply-exit" or error.returncode != 97 or b"ApplyLaunched" not in error.stdout:
+                raise
+            output = error.stdout
         print(output.decode(), end="", flush=True)
 
 
@@ -340,7 +371,7 @@ def assert_data(install, before, state):
         raise ValueError("Studio changed the journal or media during the update.")
 
 
-def legacy_seed(install, source, media, scratch, lane):
+def legacy_seed(install, source, scratch, lane):
     archive, = [file for file in (source / "target/package").glob(f"splot-studio-*-{lane}.*")
                 if file.suffix in (".gz", ".zip")]
     expanded = scratch / "legacy"
@@ -354,18 +385,23 @@ def legacy_seed(install, source, media, scratch, lane):
         exe = folder / APP / "Contents/MacOS/splot-studio"
     else:
         exe = folder / ("splot-studio.exe" if sys.platform == "win32" else "splot-studio")
-    source_path, output = media / "clip ü.mp4", media / "clip ü out.ivf"
-    run(exe, "--installed-test-seed", source_path, output, env=install.env)
+    smoke, hashes = scratch / "legacy-smoke", scratch / "legacy-hashes.json"
+    run("cargo", "xtask", "installed-smoke", exe.parent, folder / "BUILD.json",
+        smoke, hashes, cwd=source, timeout=600)
+    media = smoke / "media ä"
+    run(exe, "--installed-test-seed", media / "clip ü.mp4", media / "clip ü out.ivf",
+        env=install.env)
     state = json.loads(run(exe, "--installed-test-probe", env=install.env, capture=True))
     run(exe, "--installed-test-service", "Unmanaged", env=install.env)
-    return state
+    return state, saved_bytes(media, install.data), json.loads(hashes.read_bytes())
 
 
 def test_rejections(install, feed, source, manifest, baseline, before, state):
     for mode, reason in [
         ("disconnect", "Offline"), ("timeout", "Offline"), ("limited", "RateLimited"),
         ("malformed", "Verification"), ("wrong-target", "Verification"),
-        ("signature", "Verification"), ("truncated", "Verification"), ("corrupt", "Verification"),
+        ("signature", "Verification"), ("truncated", "Verification"),
+        ("disconnected-payload", "Offline"), ("corrupt", "Verification"),
     ]:
         feed.mode = mode
         install.service(reason)
@@ -395,9 +431,24 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
     install.verify(source, manifest, "after-interrupt")
 
     feed.mode = "healthy"
+    if sys.platform == "linux" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
+        cache = install.data / "verified-update-packages"
+        # Mount a small volume only over this fixture's cache. The normal data
+        # and media directories keep their space and permissions.
+        run("sudo", "mount", "-t", "tmpfs", "-o",
+            f"size=1m,mode=0700,uid={os.getuid()},gid={os.getgid()}", "tmpfs", cache)
+        try:
+            install.service("Storage")
+            assert_data(install, before, state)
+            install.verify(source, manifest, "after-full-storage")
+        finally:
+            run("sudo", "umount", cache)
     install.service("MediaBusy")
     assert_data(install, before, state)
     install.verify(source, manifest, "after-busy")
+    install.service("apply-corrupt")
+    assert_data(install, before, state)
+    install.verify(source, manifest, "after-apply-rejection")
     install.service("ready")
     feed.mode = "signature"
     assert_data(install, before, state)  # Restart with stale verified bytes and a pending record.
@@ -405,7 +456,7 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
     assert_data(install, before, state)
     install.verify(source, manifest, "after-stale-cache")
 
-    if sys.platform != "win32":
+    if sys.platform == "linux" or install.expand_pkg:
         permissions = install.place.stat().st_mode
         install.place.chmod(0o555)
         try:
@@ -420,26 +471,38 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
     update = feed.scratch / desired / "artifacts"
     feed.version = desired
     feed.mode = "disconnect"
-    with Installation(scratch, initial, channel, suffix, expand_pkg=expand_pkg) as install:
+    install = Installation(scratch, initial, channel, suffix, expand_pkg=expand_pkg)
+    legacy = (legacy_seed(install, source, scratch, lane)
+              if desired == VERSIONS[1] else None)
+    with install:
         media, baseline = install.verify(source, initial / "BUILD.json", "fresh")
-        if desired == VERSIONS[1]:
-            state = legacy_seed(install, source, media, scratch, lane)
+        if legacy is not None:
+            state, copies, raw_outputs = legacy
+            if raw_outputs != baseline:
+                raise ValueError("The managed installation changed the legacy encode.")
         else:
             state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
-        copies = saved_bytes(media, install.data)
+            copies = saved_bytes(media, install.data)
         assert_data(install, copies, state)
         if desired == VERSIONS[1]:
             test_rejections(install, feed, source, initial / "BUILD.json", baseline, copies, state)
         feed.mode = "healthy"
         marker = scratch / "restart-result"
-        install.service("apply", marker)
+        # Test a graceful handoff and an abrupt process exit after the
+        # native helper starts waiting for Studio.
+        result = "apply" if desired == VERSIONS[1] else "apply-exit"
+        install.service(result, marker)
         metadata = json.loads((update / "BUILD.json").read_bytes())
         wait_restart(marker, metadata, state)
         assert_data(install, copies, state)
         _, changed = install.verify(source, update / "BUILD.json", "upgraded")
         if changed != baseline:
             raise ValueError("The updated engine produced different encoded bytes.")
+        feed.version = VERSIONS[0]
+        install.service("Current")
+        assert_data(install, copies, state)
         return {"old": VERSIONS[0], "new": desired, "commit": metadata["commit"],
+                "handoff": result,
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
 
 
@@ -452,10 +515,13 @@ def main():
     if sys.platform != "linux" and not expand_pkg and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise ValueError("Use a disposable GitHub-hosted runner for native installer tests.")
     scratch = Path(sys.argv[1]).absolute()
-    scratch.mkdir()
+    scratch.mkdir(mode=0o700, parents=True)
     lane, target, channel, suffix = LANES[sys.platform]
     with Feed(scratch) as feed:
-        source = fixture_builds(scratch, feed, lane, target, channel)
+        try:
+            source = fixture_builds(scratch, feed, lane, target, channel)
+        finally:
+            (scratch / "test-key.pem").unlink(missing_ok=True)
         evidence = [
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
