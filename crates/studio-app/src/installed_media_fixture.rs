@@ -8,14 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use studio_domain::analysis::ScanOutcome;
 use studio_domain::protocol::{BuildIdentity, Envelope, Event};
 
+use crate::Opening;
+use crate::analysis::{Input, Phase};
 use crate::engine::{self, Delivery};
 use crate::journal::{self, Writer};
 use crate::queue::ItemState;
 use crate::session::{Route, Session};
 use crate::state::{AppState, Intent};
 use crate::update_service::Service;
+use crate::workspace::Workspace;
+
+const ACTIVE_MEDIA: &str = "active-media";
+const SELECTED_ROW: u64 = 1;
 
 fn write_source(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
     let source = dir.join("source.y4m");
@@ -32,9 +39,9 @@ fn write_source(dir: &Path) -> Result<(PathBuf, Vec<u8>), String> {
 /// Drives the bundled engine and production update gates without opening a GUI.
 ///
 /// # Errors
-/// Returns an error if the job fails or the update admits handoff during the job.
+/// Returns an error if media work fails or the update admits handoff during that work.
 pub fn verify(dir: &Path, service: &Service) -> Result<(), String> {
-    let dir = dir.join("active-media");
+    let dir = dir.join(ACTIVE_MEDIA);
     fs::create_dir(&dir).map_err(|error| error.to_string())?;
     let (source, media) = write_source(&dir)?;
 
@@ -114,12 +121,13 @@ pub fn verify(dir: &Path, service: &Service) -> Result<(), String> {
     let [job] = session.state().items() else {
         return Err("Studio must keep one encode job.".into());
     };
+    let output = job.destination().path.clone();
     if job.state() != ItemState::Completed
-        || !fs::metadata(&job.destination().path).is_ok_and(|info| info.len() > 0)
         || !fs::read(&source).is_ok_and(|contents| contents == media)
     {
         return Err("The encode must complete and preserve the source.".into());
     }
+    verify_analysis(&mut session, service, &output, next)?;
 
     // Exercise the same confirmed snapshot and reap checks as the controller.
     let (send, saved) = mpsc::channel();
@@ -132,8 +140,114 @@ pub fn verify(dir: &Path, service: &Service) -> Result<(), String> {
     engine::wait_for_update(&session.close_idle_workers_for_update())?;
     service.set_media_busy(session.update_busy());
     if !service.handoff_ready() {
-        return Err("Studio must permit handoff after the encode and cleanup.".into());
+        return Err("Studio must permit handoff after the media work and cleanup.".into());
     }
     session.finish_update();
+    Ok(())
+}
+
+fn verify_analysis(
+    session: &mut Session,
+    service: &Service,
+    output: &Path,
+    next: impl Fn() -> Result<(Route, Delivery), String>,
+) -> Result<(), String> {
+    service.set_media_busy(session.update_busy());
+    if !service.handoff_ready() {
+        return Err("The verified update must be ready before analyzing.".into());
+    }
+    let encoded = fs::read(output).map_err(|error| error.to_string())?;
+
+    session.dispatch(
+        Intent::WorkspaceRequested(Workspace::Analyze),
+        Instant::now(),
+    );
+    session.analysis_input(Input::Open(vec![output.to_path_buf()]));
+    loop {
+        let (route, delivery) = next()?;
+        let scan_in_progress = matches!(
+            (&route, &delivery),
+            (
+                Route::Inspect(_),
+                Delivery::Event(Envelope {
+                    body: Event::AnalysisOpenProgress { .. },
+                    ..
+                })
+            )
+        );
+        session.deliver(route, delivery, Instant::now());
+        if scan_in_progress {
+            let busy = session.update_busy();
+            service.set_media_busy(busy);
+            if !session.analysis().waiting() || !busy || service.handoff(false) {
+                return Err("Studio did not block the update during a real Analyze scan.".into());
+            }
+            break;
+        }
+        if !session.analysis().waiting() {
+            return Err("The engine did not report progress during the Analyze scan.".into());
+        }
+    }
+    while session.update_busy() {
+        let (route, delivery) = next()?;
+        session.deliver(route, delivery, Instant::now());
+    }
+    if !session.analysis().shown().is_some_and(|doc| {
+        doc.path() == output
+            && matches!(doc.phase(), Phase::Open(summary) if summary.outcome == ScanOutcome::Complete && summary.packets == 2)
+    }) || !fs::read(output).is_ok_and(|contents| contents == encoded)
+    {
+        return Err("Analyze must complete the scan and preserve the encoded file.".into());
+    }
+    session.analysis_input(Input::RowClicked(1));
+    while session.update_busy() {
+        let (route, delivery) = next()?;
+        session.deliver(route, delivery, Instant::now());
+    }
+    if !session.analysis().shown().is_some_and(|doc| {
+        doc.restore()
+            .is_some_and(|view| view.selected == Some(SELECTED_ROW) && view.digest.is_some())
+    }) {
+        return Err("Studio did not record the selected Analyze row or the file digest.".into());
+    }
+
+    Ok(())
+}
+
+/// Checks the active-media session from the restarted build.
+///
+/// # Errors
+/// Returns an error if startup cannot restore the completed job and Analyze view.
+pub fn verify_recovery(data: &Path) -> Result<(), String> {
+    let dir = data.join(ACTIVE_MEDIA);
+    if !dir.exists() {
+        return Ok(());
+    }
+    let Opening::Owner(prepared) = crate::prepare(Ok(dir)) else {
+        return Err("The restarted app could not open the saved media session.".into());
+    };
+    let startup = &prepared.startup;
+    let recovered = startup
+        .recovered
+        .as_ref()
+        .filter(|_| startup.problem.is_none())
+        .ok_or("The restarted app could not restore the saved media session.")?;
+    let [job] = recovered.items.as_slice() else {
+        return Err("The restarted app did not restore one completed encode.".into());
+    };
+    let [document] = recovered.view.documents.as_slice() else {
+        return Err("The restarted app did not restore one Analyze document.".into());
+    };
+    if job.state() != ItemState::Completed
+        || recovered.view.workspace != Workspace::Analyze
+        || recovered.view.shown != 0
+        || document.path != job.destination().path
+        || !document
+            .restore
+            .as_ref()
+            .is_some_and(|view| view.selected == Some(SELECTED_ROW) && view.digest.is_some())
+    {
+        return Err("The restarted app restored a different Analyze view.".into());
+    }
     Ok(())
 }
