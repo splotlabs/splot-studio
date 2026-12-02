@@ -739,7 +739,7 @@ fn real_traces_explain_decoded_blocks_in_the_running_window() {
 
     #[cfg(unix)]
     stop_the_trace_process(&mut rig, &launcher);
-    rig.session.shutdown();
+    let _ = rig.session.shutdown();
 }
 
 /// Ctrl+C in a list and Copy write the explanation of the selection with its

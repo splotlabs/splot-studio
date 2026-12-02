@@ -833,16 +833,23 @@ impl Controller {
         }
     }
 
+    /// Cleans up when Studio drops before the normal close path.
+    pub fn shutdown_if_running(&self) {
+        if !self.session.borrow().is_shut_down() {
+            let _ = self.shutdown();
+        }
+    }
+
     /// Stops the timers and the session (see [`Session::shutdown`]).
-    pub fn shutdown(&self) {
+    pub fn shutdown(&self) -> Result<(), String> {
         self.preset_files.invalidate();
         self.export_draft.borrow_mut().take();
         self.clock.stop();
         self.cancel_deadline.stop();
         self.resize_settle.stop();
         self.compare_resize_settle.stop();
-        self.session.borrow_mut().shutdown();
         self.report_writers.finish();
+        self.session.borrow_mut().shutdown()
     }
 }
 
