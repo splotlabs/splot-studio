@@ -3,6 +3,7 @@
 
 """Build and test three managed installers on a disposable native runner."""
 
+from contextlib import ExitStack, contextmanager
 import hashlib
 import http.server
 import json
@@ -20,7 +21,9 @@ import threading
 import time
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, build_opener
+from zipfile import ZipFile
 
+import linux_interruption
 import sign
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -638,6 +641,70 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
             install.place.chmod(permissions)
 
 
+@contextmanager
+def hold_windows_rename(path):
+    from ctypes import WinDLL, WinError, c_void_p, get_last_error, wintypes
+
+    kernel = WinDLL("kernel32", use_last_error=True)
+    open_file = kernel.CreateFileW
+    open_file.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID,
+                          wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    open_file.restype = wintypes.HANDLE
+    close = kernel.CloseHandle
+    close.argtypes = (wintypes.HANDLE,)
+    close.restype = wintypes.BOOL
+    generic_read = 0x80000000
+    share_read_write = 3
+    open_existing = 3
+    directory_handle = 0x02000000
+    handle = open_file(str(path), generic_read, share_read_write, None,
+                       open_existing, directory_handle, None)
+    if handle == c_void_p(-1).value:
+        raise WinError(get_last_error())
+    try:
+        yield
+    finally:
+        if not close(handle):
+            raise WinError(get_last_error())
+
+
+def test_windows_locked_destination(install, source, manifest, baseline, before, state):
+    if Path(sys.executable).resolve().is_relative_to(install.place.resolve()):
+        raise ValueError("Run the fixture Python outside the Studio installation.")
+    marker = install.data / "restart-result"
+    log = Path(os.environ["LOCALAPPDATA"]) / "velopack" / f"velopack_{APP_ID}.log"
+    with hold_windows_rename(install.bin):
+        # The harness process is outside the installation. The updater
+        # can stop Studio processes without closing this directory handle.
+        probe = install.scratch / "locked-rename-probe"
+        try:
+            install.bin.rename(probe)
+        except OSError as error:
+            if error.winerror != 32:  # ERROR_SHARING_VIOLATION
+                raise
+        else:
+            probe.rename(install.bin)
+            raise ValueError("The fixture handle did not block the directory rename.")
+        prior_log = log.read_bytes() if log.is_file() else b""
+        install.service("apply", restart=True)
+        wait_restart(marker, json.loads(manifest.read_bytes()), state)
+        blocked = b"Unable to start the update, because one or more running processes prevented it."
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            output = log.read_bytes() if log.is_file() else b""
+            if output.startswith(prior_log) and blocked in output[len(prior_log):]:
+                print("Velopack reported a blocked backup rename.", flush=True)
+                break
+            time.sleep(0.05)
+        else:
+            raise ValueError("Velopack did not report the expected blocked backup rename.")
+    assert_data(install, before, state)
+    _, outputs = install.verify(source, manifest, "after-locked-destination")
+    if outputs != baseline:
+        raise ValueError("The original installation changed after the blocked update.")
+    marker.unlink()
+
+
 def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
     initial = feed.scratch / VERSIONS[0] / "artifacts"
     update = feed.scratch / desired / "artifacts"
@@ -680,6 +747,8 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
         if desired == VERSIONS[1]:
             test_rejections(install, feed, source, initial / "BUILD.json", baseline, copies, state)
         feed.mode = "healthy"
+        if windows_default:
+            test_windows_locked_destination(install, source, initial / "BUILD.json", baseline, copies, state)
         marker = install.data / "restart-result"
         # Test a graceful handoff and an abrupt process exit after the
         # native helper starts waiting for Studio.
@@ -707,8 +776,110 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
                 "handoff": result, "fuse_launch": install.fuse_launch,
                 "linux_upgrade_mode": linux_upgrade_mode,
                 "windows_setup_default_destination": windows_default if sys.platform == "win32" else None,
+                "windows_locked_destination_retried": windows_default if sys.platform == "win32" else None,
                 "macos_permissions": install.macos_permissions,
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
+
+
+def wait_windows_switch_point(process, find, message):
+    deadline = time.monotonic() + 15
+    while process.poll() is None and time.monotonic() < deadline:
+        path = find()
+        if path is not None:
+            return path
+        time.sleep(0.05)
+    raise ValueError(message)
+
+
+def interrupt_windows_switch(install, helper, package, cache):
+    current = install.bin
+    temporary = cache / "VelopackTemp"
+    helper_log = install.scratch / "switch-helper.log"
+    if temporary.exists() and any(temporary.iterdir()):
+        raise ValueError("Start the interrupted apply with an empty SDK staging folder.")
+
+    def staged_tree(exclude=None):
+        trees = [path for path in temporary.glob("tmp_*") if path != exclude and path.is_dir()]
+        return trees[0] if len(trees) == 1 else None
+
+    with (ExitStack() as stage_lock,
+          (install.scratch / "switch-helper-output.log").open("wb") as output):
+        process = None
+        try:
+            with hold_windows_rename(current):
+                process = subprocess.Popen(
+                    [helper, "apply", "--package", package, "--silent", "--norestart",
+                     "--root", install.place, "--packageDir", cache, "--log", helper_log],
+                    stdout=output, stderr=subprocess.STDOUT, cwd=install.scratch, env=install.env,
+                )
+                prepared = wait_windows_switch_point(
+                    process, staged_tree, "The native updater did not create its staging directory."
+                )
+                stage_lock.enter_context(hold_windows_rename(prepared))
+            # The first rename can now run. The second rename stays blocked
+            # while the harness holds the prepared directory open.
+            def backup_after_switch():
+                if current.exists() or not helper_log.is_file():
+                    return None
+                if b"Replacing current dir with" not in helper_log.read_bytes():
+                    return None
+                return staged_tree(exclude=prepared)
+
+            backup = wait_windows_switch_point(
+                process, backup_after_switch, "The updater did not reach the blocked second rename."
+            )
+            print("Stopping the fixture updater between its two directory renames.", flush=True)
+            process.kill()
+            process.wait(timeout=15)
+            return backup
+        finally:
+            if process is not None and process.poll() is None:
+                process.kill()
+                process.wait(timeout=15)
+
+
+def test_windows_switch_repair(scratch, source, feed, channel, suffix):
+    initial = feed.scratch / VERSIONS[0] / "artifacts"
+    update = feed.scratch / VERSIONS[1] / "artifacts"
+    feed.mode, feed.version = "healthy", VERSIONS[1]
+    with Installation(scratch, initial, channel, suffix, expand_pkg=False) as install:
+        media, baseline = install.verify(source, initial / "BUILD.json", "fresh")
+        state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
+        copies = saved_bytes(media, install.data)
+        next_build = json.loads((update / "BUILD.json").read_bytes())
+        cache = install.data / "verified-update-packages"
+        name = f"{APP_ID}-{VERSIONS[1]}-{channel}-full.nupkg"
+        install.service("ready")
+        package = cache / name
+        if sha(package) != next_build["artifacts"][name]:
+            raise ValueError("The verified switch package does not match the finalized artifact.")
+        helper = scratch / "switch-helper.exe"
+        with ZipFile(package) as archive:
+            helper.write_bytes(archive.read("lib/app/Squirrel.exe"))
+        if sha(helper) != next_build["payload_files"]["Squirrel.exe"]:
+            raise ValueError("The switch helper does not match the verified package.")
+        backup = interrupt_windows_switch(install, helper, package, cache)
+        if install.bin.exists():
+            raise ValueError("The stopped update left an unexpected current directory.")
+        previous = json.loads((initial / "BUILD.json").read_bytes())
+        for path, digest in previous["payload_files"].items():
+            installed_file = (install.place / WINDOWS_ROOT_EXECUTABLES[path]
+                              if path in WINDOWS_ROOT_EXECUTABLES else backup / path)
+            if sha(installed_file) != digest:
+                raise ValueError(f"Check the original payload after interrupted apply. {installed_file}")
+        if any(sha(path) != digest for path, digest in copies.items()):
+            raise ValueError("The interrupted update changed fixture data.")
+
+        setup = update / install.artifact.name
+        if sha(setup) != next_build["artifacts"][setup.name]:
+            raise ValueError("The repair Setup does not match the finalized artifact.")
+        run(setup, "--silent", "--installto", install.place, env=install.env)
+        assert_data(install, copies, state)
+        _, outputs = install.verify(source, update / "BUILD.json", "repaired")
+        if outputs != baseline:
+            raise ValueError("The repaired installation changed the output.")
+        return {"old_commit": previous["commit"], "repaired_commit": next_build["commit"],
+                "setup_sha256": next_build["artifacts"][setup.name]}
 
 
 def test_macos_privileged_override(scratch, source, feed, lane, channel, suffix):
@@ -733,6 +904,82 @@ def test_macos_privileged_override(scratch, source, feed, lane, channel, suffix)
         raise ValueError("The privileged override fixture has not been removed.")
     return {"outcome": "installed-read-only" if install.macos_override_installed else "refused",
             "permissions": install.macos_permissions}
+
+
+def test_linux_native_interruption(scratch, source, feed, channel, suffix, phase):
+    old_version, new_version, _ = VERSIONS
+    initial = feed.scratch / old_version / "artifacts"
+    update = feed.scratch / new_version / "artifacts"
+    feed.mode, feed.version = "healthy", new_version
+    old_manifest, new_manifest = initial / "BUILD.json", update / "BUILD.json"
+    with Installation(scratch, initial, channel, suffix, expand_pkg=False) as install:
+        media, baseline = install.verify(source, old_manifest, "before-helper-interrupt")
+        state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
+        copies = saved_bytes(media, install.data)
+        old_image = sha(install.artifact)
+        new_image = sha(update / install.artifact.name)
+        evidence = linux_interruption.interrupt(install, old_image, new_image, phase)
+        expected = old_image if phase == "before" else new_image
+        if evidence != {"phase": phase, "installed": expected} or sha(install.image) != expected:
+            raise ValueError("The interrupted AppImage does not match the expected release.")
+        assert_data(install, copies, state)
+        manifest = old_manifest if phase == "before" else new_manifest
+        _, recovered = install.verify(source, manifest, "after-helper-interrupt")
+        if recovered != baseline:
+            raise ValueError("The recovered engine changed the encoded bytes.")
+        if phase == "before":
+            install.service("apply", restart=True)
+            wait_restart(install.data / "restart-result", json.loads(new_manifest.read_bytes()), state)
+            _, retried = install.verify(source, new_manifest, "after-helper-retry")
+            if retried != baseline:
+                raise ValueError("The update retry changed the encoded bytes.")
+        install.service("Current")
+        assert_data(install, copies, state)
+        return {**evidence, "old_appimage_sha256": old_image, "new_appimage_sha256": new_image,
+                "retry_passed": phase == "before", "output_sha256": recovered}
+
+
+def test_linux_cross_filesystem_repair(scratch, source, feed, channel, suffix):
+    old_version, new_version, _ = VERSIONS
+    initial = feed.scratch / old_version / "artifacts"
+    update = feed.scratch / new_version / "artifacts"
+    install = Installation(scratch, initial, channel, suffix, expand_pkg=False)
+    original, repair = install.artifact, update / install.artifact.name
+    old_manifest, new_manifest = initial / "BUILD.json", update / "BUILD.json"
+    old_hash = json.loads(old_manifest.read_bytes())["artifacts"][original.name]
+    new_hash = json.loads(new_manifest.read_bytes())["artifacts"][repair.name]
+    required = 2 * max(original.stat().st_size, repair.stat().st_size)
+    with linux_interruption.separate_installation(scratch, required) as place:
+        if place is None:
+            raise ValueError("The hosted recovery test needs a second executable filesystem with enough space.")
+        install.place = place
+        feed.mode, feed.version = "healthy", new_version
+        with install:
+            media, baseline = install.verify(source, old_manifest, "before-cross-filesystem")
+            state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
+            copies = saved_bytes(media, install.data)
+            evidence = linux_interruption.interrupt(install, old_hash, new_hash, "cross-copy")
+            if evidence["installed"] != sha(install.image) or evidence["installed"] in (old_hash, new_hash):
+                raise ValueError("The interrupted installation does not contain the observed partial AppImage.")
+            if any(sha(path) != digest for path, digest in copies.items()):
+                raise ValueError("The interrupted copy changed the fixture's journal or media.")
+
+            # Repair from the already verified release without starting the
+            # damaged image or moving, replacing or deleting any user data.
+            repaired = install.image.with_suffix(".repair")
+            shutil.copyfile(repair, repaired)
+            repaired.chmod(0o755)
+            if sha(repaired) != new_hash:
+                raise ValueError("The repair AppImage does not match the release.")
+            repaired.replace(install.image)
+            assert_data(install, copies, state)
+            _, recovered = install.verify(source, new_manifest, "after-cross-filesystem-repair")
+            if recovered != baseline:
+                raise ValueError("The repaired engine changed the encoded bytes.")
+            install.service("Current")
+            assert_data(install, copies, state)
+            return {**evidence, "outcome": "repaired", "repaired_appimage_sha256": new_hash,
+                    "output_sha256": recovered}
 
 
 def main():
@@ -769,6 +1016,19 @@ def main():
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
         ]
+        windows_switch = (
+            test_windows_switch_repair(scratch / "install-switch", source, feed, channel, suffix)
+            if sys.platform == "win32" else None
+        )
+        linux_replacement_interruption = [
+            test_linux_native_interruption(scratch / ("interrupt-" + phase), source, feed,
+                                           channel, suffix, phase)
+            for phase in ("before", "after")
+        ] if sys.platform == "linux" else None
+        linux_cross_filesystem_repair = (
+            test_linux_cross_filesystem_repair(scratch / "cross-filesystem-repair", source, feed, channel, suffix)
+            if sys.platform == "linux" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted" else None
+        )
         macos_override = (
             test_macos_privileged_override(scratch / "install-privileged", source, feed, lane, channel, suffix)
             if sys.platform == "darwin" and not expand_pkg else None
@@ -786,6 +1046,9 @@ def main():
         "installer": suffix,
         "pkg_expanded_without_installer": expand_pkg,
         "macos_privileged_override": macos_override,
+        "windows_switch_repair": windows_switch,
+        "linux_replacement_interruption": linux_replacement_interruption,
+        "linux_cross_filesystem_repair": linux_cross_filesystem_repair,
         "upgrades": evidence,
     }
     text = json.dumps(report, indent=2)
