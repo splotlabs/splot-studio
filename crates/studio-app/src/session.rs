@@ -1760,14 +1760,13 @@ impl Session {
         }
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);
+        self.persist();
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        if !self.shut_down {
-            let _ = self.shutdown();
-        }
+        self.stop_workers();
     }
 }
 
@@ -1838,6 +1837,32 @@ mod tests {
         };
         assert_eq!(saved.view.workspace, journal::JournalWorkspace::Compare);
         assert_eq!(saved, session.journal_snapshot(session.view()));
+        Ok(())
+    }
+
+    #[test]
+    fn final_journal_drop_skips_a_rewrite_of_an_unchanged_snapshot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("final-journal-drop");
+        let folder = scratch.path("data");
+        fs::create_dir(&folder)?;
+        let (send, receive) = std::sync::mpsc::channel();
+        let writer = Writer::spawn(folder.join(journal::FILE_NAME), move |result| {
+            let _ = send.send(result);
+        })?;
+        let session = Session::new(
+            AppState::new(Startup::default()),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+        session.confirm_journal()?;
+        fs::rename(&folder, scratch.path("saved"))?;
+        fs::write(&folder, b"cannot write into this file")?;
+
+        drop(session);
+
+        assert!(receive.try_recv().is_err());
         Ok(())
     }
 
