@@ -245,20 +245,28 @@ impl Studio {
 
     /// Runs the event loop until the window closes or Quit, then records a
     /// converting file as interrupted, stops its worker and reaps it.
-    /// Encoding never continues in the background.
+    /// Encoding never continues in the background. Shows a notice if the
+    /// final journal save fails.
     ///
     /// # Errors
-    /// Returns the event loop's [`slint::PlatformError`].
+    /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run(self) -> Result<(), slint::PlatformError> {
         let result = self.window.run();
-        self.ctl.shutdown();
+        let save = self.ctl.shutdown();
+        drop(self);
+        if let Err(message) = save {
+            eprintln!("{APP_NAME}: cannot save the final session. {message}");
+            if result.is_ok() {
+                show_notice("Splot Studio could not save the session", &message)?;
+            }
+        }
         result
     }
 }
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        self.ctl.shutdown();
+        self.ctl.shutdown_if_running();
     }
 }
 

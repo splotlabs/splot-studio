@@ -411,7 +411,7 @@ mod tests {
             &destination,
             &folder,
         );
-        session.shutdown();
+        session.shutdown()?;
         drop(session);
         let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
             return Err("the journal does not load".into());
@@ -466,7 +466,7 @@ mod tests {
             &destination,
             &partial,
         );
-        session.shutdown();
+        session.shutdown()?;
         drop(session);
         let journal::Loaded::Found(saved) = journal::load(&journal_path) else {
             return Err("the journal does not load".into());

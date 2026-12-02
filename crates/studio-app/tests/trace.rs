@@ -522,7 +522,9 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
 
     // After a restart the journal gives the capture request and the summary
     // back. The check is not remembered: Studio reads the files again.
-    rig.session.shutdown();
+    rig.session
+        .shutdown()
+        .unwrap_or_else(|e| unreachable!("{e}"));
     drop(rig);
     let text = fs::read_to_string(scratch.journal()).unwrap_or_else(|e| unreachable!("{e}"));
     let text: String = text.split_whitespace().collect();
@@ -547,5 +549,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     );
     assert!(rig.global().get_verdict().contains("the source changed"));
 
-    rig.session.shutdown();
+    rig.session
+        .shutdown()
+        .unwrap_or_else(|e| unreachable!("{e}"));
 }
