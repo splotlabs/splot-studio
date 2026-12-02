@@ -10,7 +10,7 @@
 git-fetch-with-cli = true
 
 [alias]
-xtask = "run --package xtask --"
+xtask = "run --locked --package xtask --"
 
 # Development opt-in: commands run through Cargo (`cargo run`, `cargo test`)
 # may use the FFmpeg installed on this machine. A packaged engine started

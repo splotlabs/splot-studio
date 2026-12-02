@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 use crate::inspect::{self, Linked};
 use crate::notices;
+use crate::release::{self, VERSION};
 use crate::run::{capture, root};
 use crate::sha256;
 
@@ -43,6 +44,10 @@ pub struct Target {
     pub triple: &'static str,
     /// The name used by `native/ffmpeg/build.sh` and in archive names.
     pub name: &'static str,
+    /// The stable Velopack channel.
+    pub channel: &'static str,
+    /// The stable download alias for the signed installer.
+    pub download_alias: &'static str,
     /// Its operating system.
     pub os: Os,
     /// The engine's `-C target-cpu`, `None` for the target's default.
@@ -69,22 +74,28 @@ impl Target {
 
 /// The three release lanes. x86-64 engines require x86-64-v3 (owner
 /// decision, 2026-11-21); the app checks it before starting one.
-const TARGETS: [Target; 3] = [
+pub(crate) const TARGETS: [Target; 3] = [
     Target {
         triple: "x86_64-unknown-linux-gnu",
         name: "linux-x86_64",
+        channel: "linux-x64-stable",
+        download_alias: "splot-studio-linux-x86_64.AppImage",
         os: Os::Linux,
         engine_cpu: Some("x86-64-v3"),
     },
     Target {
         triple: "x86_64-pc-windows-msvc",
         name: "windows-x86_64",
+        channel: "win-x64-stable",
+        download_alias: "splot-studio-windows-x86_64-setup.exe",
         os: Os::Windows,
         engine_cpu: Some("x86-64-v3"),
     },
     Target {
         triple: "aarch64-apple-darwin",
         name: "macos-arm64",
+        channel: "osx-arm64-stable",
+        download_alias: "splot-studio-macos-arm64.pkg",
         os: Os::Macos,
         engine_cpu: None,
     },
@@ -152,9 +163,9 @@ pub struct Package {
 /// Builds, stages and archives the package for the host target.
 pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let target = host()?;
+    release::check_workspace()?;
     let root = root();
     let out = root.join("target").join("package");
-    let version = env!("CARGO_PKG_VERSION");
     let commit = capture("git", &["rev-parse", "HEAD"])?.trim().to_owned();
     let dirty = !capture("git", &["status", "--porcelain"])?
         .trim()
@@ -181,10 +192,12 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
         target.engine_cpu,
         &build_commit,
     )?;
-    check_cpu_list(target, &app)?;
+    let app_version = release::executable_version(&app, "splot-studio")?;
+    release::executable_version(&engine, "splot-studio-engine")?;
+    check_cpu_list(target, &app_version)?;
 
     let name = format!(
-        "splot-studio-{version}-unsigned-test{}-{}",
+        "splot-studio-{VERSION}-unsigned-test{}-{}",
         if placeholder {
             "-placeholder-ffmpeg"
         } else {
@@ -198,13 +211,15 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let files = hashes(&stage)?;
     let build = json!({
         "name": "Splot Studio",
-        "version": version,
+        "version": VERSION,
         "label": "unsigned test build",
         "commit": commit,
         "dirty": dirty,
         "commit_time_unix": stamp,
         "target": target.triple,
         "package_target": target.name,
+        "channel": target.channel,
+        "download_alias": target.download_alias,
         "rustc": rustc,
         "profile": "release",
         "protocol_version": protocol,
@@ -239,7 +254,6 @@ fn stage_folder(
     ffmpeg: &Ffmpeg,
 ) -> Result<(Layout, notices::Written, &'static str), String> {
     let root = root();
-    let version = env!("CARGO_PKG_VERSION");
     if stage.exists() {
         fs::remove_dir_all(stage).map_err(|e| format!("cannot clear {}: {e}", stage.display()))?;
     }
@@ -268,14 +282,14 @@ fn stage_folder(
     );
     let signing = match target.os {
         Os::Macos => {
-            bundle(stage, version)?;
+            bundle(stage, VERSION)?;
             "unsigned: ad-hoc signature only (codesign --sign -); no Developer ID, not notarized"
         }
         Os::Linux | Os::Windows => "unsigned",
     };
     let readme = fs::read_to_string(root.join("packaging/README.txt"))
         .map_err(|e| format!("cannot read packaging/README.txt: {e}"))?
-        .replace("@VERSION@", version)
+        .replace("@VERSION@", VERSION)
         .replace("@TARGET@", target.name)
         .replace(
             "@SIGNING_NOTE@",
@@ -500,11 +514,10 @@ fn cargo_home() -> PathBuf {
 }
 
 /// The app's list of checked features must be rustc's `x86-64-v3` set.
-fn check_cpu_list(target: &Target, app: &Path) -> Result<(), String> {
+fn check_cpu_list(target: &Target, text: &str) -> Result<(), String> {
     let Some(cpu) = target.engine_cpu else {
         return Ok(());
     };
-    let text = capture(app.as_os_str(), &["--version"])?;
     let prefix = format!("engine CPU floor: {cpu}; checked: ");
     let checked: Vec<&str> = text
         .lines()

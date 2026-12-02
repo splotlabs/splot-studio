@@ -32,6 +32,10 @@ FFmpeg under `work/<target>/`, checks the result, and writes `out/<target>/`:
   replace the pair, and the IJG credit FFmpeg's licence asks for).
 
 `work/` and `out/` are ignored by Git; sources and binaries are never committed.
+The package workflow also runs `build.sh --fetch-sources DESTINATION` once on
+Linux and uploads the two hash-checked archives as a workflow artifact. This
+step runs even when the FFmpeg binary cache is warm. It uses the same pinned
+URLs, hashes and download cache as the native build.
 
 Tools the script needs (beyond a shell, `curl`, `tar` with xz and `sha256sum`
 or `shasum`):
