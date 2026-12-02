@@ -7,10 +7,14 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::package::{self, TARGETS};
+use crate::package::{self, TARGETS, Target};
 use crate::run::{capture, capture_cargo};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+/// The Velopack package ID for all release lanes.
+pub const PACKAGE_ID: &str = "SplotLabs.SplotStudio";
+/// The macOS application bundle identifier.
+pub const MACOS_BUNDLE_ID: &str = "io.github.splotlabs.studio";
 
 /// Confirm the workspace versions and require Cargo.lock to resolve as written.
 pub fn check_workspace() -> Result<(), String> {
@@ -105,24 +109,34 @@ fn check_executable_version(text: &str, name: &str, version: &str) -> Result<(),
 
 pub fn run(args: &[&str]) -> Result<(), String> {
     let (mut lane, mut triple, mut tag, mut previous) = (None, None, None, None);
-    let (pairs, remainder) = args.as_chunks::<2>();
-    for &[option, value] in pairs {
+    let mut all_targets = false;
+    let mut args = args.iter().copied();
+    while let Some(option) = args.next() {
         let slot = match option {
-            "--lane" if triple.is_none() => &mut lane,
-            "--target" if lane.is_none() => &mut triple,
+            "--all-targets" if !all_targets && lane.is_none() && triple.is_none() => {
+                all_targets = true;
+                continue;
+            }
+            "--lane" if !all_targets && triple.is_none() => &mut lane,
+            "--target" if !all_targets && lane.is_none() => &mut triple,
             "--tag" => &mut tag,
             "--previous-stable" => &mut previous,
             _ => return Err(format!("Invalid release-contract option {option:?}.")),
         };
+        let value = args
+            .next()
+            .ok_or_else(|| format!("Supply a value for {option:?}."))?;
         if slot.replace(value).is_some() {
             return Err(format!("Supply {option} once."));
         }
     }
-    if let [option] = remainder {
-        return Err(format!("Supply a value for {option:?}."));
-    }
-
     check_tags(VERSION, tag, previous)?;
+    if all_targets {
+        check_workspace()?;
+        let contracts = TARGETS.iter().map(contract).collect::<Vec<_>>();
+        println!("{}", json!(contracts));
+        return Ok(());
+    }
     let target = if let Some(triple) = triple {
         TARGETS
             .iter()
@@ -142,18 +156,21 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     };
 
     check_workspace()?;
-    println!(
-        "{}",
-        json!({
-            "version": VERSION,
-            "tag": format!("v{VERSION}"),
-            "package_target": target.name,
-            "target": target.triple,
-            "channel": target.channel,
-            "download_alias": target.download_alias,
-        })
-    );
+    println!("{}", contract(target));
     Ok(())
+}
+
+fn contract(target: &Target) -> Value {
+    json!({
+        "version": VERSION,
+        "package_id": PACKAGE_ID,
+        "bundle_id": MACOS_BUNDLE_ID,
+        "tag": format!("v{VERSION}"),
+        "package_target": target.name,
+        "target": target.triple,
+        "channel": target.channel,
+        "download_alias": target.download_alias,
+    })
 }
 
 #[cfg(test)]

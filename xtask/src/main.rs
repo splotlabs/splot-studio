@@ -34,10 +34,11 @@ usage:
                               target/package/; FFmpeg from native/ffmpeg/out/<target>/,
                               or DIR for a placeholder package that must not be shipped;
                               --smoke runs the smoke test on it afterwards
-    cargo xtask release-contract [--lane NAME | --target TRIPLE]
+    cargo xtask release-contract [--lane NAME | --target TRIPLE | --all-targets]
                               [--tag TAG [--previous-stable TAG]]
                               check the stable version and print the release contract
                               --lane checks this host. --target selects any supported target.
+                              --all-targets prints a JSON array of release lanes.
     cargo xtask smoke [ARCHIVE] unpack a package and run it with a clean environment
     cargo xtask engine-identity build the engine portable and at the release CPU floor
                               (x86-64 only), encode the same sources with both and

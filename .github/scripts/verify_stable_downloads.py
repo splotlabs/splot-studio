@@ -15,11 +15,6 @@ from urllib.parse import urljoin
 
 ROOT = Path(__file__).resolve().parents[2]
 RELEASES = "https://github.com/splotlabs/splot-studio/releases"
-TARGETS = (
-    "x86_64-pc-windows-msvc",
-    "aarch64-apple-darwin",
-    "x86_64-unknown-linux-gnu",
-)
 ATTEMPTS = 3
 CHUNK_SIZE = 64 * 1024
 
@@ -35,11 +30,15 @@ def fingerprint(stream, max_size=None):
     return size, digest.hexdigest()
 
 
-def check_responses(headers, latest_url, expected_url):
-    blocks = [
+def response_blocks(headers):
+    return [
         block for block in headers.replace(b"\r\n", b"\n").split(b"\n\n")
         if block.startswith(b"HTTP/")
     ]
+
+
+def check_latest_response(headers, latest_url, expected_url):
+    blocks = response_blocks(headers)
     if not blocks:
         raise ValueError("The latest URL did not return HTTP headers.")
     status_line, _, fields = blocks[0].partition(b"\n")
@@ -54,47 +53,57 @@ def check_responses(headers, latest_url, expected_url):
         raise ValueError("The latest URL did not return a redirect.")
     if len(locations) != 1 or urljoin(latest_url, locations[0].decode("ascii")) != expected_url:
         raise ValueError(f"The latest URL did not redirect to {expected_url}.")
-    if blocks[-1].splitlines()[0].split()[1:2] != [b"200"]:
-        raise ValueError("The installer URL did not return HTTP 200.")
+
+
+def get(url, headers, max_size, protocol, redirects):
+    with subprocess.Popen(
+        [
+            "curl", "--disable", "--silent", "--show-error", "--fail",
+            *redirects, "--suppress-connect-headers",
+            "--proto", protocol, "--proto-redir", protocol,
+            "--connect-timeout", "10", "--max-time", "120",
+            "--max-filesize", str(max_size), "--dump-header", str(headers),
+            "--output", "-", url,
+        ],
+        stdout=subprocess.PIPE,
+    ) as process:
+        try:
+            actual = fingerprint(process.stdout, max_size=max_size)
+        except BaseException:
+            process.kill()
+            raise
+        if process.wait():
+            raise ValueError("curl could not get the public installer.")
+    return actual
 
 
 def check_download(latest_url, expected_url, expected, protocol="=https"):
     with tempfile.TemporaryDirectory() as temporary:
         headers = Path(temporary) / "headers"
-        with subprocess.Popen(
-            [
-                "curl", "--disable", "--silent", "--show-error", "--fail",
-                "--location", "--max-redirs", "4", "--suppress-connect-headers",
-                "--proto", protocol, "--proto-redir", protocol,
-                "--connect-timeout", "10", "--max-time", "120",
-                "--max-filesize", str(expected[0]), "--dump-header", str(headers),
-                "--output", "-", latest_url,
-            ],
-            stdout=subprocess.PIPE,
-        ) as process:
-            try:
-                actual = fingerprint(process.stdout, max_size=expected[0])
-            except BaseException:
-                process.kill()
-                raise
-            if process.wait():
-                raise ValueError("curl could not get the public installer.")
-        check_responses(headers.read_bytes(), latest_url, expected_url)
+        get(latest_url, headers, CHUNK_SIZE, protocol, [])
+        check_latest_response(headers.read_bytes(), latest_url, expected_url)
+
+        actual = get(expected_url, headers, expected[0], protocol, ["--location", "--max-redirs", "3"])
+        blocks = response_blocks(headers.read_bytes())
+        if not blocks or blocks[-1].splitlines()[0].split()[1:2] != [b"200"]:
+            raise ValueError("The installer URL did not return HTTP 200.")
     if actual != expected:
         raise ValueError("The public download differs from the local installer.")
 
 
 def local_installers(tag, directory):
+    output = subprocess.check_output(
+        ["cargo", "xtask", "release-contract", "--all-targets", "--tag", tag],
+        cwd=ROOT,
+        timeout=120,
+    )
+    contracts = json.loads(output)
+    if not isinstance(contracts, list) or not contracts:
+        raise ValueError("The release contract returned no targets.")
     installers = {}
-    for target in TARGETS:
-        output = subprocess.check_output(
-            ["cargo", "xtask", "release-contract", "--target", target, "--tag", tag],
-            cwd=ROOT,
-            timeout=120,
-        )
-        contract = json.loads(output)
-        if contract["tag"] != tag or contract["target"] != target:
-            raise ValueError("The release contract returned the wrong tag or target.")
+    for contract in contracts:
+        if not isinstance(contract, dict) or contract.get("tag") != tag:
+            raise ValueError("The release contract returned the wrong tag.")
         alias = contract["download_alias"]
         if not isinstance(alias, str) or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", alias):
             raise ValueError("The release contract returned an invalid alias.")

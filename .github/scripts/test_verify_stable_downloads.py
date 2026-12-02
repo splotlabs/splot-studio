@@ -13,7 +13,7 @@ from threading import Thread
 import unittest
 from unittest.mock import patch
 
-from verify_stable_downloads import TARGETS, check_download, local_installers, verify
+from verify_stable_downloads import check_download, local_installers, verify
 
 INSTALLER = b"final installer bytes"
 EXPECTED = (len(INSTALLER), hashlib.sha256(INSTALLER).hexdigest())
@@ -24,6 +24,7 @@ CDN = "/cdn/installer"
 
 class Server(BaseHTTPRequestHandler):
     def do_GET(self):
+        self.server.requests.append(self.path)
         status, location, body = self.server.responses[self.path]
         self.send_response(status)
         if location:
@@ -41,13 +42,15 @@ class LocalInstallers(unittest.TestCase):
     def test_reads_each_alias_from_the_release_contract(self):
         tag = "v1.2.3"
 
-        def contract(command, **_kwargs):
-            self.assertEqual(command[:4], ["cargo", "xtask", "release-contract", "--target"])
-            self.assertEqual(command[-2:], ["--tag", tag])
-            target = command[4]
-            return json.dumps({"tag": tag, "target": target, "download_alias": target + ".installer"})
+        aliases = {f"{target}.installer": EXPECTED for target in ("first", "second", "additional")}
+        contracts = [{"tag": tag, "download_alias": alias} for alias in aliases]
 
-        aliases = {target + ".installer": EXPECTED for target in TARGETS}
+        def contract(command, **_kwargs):
+            self.assertEqual(
+                command, ["cargo", "xtask", "release-contract", "--all-targets", "--tag", tag],
+            )
+            return json.dumps(contracts)
+
         with TemporaryDirectory() as temporary:
             directory = Path(temporary)
             for alias in aliases:
@@ -56,15 +59,16 @@ class LocalInstallers(unittest.TestCase):
                 self.assertEqual(local_installers(tag, directory), aliases)
 
     def test_rejects_contract_for_wrong_tag(self):
-        contract = json.dumps({"tag": "v1.2.2"})
+        contract = json.dumps([{"tag": "v1.2.2"}])
         with patch("verify_stable_downloads.subprocess.check_output", return_value=contract):
-            with self.assertRaisesRegex(ValueError, "returned the wrong tag or target"):
+            with self.assertRaisesRegex(ValueError, "returned the wrong tag"):
                 local_installers("v1.2.3", Path("."))
 
 
 class PublicDownloads(unittest.TestCase):
     def setUp(self):
         self.server = HTTPServer(("127.0.0.1", 0), Server)
+        self.server.requests = []
         self.server.responses = {
             LATEST: (302, RELEASE, b""),
             RELEASE: (302, CDN, b""),
@@ -90,6 +94,7 @@ class PublicDownloads(unittest.TestCase):
         self.server.responses[old] = (302, CDN, b"")
         with self.assertRaisesRegex(ValueError, "did not redirect to"):
             self.check()
+        self.assertEqual(self.server.requests, [LATEST])
 
     def test_direct_response_with_identical_bytes(self):
         self.server.responses[LATEST] = (200, None, INSTALLER)

@@ -85,6 +85,7 @@ fetch() {
     fi
     rm -f "$file" "$file.part"
     curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
+        --connect-timeout 10 --max-time 120 \
         --silent --show-error --output "$file.part" "$url"
     local got
     got=$(sha256 "$file.part")

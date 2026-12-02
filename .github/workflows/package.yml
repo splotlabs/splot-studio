@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       previous-stable:
-        description: Previous stable tag (leave empty for the first stable release).
+        description: Previous stable tag. Specify none for the first stable release.
         type: string
         required: false
   pull_request:
@@ -96,8 +96,17 @@ jobs:
           PREVIOUS_STABLE: ${{ inputs.previous-stable }}
         run: |
           args=(--lane "$PACKAGE_LANE")
-          if [[ "$REF_TYPE" == tag ]]; then args+=(--tag "$REF_NAME"); fi
-          if [[ -n "$PREVIOUS_STABLE" ]]; then args+=(--previous-stable "$PREVIOUS_STABLE"); fi
+          if [[ "$REF_TYPE" == tag ]]; then
+            if [[ -z "$PREVIOUS_STABLE" ]]; then
+              echo "Specify the previous stable tag. Specify none for the first stable release." >&2
+              exit 1
+            fi
+            args+=(--tag "$REF_NAME")
+            if [[ "$PREVIOUS_STABLE" != none ]]; then args+=(--previous-stable "$PREVIOUS_STABLE"); fi
+          elif [[ -n "$PREVIOUS_STABLE" ]]; then
+            echo "Select a stable tag to check the previous stable version." >&2
+            exit 1
+          fi
           cargo xtask release-contract "${args[@]}"
 
       # GUI build (fontconfig.pc, see ci.yml) and the FFmpeg build tools from
@@ -139,6 +148,15 @@ jobs:
       - name: Prepare pinned FFmpeg and dav1d source archives
         if: matrix.name == 'linux-x86_64'
         run: native/ffmpeg/build.sh --fetch-sources target/package/source-archives
+
+      - name: Keep pinned native source archives
+        if: matrix.name == 'linux-x86_64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: splot-studio-native-source-archives
+          path: target/package/source-archives/
+          if-no-files-found: error
+          retention-days: 14
 
       - name: Build FFmpeg from source (Linux, macOS)
         if: steps.ffmpeg-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
@@ -215,14 +233,5 @@ jobs:
             target/package/splot-studio-*.tar.gz
             target/package/splot-studio-*.zip
             target/package/splot-studio-*.sha256
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Keep pinned native source archives
-        if: matrix.name == 'linux-x86_64'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        with:
-          name: splot-studio-native-source-archives
-          path: target/package/source-archives/
           if-no-files-found: error
           retention-days: 14

@@ -22,7 +22,7 @@ use serde_json::{Value, json};
 
 use crate::inspect::{self, Linked};
 use crate::notices;
-use crate::release::{self, VERSION};
+use crate::release::{self, MACOS_BUNDLE_ID, PACKAGE_ID, VERSION};
 use crate::run::{capture, root};
 use crate::sha256;
 
@@ -212,6 +212,8 @@ pub fn run(ffmpeg_dir: Option<PathBuf>) -> Result<Package, String> {
     let build = json!({
         "name": "Splot Studio",
         "version": VERSION,
+        "package_id": PACKAGE_ID,
+        "bundle_id": MACOS_BUNDLE_ID,
         "label": "unsigned test build",
         "commit": commit,
         "dirty": dirty,
@@ -282,7 +284,7 @@ fn stage_folder(
     );
     let signing = match target.os {
         Os::Macos => {
-            bundle(stage, VERSION)?;
+            bundle(stage)?;
             "unsigned: ad-hoc signature only (codesign --sign -); no Developer ID, not notarized"
         }
         Os::Linux | Os::Windows => "unsigned",
@@ -759,22 +761,26 @@ fn layout_text(target: &Target) -> &'static str {
     }
 }
 
+/// Renders the macOS property list from the stable release contract.
+pub(crate) fn macos_plist() -> Result<String, String> {
+    let plist = include_str!("../../packaging/macos/Info.plist")
+        .replace("@BUNDLE_ID@", MACOS_BUNDLE_ID)
+        .replace("@VERSION@", VERSION)
+        .replace("@MIN_MACOS@", MIN_MACOS);
+    if let Some(left) = placeholder_in(&plist) {
+        return Err(format!("Replace {left} in the Info.plist template."));
+    }
+    Ok(plist)
+}
+
 /// Writes `Info.plist`, then signs ad hoc from the inside out: every nested
 /// executable, then the bundle, which seals the main executable and the
 /// resources. Apple silicon runs no unsigned code at all; an ad-hoc
 /// signature is not an identity and does not satisfy Gatekeeper.
-fn bundle(stage: &Path, version: &str) -> Result<(), String> {
+fn bundle(stage: &Path) -> Result<(), String> {
     let app = stage.join(MAC_APP);
-    let template = fs::read_to_string(root().join("packaging/macos/Info.plist"))
-        .map_err(|e| format!("cannot read packaging/macos/Info.plist: {e}"))?;
-    let plist = template
-        .replace("@VERSION@", version)
-        .replace("@MIN_MACOS@", MIN_MACOS);
-    if let Some(left) = placeholder_in(&plist) {
-        return Err(format!("Info.plist template: {left} was not replaced"));
-    }
     let path = app.join("Contents/Info.plist");
-    write(&path, &plist)?;
+    write(&path, &macos_plist()?)?;
     capture("plutil", &["-lint", &path.to_string_lossy()])?;
     copy(
         &root().join("packaging/macos/AppIcon.icns"),
