@@ -168,24 +168,39 @@ fn wide(path: &Path) -> io::Result<Vec<u16>> {
     Ok(name.into_iter().chain([0]).collect())
 }
 
-/// Check every directory in lexical order before opening its child.
-fn ancestors(path: &Path, principals: &Principals) -> io::Result<()> {
+fn local_drive(path: &Path) -> io::Result<u8> {
     let mut components = path.components();
-    let local_disk = matches!(
-        components.next(),
-        Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::Disk(_))
-    );
-    if !local_disk
-        || !path.is_absolute()
-        || components.any(|part| matches!(part, Component::ParentDir))
-    {
+    let drive = match components.next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::Disk(drive) | Prefix::VerbatimDisk(drive) => drive,
+            _ => return Err(insecure()),
+        },
+        _ => return Err(insecure()),
+    };
+    if components.next() != Some(Component::RootDir) {
         return Err(insecure());
     }
+    // The pinned SDK uses glob for cache cleanup. Glob recognizes a
+    // verbatim disk prefix as a root, but interprets patterns in the suffix.
+    for component in components {
+        let Component::Normal(name) = component else {
+            return Err(insecure());
+        };
+        let name = name.to_str().ok_or_else(insecure)?;
+        if name.contains(['*', '?', '[', ']', ':', '/', '\0']) || name.ends_with(['.', ' ']) {
+            return Err(insecure());
+        }
+    }
+    Ok(drive)
+}
+
+/// Check every directory in lexical order before opening its child.
+fn ancestors(path: &Path, principals: &Principals) -> io::Result<()> {
+    let drive = local_drive(path)?;
     let parents: Vec<_> = path.ancestors().skip(1).collect();
-    let root = parents.last().copied().unwrap_or(path);
-    let name = wide(root)?;
-    // SAFETY: name is a NUL-terminated absolute drive root.
-    if unsafe { GetDriveTypeW(name.as_ptr()) } != DRIVE_FIXED {
+    let root = [u16::from(drive), u16::from(b':'), u16::from(b'\\'), 0];
+    // SAFETY: root is a NUL-terminated absolute DOS drive root.
+    if unsafe { GetDriveTypeW(root.as_ptr()) } != DRIVE_FIXED {
         return Err(insecure());
     }
     for parent in parents.into_iter().rev() {
@@ -336,6 +351,43 @@ pub(super) fn check_file(path: &Path) -> Result<(), TrustError> {
 mod tests {
     use super::*;
     use crate::testing::Scratch;
+
+    #[test]
+    fn private_cache_accepts_canonicalized_local_paths() {
+        let scratch = Scratch::new("windows-canonical-update-cache");
+        let dos = scratch.path("private");
+        super::super::private_directory(&dos).unwrap_or_else(|error| unreachable!("{error}"));
+        let canonical = std::fs::canonicalize(&dos).unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(matches!(
+            canonical.components().next(),
+            Some(Component::Prefix(prefix)) if matches!(prefix.kind(), Prefix::VerbatimDisk(_))
+        ));
+        assert!(super::super::private_directory(&canonical).is_ok());
+        let file = canonical.join("package");
+        std::fs::write(&file, b"fixture").unwrap_or_else(|error| unreachable!("{error}"));
+        assert!(check_file(&file).is_ok());
+        assert!(check_file(&dos.join("package")).is_ok());
+        assert!(check_directory(&canonical.join("[ambiguous]")).is_err());
+    }
+
+    #[test]
+    fn accepts_only_unambiguous_absolute_drive_paths() {
+        for valid in [r"C:\Users\Studio\updates", r"\\?\C:\Users\Studio\updates"] {
+            assert_eq!(local_drive(Path::new(valid)).ok(), Some(b'C'));
+        }
+        for invalid in [
+            r"C:relative",
+            r"\\server\share\updates",
+            r"\\?\UNC\server\share\updates",
+            r"\\.\C:\Users\updates",
+            r"\\?\C:\Users\..\updates",
+            r"\\?\C:\Users\updates:stream",
+            r"\\?\C:\Users\updates.",
+            r"\\?\C:\Users\update[s]",
+        ] {
+            assert!(local_drive(Path::new(invalid)).is_err(), "{invalid}");
+        }
+    }
 
     #[test]
     fn protected_cache_accepts_regular_files_and_rejects_shared_paths() {

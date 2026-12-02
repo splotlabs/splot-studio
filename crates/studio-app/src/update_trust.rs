@@ -1129,8 +1129,11 @@ pub(crate) fn private_directory(path: &Path) -> Result<PathBuf, TrustError> {
 }
 
 fn check_private_directory(path: &Path) -> Result<(), TrustError> {
-    // The SDK joins this directory with wildcard patterns before cleaning its cache.
+    // On Windows the ACL check also validates the path's non-prefix
+    // components before Velopack interprets its cache cleanup patterns.
+    #[cfg(not(windows))]
     let text = path.to_str().ok_or(TrustError::Storage)?;
+    #[cfg(not(windows))]
     if !path.is_absolute() || text.contains(['*', '?', '[', ']']) {
         return Err(TrustError::Storage);
     }

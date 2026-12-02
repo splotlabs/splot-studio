@@ -13,6 +13,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -233,12 +234,14 @@ def test_macos_reject_system_domain(artifact):
 
 
 class Installation:
-    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, admin_owned=False):
+    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, admin_owned=False,
+                 windows_default=False):
         self.scratch = scratch
         self.initial = initial
         self.artifact = initial / f"{APP_ID}-{channel}{suffix}"
         self.expand_pkg = expand_pkg
         self.admin_owned = admin_owned
+        self.windows_default = windows_default
         self.fuse_launch = False
         self.macos_permissions = None
         self.place = scratch / "installed"
@@ -257,7 +260,13 @@ class Installation:
 
     def __enter__(self):
         if sys.platform == "win32":
-            run(self.artifact, "--silent", "--installto", self.place, env=self.env)
+            if self.windows_default:
+                self.place = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True) / APP_ID
+                if os.path.lexists(self.place):
+                    raise ValueError("Use a runner without an existing Windows Studio installation.")
+                run(self.artifact, "--silent", env=self.env)
+            else:
+                run(self.artifact, "--silent", "--installto", self.place, env=self.env)
         elif sys.platform == "darwin":
             verify_macos_domain(self.artifact)
             if self.expand_pkg or self.admin_owned:
@@ -543,7 +552,17 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
     update = feed.scratch / desired / "artifacts"
     feed.version = desired
     feed.mode = "disconnect"
-    install = Installation(scratch, initial, channel, suffix, expand_pkg=expand_pkg)
+    windows_default = sys.platform == "win32" and desired == VERSIONS[1]
+    install = Installation(scratch, initial, channel, suffix, expand_pkg=expand_pkg,
+                           windows_default=windows_default)
+    linux_upgrade_mode = None
+    if sys.platform == "linux":
+        linux_upgrade_mode = "extract-and-run"
+        # Keep the interrupted-download checks in the extract-and-run case.
+        if desired == VERSIONS[2] and os.access("/dev/fuse", os.R_OK | os.W_OK):
+            install.env.pop("APPIMAGE_EXTRACT_AND_RUN")
+            linux_upgrade_mode = "fuse"
+        print(f"Linux AppImage upgrade mode: {linux_upgrade_mode}.", flush=True)
     legacy = (legacy_seed(install, source, scratch, lane)
               if desired == VERSIONS[1] else None)
     with install:
@@ -595,6 +614,8 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
         return {"old": VERSIONS[0], "old_commit": previous["commit"],
                 "new": desired, "commit": metadata["commit"],
                 "handoff": result, "fuse_launch": install.fuse_launch,
+                "linux_upgrade_mode": linux_upgrade_mode,
+                "windows_setup_default_destination": windows_default if sys.platform == "win32" else None,
                 "macos_permissions": install.macos_permissions,
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
 
@@ -617,14 +638,25 @@ def test_macos_admin_owned_bundle(scratch, source, feed, channel, suffix):
 
 def main():
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--expand-pkg"):
-        raise ValueError("Use test_installed.py NEW_SCRATCH_DIR [--expand-pkg].")
+        raise ValueError("Use test_installed.py NEW_REPORT_DIR [--expand-pkg].")
     expand_pkg = len(sys.argv) == 3
     if expand_pkg and sys.platform != "darwin":
         raise ValueError("Use --expand-pkg only on macOS.")
     if sys.platform != "linux" and not expand_pkg and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise ValueError("Use a disposable GitHub-hosted runner for native installer tests.")
-    scratch = Path(sys.argv[1]).absolute()
-    scratch.mkdir(mode=0o700, parents=True)
+    report_dir = Path(sys.argv[1]).absolute()
+    report_dir.mkdir(mode=0o700, parents=True)
+    scratch = report_dir
+    windows_normal_data = None
+    if sys.platform == "win32":
+        local_data = Path(os.environ["LOCALAPPDATA"]).resolve(strict=True)
+        windows_normal_data = local_data / "SplotStudio"
+        if os.path.lexists(windows_normal_data):
+            raise ValueError("Use a runner without an existing Windows Studio data folder.")
+        # Inherit the profile ACL. The compiled marker root and every test
+        # data folder stay here, outside the checkout and the real data path.
+        scratch = Path(tempfile.mkdtemp(prefix="splot-fixture-", dir=local_data))
+        print(f"Windows fixture directory: {scratch}", flush=True)
     lane, target, channel, suffix = LANES[sys.platform]
     with Feed(scratch) as feed:
         try:
@@ -648,6 +680,8 @@ def main():
         for path in feed.requests:
             if not path.startswith(RELEASES + "/") or "clip" in path or "media" in path or "?" in path:
                 raise ValueError("Check the requests sent to the update host.")
+    if windows_normal_data is not None and os.path.lexists(windows_normal_data):
+        raise ValueError("The Windows fixture created the normal Studio data folder.")
     report = {
         "target": target,
         "checkout": revision,
@@ -660,7 +694,7 @@ def main():
         "upgrades": evidence,
     }
     text = json.dumps(report, indent=2)
-    (scratch / "installed-updates.json").write_text(text + "\n", encoding="utf-8")
+    (report_dir / "installed-updates.json").write_text(text + "\n", encoding="utf-8")
     print(text)
 
 
