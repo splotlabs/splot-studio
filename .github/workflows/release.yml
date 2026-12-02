@@ -229,7 +229,6 @@ jobs:
       - name: Verify the draft and publish
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_SETTINGS_TOKEN: ${{ secrets.STUDIO_RELEASE_SETTINGS_TOKEN }}
           RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}

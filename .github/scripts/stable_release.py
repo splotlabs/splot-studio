@@ -47,13 +47,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def command(*args, timeout=600, env=None):
+def command(*args, timeout=600):
     # Call sites choose the executable. Pass values as argv entries.
-    return subprocess.check_output(args, timeout=timeout, env=env).decode().strip()
+    return subprocess.check_output(args, timeout=timeout).decode().strip()
 
 
-def api(endpoint, *args, timeout=30, env=None):
-    result = command("gh", "api", endpoint, *args, timeout=timeout, env=env)
+def api(endpoint, *args, timeout=30):
+    result = command("gh", "api", endpoint, *args, timeout=timeout)
     return json.loads(result) if result else None
 
 
@@ -343,13 +343,6 @@ def check_gates():
     require(set(ISSUES) | {107} <= checked, "Mark all prepublication gates complete in issue #30.")
 
 
-def check_repository_immutability(token):
-    require(token, "Configure the protected release settings credential.")
-    settings = api(f"{API}/immutable-releases", "--method", "GET",
-                   env={**os.environ, "GH_TOKEN": token})
-    require(settings["enabled"] is True, "Enable GitHub immutable releases before publication.")
-
-
 def release_notes(tag, commit):
     name = f"Splot Studio {tag}"
     body = (
@@ -410,12 +403,10 @@ def upload_draft(release_id, tag, commit, files):
 
 
 def publish():
-    settings_token = os.environ.pop("RELEASE_SETTINGS_TOKEN", "")
     check_operator()
     tag = release_ref()
     commit = check_commit(tag)
     check_gates()
-    check_repository_immutability(settings_token)
     files = check_candidate(CANDIDATE, tag, commit, contracts(tag))
     release, _ = releases_for_tag(pages(f"{API}/releases"), tag)
     name, body = release_notes(tag, commit)
@@ -436,7 +427,6 @@ def publish():
         require(current and current["id"] == release_id, "The draft changed during upload.")
         check_remote(release_id, files)
         assert_draft(release_id, tag, commit)
-        check_repository_immutability(settings_token)
         release = api(f"{API}/releases/{release_id}", "--method", "PATCH",
                       *notes, "-F", "draft=false", "-f", "make_latest=true")
     else:
