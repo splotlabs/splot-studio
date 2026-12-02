@@ -46,8 +46,9 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def command(*args, **kwargs):
-    return subprocess.check_output(args, timeout=600, **kwargs).decode().strip()
+def command(*args):
+    # Call sites choose the executable. Pass values as argv entries.
+    return subprocess.check_output(args, timeout=600).decode().strip()
 
 
 def api(endpoint, *args):
@@ -119,7 +120,9 @@ def identity():
     tag = release_ref()
     commit = check_commit(tag)
     release, previous = releases_for_tag(pages(f"{API}/releases"), tag)
-    require(release is None or release["draft"], "The tag already has a public release.")
+    if release is not None:
+        require(release["draft"] is True, "The tag already has a public release.")
+        check_release_owner(release, tag, commit)
     runner_setting = os.environ["RELEASE_WINDOWS_RUNNER"]
     require(runner_setting, "Configure the protected Windows signing runner.")
     runner = json.loads(runner_setting)
@@ -255,9 +258,10 @@ def checksums_text(assets):
 
 
 def manifest(command_name, contract, directory):
+    require(command_name in ("manifest", "verify-manifest"), "Use a manifest signing or verification command.")
     subprocess.run(
-        [sys.executable, "-B", "packaging/velopack/sign.py", command_name, str(directory),
-         contract["version"], contract["channel"], contract["target"]],
+        [sys.executable, "-B", "packaging/velopack/sign.py", command_name, "--",
+         str(directory), contract["version"], contract["channel"], contract["target"]],
         check=True, timeout=30,
     )
 
@@ -332,16 +336,27 @@ def check_gates():
     require(set(ISSUES) | {107} <= checked, "Mark all prepublication gates complete in issue #30.")
 
 
-def owned_draft(release, tag, commit):
-    marker = f"<!-- studio-stable {tag} {commit} -->"
+def release_notes(tag, commit):
+    name = f"Splot Studio {tag}"
+    body = (
+        f"<!-- studio-stable {tag} {commit} -->\n\n"
+        f"Built from commit [`{commit}`](https://github.com/{REPOSITORY}/commit/{commit})."
+    )
+    return name, body
+
+
+def check_release_owner(release, tag, commit):
+    name, body = release_notes(tag, commit)
+    author = release["author"]
     require(release["tag_name"] == tag and release["prerelease"] is False
-            and (release["body"] or "").startswith(marker),
+            and author["login"] == "github-actions[bot]" and author["type"] == "Bot"
+            and release["name"] == name and release["body"] == body,
             "The release belongs to a different tag, commit, or publisher.")
 
 
 def assert_draft(release_id, tag, commit):
     current = api(f"{API}/releases/{release_id}")
-    owned_draft(current, tag, commit)
+    check_release_owner(current, tag, commit)
     require(current["draft"] is True, "The release is already public.")
 
 
@@ -387,13 +402,13 @@ def publish():
     check_gates()
     files = check_candidate(CANDIDATE, tag, commit, contracts(tag))
     release, _ = releases_for_tag(pages(f"{API}/releases"), tag)
+    name, body = release_notes(tag, commit)
+    notes = ("-f", f"name={name}", "-f", f"body={body}")
     if release is None:
         release = api(f"{API}/releases", "--method", "POST",
                       "-f", f"tag_name={tag}", "-f", f"target_commitish={commit}",
-                      "-f", f"name=Splot Studio {tag}", "-f", f"body=<!-- studio-stable {tag} {commit} -->",
-                      "-F", "draft=true", "-F", "prerelease=false", "-F", "generate_release_notes=true",
-                      "-f", "make_latest=false")
-    owned_draft(release, tag, commit)
+                      *notes, "-F", "draft=true", "-F", "prerelease=false", "-f", "make_latest=false")
+    check_release_owner(release, tag, commit)
     release_id = release["id"]
     if release["draft"]:
         summarize(f"Draft for `{tag}` at `{commit}`. [Open the draft]({release['html_url']}).")
@@ -406,17 +421,18 @@ def publish():
         check_remote(release_id, files)
         assert_draft(release_id, tag, commit)
         release = api(f"{API}/releases/{release_id}", "--method", "PATCH",
-                      "-F", "draft=false", "-f", "make_latest=true")
+                      *notes, "-F", "draft=false", "-f", "make_latest=true")
     else:
         # A retry after an interrupted response can finish only with the same bytes.
         check_remote(release_id, files)
-    require(release["draft"] is False and release["prerelease"] is False,
-            "GitHub did not publish the stable release.")
+    check_release_owner(release, tag, commit)
+    require(release["draft"] is False, "GitHub did not publish the stable release.")
     summarize(f"Published [{tag}]({release['html_url']}) at `{commit}`. Public verification is pending.")
 
 
 def public_delivery():
     tag = release_ref()
+    commit = head()
     files = asset_fingerprints(CANDIDATE)
     update_assets = {
         name: identity for name, identity in files.items()
@@ -428,6 +444,7 @@ def public_delivery():
             release = api(f"{API}/releases/latest")
             require(release["tag_name"] == tag and release["immutable"] is True,
                     "The expected release is not immutable and latest.")
+            check_release_owner(release, tag, commit)
             check_remote(release["id"], files)
             break
         except (ValueError, subprocess.SubprocessError):
@@ -438,7 +455,7 @@ def public_delivery():
         checks = [executor.submit(verify, tag, {name: identity}) for name, identity in update_assets.items()]
         result = max(check.result() for check in checks)
     summarize(f"Public delivery for [{tag}]({release['html_url']}) "
-              f"{'failed' if result else 'passed'} at `{head()}`.")
+              f"{'failed' if result else 'passed'} at `{commit}`.")
     return result
 
 

@@ -17,6 +17,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!("cargo:rustc-check-cfg=cfg(studio_installed_update_test)");
     println!("cargo:rerun-if-env-changed={ORIGIN}");
     println!("cargo:rerun-if-env-changed={KEYS}");
+    println!("cargo:rerun-if-env-changed=SPLOT_STUDIO_UPDATE_KEYS");
     match (env::var(ORIGIN), env::var(KEYS)) {
         (Ok(origin), Ok(keys))
             if origin

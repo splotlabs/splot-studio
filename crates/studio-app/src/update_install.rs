@@ -88,7 +88,11 @@ pub fn bootstrap(args: &[OsString]) {
     if args.iter().any(|arg| arg.to_str().is_none()) {
         return;
     }
-    let Ok(mut locator) = installed() else {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    let installation = installed_with(linux::bootstrap_locator);
+    #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
+    let installation = installed();
+    let Ok(mut locator) = installation else {
         return;
     };
     let folder =
@@ -106,6 +110,12 @@ pub fn bootstrap(args: &[OsString]) {
 }
 
 pub(crate) fn installed() -> Result<VelopackLocatorConfig, Unavailable> {
+    installed_with(locate)
+}
+
+fn installed_with(
+    locate: impl FnOnce() -> Option<VelopackLocatorConfig>,
+) -> Result<VelopackLocatorConfig, Unavailable> {
     if BUILD_COMMIT.is_none_or(|commit| commit.ends_with("-dirty")) {
         return Err(Unavailable::Development);
     }
@@ -172,26 +182,13 @@ fn locate() -> Option<VelopackLocatorConfig> {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-fn locate() -> Option<VelopackLocatorConfig> {
-    let exe = std::env::current_exe().ok()?;
-    let bin = exe.parent()?;
-    if !bin.ends_with("usr/bin") {
-        return None;
-    }
-    let appimage =
-        fs::canonicalize(std::path::PathBuf::from(std::env::var_os("APPIMAGE")?)).ok()?;
-    if !appimage.is_file() {
-        return None;
-    }
-    Some(VelopackLocatorConfig {
-        RootAppDir: appimage,
-        UpdateExePath: bin.join("UpdateNix"),
-        ManifestPath: bin.join("sq.version"),
-        CurrentBinaryDir: bin.to_owned(),
-        IsPortable: true,
-        ..Default::default()
-    })
-}
+use linux::locate;
+
+#[cfg(any(all(target_os = "linux", target_arch = "x86_64"), all(test, unix)))]
+mod linux;
+
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+pub(crate) use linux::{appimage_restart_arg, appimage_still_matches};
 
 #[cfg(not(any(
     all(target_os = "windows", target_arch = "x86_64"),
@@ -203,6 +200,10 @@ fn locate() -> Option<VelopackLocatorConfig> {
 }
 
 pub(crate) fn can_replace(locator: &VelopackLocatorConfig) -> bool {
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    if !linux::owned_image(&locator.RootAppDir) {
+        return false;
+    }
     let directory = if cfg!(windows) {
         Some(locator.RootAppDir.as_path())
     } else {
@@ -223,11 +224,13 @@ pub(crate) fn can_replace(locator: &VelopackLocatorConfig) -> bool {
 }
 
 pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt as _;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
+        builder.create(path)
     }
-    builder.create(path)
+    #[cfg(not(unix))]
+    fs::DirBuilder::new().create(path)
 }

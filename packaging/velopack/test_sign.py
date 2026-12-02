@@ -3,6 +3,8 @@
 
 """Check manifest authentication and Setup embedding with disposable fixtures."""
 
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -59,6 +61,49 @@ class SigningTest(unittest.TestCase):
                 package.write_bytes(b"changed package")
                 with self.assertRaisesRegex(ValueError, "release feed"):
                     sign.verify_manifest(folder, version, channel, target)
+
+    def test_windows_prepare_signs_ffmpeg_before_velopack(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        folder = Path(work.name)
+        ffmpeg = folder / "ffmpeg"
+        ffmpeg.mkdir()
+        records = {}
+        for name in ("ffmpeg.exe", "ffprobe.exe"):
+            tool = ffmpeg / name
+            tool.write_bytes(name.encode("ascii"))
+            info = sign.asset(tool)
+            records[name] = {"sha256": info["sha256"], "bytes": info["size"]}
+        (ffmpeg / "MANIFEST.json").write_text(json.dumps({"executables": records}), encoding="ascii")
+        output = StringIO()
+        thumbprint = "A" * 40
+        timestamp = "https://timestamp.example.test"
+        config = {
+            "SPLOT_WINDOWS_CERT_SHA1": thumbprint,
+            "SPLOT_WINDOWS_TIMESTAMP_URL": timestamp,
+            "SPLOT_SIGNTOOL": "test-signtool.exe",
+        }
+        with (patch.object(sign.sys, "platform", "win32"), patch.dict(os.environ, config),
+              patch.object(sign, "run") as run, redirect_stdout(output)):
+            sign.prepare(folder)
+
+        params = ["/sha1", thumbprint, "/fd", "SHA256", "/tr", timestamp, "/td", "SHA256"]
+        run.assert_called_once_with("Sign the bundled FFmpeg tools", "test-signtool.exe",
+                                    "sign", *params, folder / "ffmpeg" / "ffmpeg.exe",
+                                    folder / "ffmpeg" / "ffprobe.exe")
+        args = json.loads(output.getvalue())["args"]
+        self.assertEqual(args[:3], ["--signParams", " ".join(params), "--signExclude"])
+        self.assertRegex(r"C:\temp\ffmpeg\ffmpeg.exe", args[3])
+        self.assertRegex(r"C:\temp\ffmpeg\FFPROBE.EXE", args[3])
+        self.assertNotRegex(r"C:\temp\ffmpeg\other.exe", args[3])
+        self.assertNotRegex(r"C:\temp\splot-studio.exe", args[3])
+
+        (ffmpeg / "ffprobe.exe").write_bytes(b"ffprobe.EXE")
+        with (patch.object(sign.sys, "platform", "win32"), patch.dict(os.environ, config),
+              patch.object(sign, "run") as run):
+            with self.assertRaisesRegex(ValueError, "differs from the controlled FFmpeg build manifest"):
+                sign.prepare(folder)
+            run.assert_not_called()
 
     def test_setup_contains_exact_package(self):
         with tempfile.TemporaryDirectory() as work:

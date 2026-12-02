@@ -61,7 +61,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev nasm meson ninja-build squashfs-tools unzip
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev libfuse2t64 nasm meson ninja-build squashfs-tools unzip
 
       - name: Install FFmpeg build tools (macOS)
         if: runner.os == 'macOS'

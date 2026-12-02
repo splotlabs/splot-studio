@@ -157,11 +157,7 @@ pub fn version_text() -> String {
         BUILD_COMMIT.unwrap_or("not recorded (development build)"),
         studio_domain::protocol::PROTOCOL_VERSION,
         cpu::describe(),
-        if cfg!(studio_installed_update_test) {
-            "installed-test"
-        } else {
-            "production"
-        }
+        update_trust::build_identity()
     )
 }
 

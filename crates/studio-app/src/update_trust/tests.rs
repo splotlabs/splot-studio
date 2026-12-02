@@ -68,6 +68,20 @@ fn metadata() -> (serde_json::Value, Vec<u8>) {
 }
 
 #[test]
+fn build_identity_binds_exact_valid_public_key_input() {
+    let (_, old, _) = keys();
+    let input = format!("old {}\n", hex(old.public_key().as_ref()));
+    let expected = format!("production sha256 {}", hash(input.as_bytes()));
+    assert_eq!(
+        production_identity(&input).as_deref(),
+        Some(expected.as_str())
+    );
+    assert_ne!(production_identity(input.trim_end()), Some(expected));
+    assert_eq!(production_identity(""), None);
+    assert_eq!(production_identity("old malformed"), None);
+}
+
+#[test]
 fn rejects_empty_or_ambiguous_provisioning() {
     assert!(matches!(
         TrustStore::from_key_lines("# Add production public keys here"),
@@ -185,6 +199,28 @@ fn rejects_an_unsigned_feed_change_and_a_signed_delta() {
 }
 
 #[test]
+fn removes_only_older_full_packages_for_the_selected_channel() {
+    let scratch = Scratch::new("obsolete-cache");
+    let source = source(&scratch);
+    let old = source
+        .directory
+        .join(format!("{APP_ID}-1.2.2-{}-full.nupkg", TARGET.channel));
+    let future = source
+        .directory
+        .join(format!("{APP_ID}-1.2.4-{}-full.nupkg", TARGET.channel));
+    let unrelated = source
+        .directory
+        .join(format!("{APP_ID}-1.2.2-other-full.nupkg"));
+    let current = source.package_path();
+    for path in [&old, &future, &unrelated, &current] {
+        fs::write(path, b"cache fixture").unwrap();
+    }
+    source.discard_obsolete_packages().unwrap();
+    assert!(!old.exists());
+    assert!(future.is_file() && unrelated.is_file() && current.is_file());
+}
+
+#[test]
 fn sdk_receives_only_verified_bytes_and_cached_bytes_are_checked_again() {
     let scratch = Scratch::new("stage");
     let source = source(&scratch);
@@ -213,11 +249,14 @@ fn sdk_receives_only_verified_bytes_and_cached_bytes_are_checked_again() {
     fs::write(&locator.UpdateExePath, b"initial test helper").unwrap();
     fs::write(&locator.ManifestPath, r"<package><metadata><id>SplotLabs.SplotStudio</id><version>1.2.2</version><channel>win-x64-stable</channel><mainExe>studio</mainExe></metadata></package>").unwrap();
     let manager = source.manager(locator).unwrap();
-    let sdk = source.sdk(&manager, Some(staged.0.clone())).unwrap();
-    let velopack::UpdateCheck::UpdateAvailable(update) = sdk.check_for_updates().unwrap() else {
+    let sdk = source
+        .sdk(manager.locator.clone(), Some(staged.0.clone()))
+        .unwrap();
+    let velopack::UpdateCheck::UpdateAvailable(_) = sdk.check_for_updates().unwrap() else {
         unreachable!("Expected authenticated full package");
     };
-    sdk.download_updates(&update, None).unwrap();
+    cancelled.store(false, Ordering::Relaxed);
+    source.cache_staged(&manager, &staged, &cancelled).unwrap();
     source.verify_ready().unwrap();
     source.verify_ready_for(&manager).unwrap();
     fs::write(source.package_path(), &changed).unwrap();
@@ -263,4 +302,37 @@ fn discovery_requires_a_tag_redirect_and_pins_the_github_chain() {
     let mut pinned = ReleaseRedirects::new(tagged.path());
     pinned.observe(&cdn).unwrap();
     assert_eq!(pinned.finish().unwrap(), None);
+}
+
+#[test]
+fn helper_replacement_preserves_installed_bytes_on_verification_failure() {
+    let scratch = Scratch::new("update-helper");
+    let installed = scratch.path("Update.exe");
+    let staged = scratch.path("downloaded");
+    fs::write(&installed, b"old updater").unwrap();
+    fs::write(&staged, b"incomplete extraction").unwrap();
+    let expected = unhex::<32>(&hash(b"new updater")).unwrap();
+
+    assert!(matches!(
+        publish_helper(&staged, &installed, expected),
+        Err(TrustError::Integrity)
+    ));
+    assert_eq!(fs::read(&installed).unwrap(), b"old updater");
+
+    fs::write(&staged, b"new updater").unwrap();
+    publish_helper(&staged, &installed, expected).unwrap();
+    assert_eq!(fs::read(&installed).unwrap(), b"new updater");
+}
+
+#[test]
+fn transport_has_distinct_read_and_transfer_time_limits() {
+    let config = transport(Duration::from_mins(10));
+    assert_eq!(
+        config.config().timeout_per_read(),
+        Some(Duration::from_secs(5))
+    );
+    assert_eq!(
+        config.config().timeouts().global,
+        Some(Duration::from_mins(10))
+    );
 }

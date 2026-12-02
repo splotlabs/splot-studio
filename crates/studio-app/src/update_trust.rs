@@ -35,6 +35,9 @@ pub(crate) use release_contract::PACKAGE_ID as APP_ID;
 use release_contract::{Os, TARGETS};
 
 #[cfg(not(studio_installed_update_test))]
+#[cfg(windows)]
+mod windows_acl;
+
 const RELEASES: &str = "https://github.com/splotlabs/splot-studio/releases";
 #[cfg(studio_installed_update_test)]
 const RELEASES: &str = concat!(
@@ -94,6 +97,33 @@ impl Target {
     }
 }
 
+#[cfg(not(studio_installed_update_test))]
+fn production_key_input() -> &'static str {
+    option_env!("SPLOT_STUDIO_UPDATE_KEYS").unwrap_or(PRODUCTION_KEYS)
+}
+
+pub(crate) fn build_identity() -> String {
+    #[cfg(studio_installed_update_test)]
+    {
+        "installed-test".into()
+    }
+    #[cfg(not(studio_installed_update_test))]
+    {
+        production_identity(production_key_input()).unwrap_or_else(|| "unprovisioned".into())
+    }
+}
+
+#[cfg(any(not(studio_installed_update_test), test))]
+fn production_identity(input: &str) -> Option<String> {
+    TrustStore::from_key_lines(input).ok()?;
+    let hash = digest::digest(&digest::SHA256, input.as_bytes());
+    let mut identity = String::from("production sha256 ");
+    for byte in hash.as_ref() {
+        write!(identity, "{byte:02x}").ok()?;
+    }
+    Some(identity)
+}
+
 /// Public publisher keys accepted by this build.
 pub struct TrustStore(Vec<(String, [u8; 32])>);
 
@@ -105,7 +135,7 @@ impl TrustStore {
     /// Returns an error until the production keys are provisioned.
     pub fn production() -> Result<Self, TrustError> {
         #[cfg(not(studio_installed_update_test))]
-        let keys = option_env!("SPLOT_STUDIO_UPDATE_KEYS").unwrap_or(PRODUCTION_KEYS);
+        let keys = production_key_input();
         #[cfg(studio_installed_update_test)]
         let keys = include_str!(env!("SPLOT_STUDIO_TEST_UPDATE_KEYS"));
         Self::from_key_lines(keys)
@@ -330,6 +360,7 @@ fn transport(timeout: Duration) -> ureq::Agent {
         .max_redirects_will_error(false)
         .http_status_as_error(false)
         .timeout_global(Some(timeout))
+        .timeout_per_read(Some(Duration::from_secs(5)))
         .timeout_recv_response(Some(Duration::from_secs(30)))
         .build()
         .into()
@@ -608,6 +639,8 @@ impl VerifiedSource {
         {
             return Err(TrustError::Storage);
         }
+        #[cfg(windows)]
+        windows_acl::check_file(&locator.UpdateExePath)?;
         let app = resolved.get_manifest();
         let installed = stable_version(&app.version.to_string()).ok_or(TrustError::Metadata)?;
         let available = stable_version(&self.release.version).ok_or(TrustError::Metadata)?;
@@ -634,6 +667,7 @@ impl VerifiedSource {
         check_cancelled(cancel)?;
         let manager = self.manager(manager.locator.clone())?;
         discard_staging(&self.directory)?;
+        self.discard_obsolete_packages()?;
         if self.verify_ready_for(&manager).is_ok() {
             progress(100);
             return Ok(());
@@ -645,8 +679,29 @@ impl VerifiedSource {
         let url = Self::asset_url(&self.release.tag, &self.release.package.name);
         let (body, _) = response(&url, Duration::from_mins(10), cancel)?;
         let staging = self.stage(body.into_reader(), progress, cancel)?;
+        self.cache_staged(&manager, &staging, cancel)?;
+        progress(100);
+        Ok(())
+    }
+
+    fn cache_staged(
+        self: &Arc<Self>,
+        manager: &VerifiedManager,
+        staging: &StagingFile,
+        cancel: &AtomicBool,
+    ) -> Result<(), TrustError> {
         check_cancelled(cancel)?;
-        let sdk = self.sdk(&manager, Some(staging.0.clone()))?;
+        let download_locator = manager.locator.clone();
+        #[cfg(windows)]
+        let (download_locator, staged_helper) = {
+            let (staged_helper, file) = StagingFile::new(&self.directory)?;
+            drop(file);
+            let mut locator = download_locator;
+            // Velopack writes the Windows helper in place and may suppress a write error.
+            locator.UpdateExePath.clone_from(&staged_helper.0);
+            (locator, staged_helper)
+        };
+        let sdk = self.sdk(download_locator, Some(staging.0.clone()))?;
         sdk.download_updates(
             &UpdateInfo {
                 TargetFullRelease: self.asset()?.clone(),
@@ -655,16 +710,57 @@ impl VerifiedSource {
             None,
         )
         .map_err(|_| TrustError::Manager)?;
-        self.verify_ready_for(&manager)?;
-        progress(100);
+        #[cfg(windows)]
+        {
+            check_cancelled(cancel)?;
+            self.verify_ready()?;
+            publish_helper(
+                &staged_helper.0,
+                &manager.locator.UpdateExePath,
+                self.helper_digest()?,
+            )?;
+        }
+        #[cfg(not(windows))]
+        self.verify_ready_for(manager)?;
+        Ok(())
+    }
+
+    fn discard_obsolete_packages(&self) -> Result<(), TrustError> {
+        let version = stable_version(&self.release.version).ok_or(TrustError::Metadata)?;
+        let prefix = format!("{APP_ID}-");
+        let suffix = format!("-{}-full.nupkg", self.release.channel);
+        for entry in fs::read_dir(&self.directory).map_err(|_| TrustError::Storage)? {
+            let entry = entry.map_err(|_| TrustError::Storage)?;
+            let name = entry.file_name();
+            let obsolete = name
+                .to_str()
+                .and_then(|name| name.strip_prefix(&prefix))
+                .and_then(|name| name.strip_suffix(&suffix))
+                .and_then(stable_version)
+                .is_some_and(|cached| cached < version);
+            if obsolete
+                && entry
+                    .file_type()
+                    .map_err(|_| TrustError::Storage)?
+                    .is_file()
+            {
+                remove_file_if_present(&entry.path())?;
+            }
+        }
         Ok(())
     }
 
     fn sdk(
         self: &Arc<Self>,
-        manager: &VerifiedManager,
+        locator: VelopackLocatorConfig,
         staged: Option<PathBuf>,
     ) -> Result<UpdateManager, TrustError> {
+        let resolved = VelopackLocator::new(&locator).map_err(|_| TrustError::Manager)?;
+        if resolved.get_update_path() != locator.UpdateExePath
+            || resolved.get_packages_dir() != self.directory
+        {
+            return Err(TrustError::Storage);
+        }
         UpdateManager::new(
             Source {
                 release: Arc::clone(self),
@@ -675,7 +771,7 @@ impl VerifiedSource {
                 ExplicitChannel: Some(self.release.channel.clone()),
                 MaximumDeltasBeforeFallback: -1,
             }),
-            Some(manager.locator.clone()),
+            Some(locator),
         )
         .map_err(|_| TrustError::Manager)
     }
@@ -705,6 +801,8 @@ impl VerifiedSource {
         {
             return Err(TrustError::Integrity);
         }
+        #[cfg(windows)]
+        windows_acl::check_file(&path)?;
         let file = File::open(&path).map_err(|_| TrustError::Storage)?;
         self.release.package.verify(
             file,
@@ -728,16 +826,29 @@ impl VerifiedSource {
         restart: bool,
     ) -> Result<(), TrustError> {
         let manager = self.manager(manager.locator.clone())?;
-        let sdk = self.sdk(&manager, None)?;
+        let sdk = self.sdk(manager.locator.clone(), None)?;
         let asset = self.verify_ready_for(&manager)?;
         #[cfg(not(studio_installed_update_test))]
-        let restart_args = std::iter::empty::<&str>();
+        let restart_args = std::iter::empty::<std::ffi::OsString>();
         #[cfg(studio_installed_update_test)]
-        let restart_args = std::env::var_os("SPLOT_STUDIO_TEST_RESTART_MARKER")
+        let restart_args = std::env::var_os("SPLOT_STUDIO_TEST_RESTART")
+            .filter(|value| value == "1")
             .zip(std::env::var_os(crate::instance::DATA_DIR_VAR))
-            .map(|(marker, data)| ["--installed-test-restarted".into(), data, marker])
+            .map(|(_, data)| ["--installed-test-restarted".into(), data])
             .into_iter()
             .flatten();
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        let restart_args = {
+            if !crate::update_install::appimage_still_matches(&manager.locator)
+                || !crate::update_install::can_replace(&manager.locator)
+            {
+                return Err(TrustError::Storage);
+            }
+            crate::update_install::appimage_restart_arg(&manager.locator)
+                .map(std::ffi::OsString::from)
+                .into_iter()
+                .chain(restart_args)
+        };
         sdk.wait_exit_then_apply_updates(asset, true, restart, restart_args)
             .map_err(|_| TrustError::Manager)
     }
@@ -758,6 +869,8 @@ impl VerifiedSource {
         )?;
         file.sync_all().map_err(|_| TrustError::Storage)?;
         drop(file);
+        #[cfg(windows)]
+        windows_acl::check_file(&staging.0)?;
         self.check_bundle(&staging.0)?;
         Ok(staging)
     }
@@ -789,7 +902,7 @@ impl VerifiedSource {
     }
 
     #[cfg(windows)]
-    fn verify_helper(&self, manager: &VerifiedManager) -> Result<(), TrustError> {
+    fn helper_digest(&self) -> Result<[u8; 32], TrustError> {
         let bundle = velopack::bundle::load_bundle_from_file(self.package_path())
             .map_err(|_| TrustError::Metadata)?;
         let (staging, file) = StagingFile::new(&self.directory)?;
@@ -797,17 +910,7 @@ impl VerifiedSource {
         bundle
             .extract_zip_idx_to_path(unique_helper(&bundle)?, &staging.0)
             .map_err(|_| TrustError::Integrity)?;
-        let helper = &manager.locator.UpdateExePath;
-        if !helper
-            .symlink_metadata()
-            .is_ok_and(|metadata| metadata.is_file())
-        {
-            return Err(TrustError::Integrity);
-        }
-        if digest_file(helper)? != digest_file(&staging.0)? {
-            return Err(TrustError::Integrity);
-        }
-        Ok(())
+        digest_file(&staging.0)
     }
 
     fn verify_ready_for(&self, manager: &VerifiedManager) -> Result<VelopackAsset, TrustError> {
@@ -820,9 +923,12 @@ impl VerifiedSource {
         {
             return Err(TrustError::Integrity);
         }
-        // Windows downloads replace the helper before the app restart.
         #[cfg(windows)]
-        self.verify_helper(manager)?;
+        windows_acl::check_file(&manager.locator.UpdateExePath)?;
+        #[cfg(windows)]
+        if digest_file(&manager.locator.UpdateExePath)? != self.helper_digest()? {
+            return Err(TrustError::Integrity);
+        }
         Ok(asset)
     }
 }
@@ -848,23 +954,50 @@ fn unique_helper(bundle: &velopack::bundle::BundleZip<'_>) -> Result<usize, Trus
         .ok_or(TrustError::Integrity)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+const HELPER_LIMIT: u64 = 64 * 1024 * 1024;
+
+#[cfg(any(windows, test))]
+fn publish_helper(source: &Path, installed: &Path, expected: [u8; 32]) -> Result<(), TrustError> {
+    if digest_file(source)? != expected {
+        return Err(TrustError::Integrity);
+    }
+    let directory = installed.parent().ok_or(TrustError::Storage)?;
+    let (replacement, mut file) = StagingFile::new(directory)?;
+    let source = File::open(source).map_err(|_| TrustError::Storage)?;
+    io::copy(&mut source.take(HELPER_LIMIT + 1), &mut file)
+        .and_then(|_| file.sync_all())
+        .map_err(|_| TrustError::Storage)?;
+    drop(file);
+    #[cfg(windows)]
+    windows_acl::check_file(&replacement.0)?;
+    if digest_file(&replacement.0)? != expected {
+        return Err(TrustError::Integrity);
+    }
+    // A same-directory rename replaces the installed file only after validation.
+    fs::rename(&replacement.0, installed).map_err(|_| TrustError::Storage)
+}
+
+#[cfg(any(windows, test))]
 fn digest_file(path: &Path) -> Result<[u8; 32], TrustError> {
     let file = File::open(path).map_err(|_| TrustError::Integrity)?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut buffer = vec![0_u8; 64 * 1024];
-    let mut file = file.take(64 * 1024 * 1024 + 1);
+    let mut file = file.take(HELPER_LIMIT + 1);
     let mut total = 0;
     loop {
         let count = file.read(&mut buffer).map_err(|_| TrustError::Integrity)?;
         if count == 0 {
             break;
         }
-        total += count;
-        if total > 64 * 1024 * 1024 {
+        total += count as u64;
+        if total > HELPER_LIMIT {
             return Err(TrustError::Integrity);
         }
         hash.update(&buffer[..count]);
+    }
+    if total == 0 {
+        return Err(TrustError::Integrity);
     }
     hash.finish()
         .as_ref()
@@ -968,13 +1101,18 @@ fn remove_file_if_present(path: &Path) -> Result<(), TrustError> {
 
 /// Creates or validates the private package directory.
 pub(crate) fn private_directory(path: &Path) -> Result<PathBuf, TrustError> {
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    {
+    let create = {
         use std::os::unix::fs::DirBuilderExt;
+        let mut builder = fs::DirBuilder::new();
         builder.mode(0o700);
-    }
-    match builder.create(path) {
+        builder.create(path)
+    };
+    #[cfg(windows)]
+    let create = windows_acl::create_private_directory(path);
+    #[cfg(not(any(unix, windows)))]
+    let create = fs::DirBuilder::new().create(path);
+    match create {
         Ok(()) => {}
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
         Err(_) => return Err(TrustError::Storage),
@@ -989,6 +1127,13 @@ fn check_private_directory(path: &Path) -> Result<(), TrustError> {
     if !path.is_absolute() || text.contains(['*', '?', '[', ']']) {
         return Err(TrustError::Storage);
     }
+    // The pinned Linux helper uses a single-quoted fallback script.
+    #[cfg(target_os = "linux")]
+    if text.contains('\'') {
+        return Err(TrustError::Storage);
+    }
+    #[cfg(windows)]
+    windows_acl::check_directory(path)?;
     let metadata = path.symlink_metadata().map_err(|_| TrustError::Storage)?;
     if !metadata.is_dir() {
         return Err(TrustError::Storage);

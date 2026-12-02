@@ -14,12 +14,17 @@
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::platform::{
+    EventLoopProxy, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent,
+};
 use slint::{
-    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
+    SharedString,
 };
 use studio_app::analysis::Analysis;
 use studio_app::recovery::{Disk, Kind};
@@ -30,11 +35,28 @@ use studio_domain::job::{
     ChromaLayout, Omissions, Rational, SourceColor, SourceFacts, SourceFingerprint, SourceReader,
 };
 
-struct Headless(Rc<MinimalSoftwareWindow>);
+struct Headless(Rc<MinimalSoftwareWindow>, Arc<AtomicUsize>);
 
 impl Platform for Headless {
     fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
         Ok(self.0.clone())
+    }
+
+    fn new_event_loop_proxy(&self) -> Option<Box<dyn EventLoopProxy>> {
+        Some(Box::new(ExitRequests(Arc::clone(&self.1))))
+    }
+}
+
+struct ExitRequests(Arc<AtomicUsize>);
+
+impl EventLoopProxy for ExitRequests {
+    fn quit_event_loop(&self) -> Result<(), EventLoopError> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    fn invoke_from_event_loop(&self, _: Box<dyn FnOnce() + Send>) -> Result<(), EventLoopError> {
+        Err(EventLoopError::EventLoopTerminated)
     }
 }
 
@@ -200,8 +222,12 @@ fn workspace(state: &mut AppState, workspace: Workspace) {
 #[test]
 fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
-    slint::platform::set_platform(Box::new(Headless(platform.clone())))
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    let exit_requests = Arc::new(AtomicUsize::new(0));
+    slint::platform::set_platform(Box::new(Headless(
+        platform.clone(),
+        Arc::clone(&exit_requests),
+    )))
+    .unwrap_or_else(|e| unreachable!("{e}"));
     let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
@@ -289,6 +315,30 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
         studio_app::NoticeWindow::new().is_ok(),
         "NoticeWindow with embedded icon did not build"
     );
+    closing_studio_requests_event_loop_exit(&exit_requests);
+}
+
+fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
+    let studio = studio_app::build_with_engine(
+        studio_app::Prepared {
+            instance: None,
+            journal: None,
+            startup: studio_app::state::Startup::default(),
+        },
+        vec![],
+        Err("No engine for this test.".into()),
+    )
+    .unwrap_or_else(|e| unreachable!("{e}"));
+    studio
+        .window()
+        .show()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    studio
+        .window()
+        .window()
+        .dispatch_event(WindowEvent::CloseRequested);
+    assert_eq!(exit_requests.load(Ordering::Relaxed), 1);
+    assert!(studio.window().window().is_visible());
 }
 
 fn update_controls_use_the_keyboard(window: &AppWindow) {

@@ -78,6 +78,7 @@ jobs:
           - lane: windows-x86_64
     env:
       LANE: ${{ matrix.lane }}
+      SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1

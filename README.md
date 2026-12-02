@@ -88,6 +88,10 @@ Source builds and unsigned test archives do not use managed updates.
 
 In a supported, writable managed installation, open **Help → Software Updates…**.
 The panel shows the installed version, update status and download progress.
+On Linux, Studio must identify the running AppImage before it can update it.
+If Studio cannot identify it in FUSE mode, launch it with
+`APPIMAGE_EXTRACT_AND_RUN=1 ./splot-studio-linux-x86_64.AppImage`.
+You can still process media when updates are unavailable.
 
 - Automatic checks and downloads are on by default. Studio checks after startup when a check is due.
   It waits for active media work to finish before it starts a download.

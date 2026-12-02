@@ -20,31 +20,65 @@ use studio_app::workspace::Workspace;
 use studio_app::{Opening, Prepared};
 use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
 
-pub fn run(args: &[OsString]) -> Option<ExitCode> {
-    let command = args
+pub fn run(args: &[OsString]) -> ExitCode {
+    let Some(command) = args
         .first()
         .and_then(|arg| arg.to_str())
-        .unwrap_or_default();
-    if !command.starts_with("--installed-test-") {
-        return None;
-    }
-    let outcome = run_command(command, args);
-    Some(match outcome {
+        .filter(|arg| arg.starts_with("--installed-test-"))
+    else {
+        return ExitCode::SUCCESS;
+    };
+    match run_command(command, args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             eprintln!("{error}");
             ExitCode::FAILURE
         }
-    })
+    }
+}
+
+fn fixture_folder(folder: OsString) -> Result<PathBuf, String> {
+    let keys_path = Path::new(env!("SPLOT_STUDIO_TEST_UPDATE_KEYS"));
+    let folder = PathBuf::from(folder);
+    let rejected = "Use a marked installed-update fixture folder.";
+    if !folder.is_absolute() {
+        return Err(rejected.into());
+    }
+    let root = keys_path
+        .parent()
+        .and_then(|parent| parent.canonicalize().ok())
+        .ok_or(rejected)?;
+    let folder = folder.canonicalize().map_err(|_| rejected)?;
+    let normal = instance::data_dir(None)
+        .ok()
+        .and_then(|path| path.canonicalize().ok());
+    if folder == root
+        || !folder.starts_with(root)
+        || normal.is_some_and(|path| folder.starts_with(path))
+    {
+        return Err(rejected.into());
+    }
+    let marker = folder.join(".installed-update-fixture");
+    let keys = include_str!(env!("SPLOT_STUDIO_TEST_UPDATE_KEYS")).as_bytes();
+    if !marker
+        .symlink_metadata()
+        .is_ok_and(|info| info.is_file() && info.len() == keys.len() as u64)
+        || !fs::read(marker).is_ok_and(|bytes| bytes == keys)
+    {
+        return Err(rejected.into());
+    }
+    Ok(folder)
 }
 
 fn run_command(command: &str, args: &[OsString]) -> Result<(), String> {
     let folder = match (command, args) {
-        ("--installed-test-restarted", [_, data, _]) => Some(data.clone()),
+        ("--installed-test-restarted", [_, data]) => Some(data.clone()),
         _ => std::env::var_os(DATA_DIR_VAR),
     }
     .ok_or("Set an isolated Studio data folder.")?;
-    let prepared = match studio_app::prepare(instance::data_dir(Some(folder))) {
+    let folder = fixture_folder(folder)?;
+    studio_app::update_install::bootstrap(args);
+    let prepared = match studio_app::prepare(Ok(folder)) {
         Opening::AlreadyOpen(_) => return Err("The test instance owns the data folder.".into()),
         Opening::Owner(prepared) => prepared,
     };
@@ -67,9 +101,13 @@ fn run_command(command: &str, args: &[OsString]) -> Result<(), String> {
         ("--installed-test-service", [_, wanted]) => {
             service(dir, wanted.to_str().ok_or("Supply an update result.")?)
         }
-        ("--installed-test-restarted", [_, _, marker]) => {
+        ("--installed-test-restarted", [_, _]) => {
             let contents = format!("{}\n{}\n", studio_app::version_text(), state(&prepared)?);
-            fs::write(marker, contents).map_err(|error| error.to_string())
+            let expected = dir.join("restart-result");
+            drop(prepared);
+            fs::File::create_new(expected)
+                .and_then(|mut file| file.write_all(contents.as_bytes()))
+                .map_err(|error| error.to_string())
         }
         _ => Err("Invalid installed-update test command.".into()),
     }

@@ -1746,7 +1746,7 @@ impl Session {
         ]
         .into_iter()
         .flatten()
-        .map(|(_, worker)| worker.close_for_update())
+        .map(|(_, worker)| worker.close_for_update(engine::EXIT_GRACE))
         .collect()
     }
 

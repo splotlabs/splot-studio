@@ -460,8 +460,9 @@ impl Worker {
         self.stdin = None;
     }
 
-    pub(crate) fn close_for_update(&mut self) -> Arc<AtomicBool> {
+    pub(crate) fn close_for_update(&mut self, grace: Duration) -> Arc<AtomicBool> {
         self.close_input();
+        self.start_shutdown_watchdog(grace);
         Arc::clone(&self.exit)
     }
 
@@ -480,6 +481,20 @@ impl Worker {
             settle(&self.child, &reaped, grace);
         }
     }
+
+    fn start_shutdown_watchdog(&mut self, grace: Duration) {
+        let Some(reaped) = self.reaped.take() else {
+            return;
+        };
+        let child = Arc::clone(&self.child);
+        let watchdog = thread::Builder::new()
+            .name("engine-reaper".to_owned())
+            .spawn(move || settle(&child, &reaped, grace));
+        if watchdog.is_err() {
+            // No thread to wait with: do not leave the process behind.
+            let _ = lock(&self.child).kill();
+        }
+    }
 }
 
 impl Drop for Worker {
@@ -487,17 +502,7 @@ impl Drop for Worker {
     /// losing its input is killed from a short-lived thread.
     fn drop(&mut self) {
         self.close_input();
-        let Some(reaped) = self.reaped.take() else {
-            return;
-        };
-        let child = Arc::clone(&self.child);
-        let watchdog = thread::Builder::new()
-            .name("engine-reaper".to_owned())
-            .spawn(move || settle(&child, &reaped, EXIT_GRACE));
-        if watchdog.is_err() {
-            // No thread to wait with: do not leave the process behind.
-            let _ = lock(&self.child).kill();
-        }
+        self.start_shutdown_watchdog(EXIT_GRACE);
     }
 }
 
@@ -568,7 +573,7 @@ fn read_worker(
 
 /// Runs off the event loop after admission freezes and idle workers receive EOF.
 pub(crate) fn wait_for_update(workers: &[Arc<AtomicBool>]) -> Result<(), String> {
-    let deadline = Instant::now() + EXIT_GRACE;
+    let deadline = Instant::now() + EXIT_GRACE + STREAM_END_GRACE;
     loop {
         if ACTIVE_WORKERS.load(Ordering::Acquire) == 0 {
             if REAP_UNCONFIRMED.load(Ordering::Acquire) {
@@ -822,13 +827,12 @@ mod tests {
         assert!(matches!(status, Ok(EngineStatus::Failed(_))), "{status:?}");
     }
 
-    /// A process that ignores its input and keeps its output open is killed
-    /// once the grace period runs out; shutdown returns and `Ended` follows.
     #[cfg(unix)]
-    #[test]
-    fn shutdown_kills_a_worker_that_does_not_exit() {
+    fn hung_worker(name: &str) -> (Worker, Receiver<Delivery>, crate::testing::Scratch) {
         use std::os::unix::fs::PermissionsExt;
-        let script = std::env::temp_dir().join(format!("studio-hang-{}", std::process::id()));
+
+        let scratch = crate::testing::Scratch::new(name);
+        let script = scratch.path("worker");
         let written = std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").and_then(|()| {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
         });
@@ -842,25 +846,46 @@ mod tests {
             let worker = Worker::spawn(&script, Role::Worker, move |d| {
                 let _ = tx.send(d);
             });
-            match &worker {
-                Err(e) if e.to_string().contains("busy") && tries < 50 => {
+            match worker {
+                Err(error) if error.to_string().contains("busy") && tries < 50 => {
                     tries += 1;
                     std::thread::sleep(Duration::from_millis(20));
                 }
-                _ => break worker,
+                Ok(worker) => break worker,
+                Err(error) => unreachable!("{error}"),
             }
         };
+        (worker, rx, scratch)
+    }
+
+    /// A process that ignores its input and keeps its output open is killed
+    /// once the grace period runs out; shutdown returns and `Ended` follows.
+    #[cfg(unix)]
+    #[test]
+    fn shutdown_kills_a_worker_that_does_not_exit() {
+        let (worker, rx, _scratch) = hung_worker("shutdown-hang");
         let started = Instant::now();
-        match worker {
-            Ok(worker) => worker.shutdown(Duration::from_millis(200)),
-            Err(e) => unreachable!("{e}"),
-        }
+        worker.shutdown(Duration::from_millis(200));
         let got = rx.recv_timeout(Duration::from_secs(10));
-        let _ = std::fs::remove_file(&script);
         assert!(started.elapsed() < Duration::from_secs(5));
         assert!(
             matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("signal")),
             "{got:?}"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_reaps_a_hung_worker_and_rejects_an_unclean_exit() {
+        let (mut worker, rx, _scratch) = hung_worker("update-hang");
+        // The session keeps the worker until its Ended delivery even if
+        // the application must cancel the updater handoff.
+        let exit = worker.close_for_update(Duration::from_millis(200));
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert!(
+            matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("signal")),
+            "{got:?}"
+        );
+        assert!(wait_for_update(&[exit]).is_err());
     }
 }

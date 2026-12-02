@@ -84,7 +84,20 @@ def prepare(folder):
         if (uri.scheme not in ("http", "https") or not uri.hostname or
                 not re.fullmatch(r"[A-Za-z0-9:/._-]+", timestamp)):
             raise ValueError("Use an RFC 3161 endpoint URL without credentials or query parameters.")
-        args = ["--signParams", f"/sha1 {identity} /fd SHA256 /tr {timestamp} /td SHA256"]
+        params = ["/sha1", identity, "/fd", "SHA256", "/tr", timestamp, "/td", "SHA256"]
+        signtool = os.environ.get("SPLOT_SIGNTOOL") or "signtool.exe"
+        # Sign the controlled copies after checking the raw build hashes. Keep
+        # these signed bytes as the reference for the final payload comparison.
+        ffmpeg = folder / "ffmpeg"
+        tools = [ffmpeg / name for name in ("ffmpeg.exe", "ffprobe.exe")]
+        records = json.loads((ffmpeg / "MANIFEST.json").read_bytes())["executables"]
+        for tool in tools:
+            staged = asset(tool)
+            if (staged["sha256"], staged["size"]) != (records[tool.name]["sha256"], records[tool.name]["bytes"]):
+                raise ValueError(f"{tool.name} differs from the controlled FFmpeg build manifest.")
+        run("Sign the bundled FFmpeg tools", signtool, "sign", *params, *tools)
+        args = ["--signParams", " ".join(params), "--signExclude",
+                r"(?i)[/\\]ffmpeg[/\\]ff(?:mpeg|probe)\.exe$"]
     elif sys.platform == "darwin":
         app, installer = apple_identities()
         identity = {"application": app, "installer": installer}

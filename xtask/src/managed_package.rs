@@ -127,14 +127,27 @@ fn require_production_app(target: &Target, layout: &Layout, work: &Path) -> Resu
     let env = smoke::CleanEnv::new(target.os, &home);
     let app = layout.bin.join(target.exe("splot-studio"));
     let identity = env.run(&app, &["--version"], work)?;
-    if identity
+    let configured = std::env::var("SPLOT_STUDIO_UPDATE_KEYS").ok();
+    require_production_identity(&identity, configured.as_deref())
+}
+
+fn require_production_identity(identity: &str, configured: Option<&str>) -> Result<(), String> {
+    let mut status = identity
         .lines()
-        .any(|line| line == "update trust: production")
-    {
-        Ok(())
-    } else {
-        Err("Use a production Studio build for signed packaging.".into())
+        .filter_map(|line| line.strip_prefix("update trust: "));
+    let reported = status
+        .next()
+        .and_then(|line| line.strip_prefix("production sha256 "));
+    let Some(reported) = reported.filter(|_| status.next().is_none()) else {
+        return Err("Use a production Studio build for signed packaging.".into());
+    };
+    let configured = configured
+        .filter(|keys| !keys.trim().is_empty())
+        .ok_or("Configure the public verification keys before signed packaging.")?;
+    if sha256::hex(configured.as_bytes()) != reported {
+        return Err("The Studio build uses different update verification keys.".into());
     }
+    Ok(())
 }
 
 fn stage_licences(os: Os, managed_files: &Path, resources: &Path) -> Result<(), String> {
@@ -608,6 +621,26 @@ fn command(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_pack_requires_the_exact_provisioned_production_build() {
+        let keys = "release 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
+        let status = format!(
+            "update trust: production sha256 {}\n",
+            sha256::hex(keys.as_bytes())
+        );
+        assert!(require_production_identity(&status, Some(keys)).is_ok());
+        assert!(require_production_identity(&status, Some(keys.trim_end())).is_err());
+        assert!(require_production_identity(&status, None).is_err());
+        assert!(require_production_identity(&status, Some("")).is_err());
+        assert!(require_production_identity(&format!("{status}{status}"), Some(keys)).is_err());
+        for mode in ["production", "unprovisioned", "installed-test"] {
+            assert!(
+                require_production_identity(&format!("update trust: {mode}\n"), Some(keys))
+                    .is_err()
+            );
+        }
+    }
 
     #[test]
     fn feed_requires_one_full_package_with_matching_hash_and_size() {

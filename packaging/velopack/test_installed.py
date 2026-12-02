@@ -51,7 +51,7 @@ def public_key(scratch):
     der = run(openssl, "pkey", "-in", key, "-pubout", "-outform", "DER", capture=True)
     if not der.startswith(sign.ED25519_SPKI_PREFIX) or len(der) != len(sign.ED25519_SPKI_PREFIX) + 32:
         raise ValueError("Check the fixture public key format.")
-    public.write_text(f"installed-test {der[-32:].hex()}\n", encoding="ascii")
+    public.write_bytes(f"installed-test {der[-32:].hex()}\n".encode("ascii"))
     return key, public
 
 
@@ -209,7 +209,7 @@ def fixture_builds(scratch, feed, lane, target, channel):
         signature.with_name(f"wrong-target-{signature.name}").write_bytes(sign_bytes(key, scratch, wrong))
         manifest.with_name(f"malformed-{manifest.name}").write_bytes(b"{")
         signature.with_name(f"signature-{signature.name}").write_bytes(b"installed-test " + b"0" * 128 + b"\n")
-    return source
+    return source, revision
 
 
 class Installation:
@@ -218,9 +218,11 @@ class Installation:
         self.initial = initial
         self.artifact = initial / f"{APP_ID}-{channel}{suffix}"
         self.expand_pkg = expand_pkg
+        self.fuse_launch = False
         self.place = scratch / "installed"
         self.data = scratch / "user-data"
         self.data.mkdir(parents=True)
+        shutil.copyfile(scratch.parent / "test-key.txt", self.data / ".installed-update-fixture")
         self.env = {**os.environ, "SPLOT_STUDIO_DATA_DIR": str(self.data)}
         if sys.platform == "linux":
             self.env["APPIMAGE_EXTRACT_AND_RUN"] = "1"
@@ -307,6 +309,23 @@ class Installation:
             run(self.image, "--appimage-extract", cwd=folder, capture=True)
             payload = folder / "squashfs-root/usr/bin"
             bin_dir = payload
+            if label == "fresh":
+                # A direct extracted executable has no AppImage runtime
+                # parent. Environment paths cannot select its update target.
+                forged = {**self.env, "APPDIR": str(folder / "squashfs-root"),
+                          "APPIMAGE": str(self.artifact)}
+                run(bin_dir / "splot-studio", "--installed-test-service", "Unmanaged", env=forged)
+                with_target = {**self.env, "TARGET_APPIMAGE": str(self.artifact)}
+                self.command("--installed-test-service", "Unmanaged", env=with_target)
+                if sha(self.image) != wanted or sha(self.artifact) != wanted:
+                    raise ValueError("An untrusted target changed an AppImage.")
+                if os.access("/dev/fuse", os.R_OK | os.W_OK):
+                    native = dict(self.env)
+                    native.pop("APPIMAGE_EXTRACT_AND_RUN", None)
+                    self.command("--installed-test-service", "Offline", env=native)
+                    self.fuse_launch = True
+                else:
+                    print("FUSE launch skipped. The runner cannot access /dev/fuse.", flush=True)
         elif sys.platform == "darwin":
             payload, bin_dir = self.place, self.bin
             run("codesign", "--verify", "--deep", "--strict", self.place / APP)
@@ -332,10 +351,10 @@ class Installation:
     def state(self):
         return json.loads(self.command("--installed-test-probe"))
 
-    def service(self, result, marker=None):
+    def service(self, result, *, restart=False):
         environment = dict(self.env)
-        if marker is not None:
-            environment["SPLOT_STUDIO_TEST_RESTART_MARKER"] = str(marker)
+        if restart:
+            environment["SPLOT_STUDIO_TEST_RESTART"] = "1"
         try:
             output = self.command("--installed-test-service", result, env=environment)
         except subprocess.CalledProcessError as error:
@@ -477,6 +496,17 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
     with install:
         media, baseline = install.verify(source, initial / "BUILD.json", "fresh")
         if legacy is not None:
+            unmarked = scratch / "unmarked-data"
+            unmarked.mkdir()
+            for data in ("", str(unmarked)):
+                env = {**install.env, "SPLOT_STUDIO_DATA_DIR": data}
+                rejected = subprocess.run([install.app, "--installed-test-probe"], env=env,
+                                          cwd=scratch, capture_output=True, timeout=15)
+                if (rejected.returncode == 0
+                        or b"Use a marked installed-update fixture folder." not in rejected.stderr):
+                    raise ValueError("The fixture accepted an unsafe data folder.")
+            if any(unmarked.iterdir()):
+                raise ValueError("The fixture wrote to an unmarked data folder.")
             state, copies, raw_outputs = legacy
             if raw_outputs != baseline:
                 raise ValueError("The managed installation changed the legacy encode.")
@@ -487,22 +517,25 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
         if desired == VERSIONS[1]:
             test_rejections(install, feed, source, initial / "BUILD.json", baseline, copies, state)
         feed.mode = "healthy"
-        marker = scratch / "restart-result"
+        marker = install.data / "restart-result"
         # Test a graceful handoff and an abrupt process exit after the
         # native helper starts waiting for Studio.
         result = "apply" if desired == VERSIONS[1] else "apply-exit"
-        install.service(result, marker)
+        install.service(result, restart=True)
         metadata = json.loads((update / "BUILD.json").read_bytes())
         wait_restart(marker, metadata, state)
         assert_data(install, copies, state)
         _, changed = install.verify(source, update / "BUILD.json", "upgraded")
         if changed != baseline:
             raise ValueError("The updated engine produced different encoded bytes.")
-        feed.version = VERSIONS[0]
         install.service("Current")
+        feed.version = VERSIONS[0]
+        install.service("Verification")
         assert_data(install, copies, state)
-        return {"old": VERSIONS[0], "new": desired, "commit": metadata["commit"],
-                "handoff": result,
+        previous = json.loads((initial / "BUILD.json").read_bytes())
+        return {"old": VERSIONS[0], "old_commit": previous["commit"],
+                "new": desired, "commit": metadata["commit"],
+                "handoff": result, "fuse_launch": install.fuse_launch,
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
 
 
@@ -519,7 +552,7 @@ def main():
     lane, target, channel, suffix = LANES[sys.platform]
     with Feed(scratch) as feed:
         try:
-            source = fixture_builds(scratch, feed, lane, target, channel)
+            source, revision = fixture_builds(scratch, feed, lane, target, channel)
         finally:
             (scratch / "test-key.pem").unlink(missing_ok=True)
         evidence = [
@@ -531,7 +564,7 @@ def main():
                 raise ValueError("Check the requests sent to the update host.")
     report = {
         "target": target,
-        "checkout": run("git", "rev-parse", "HEAD", capture=True).decode().strip(),
+        "checkout": revision,
         "run_id": os.environ.get("GITHUB_RUN_ID"),
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "installer": suffix,

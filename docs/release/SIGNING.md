@@ -13,7 +13,10 @@ The unsigned command remains available for local and pull request builds.
 6. Install the Windows SDK. Set `SPLOT_SIGNTOOL` if SignTool is outside `PATH`.
 
 The protected release runner must have unattended access to the signing key.
-Velopack signs the final payload executables, DLLs and updater helpers before it creates the full package.
+The release job checks the staged FFmpeg tools against their build manifest.
+It signs them before Velopack processes the payload. The package check compares
+the resulting signed files byte for byte with the staged copies.
+Velopack signs the other payload executables, DLLs and updater helpers before it creates the full package.
 It signs Setup after it adds the full package. The release check compares Setup's embedded package with the separate full package.
 It also checks the signer and timestamp on all applicable PE files.
 SmartScreen reputation can still affect the first launch. [Microsoft SignTool documentation](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)

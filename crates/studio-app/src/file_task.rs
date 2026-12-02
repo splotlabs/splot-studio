@@ -23,11 +23,12 @@ impl Drop for Ticket {
     }
 }
 
-struct Task(Option<Ticket>);
+pub(crate) struct Task(Option<Ticket>);
 
 impl Task {
-    fn start() -> Self {
+    pub(crate) fn start() -> Self {
         ACTIVE.fetch_add(1, Ordering::Relaxed);
+        let _ = slint::invoke_from_event_loop(crate::controller::file_task_changed);
         Self(Some(Ticket))
     }
 }
@@ -49,12 +50,10 @@ pub(crate) fn spawn_local(
     future: impl Future<Output = ()> + 'static,
 ) -> Result<slint::JoinHandle<()>, slint::EventLoopError> {
     let task = Task::start();
-    let result = slint::spawn_local(async move {
+    slint::spawn_local(async move {
         future.await;
         drop(task);
-    });
-    let _ = slint::invoke_from_event_loop(crate::controller::file_task_changed);
-    result
+    })
 }
 
 pub(crate) struct Thread(Builder);
@@ -73,7 +72,6 @@ impl Thread {
         f: impl FnOnce() -> T + Send + 'static,
     ) -> std::io::Result<JoinHandle<T>> {
         let task = Task::start();
-        let _ = slint::invoke_from_event_loop(crate::controller::file_task_changed);
         self.0.spawn(move || {
             let result = f();
             drop(task);

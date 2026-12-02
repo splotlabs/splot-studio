@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
 use std::time::Duration;
 
 use studio_domain::job::SourceFacts;
@@ -18,6 +19,7 @@ use studio_domain::options::{
 use studio_domain::protocol::{BuildIdentity, Command, Event, OptionsIdentity};
 
 use crate::engine::{AdvancedReply, Delivery, Role, Worker};
+use crate::file_task::Task;
 
 use super::{Outcome, Post, Route, Session, ending_text};
 
@@ -40,7 +42,7 @@ struct Request {
 
 #[derive(Default)]
 struct Latest {
-    request: Mutex<Option<Request>>,
+    request: Mutex<Option<(Request, Task)>>,
     generation: AtomicU64,
 }
 
@@ -54,7 +56,7 @@ impl Client {
         let (wake, incoming) = sync_channel(1);
         let latest = Arc::<Latest>::default();
         let queries = Arc::clone(&latest);
-        crate::file_task::thread()
+        thread::Builder::new()
             .name("advanced-options".into())
             .spawn(move || serve(&engine, &post, &queries, &incoming))?;
         Ok(Self { wake, latest })
@@ -68,7 +70,7 @@ impl Client {
             .latest
             .request
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(request);
+            .unwrap_or_else(PoisonError::into_inner) = Some((request, Task::start()));
         // One wake-up is enough because the request is read from the slot.
         let _ = self.wake.try_send(());
     }
@@ -389,7 +391,9 @@ fn serve(engine: &Path, post: &Post, latest: &Latest, incoming: &Receiver<()>) {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .take();
-        let Some(request) = request else { continue };
+        let Some((request, _task)) = request else {
+            continue;
+        };
         let current = || latest.generation.load(Ordering::Relaxed) == request.generation;
         if !current() {
             continue;

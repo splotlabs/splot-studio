@@ -13,9 +13,11 @@ import stable_release as release
 
 TAG = "v1.10.0"
 COMMIT = "e" * 40
+RELEASE_NAME, RELEASE_BODY = release.release_notes(TAG, COMMIT)
 DRAFT = {
     "id": 13, "tag_name": TAG, "draft": True, "prerelease": False,
-    "target_commitish": COMMIT, "body": f"<!-- studio-stable {TAG} {COMMIT} -->",
+    "author": {"login": "github-actions[bot]", "type": "Bot"},
+    "name": RELEASE_NAME, "body": RELEASE_BODY,
     "html_url": f"https://github.com/{release.REPOSITORY}/releases/tag/{TAG}",
 }
 ASSET = "release.pkg"
@@ -107,7 +109,12 @@ class StableReleaseTests(unittest.TestCase):
         self.assertTrue(upload_asset.args[0].endswith(f"/releases/13/assets?name={ASSET}"))
 
     def test_refuses_to_mutate_public_or_foreign_draft(self):
-        for current in ({**DRAFT, "draft": False}, {**DRAFT, "body": ""}):
+        for current in (
+            {**DRAFT, "draft": False},
+            {**DRAFT, "name": "Edited release title"},
+            {**DRAFT, "body": RELEASE_BODY + "\nEdited release notes"},
+            {**DRAFT, "author": {"login": "maintainer", "type": "User"}},
+        ):
             with self.subTest(current=current), \
                  patch.object(release, "remote_assets", return_value=[{**REMOTE, "state": "starter"}]), \
                  patch.object(release, "api", return_value=current) as api:
@@ -135,6 +142,7 @@ class StableReleaseTests(unittest.TestCase):
                     assert_draft.assert_called_once_with(13, TAG, COMMIT)
                     api.assert_called_once_with(
                         f"{release.API}/releases/13", "--method", "PATCH",
+                        "-f", f"name={RELEASE_NAME}", "-f", f"body={RELEASE_BODY}",
                         "-F", "draft=false", "-f", "make_latest=true",
                     )
                 else:

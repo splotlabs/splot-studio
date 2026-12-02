@@ -127,7 +127,10 @@ impl Controller {
         });
         let weak = Rc::downgrade(self);
         window.window().on_close_requested(move || {
-            if weak.upgrade().is_some_and(|ctl| ctl.apply_on_exit()) {
+            // The normal run path hides the window after the loop returns.
+            if weak.upgrade().is_some_and(|ctl| ctl.apply_on_exit())
+                || slint::quit_event_loop().is_ok()
+            {
                 CloseRequestResponse::KeepWindowShown
             } else {
                 CloseRequestResponse::HideWindow
@@ -190,11 +193,7 @@ impl Controller {
             .as_ref()
             .map_or(&Stage::Detecting, |status| &status.stage);
         let frozen = self.updates.frozen();
-        let usable = !frozen
-            && !matches!(
-                stage,
-                Stage::Detecting | Stage::Unavailable(_) | Stage::Failed(Failure::Worker)
-            );
+        let usable = !frozen && service_available(stage);
         let preference_pending = self.updates.preference.get().is_some();
         let can_check = usable
             && !preference_pending
@@ -404,6 +403,15 @@ impl Controller {
     }
 }
 
+const fn service_available(stage: &Stage) -> bool {
+    !matches!(
+        stage,
+        Stage::Detecting
+            | Stage::Unavailable(_)
+            | Stage::Failed(Failure::Worker | Failure::SettingsUnavailable)
+    )
+}
+
 const fn ready(stage: &Stage) -> bool {
     matches!(
         stage,
@@ -443,5 +451,18 @@ fn description(stage: &Stage) -> String {
         }
         Stage::Failed(failure) | Stage::ApplyFailed { failure, .. } => failure.message().into(),
         Stage::Applying | Stage::ApplyLaunched => "Studio is starting the installer.".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_controls_disable_only_after_a_terminal_storage_failure() {
+        assert!(!service_available(&Stage::Failed(
+            Failure::SettingsUnavailable
+        )));
+        assert!(service_available(&Stage::Failed(Failure::Storage)));
     }
 }

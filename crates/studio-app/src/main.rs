@@ -23,11 +23,9 @@
 mod installed_update_test;
 
 use std::io::Write as _;
-use std::path::PathBuf;
 use std::process::ExitCode;
 
-use studio_app::instance::{self, DATA_DIR_VAR};
-use studio_app::{APP_NAME, Opening};
+use studio_app::APP_NAME;
 
 fn main() -> ExitCode {
     // First, before any other code can load a DLL (#29).
@@ -54,11 +52,22 @@ fn main() -> ExitCode {
         }
         return ExitCode::from(4);
     }
+    run_app(args)
+}
+
+#[cfg(studio_installed_update_test)]
+fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
+    installed_update_test::run(&args)
+}
+
+#[cfg(not(studio_installed_update_test))]
+fn run_app(args: Vec<std::ffi::OsString>) -> ExitCode {
+    use std::path::PathBuf;
+
+    use studio_app::Opening;
+    use studio_app::instance::{self, DATA_DIR_VAR};
+
     studio_app::update_install::bootstrap(&args);
-    #[cfg(studio_installed_update_test)]
-    if let Some(result) = installed_update_test::run(&args) {
-        return result;
-    }
     // Absolute, so the default destinations and the display name the same
     // files the user meant; no filesystem access is involved.
     let files: Result<Vec<PathBuf>, _> = args

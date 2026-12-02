@@ -100,6 +100,8 @@ pub enum Failure {
     Verification,
     /// Settings or package storage is unavailable.
     Storage,
+    /// Studio could not initialize its update settings or package cache.
+    SettingsUnavailable,
     /// Studio could not start the background worker.
     Worker,
     /// A check ran too recently.
@@ -120,6 +122,9 @@ impl Failure {
             Self::Server => "The update server could not provide the release. Try again later.",
             Self::Verification => "Studio could not verify the update.",
             Self::Storage => "Studio could not read or save its update data.",
+            Self::SettingsUnavailable => {
+                "Studio cannot open its update data. Check the data folder. Restart Studio."
+            }
             Self::Worker => "Studio could not start the update worker.",
             Self::RetryLater => "A check ran recently. Try again later.",
             Self::MediaBusy => "Wait for media work to finish before installing the update.",
@@ -127,7 +132,7 @@ impl Failure {
         }
     }
 
-    fn from_trust(error: &TrustError) -> Self {
+    fn from_trust(error: TrustError) -> Self {
         match error {
             TrustError::Network => Self::Offline,
             TrustError::Http(429) => Self::RateLimited,
@@ -196,9 +201,23 @@ enum Kind {
     Apply,
 }
 
+struct Admission {
+    flight: Option<(Kind, Arc<AtomicBool>)>,
+    automatic_allowed: bool,
+}
+
+impl Default for Admission {
+    fn default() -> Self {
+        Self {
+            flight: None,
+            automatic_allowed: true,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Controls {
-    flight: Mutex<Option<(Kind, Arc<AtomicBool>)>>,
+    admission: Mutex<Admission>,
     media_busy: AtomicBool,
     apply_available: AtomicBool,
     closing: AtomicBool,
@@ -206,12 +225,15 @@ struct Controls {
 
 impl Controls {
     fn begin(self: &Arc<Self>, kind: Kind) -> Option<Flight> {
-        let mut current = self.flight.lock().ok()?;
-        if current.is_some() || self.closing.load(Ordering::Acquire) {
+        let mut admission = self.admission.lock().ok()?;
+        if admission.flight.is_some()
+            || (kind == Kind::Automatic && !admission.automatic_allowed)
+            || self.closing.load(Ordering::Acquire)
+        {
             return None;
         }
         let cancel = Arc::new(AtomicBool::new(false));
-        *current = Some((kind, Arc::clone(&cancel)));
+        admission.flight = Some((kind, Arc::clone(&cancel)));
         Some(Flight {
             controls: Arc::clone(self),
             cancel,
@@ -219,9 +241,23 @@ impl Controls {
         })
     }
 
+    fn set_automatic(&self, enabled: bool, submit: impl FnOnce() -> bool) -> bool {
+        let Ok(mut admission) = self.admission.lock() else {
+            return false;
+        };
+        if !submit() {
+            return false;
+        }
+        admission.automatic_allowed = enabled;
+        if !enabled && let Some((Kind::Automatic, cancel)) = admission.flight.as_ref() {
+            cancel.store(true, Ordering::Release);
+        }
+        true
+    }
+
     fn cancel(&self, matches: impl FnOnce(Kind) -> bool) {
-        if let Ok(current) = self.flight.lock()
-            && let Some((kind, cancel)) = current.as_ref()
+        if let Ok(admission) = self.admission.lock()
+            && let Some((kind, cancel)) = admission.flight.as_ref()
             && matches(*kind)
         {
             cancel.store(true, Ordering::Release);
@@ -241,12 +277,13 @@ impl Flight {
     }
 
     fn finish(&self) {
-        if let Ok(mut current) = self.controls.flight.lock()
-            && current
+        if let Ok(mut admission) = self.controls.admission.lock()
+            && admission
+                .flight
                 .as_ref()
                 .is_some_and(|(_, cancel)| Arc::ptr_eq(cancel, &self.cancel))
         {
-            *current = None;
+            admission.flight = None;
         }
     }
 }
@@ -332,11 +369,9 @@ impl Service {
     /// Requests an automatic update preference change.
     #[must_use]
     pub fn set_automatic(&self, enabled: bool) -> bool {
-        let accepted = self.send.try_send(Command::Automatic(enabled)).is_ok();
-        if accepted && !enabled {
-            self.controls.cancel(|kind| kind == Kind::Automatic);
-        }
-        accepted
+        self.controls.set_automatic(enabled, || {
+            self.send.try_send(Command::Automatic(enabled)).is_ok()
+        })
     }
 
     /// Cancels a check or download so pending settings can save before exit.
@@ -426,7 +461,7 @@ impl Worker {
         let Ok(settings) = settings else {
             notify(Status {
                 automatic: false,
-                stage: Stage::Failed(Failure::Storage),
+                stage: Stage::Failed(Failure::SettingsUnavailable),
             });
             return None;
         };
@@ -555,7 +590,7 @@ impl Worker {
         }
         match result {
             Ok(source) => self.discovered(source, flight),
-            Err(error) => self.failed(&error),
+            Err(error) => self.failed(error),
         }
     }
 
@@ -624,11 +659,11 @@ impl Worker {
                 flight.finish();
                 self.publish(Stage::Ready { version });
             }
-            Err(error) => self.failed(&error),
+            Err(error) => self.failed(error),
         }
     }
 
-    fn failed(&mut self, error: &TrustError) {
+    fn failed(&mut self, error: TrustError) {
         let failure = Failure::from_trust(error);
         let interval = if failure == Failure::RateLimited {
             RATE_LIMIT_INTERVAL
@@ -666,7 +701,7 @@ impl Worker {
                     Failure::Apply
                 } else {
                     self.next_check = None;
-                    Failure::from_trust(&error)
+                    Failure::from_trust(error)
                 };
                 self.publish(Stage::ApplyFailed { version, failure });
             }
@@ -704,6 +739,24 @@ mod tests {
         assert!(manual.cancelled());
         drop(manual);
         assert!(controls.begin(Kind::Manual).is_none());
+    }
+
+    #[test]
+    fn opting_out_blocks_automatic_admission_before_the_worker_saves() {
+        let (send, receive) = mpsc::sync_channel(2);
+        let service = Service {
+            send,
+            controls: Arc::new(Controls::default()),
+        };
+        service.set_media_busy(true);
+        service.set_media_busy(false);
+        assert!(service.set_automatic(false));
+        assert!(matches!(receive.try_recv(), Ok(Command::Wake)));
+        assert!(service.controls.begin(Kind::Automatic).is_none());
+        assert!(matches!(receive.try_recv(), Ok(Command::Automatic(false))));
+        assert!(service.controls.begin(Kind::Manual).is_some());
+        assert!(service.set_automatic(true));
+        assert!(service.controls.begin(Kind::Automatic).is_some());
     }
 
     #[test]
