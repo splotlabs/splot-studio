@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,12 +32,15 @@ class StableReleaseTests(unittest.TestCase):
         previous = {"tag_name": "v1.9.9", "draft": False, "prerelease": False}
         prerelease = {"tag_name": "preview", "draft": False, "prerelease": True}
         future_draft = {"tag_name": "v2.0.0", "draft": True, "prerelease": False}
+        mislabeled_rc = {"tag_name": "v2.0.0-rc.1", "draft": False, "prerelease": False}
         self.assertEqual(
-            release.releases_for_tag([DRAFT, previous, prerelease, future_draft], TAG),
+            release.releases_for_tag([DRAFT, previous, prerelease, future_draft, mislabeled_rc], TAG),
             (DRAFT, "v1.9.9"),
         )
         with self.assertRaisesRegex(ValueError, "after v1.9.9"):
             release.releases_for_tag([previous], "v1.8.0")
+        with self.assertRaisesRegex(ValueError, "stable vX.Y.Z"):
+            release.releases_for_tag([], "v1.2.3-rc.1")
 
     def test_rejects_nonstable_tag(self):
         for tag in ("v1.01.0", "v1.0.0-rc.1", "1.0.0", "v1.0.0\n"):
@@ -93,7 +97,7 @@ class StableReleaseTests(unittest.TestCase):
         api.assert_not_called()
 
     def test_retries_failed_assets_only_in_owned_draft(self):
-        def api(endpoint, *args):
+        def api(endpoint, *args, **_kwargs):
             if endpoint.endswith("/releases/13"):
                 return DRAFT
             self.assertIn(args[:2], [("--method", "DELETE"), ("--method", "POST")])
@@ -123,12 +127,14 @@ class StableReleaseTests(unittest.TestCase):
                 api.assert_called_once_with(f"{release.API}/releases/13")
 
     def test_publication_requires_completed_draft_check(self):
-        for valid in (False, True):
-            with self.subTest(valid=valid), \
+        for valid, immutable in ((False, True), (True, False), (True, True)):
+            setting = [None, None if immutable else ValueError("Immutable releases disabled.")]
+            with self.subTest(valid=valid, immutable=immutable), \
                  patch.object(release, "check_operator"), \
                  patch.object(release, "release_ref", return_value=TAG), \
                  patch.object(release, "check_commit", return_value=COMMIT), \
                  patch.object(release, "check_gates"), \
+                 patch.object(release, "check_repository_immutability", side_effect=setting) as check_setting, \
                  patch.object(release, "contracts", return_value=[]), \
                  patch.object(release, "check_candidate", return_value=FILES), \
                  patch.object(release, "pages", return_value=[DRAFT]), \
@@ -137,8 +143,9 @@ class StableReleaseTests(unittest.TestCase):
                  patch.object(release, "assert_draft") as assert_draft, \
                  patch.object(release, "api", return_value={**DRAFT, "draft": False}) as api, \
                  patch.object(release, "summarize"):
-                if valid:
+                if valid and immutable:
                     release.publish()
+                    self.assertEqual(check_setting.call_count, 2)
                     assert_draft.assert_called_once_with(13, TAG, COMMIT)
                     api.assert_called_once_with(
                         f"{release.API}/releases/13", "--method", "PATCH",
@@ -146,9 +153,51 @@ class StableReleaseTests(unittest.TestCase):
                         "-F", "draft=false", "-f", "make_latest=true",
                     )
                 else:
-                    with self.assertRaisesRegex(ValueError, "wrong bytes"):
+                    with self.assertRaisesRegex(ValueError, "wrong bytes" if not valid else "Immutable"):
                         release.publish()
                     api.assert_not_called()
+
+    def test_immutable_setting_requires_read_credential_and_enabled_response(self):
+        with patch.object(release, "api", return_value={"enabled": False}) as api:
+            with self.assertRaisesRegex(ValueError, "protected release settings credential"):
+                release.check_repository_immutability("")
+            api.assert_not_called()
+            with self.assertRaisesRegex(ValueError, "Enable GitHub immutable releases"):
+                release.check_repository_immutability("test-settings-token")
+            request = api.call_args
+            self.assertEqual(request.args, (f"{release.API}/immutable-releases", "--method", "GET"))
+            self.assertEqual(request.kwargs["env"]["GH_TOKEN"], "test-settings-token")
+            api.return_value = {"enabled": True}
+            release.check_repository_immutability("test-settings-token")
+
+    def test_refuses_to_create_a_draft_if_immutability_is_disabled(self):
+        with patch.dict(os.environ, {"RELEASE_SETTINGS_TOKEN": "test-token"}), \
+             patch.object(release, "check_operator"), \
+             patch.object(release, "release_ref", return_value=TAG), \
+             patch.object(release, "check_commit", return_value=COMMIT), \
+             patch.object(release, "check_gates"), \
+             patch.object(release, "api", return_value={"enabled": False}) as api:
+            with self.assertRaisesRegex(ValueError, "Enable GitHub immutable releases"):
+                release.publish()
+            request, = api.call_args_list
+            self.assertEqual(request.args, (f"{release.API}/immutable-releases", "--method", "GET"))
+            self.assertEqual(request.kwargs["env"]["GH_TOKEN"], "test-token")
+            self.assertNotIn("RELEASE_SETTINGS_TOKEN", request.kwargs["env"])
+
+    def test_checks_lightweight_tag_without_peeling_an_object(self):
+        with patch.object(release, "head", return_value=COMMIT), \
+             patch.object(release, "command", return_value=""), \
+             patch.object(release, "api", side_effect=[
+                 {"ref": f"refs/tags/{TAG}", "object": {"type": "commit", "sha": COMMIT}},
+                 {"sha": COMMIT},
+                 {"status": "identical"},
+             ]) as api:
+            self.assertEqual(release.check_commit(TAG), COMMIT)
+            self.assertEqual([request.args[0] for request in api.call_args_list], [
+                f"{release.API}/git/ref/tags/{TAG}",
+                f"{release.API}/commits/main",
+                f"{release.API}/compare/{COMMIT}...{COMMIT}",
+            ])
 
     def test_checks_exact_remote_tag_and_main_reachability(self):
         def api(endpoint):
@@ -201,6 +250,57 @@ class StableReleaseTests(unittest.TestCase):
                 (path / names["alias"]).write_bytes(b"changed")
                 with self.assertRaisesRegex(ValueError, "alias has different bytes"):
                     release.check_candidate(path, TAG, COMMIT, [contract])
+
+    def test_public_retry_uses_the_locked_release_instead_of_local_artifacts(self):
+        contract = {
+            "package_target": "linux-x86_64", "package_id": "SplotLabs.SplotStudio",
+            "target": "x86_64-unknown-linux-gnu", "channel": "linux-x64-stable",
+            "version": "1.10.0", "download_alias": "splot-studio-linux-x86_64.AppImage",
+        }
+        published = {**DRAFT, "draft": False, "immutable": True}
+        names = release.expected_asset_names([contract])
+        checksums = release.checksums_text({name: (8, DIGEST) for name in names}).encode("ascii")
+        assets = [{**REMOTE, "name": name} for name in names - {release.CHECKSUM}]
+        assets.append({**REMOTE, "name": release.CHECKSUM, "id": 28, "size": len(checksums),
+                       "digest": f"sha256:{hashlib.sha256(checksums).hexdigest()}"})
+        with patch.object(release, "release_ref", return_value=TAG), \
+             patch.object(release, "check_commit", return_value=COMMIT), \
+             patch.object(release, "contracts", return_value=[contract]), \
+             patch.object(release, "api", return_value=published) as api, \
+             patch.object(release, "remote_assets", return_value=assets), \
+             patch.object(release.subprocess, "check_output", return_value=checksums) as download, \
+             patch.object(release, "asset_fingerprints", side_effect=AssertionError("candidate expired")), \
+             patch.object(release, "verify", return_value=0) as check, \
+             patch.object(release, "summarize"):
+            self.assertEqual(release.public_delivery(), 0)
+            api.assert_called_once_with(f"{release.API}/releases/latest")
+            download.assert_called_once_with(
+                ["gh", "api", f"{release.API}/releases/assets/28", "--header", "Accept: application/octet-stream"],
+                timeout=30,
+            )
+            download.return_value = b"changed checksums"
+            with self.assertRaisesRegex(ValueError, "checksum asset differs"):
+                release.immutable_fingerprints(published, TAG, COMMIT, [contract])
+            names = release.lane_names(contract)
+            self.assertEqual(
+                {next(iter(call.args[1])): next(iter(call.args[1].values())) for call in check.call_args_list},
+                {names[key]: (8, DIGEST) for key in ("alias", "releases", "manifest", "signature", "package")},
+            )
+
+    def test_immutable_retry_rejects_mutable_incomplete_or_unhashed_release(self):
+        published = {**DRAFT, "draft": False, "immutable": True}
+        for fields, assets in (
+            ({"immutable": False}, [REMOTE]),
+            ({}, []),
+            ({}, [REMOTE, REMOTE]),
+            ({}, [{**REMOTE, "digest": None}]),
+            ({}, [{**REMOTE, "size": 0}]),
+        ):
+            with self.subTest(fields=fields, assets=assets), \
+                 patch.object(release, "expected_asset_names", return_value={ASSET}), \
+                 patch.object(release, "remote_assets", return_value=assets):
+                with self.assertRaises(ValueError):
+                    release.immutable_fingerprints({**published, **fields}, TAG, COMMIT, [])
 
     def test_refuses_symlink_candidate_asset(self):
         with tempfile.TemporaryDirectory() as temp:

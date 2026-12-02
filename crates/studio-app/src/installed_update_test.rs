@@ -5,7 +5,7 @@
 
 use std::ffi::OsString;
 use std::fs;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Seek as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::mpsc;
@@ -166,6 +166,8 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
         let _ = send.send(status.stage);
     });
 
+    let keep_length = wanted == "apply-corrupt-same-length";
+    let corrupt = keep_length || wanted == "apply-corrupt";
     let deadline = Instant::now() + Duration::from_secs(85);
     while let Ok(stage) = receive.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
         println!("{stage:?}");
@@ -179,9 +181,9 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
                 println!("A real encode blocked handoff, completed, and released the update gate.");
                 return Ok(());
             }
-            Stage::Ready { .. } if matches!(wanted, "apply" | "apply-corrupt" | "apply-exit") => {
-                if wanted == "apply-corrupt" {
-                    damage_test_package(dir)?;
+            Stage::Ready { .. } if corrupt || matches!(wanted, "apply" | "apply-exit") => {
+                if corrupt {
+                    damage_test_package(dir, keep_length)?;
                 }
                 // Ready can arrive just before the download releases admission.
                 while !service.handoff(true) {
@@ -203,7 +205,7 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
             Stage::ApplyFailed {
                 failure: studio_app::update_service::Failure::Verification,
                 ..
-            } if wanted == "apply-corrupt" => return Ok(()),
+            } if corrupt => return Ok(()),
             Stage::Unavailable(reason) if wanted == format!("{reason:?}") => return Ok(()),
             Stage::Failed(reason) if wanted == format!("{reason:?}") => return Ok(()),
             Stage::ApplyFailed { failure, .. } if wanted == format!("{failure:?}") => return Ok(()),
@@ -219,7 +221,7 @@ fn service(dir: &Path, wanted: &str) -> Result<(), String> {
     Err(format!("Waited too long for {wanted}."))
 }
 
-fn damage_test_package(dir: &Path) -> Result<(), String> {
+fn damage_test_package(dir: &Path, keep_length: bool) -> Result<(), String> {
     let cache =
         fs::read_dir(dir.join("verified-update-packages")).map_err(|error| error.to_string())?;
     let packages = cache
@@ -234,8 +236,25 @@ fn damage_test_package(dir: &Path) -> Result<(), String> {
         return Err("Require one verified test update package.".into());
     };
     fs::OpenOptions::new()
+        .read(keep_length)
         .write(true)
         .open(path)
-        .and_then(|file| file.set_len(0))
+        .and_then(|mut file| {
+            if keep_length {
+                // Change only the local ZIP header's DOS time. Leave the
+                // archive layout, file contents and overall length intact.
+                const TIME_OFFSET: u64 = 10;
+                let mut header = [0; 11];
+                file.read_exact(&mut header)?;
+                if !header.starts_with(b"PK\x03\x04") {
+                    return Err(io::Error::other("Require a fixture ZIP local header."));
+                }
+                file.seek(io::SeekFrom::Start(TIME_OFFSET))?;
+                file.write_all(&[header[10] ^ 1])?;
+            } else {
+                file.set_len(0)?;
+            }
+            file.sync_all()
+        })
         .map_err(|error| error.to_string())
 }

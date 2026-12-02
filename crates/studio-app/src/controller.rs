@@ -108,6 +108,8 @@ fn deliver(route: Route, delivery: Delivery) {
         if ctl.updates.frozen() {
             if matches!(delivery, Delivery::Ended(_)) {
                 ctl.updates.hold(route, delivery);
+            } else {
+                delivery.discard();
             }
             return;
         }

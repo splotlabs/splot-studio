@@ -1426,7 +1426,13 @@ impl Session {
                 _ => Vec::new(),
             },
             Delivery::Ended(ending) => {
-                self.previewer = None;
+                let intentional = self
+                    .previewer
+                    .take()
+                    .is_some_and(|(_, worker)| worker.stopped_cleanly_for_update());
+                if intentional {
+                    return self.preview_outcome();
+                }
                 let incompatible = matches!(
                     ending.error,
                     Some(ProtocolError::IncompatibleVersion { .. })

@@ -390,6 +390,25 @@ impl<'a> ReleaseRedirects<'a> {
         }
     }
 
+    fn follow(&mut self, location: &str) -> Result<Uri, TrustError> {
+        if location.contains(['#', '\\']) || location.starts_with("//") {
+            return Err(TrustError::Redirect);
+        }
+        let next = if location.starts_with('/') {
+            let origin: Uri = RELEASES.parse().map_err(|_| TrustError::Redirect)?;
+            Uri::builder()
+                .scheme(origin.scheme().cloned().ok_or(TrustError::Redirect)?)
+                .authority(origin.authority().cloned().ok_or(TrustError::Redirect)?)
+                .path_and_query(location)
+                .build()
+                .map_err(|_| TrustError::Redirect)?
+        } else {
+            location.parse().map_err(|_| TrustError::Redirect)?
+        };
+        self.observe(&next)?;
+        Ok(next)
+    }
+
     fn observe(&mut self, next: &Uri) -> Result<(), TrustError> {
         if let Some(asset) = self.latest_asset
             && self.observed_tag.is_none()
@@ -443,14 +462,12 @@ fn response(
         if !matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308) {
             return Err(TrustError::Http(status.as_u16()));
         }
-        let next: Uri = response
+        let location = response
             .headers()
             .get("location")
             .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.parse().ok())
             .ok_or(TrustError::Redirect)?;
-        redirects.observe(&next)?;
-        uri = next;
+        uri = redirects.follow(location)?;
     }
     Err(TrustError::Redirect)
 }
@@ -480,15 +497,34 @@ fn read_asset(
     cancel: &AtomicBool,
 ) -> Result<(Vec<u8>, Option<String>), TrustError> {
     let (body, observed_tag) = response(url, Duration::from_secs(30), cancel)?;
+    Ok((
+        read_metadata(body.into_reader(), limit, cancel)?,
+        observed_tag,
+    ))
+}
+
+fn read_metadata(
+    reader: impl Read,
+    limit: u64,
+    cancel: &AtomicBool,
+) -> Result<Vec<u8>, TrustError> {
+    let mut reader = reader.take(limit.saturating_add(1));
     let mut bytes = Vec::new();
-    body.into_reader()
-        .take(limit + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| TrustError::Network)?;
-    if bytes.len() as u64 > limit {
-        return Err(TrustError::Integrity);
+    let mut buffer = [0; 4096];
+    loop {
+        check_cancelled(cancel)?;
+        let result = reader.read(&mut buffer);
+        check_cancelled(cancel)?;
+        match result {
+            Ok(0) => return Ok(bytes),
+            Ok(count) if (bytes.len() as u64).saturating_add(count as u64) <= limit => {
+                bytes.extend_from_slice(&buffer[..count]);
+            }
+            Ok(_) => return Err(TrustError::Integrity),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => return Err(TrustError::Network),
+        }
     }
-    Ok((bytes, observed_tag))
 }
 
 /// Fully authenticated release metadata and the source of its one full package.

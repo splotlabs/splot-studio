@@ -41,7 +41,7 @@ def check_latest_response(headers, latest_url, expected_url):
     blocks = response_blocks(headers)
     if not blocks:
         raise ValueError("The latest URL did not return HTTP headers.")
-    status_line, _, fields = blocks[0].partition(b"\n")
+    status_line, _, fields = blocks[-1].partition(b"\n")
     _, _, status = status_line.partition(b" ")
     status = status.partition(b" ")[0]
     locations = []

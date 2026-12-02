@@ -107,6 +107,8 @@ pub enum Failure {
     InstallationReadOnly,
     /// Settings or package storage is unavailable.
     Storage,
+    /// The new settings are visible, but Studio could not confirm their durability.
+    SettingsDurability,
     /// Studio could not initialize its update settings or package cache.
     SettingsUnavailable,
     /// Studio could not start the background worker.
@@ -130,6 +132,9 @@ impl Failure {
             Self::Verification => "Studio could not verify the update.",
             Self::InstallationReadOnly => Unavailable::ReadOnly.message(),
             Self::Storage => "Studio could not read or save its update data.",
+            Self::SettingsDurability => {
+                "Studio changed its update data. It could not confirm the save to disk."
+            }
             Self::SettingsUnavailable => {
                 "Studio cannot open its update data. Check the data folder. Restart Studio."
             }
@@ -213,6 +218,7 @@ enum Kind {
 struct Admission {
     flight: Option<(Kind, Arc<AtomicBool>)>,
     automatic_allowed: bool,
+    automatic_request: Option<PreferenceRequest>,
     media_busy: bool,
 }
 
@@ -221,6 +227,7 @@ impl Default for Admission {
         Self {
             flight: None,
             automatic_allowed: true,
+            automatic_request: None,
             media_busy: false,
         }
     }
@@ -268,7 +275,12 @@ impl Controls {
         PreferenceRequest(self.next_preference.fetch_add(1, Ordering::Relaxed))
     }
 
-    fn set_automatic(&self, enabled: bool, submit: impl FnOnce() -> bool) -> bool {
+    fn set_automatic(
+        &self,
+        request: PreferenceRequest,
+        enabled: bool,
+        submit: impl FnOnce() -> bool,
+    ) -> bool {
         let Ok(mut admission) = self.admission.lock() else {
             return false;
         };
@@ -276,9 +288,21 @@ impl Controls {
             return false;
         }
         admission.automatic_allowed = enabled;
+        admission.automatic_request = Some(request);
         if !enabled && let Some((Kind::Automatic, cancel)) = admission.flight.as_ref() {
             cancel.store(true, Ordering::Release);
         }
+        true
+    }
+
+    fn settle_automatic(&self, request: PreferenceRequest, enabled: bool) -> bool {
+        let Ok(mut admission) = self.admission.lock() else {
+            return false;
+        };
+        if admission.automatic_request != Some(request) {
+            return false;
+        }
+        admission.automatic_allowed = enabled;
         true
     }
 
@@ -409,7 +433,7 @@ impl Service {
     pub fn set_automatic(&self, enabled: bool) -> Option<PreferenceRequest> {
         let request = self.controls.next_preference();
         self.controls
-            .set_automatic(enabled, || {
+            .set_automatic(request, enabled, || {
                 self.send
                     .try_send(Command::Automatic(request, enabled))
                     .is_ok()
@@ -532,19 +556,15 @@ impl Worker {
 
     fn run(mut self, receive: &Receiver<Command>) {
         self.publish(Stage::Idle);
-        if self.settings.automatic
-            && self.settings.due(now_epoch_seconds())
-            && let Some(flight) = self.controls.begin(Kind::Automatic)
-        {
-            self.check(&flight);
-        }
+        self.check_if_due();
         while let Ok(command) = receive.recv() {
             match command {
                 Command::Check(flight) => self.check(&flight),
                 Command::Wake => {}
                 Command::Automatic(request, enabled) => {
-                    let saved = self.automatic(enabled);
-                    self.notify_preference(request, saved);
+                    if self.automatic(request, enabled) {
+                        self.check_if_due();
+                    }
                 }
                 Command::Defer(_flight, request) => {
                     let saved = self.defer();
@@ -558,6 +578,23 @@ impl Worker {
             {
                 self.download(&flight);
             }
+        }
+    }
+
+    fn due_automatic(&self) -> Option<Flight> {
+        if self.settings.automatic
+            && self.available.is_none()
+            && self.ready.is_none()
+            && self.settings.due(now_epoch_seconds())
+        {
+            return self.controls.begin(Kind::Automatic);
+        }
+        None
+    }
+
+    fn check_if_due(&mut self) {
+        if let Some(flight) = self.due_automatic() {
+            self.check(&flight);
         }
     }
 
@@ -584,24 +621,44 @@ impl Worker {
     }
 
     fn store(&mut self, settings: Settings) -> bool {
-        let result = serde_json::to_vec(&settings)
-            .map_err(io::Error::from)
-            .and_then(|bytes| crate::journal::write_atomically(&self.settings_path, &bytes));
-        if result.is_err() {
-            self.available = None;
-            self.ready = None;
-            self.next_check = None;
-            self.publish(Stage::Failed(Failure::Storage));
-            return false;
-        }
-        self.settings = settings;
-        true
+        self.store_with_sync(settings, crate::journal::sync_parent)
     }
 
-    fn automatic(&mut self, enabled: bool) -> bool {
+    fn store_with_sync(
+        &mut self,
+        settings: Settings,
+        sync: impl FnOnce(&Path) -> io::Result<()>,
+    ) -> bool {
+        let replaced = serde_json::to_vec(&settings)
+            .map_err(io::Error::from)
+            .and_then(|bytes| crate::journal::replace_atomically(&self.settings_path, &bytes));
+        let failure = if replaced.is_ok() {
+            // Rename already changed the file. Keep reporting and enforcing
+            // those contents even if the directory sync fails.
+            self.settings = settings;
+            if sync(&self.settings_path).is_ok() {
+                return true;
+            }
+            Failure::SettingsDurability
+        } else {
+            Failure::Storage
+        };
+        self.available = None;
+        self.ready = None;
+        self.next_check = None;
+        self.publish(Stage::Failed(failure));
+        false
+    }
+
+    fn automatic(&mut self, request: PreferenceRequest, enabled: bool) -> bool {
         let mut settings = self.settings.clone();
         settings.automatic = enabled;
-        self.store(settings)
+        let saved = self.store(settings);
+        let latest = self
+            .controls
+            .settle_automatic(request, self.settings.automatic);
+        self.notify_preference(request, saved);
+        saved && enabled && latest
     }
 
     fn defer(&mut self) -> bool {
@@ -849,6 +906,109 @@ mod tests {
         assert!(service.controls.begin(Kind::Manual).is_some());
         assert!(service.set_automatic(true).is_some());
         assert!(service.controls.begin(Kind::Automatic).is_some());
+    }
+
+    fn worker_for_preferences(
+        settings_path: PathBuf,
+        automatic: bool,
+    ) -> (Worker, Receiver<Status>) {
+        let (notify, receive) = mpsc::channel();
+        (
+            Worker {
+                controls: Arc::new(Controls::default()),
+                notify: Arc::new(move |status| {
+                    let _ = notify.send(status);
+                }),
+                settings_path,
+                settings: Settings {
+                    automatic,
+                    ..Settings::default()
+                },
+                locator: VelopackLocatorConfig::default(),
+                next_check: None,
+                available: None,
+                ready: None,
+                stage: Stage::Idle,
+            },
+            receive,
+        )
+    }
+
+    #[test]
+    fn saved_opt_in_acknowledges_before_admitting_a_due_check() {
+        let scratch = Scratch::new("opt-in-due");
+        let (mut worker, statuses) = worker_for_preferences(scratch.path("settings.json"), false);
+        assert!(worker.due_automatic().is_none());
+
+        let request = worker.controls.next_preference();
+        assert!(worker.controls.set_automatic(request, true, || true));
+        assert!(worker.due_automatic().is_none());
+        assert!(worker.automatic(request, true));
+        assert!(Settings::read(&worker.settings_path).is_ok_and(|settings| settings.automatic));
+        assert!(statuses.try_recv().is_ok_and(|status| {
+            status.automatic
+                && status.stage == Stage::Idle
+                && status.preference_reply == Some((request, true))
+        }));
+        assert!(worker.due_automatic().is_some());
+
+        worker.settings.last_success = Some(now_epoch_seconds());
+        assert!(worker.due_automatic().is_none());
+    }
+
+    #[test]
+    fn failed_opt_out_restores_the_saved_gate_only_for_the_latest_request() {
+        let scratch = Scratch::new("opt-out-save-failure");
+        // A directory at the settings path makes replacement fail.
+        let path = scratch.path("settings.json");
+        assert!(fs::create_dir(&path).is_ok());
+        let (mut worker, statuses) = worker_for_preferences(path, true);
+        let older = worker.controls.next_preference();
+        let latest = worker.controls.next_preference();
+        assert!(worker.controls.set_automatic(older, false, || true));
+        assert!(worker.controls.set_automatic(latest, false, || true));
+        assert!(!worker.automatic(older, false));
+        assert!(worker.due_automatic().is_none());
+        assert!(worker.controls.begin(Kind::Manual).is_some());
+        assert!(!worker.automatic(latest, false));
+        assert!(worker.due_automatic().is_some());
+
+        let replies: Vec<_> = statuses
+            .try_iter()
+            .filter_map(|status| {
+                status
+                    .preference_reply
+                    .map(|reply| (status.automatic, reply))
+            })
+            .collect();
+        assert_eq!(replies, [(true, (older, false)), (true, (latest, false))]);
+    }
+
+    #[test]
+    fn failed_directory_sync_preserves_the_visible_replacement() {
+        let scratch = Scratch::new("opt-out-sync-failure");
+        let (mut worker, statuses) = worker_for_preferences(scratch.path("settings.json"), true);
+        let request = worker.controls.next_preference();
+        assert!(worker.controls.set_automatic(request, false, || true));
+        let settings = Settings {
+            automatic: false,
+            ..worker.settings.clone()
+        };
+        assert!(!worker.store_with_sync(settings, |path| {
+            assert!(Settings::read(path).is_ok_and(|settings| !settings.automatic));
+            Err(io::Error::other("The directory sync failed."))
+        }));
+        assert!(!worker.settings.automatic);
+        assert!(
+            worker
+                .controls
+                .settle_automatic(request, worker.settings.automatic)
+        );
+        assert!(worker.controls.begin(Kind::Automatic).is_none());
+        assert!(worker.controls.begin(Kind::Manual).is_some());
+        assert!(statuses.try_recv().is_ok_and(|status| {
+            !status.automatic && status.stage == Stage::Failed(Failure::SettingsDurability)
+        }));
     }
 
     #[test]

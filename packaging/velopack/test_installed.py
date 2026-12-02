@@ -8,6 +8,7 @@ import http.server
 import json
 import os
 from pathlib import Path
+import plistlib
 import re
 import shutil
 import signal
@@ -16,6 +17,8 @@ import sys
 import tempfile
 import threading
 import time
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
 import sign
 
@@ -29,6 +32,11 @@ LANES = {
     "darwin": ("macos-arm64", "aarch64-apple-darwin", "osx-arm64-stable", "-Setup.pkg"),
     "linux": ("linux-x86_64", "x86_64-unknown-linux-gnu", "linux-x64-stable", ".AppImage"),
 }
+WINDOWS_ROOT_EXECUTABLES = {
+    "Squirrel.exe": "Update.exe",
+    "Splot Studio_ExecutionStub.exe": "Splot Studio.exe",
+}
+
 
 
 def run(*args, cwd=ROOT, env=None, capture=False, timeout=180, quiet=False):
@@ -70,6 +78,7 @@ def sign_bytes(key, scratch, raw):
 class Feed:
     def __init__(self, scratch):
         self.scratch = scratch
+        self.channel = LANES[sys.platform][2]
         self.mode = "disconnect"
         self.version = VERSIONS[1]
         self.half = threading.Event()
@@ -90,8 +99,20 @@ class Feed:
             def do_GET(self):
                 mode, version, path = feed.mode, feed.version, self.path
                 feed.requests.append(path)
+                if version not in VERSIONS:
+                    self.send_error(404)
+                    return
+                folder = feed.scratch / version / "artifacts"
+                manifest, signature = sign.manifest_paths(folder, feed.channel)
+                release_feed = folder / f"releases.{feed.channel}.json"
+                package = folder / f"{APP_ID}-{version}-{feed.channel}-full.nupkg"
                 fwd = f"{RELEASES}/download/v{version}/"
-                latest = f"{RELEASES}/latest/download/"
+                latest = f"{RELEASES}/latest/download/{manifest.name}"
+                assets = {fwd + file.name: file for file in (manifest, signature, release_feed, package)}
+                asset = assets.get(path)
+                if asset is None and path != latest:
+                    self.send_error(404)
+                    return
                 if mode == "disconnect":
                     return
                 if mode == "timeout":
@@ -102,31 +123,27 @@ class Feed:
                     self.send_header("Retry-After", "1")
                     self.end_headers()
                     return
-                if path.startswith(latest):
+                if path == latest:
                     self.send_response(302)
-                    self.send_header("Location", feed.origin + fwd + path[len(latest):])
+                    self.send_header("Location", feed.origin + fwd + manifest.name)
                     self.end_headers()
                     return
-                name = path.removeprefix(fwd)
-                if name == path or "/" in name or name in (".", ".."):
-                    self.send_error(404)
-                    return
-                asset = feed.scratch / version / "artifacts" / name
-                if name.startswith("studio-update.") and mode in ("malformed", "wrong-target", "signature"):
-                    alternate = asset.with_name(f"{mode}-{name}")
-                    if alternate.is_file():
-                        asset = alternate
+                is_full = asset == package
+                if asset in (manifest, signature) and mode in ("malformed", "wrong-target"):
+                    asset = asset.with_name(f"{mode}-{asset.name}")
+                elif asset == signature and mode == "signature":
+                    asset = signature.with_name(f"signature-{signature.name}")
                 if not asset.is_file():
                     self.send_error(404)
                     return
                 size = asset.stat().st_size
                 self.send_response(200)
-                content_length = min(size, 1024 * 1024) if mode == "truncated" and name.endswith(".nupkg") else size
+                content_length = min(size, 1024 * 1024) if mode == "truncated" and is_full else size
                 self.send_header("Content-Length", str(content_length))
                 self.end_headers()
                 with asset.open("rb") as stream:
                     try:
-                        if name.endswith(".nupkg") and mode in ("truncated", "disconnected-payload", "interrupted", "corrupt"):
+                        if is_full and mode in ("truncated", "disconnected-payload", "interrupted", "corrupt"):
                             block = stream.read(min(size, 1024 * 1024))
                             if mode == "corrupt":
                                 self.wfile.write(bytes([block[0] ^ 1]) + block[1:])
@@ -152,6 +169,26 @@ class Feed:
         self.server.shutdown()
         self.server.server_close()
         self.thread.join()
+
+
+def verify_feed_routes(feed):
+    feed.mode = "healthy"
+    folder = feed.scratch / feed.version / "artifacts"
+    manifest, _ = sign.manifest_paths(folder, feed.channel)
+    opener = build_opener(ProxyHandler({}))
+    latest = f"{feed.origin}{RELEASES}/latest/download/{manifest.name}"
+    tagged = f"{feed.origin}{RELEASES}/download/v{feed.version}/"
+    with opener.open(latest, timeout=5) as response:
+        if response.geturl() != tagged + manifest.name or response.read() != manifest.read_bytes():
+            raise ValueError("Check the fixture feed's tagged manifest response.")
+    # BUILD.json is in the artifact directory and is not an update asset.
+    try:
+        with opener.open(tagged + "BUILD.json", timeout=5):
+            raise ValueError("The fixture feed served an unknown update asset.")
+    except HTTPError as error:
+        error.close()
+        if error.code != 404:
+            raise
 
 
 def fixture_builds(scratch, feed, lane, target, channel):
@@ -208,19 +245,21 @@ def fixture_builds(scratch, feed, lane, target, channel):
         wrong = json.dumps(wrong).encode()
         manifest.with_name(f"wrong-target-{manifest.name}").write_bytes(wrong)
         signature.with_name(f"wrong-target-{signature.name}").write_bytes(sign_bytes(key, scratch, wrong))
-        manifest.with_name(f"malformed-{manifest.name}").write_bytes(b"{")
+        malformed = b"{"
+        manifest.with_name(f"malformed-{manifest.name}").write_bytes(malformed)
+        signature.with_name(f"malformed-{signature.name}").write_bytes(sign_bytes(key, scratch, malformed))
         signature.with_name(f"signature-{signature.name}").write_bytes(b"installed-test " + b"0" * 128 + b"\n")
     return source, revision
 
 
 def verify_macos_domain(artifact):
-    domains = run("/usr/sbin/installer", "-dominfo", "-pkg", artifact, capture=True)
-    if domains.split() != [b"CurrentUserHomeDirectory"]:
+    raw = run("/usr/sbin/installer", "-dominfo", "-plist", "-pkg", artifact, capture=True)
+    domains = [item["Domain"] for item in plistlib.loads(raw)]
+    if domains != ["CurrentUserHomeDirectory"]:
         raise ValueError(f"Require the current-user Installer domain. {domains!r}")
 
 
-def test_macos_reject_system_domain(artifact):
-    system_app = Path("/Applications") / APP
+def try_macos_privileged_override(artifact, system_app):
     if system_app.exists() or system_app.is_symlink():
         raise ValueError("Use a runner without a system installation of Splot Studio.")
     run("sudo", "-n", "/usr/bin/true")
@@ -228,22 +267,32 @@ def test_macos_reject_system_domain(artifact):
         ["sudo", "-n", "/usr/sbin/installer", "-pkg", artifact, "-allowUntrusted", "-target", "/"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
     )
-    print(result.stdout.decode(errors="replace"), end="", flush=True)
-    if result.returncode == 0 or system_app.exists() or system_app.is_symlink():
-        raise ValueError("The package accepted the system installation destination.")
+    output = result.stdout.decode(errors="replace")
+    print(output, end="", flush=True)
+    if result.returncode == 0:
+        if not system_app.is_dir() or system_app.is_symlink():
+            raise ValueError("Installer did not create the expected system app.")
+        return True
+    if system_app.exists() or system_app.is_symlink():
+        raise ValueError("A failed privileged install left a system app.")
+    if not any(re.fullmatch(r"installer: Cannot install on volume .+ because it is disabled\.", line)
+               for line in output.splitlines()):
+        raise ValueError("Installer failed without rejecting the system installation destination.")
+    return False
 
 
 class Installation:
-    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, admin_owned=False,
+    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, macos_privileged_override=False,
                  windows_default=False):
         self.scratch = scratch
         self.initial = initial
         self.artifact = initial / f"{APP_ID}-{channel}{suffix}"
         self.expand_pkg = expand_pkg
-        self.admin_owned = admin_owned
+        self.macos_privileged_override = macos_privileged_override
         self.windows_default = windows_default
         self.fuse_launch = False
         self.macos_permissions = None
+        self.macos_override_installed = False
         self.place = scratch / "installed"
         self.data = scratch / "user-data"
         self.data.mkdir(parents=True)
@@ -269,7 +318,12 @@ class Installation:
                 run(self.artifact, "--silent", "--installto", self.place, env=self.env)
         elif sys.platform == "darwin":
             verify_macos_domain(self.artifact)
-            if self.expand_pkg or self.admin_owned:
+            if self.macos_privileged_override:
+                self.place = Path("/Applications")
+                self.macos_override_installed = try_macos_privileged_override(self.artifact, self.place / APP)
+                if not self.macos_override_installed:
+                    return self
+            elif self.expand_pkg:
                 expanded = self.scratch / "expanded"
                 run("pkgutil", "--expand-full", self.artifact, expanded)
                 self.place.mkdir()
@@ -283,10 +337,6 @@ class Installation:
                 installer_env = {**self.env, "HOME": str(user_home)}
                 run("/usr/sbin/installer", "-pkg", self.artifact, "-allowUntrusted",
                     "-target", "CurrentUserHomeDirectory", env=installer_env)
-            if self.admin_owned:
-                # The canonical package cannot install system-wide. Exercise
-                # an administrator-owned legacy installation in scratch.
-                run("sudo", "-n", "chown", "-R", "root:wheel", self.place / APP)
             if not self.expand_pkg:
                 parent = self.place.stat()
                 bundle = (self.place / APP).stat()
@@ -297,11 +347,11 @@ class Installation:
                     "install_parent_writable": os.access(self.place, os.W_OK),
                     "installed_bundle_uid": bundle.st_uid,
                 }
-                wanted_uid = 0 if self.admin_owned else os.geteuid()
+                wanted_uid = 0 if self.macos_privileged_override else os.geteuid()
                 if os.geteuid() == 0 or bundle.st_uid != wanted_uid:
                     raise ValueError(f"Check the installed macOS bundle owner. {self.macos_permissions}")
-                if not self.macos_permissions["install_parent_writable"]:
-                    raise ValueError(f"Use a writable macOS fixture parent. {self.macos_permissions}")
+                if not self.macos_privileged_override and not self.macos_permissions["install_parent_writable"]:
+                    raise ValueError(f"Use a writable macOS user install parent. {self.macos_permissions}")
         else:
             self.place.mkdir()
             shutil.copy2(self.artifact, self.image)
@@ -315,7 +365,7 @@ class Installation:
         elif sys.platform == "darwin" and not self.expand_pkg:
             app = self.place / APP
             if app.is_dir():
-                if self.admin_owned:
+                if self.macos_privileged_override:
                     run("sudo", "-n", "rm", "-r", "--", app)
                 else:
                     shutil.rmtree(app)
@@ -341,7 +391,7 @@ class Installation:
     def command(self, *args, env=None):
         return run(self.app, *args, cwd=self.scratch, env=self.env if env is None else env, capture=True)
 
-    def verify(self, source, manifest, label):
+    def verify(self, source, manifest, label, *, windows_helper_digest=None):
         # The outer AppImage is the installed file. Verify its digest before
         # extracting it to run the bundled engine directly.
         manifest = manifest.resolve()
@@ -383,17 +433,17 @@ class Installation:
         else:
             payload = bin_dir = self.bin
         files = metadata["payload_files"]
-        stub = "Splot Studio_ExecutionStub.exe"
-        if sys.platform == "win32" and stub not in files:
-            raise ValueError("The Windows package manifest must list the execution stub.")
+        if sys.platform == "win32" and (missing := WINDOWS_ROOT_EXECUTABLES.keys() - files.keys()):
+            raise ValueError(f"Check the Windows package manifest for {sorted(missing)}.")
         for path, digest in files.items():
             installed_file = payload / path
-            if sys.platform == "win32" and path == stub:
-                # Setup and Update.exe extract the archive stub into the
-                # install root and remove the archive-only suffix.
+            if sys.platform == "win32" and path in WINDOWS_ROOT_EXECUTABLES:
+                # Velopack routes these archive entries to the install root.
                 if installed_file.exists():
-                    raise ValueError("The Windows execution stub remains in current.")
-                installed_file = self.place / "Splot Studio.exe"
+                    raise ValueError(f"The Windows archive executable remains in current. {path}")
+                installed_file = self.place / WINDOWS_ROOT_EXECUTABLES[path]
+                if path == "Squirrel.exe" and windows_helper_digest is not None:
+                    digest = windows_helper_digest
             # The macOS installer adds a compatibility copy. The full
             # package retains the signed manifest in Contents/Resources.
             if (sys.platform == "darwin" and label == "upgraded"
@@ -430,9 +480,9 @@ def wait_restart(marker, metadata, state):
     deadline = time.monotonic() + 120
     while time.monotonic() < deadline:
         if marker.is_file():
-            text = marker.read_text(encoding="utf-8")
-            identity, separator, raw = text.partition("\n\n")
-            if separator and raw.endswith("\n"):
+            data = marker.read_bytes()
+            if data.endswith(b"\n") and b"\n\n" in data:
+                identity, _, raw = data.decode("utf-8").partition("\n\n")
                 if (f"splot-studio {metadata['version']}\n" not in identity + "\n"
                         or f"commit: {metadata['commit']}\n" not in identity + "\n"):
                     raise ValueError(f"The updater restarted the wrong build. {identity}")
@@ -477,6 +527,19 @@ def legacy_seed(install, source, scratch, lane):
     return state, saved_bytes(media, install.data), json.loads(hashes.read_bytes())
 
 
+def wait_for_staged_bytes(cache, process):
+    deadline = time.monotonic() + 5
+    while process.poll() is None and time.monotonic() < deadline:
+        for path in cache.glob("verify-*.tmp"):
+            try:
+                if path.stat().st_size > 0:
+                    return path
+            except FileNotFoundError:
+                continue
+        time.sleep(0.05)
+    raise ValueError("Studio did not write partial update bytes to its cache.")
+
+
 def test_rejections(install, feed, source, manifest, baseline, before, state):
     for mode, reason in [
         ("disconnect", "Offline"), ("timeout", "Offline"), ("limited", "RateLimited"),
@@ -492,15 +555,19 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
             raise ValueError(f"The installed encode changed after {mode}.")
     feed.mode = "interrupted"
     feed.half.clear()
+    cache = install.data / "verified-update-packages"
     with subprocess.Popen([install.app, "--installed-test-service", "ready"], env=install.env,
                           cwd=install.scratch, start_new_session=sys.platform != "win32") as process:
         try:
             if not feed.half.wait(timeout=45):
                 raise ValueError("Studio did not start to download the update.")
+            staged = wait_for_staged_bytes(cache, process)
             probe = subprocess.run([install.app, "--installed-test-probe"], env=install.env,
                                    cwd=install.scratch, capture_output=True, timeout=15)
             if probe.returncode == 0 or b"owns the data folder" not in probe.stderr:
                 raise ValueError("A second process acquired the active download's data folder.")
+            if process.poll() is not None:
+                raise ValueError("The download exited before the fixture interrupted it.")
         finally:
             if process.poll() is None:
                 if sys.platform == "win32":
@@ -508,12 +575,13 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
                 else:
                     os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=15)
+    if not staged.is_file():
+        raise ValueError("The interrupted download left no partial staging file.")
     assert_data(install, before, state)
     install.verify(source, manifest, "after-interrupt")
 
     feed.mode = "healthy"
     if sys.platform == "linux" and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted":
-        cache = install.data / "verified-update-packages"
         # Mount a small volume only over this fixture's cache. The normal data
         # and media directories keep their space and permissions.
         run("sudo", "mount", "-t", "tmpfs", "-o",
@@ -525,17 +593,26 @@ def test_rejections(install, feed, source, manifest, baseline, before, state):
         finally:
             run("sudo", "umount", cache)
     install.service("MediaBusy")
+    # Windows publishes the authenticated helper during download. Until
+    # apply, the rest of the install still matches the original package.
+    windows_helper_digest = None
+    if sys.platform == "win32":
+        next_manifest = feed.scratch / feed.version / "artifacts/BUILD.json"
+        windows_helper_digest = json.loads(next_manifest.read_bytes())["payload_files"]["Squirrel.exe"]
+    if any(cache.glob("verify-*.tmp")):
+        raise ValueError("The verified retry kept stale download staging files.")
     assert_data(install, before, state)
-    install.verify(source, manifest, "after-busy")
-    install.service("apply-corrupt")
-    assert_data(install, before, state)
-    install.verify(source, manifest, "after-apply-rejection")
+    install.verify(source, manifest, "after-busy", windows_helper_digest=windows_helper_digest)
+    for mode in ("apply-corrupt", "apply-corrupt-same-length"):
+        install.service(mode)
+        assert_data(install, before, state)
+        install.verify(source, manifest, f"after-{mode}", windows_helper_digest=windows_helper_digest)
     install.service("ready")
     feed.mode = "signature"
     assert_data(install, before, state)  # Restart with stale verified bytes and a pending record.
     install.service("Verification")
     assert_data(install, before, state)
-    install.verify(source, manifest, "after-stale-cache")
+    install.verify(source, manifest, "after-stale-cache", windows_helper_digest=windows_helper_digest)
 
     if sys.platform == "linux" or install.expand_pkg:
         permissions = install.place.stat().st_mode
@@ -620,20 +697,28 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
 
 
-def test_macos_admin_owned_bundle(scratch, source, feed, channel, suffix):
+def test_macos_privileged_override(scratch, source, feed, lane, channel, suffix):
     initial = feed.scratch / VERSIONS[0] / "artifacts"
     feed.mode, feed.version = "healthy", VERSIONS[1]
     requests = len(feed.requests)
-    with Installation(scratch, initial, channel, suffix, expand_pkg=False, admin_owned=True) as install:
-        media, hashes = install.verify(source, initial / "BUILD.json", "fresh")
-        state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
-        copies = saved_bytes(media, install.data)
-        install.service("ReadOnly")
-        assert_data(install, copies, state)
-        _, after = install.verify(source, initial / "BUILD.json", "after-system-rejection")
-        if after != hashes or len(feed.requests) != requests:
-            raise ValueError("The administrator-owned bundle used the update feed or changed the output.")
-        return install.macos_permissions
+    install = Installation(scratch, initial, channel, suffix, expand_pkg=False,
+                           macos_privileged_override=True)
+    state, copies, hashes = legacy_seed(install, source, scratch, lane)
+    with install:
+        if install.macos_override_installed:
+            _, installed = install.verify(source, initial / "BUILD.json", "fresh")
+            install.service("ReadOnly")
+            assert_data(install, copies, state)
+            _, after = install.verify(source, initial / "BUILD.json", "after-system-check")
+            if installed != hashes or after != hashes:
+                raise ValueError("The administrator-owned app changed the output.")
+    if (len(feed.requests) != requests
+            or any(sha(path) != digest for path, digest in copies.items())):
+        raise ValueError("The privileged override used the feed or changed fixture data.")
+    if os.path.lexists(install.place / APP):
+        raise ValueError("The privileged override fixture has not been removed.")
+    return {"outcome": "installed-read-only" if install.macos_override_installed else "refused",
+            "permissions": install.macos_permissions}
 
 
 def main():
@@ -644,6 +729,8 @@ def main():
         raise ValueError("Use --expand-pkg only on macOS.")
     if sys.platform != "linux" and not expand_pkg and os.environ.get("RUNNER_ENVIRONMENT") != "github-hosted":
         raise ValueError("Use a disposable GitHub-hosted runner for native installer tests.")
+    if sys.platform == "linux" and os.geteuid() == 0:
+        raise ValueError("Run installed update tests as an unprivileged user on Linux.")
     report_dir = Path(sys.argv[1]).absolute()
     report_dir.mkdir(mode=0o700, parents=True)
     scratch = report_dir
@@ -663,18 +750,13 @@ def main():
             source, revision = fixture_builds(scratch, feed, lane, target, channel)
         finally:
             (scratch / "test-key.pem").unlink(missing_ok=True)
-        system_destination_rejected = None
-        if sys.platform == "darwin" and not expand_pkg:
-            artifact = scratch / VERSIONS[0] / "artifacts" / f"{APP_ID}-{channel}{suffix}"
-            verify_macos_domain(artifact)
-            test_macos_reject_system_domain(artifact)
-            system_destination_rejected = True
+        verify_feed_routes(feed)
         evidence = [
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
         ]
-        macos_admin_owned = (
-            test_macos_admin_owned_bundle(scratch / "install-admin-owned", source, feed, channel, suffix)
+        macos_override = (
+            test_macos_privileged_override(scratch / "install-privileged", source, feed, lane, channel, suffix)
             if sys.platform == "darwin" and not expand_pkg else None
         )
         for path in feed.requests:
@@ -689,8 +771,7 @@ def main():
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "installer": suffix,
         "pkg_expanded_without_installer": expand_pkg,
-        "macos_system_destination_rejected": system_destination_rejected,
-        "macos_admin_owned_bundle": macos_admin_owned,
+        "macos_privileged_override": macos_override,
         "upgrades": evidence,
     }
     text = json.dumps(report, indent=2)

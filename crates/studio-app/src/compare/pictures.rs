@@ -425,8 +425,16 @@ impl Default for Pictures {
 }
 
 impl Pictures {
-    pub(crate) const fn update_busy(&self) -> bool {
+    pub(crate) fn update_busy(&self) -> bool {
         self.inflight.is_some()
+            || self
+                .sample
+                .as_ref()
+                .is_some_and(|sample| matches!(sample.state, SampleState::Sent(_)))
+    }
+
+    pub(crate) fn released_for_update(&mut self) {
+        self.running = false;
     }
 
     /// Whether the area changed since the last call.

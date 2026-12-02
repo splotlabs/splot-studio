@@ -89,7 +89,13 @@ fn smoke(target: &Target, archive: &Path, base: &Path) -> Result<(), String> {
 /// the archive smoke test. Return output hashes for comparison across builds.
 pub fn installed(bin: &Path, manifest: &Path, scratch: &Path, hashes: &Path) -> Result<(), String> {
     let target = package::host()?;
-    fs::create_dir(scratch).map_err(|e| format!("Cannot create {}: {e}", scratch.display()))?;
+    let absolute = |path: &Path| {
+        std::path::absolute(path)
+            .map_err(|error| format!("Cannot resolve {}. {error}", path.display()))
+    };
+    let bin = absolute(bin)?;
+    let scratch = absolute(scratch)?;
+    fs::create_dir(&scratch).map_err(|e| format!("Cannot create {}: {e}", scratch.display()))?;
     for dir in ["home/tmp", "media ä"] {
         fs::create_dir_all(scratch.join(dir)).map_err(|e| format!("Cannot create {dir}: {e}"))?;
     }
@@ -101,8 +107,8 @@ pub fn installed(bin: &Path, manifest: &Path, scratch: &Path, hashes: &Path) -> 
     let engine = bin.join(target.exe("splot-studio-engine"));
     let env = CleanEnv::new(target.os, &scratch.join("home"));
 
-    identity(target, &env, [&app, &engine], &build, scratch)?;
-    encodes(&env, &engine, scratch)?;
+    identity(target, &env, [&app, &engine], &build, &scratch)?;
+    encodes(&env, &engine, &scratch)?;
     let mut outputs = std::collections::BTreeMap::new();
     for output in [
         "clip 8-bit ü out.ivf",

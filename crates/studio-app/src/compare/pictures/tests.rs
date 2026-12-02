@@ -655,6 +655,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     }));
     assert_eq!((point.plane, point.x, point.y), (SamplePlane::Y, 32, 24));
     assert_eq!((ordinals, difference), ([Some(0), Some(0)], true));
+    assert!(pictures.update_busy());
     let waiting = view(&pictures);
     assert_eq!(waiting.sample_lines[1], "Studio reads the values.");
     let marker = waiting.marker.unwrap_or_default();
@@ -671,6 +672,7 @@ fn sample_values_are_exact_checked_and_follow_the_row() {
     let (generation, _, point, _) = sample_asked(&pictures.input(Input::MoveSample(1, -1)));
     assert_eq!((point.x, point.y), (33, 23));
     pictures.sample_answer(generation, point, Some(512), Some(520), Some(-8));
+    assert!(!pictures.update_busy());
     let read = view(&pictures);
     assert_eq!(
         read.sample_lines,

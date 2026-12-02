@@ -1,1 +1,1 @@
-This package installs Splot Studio in your Applications folder. This installation supports in-app updates.
+Installer installs Splot Studio for your account. Open Studio from Applications in your home folder to use in-app updates.

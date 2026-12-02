@@ -374,7 +374,18 @@ impl Controller {
         let applying = matches!(self.updates.transition.get(), Some(Transition::Applying));
         if applying && launched {
             self.session.borrow_mut().finish_update();
-            let _ = slint::quit_event_loop();
+            if let Err(error) = slint::quit_event_loop()
+                && error != slint::EventLoopError::EventLoopTerminated
+            {
+                eprintln!(
+                    "{}: Cannot quit after starting the updater. {error}",
+                    crate::APP_NAME
+                );
+                // The native loop also exits when its last window closes.
+                if let Some(window) = self.window.upgrade() {
+                    let _ = window.hide();
+                }
+            }
         } else if applying && failed {
             self.resume_after_update(String::new());
         } else {
@@ -382,7 +393,7 @@ impl Controller {
         }
     }
 
-    fn resume_after_update(&self, notice: String) {
+    fn resume_after_update(self: &Rc<Self>, notice: String) {
         self.updates.transition.set(None);
         self.updates.skip_exit_apply.set(true);
         self.updates.notice.replace(notice);
@@ -391,6 +402,8 @@ impl Controller {
             deliver(route, delivery);
         }
         if let Some(window) = self.window.upgrade() {
+            self.resize_settle.stop();
+            self.preview_input(super::geometry(&window));
             window.invoke_show_updates();
         }
         self.draw_updates();
@@ -451,6 +464,76 @@ fn description(stage: &Stage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn update_freeze_blocks_layout_edits_and_recovery_rereads_preview_size() {
+        use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+        use slint::platform::{Platform, WindowAdapter, WindowEvent};
+        use slint::{PhysicalSize, PlatformError};
+
+        struct Headless(Rc<MinimalSoftwareWindow>);
+
+        impl Platform for Headless {
+            fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+                Ok(self.0.clone())
+            }
+        }
+
+        let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+        slint::platform::set_platform(Box::new(Headless(surface)))
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let window = crate::new_window().unwrap_or_else(|error| unreachable!("{error}"));
+        window.window().set_size(PhysicalSize::new(900, 680));
+        window
+            .show()
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        let session = crate::session::Session::new(
+            crate::state::AppState::default(),
+            Err("No engine for this test.".into()),
+            super::super::post(),
+            None,
+        );
+        let ctl = Controller::start(&window, session, vec![], None);
+        let dock = || ctl.session.borrow().analysis().workbench().dock_height;
+        let size = || ctl.session.borrow().preview().stage_box();
+        let initial_size = size();
+        let initial_dock = dock();
+        let layout = window.global::<crate::ui::Analysis>();
+
+        ctl.updates
+            .transition
+            .set(Some(Transition::Preparing { restart: true }));
+        layout.invoke_resize_dock(20);
+        // A window with no source uses a fixed logical preview size.
+        // Moving it to a denser screen changes the physical size.
+        window
+            .window()
+            .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+        window.invoke_stage_geometry_changed();
+        assert_eq!(dock(), initial_dock);
+        assert_eq!(size(), initial_size);
+
+        ctl.resume_after_update(String::new());
+        let crate::preview::Input::Resized { stage, .. } = super::super::geometry(&window) else {
+            unreachable!("Expected preview geometry.")
+        };
+        assert_ne!(stage, initial_size);
+        assert_eq!(size(), stage);
+        assert_eq!(dock(), initial_dock);
+        layout.invoke_resize_dock(20);
+        assert_eq!(dock(), initial_dock + 20);
+
+        // A launched helper requires process exit. This headless platform
+        // has no event-loop proxy, so the controller closes the window.
+        ctl.updates.transition.set(Some(Transition::Applying));
+        ctl.update_status(Status {
+            automatic: false,
+            stage: Stage::ApplyLaunched,
+            preference_reply: None,
+        });
+        assert!(ctl.session.borrow().is_shut_down());
+        assert!(!window.window().is_visible());
+    }
 
     #[test]
     fn only_the_last_preference_reply_completes_the_pending_change() {

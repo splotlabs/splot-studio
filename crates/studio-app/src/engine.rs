@@ -280,6 +280,16 @@ pub enum Delivery {
     ExportCleaned(crate::export_jobs::ExportCleanup),
 }
 
+impl Delivery {
+    pub(crate) fn discard(self) {
+        match self {
+            Self::Pictures(slot) => drop(slot.take()),
+            Self::Pairs(slot) => drop(slot.take()),
+            _ => {}
+        }
+    }
+}
+
 /// The catalog and validation result for one Advanced generation.
 #[derive(Debug)]
 pub struct AdvancedReply {
@@ -354,6 +364,7 @@ pub struct Worker {
     /// Disconnects when the reader thread has reaped the child.
     reaped: Option<Receiver<()>>,
     exit: Arc<AtomicBool>,
+    update_stop_requested: bool,
 }
 
 impl Worker {
@@ -424,8 +435,7 @@ impl Worker {
         let reader = thread::Builder::new()
             .name("engine-events".to_owned())
             .spawn(move || {
-                let clean = read_worker(stdout, &reader_child, deliver);
-                reader_exit.store(clean, Ordering::Release);
+                read_worker(stdout, &reader_child, &reader_exit, deliver);
                 drop(reaped_tx);
                 drop(active);
             });
@@ -438,6 +448,7 @@ impl Worker {
             child,
             reaped: Some(reaped),
             exit,
+            update_stop_requested: false,
         })
     }
 
@@ -461,9 +472,14 @@ impl Worker {
     }
 
     pub(crate) fn close_for_update(&mut self, grace: Duration) -> Arc<AtomicBool> {
+        self.update_stop_requested |= self.stdin.is_some() && !self.exit.load(Ordering::Acquire);
         self.close_input();
         self.start_shutdown_watchdog(grace);
         self.clean_exit()
+    }
+
+    pub(crate) fn stopped_cleanly_for_update(&self) -> bool {
+        self.update_stop_requested && self.exit.load(Ordering::Acquire)
     }
 
     pub(crate) fn clean_exit(&self) -> Arc<AtomicBool> {
@@ -513,8 +529,9 @@ impl Drop for Worker {
 fn read_worker(
     mut stdout: ChildStdout,
     child: &Mutex<Child>,
+    clean_exit: &AtomicBool,
     mut deliver: impl FnMut(Delivery),
-) -> bool {
+) {
     let slot = PictureSlot::default();
     let pairs = PairSlot::default();
     let error = loop {
@@ -570,9 +587,11 @@ fn read_worker(
     if status.is_none() {
         REAP_UNCONFIRMED.store(true, Ordering::Release);
     }
-    let clean = error.is_none() && status.is_some_and(|status| status.success());
+    clean_exit.store(
+        error.is_none() && status.is_some_and(|status| status.success()),
+        Ordering::Release,
+    );
     deliver(Delivery::Ended(Ending { error, exit }));
-    clean
 }
 
 /// Runs off the event loop after admission freezes and idle workers receive EOF.
@@ -580,20 +599,26 @@ pub(crate) fn wait_for_update(workers: &[Arc<AtomicBool>]) -> Result<(), String>
     let deadline = Instant::now() + EXIT_GRACE + STREAM_END_GRACE;
     loop {
         if ACTIVE_WORKERS.load(Ordering::Acquire) == 0 {
-            if REAP_UNCONFIRMED.load(Ordering::Acquire) {
-                return Err("Studio cannot confirm that an engine worker stopped. Quit Studio before trying again.".into());
-            }
-            return if workers.iter().all(|worker| worker.load(Ordering::Acquire)) {
-                Ok(())
-            } else {
-                Err("An engine worker stopped with an error. Try the update again.".into())
-            };
+            return check_update_exits(workers, REAP_UNCONFIRMED.load(Ordering::Acquire));
         }
         if Instant::now() >= deadline {
             return Err("An engine worker did not stop in time. Try the update again.".into());
         }
         thread::sleep(EXIT_POLL);
     }
+}
+
+fn check_update_exits(workers: &[Arc<AtomicBool>], reap_unconfirmed: bool) -> Result<(), String> {
+    if reap_unconfirmed {
+        return Err(
+            "Studio cannot confirm that an engine worker stopped. Quit Studio before trying again."
+                .into(),
+        );
+    }
+    if workers.iter().any(|worker| !worker.load(Ordering::Acquire)) {
+        return Err("An engine worker stopped with an error. Try the update again.".into());
+    }
+    Ok(())
 }
 
 /// Waits for the reader thread to reap the child, killing it after `grace`.
@@ -832,12 +857,15 @@ mod tests {
     }
 
     #[cfg(unix)]
-    fn hung_worker(name: &str) -> (Worker, Receiver<Delivery>, crate::testing::Scratch) {
+    fn script_worker(
+        name: &str,
+        body: &str,
+    ) -> (Worker, Receiver<Delivery>, crate::testing::Scratch) {
         use std::os::unix::fs::PermissionsExt;
 
         let scratch = crate::testing::Scratch::new(name);
         let script = scratch.path("worker");
-        let written = std::fs::write(&script, "#!/bin/sh\nexec sleep 30\n").and_then(|()| {
+        let written = std::fs::write(&script, body).and_then(|()| {
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))
         });
         assert!(written.is_ok(), "{written:?}");
@@ -867,7 +895,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn shutdown_kills_a_worker_that_does_not_exit() {
-        let (worker, rx, _scratch) = hung_worker("shutdown-hang");
+        let (worker, rx, _scratch) = script_worker("shutdown-hang", "#!/bin/sh\nexec sleep 30\n");
         let started = Instant::now();
         worker.shutdown(Duration::from_millis(200));
         let got = rx.recv_timeout(Duration::from_secs(10));
@@ -878,10 +906,37 @@ mod tests {
         );
     }
 
+    #[test]
+    fn discarded_comparison_pictures_leave_the_slot_ready_to_notify_again() {
+        let slot = PairSlot::default();
+        let row = || PairPictures {
+            generation: 1,
+            a: None,
+            b: None,
+            difference: None,
+        };
+        assert!(slot.put(row()));
+        Delivery::Pairs(slot.clone()).discard();
+        assert!(slot.put(row()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn update_marks_only_a_successful_requested_worker_exit_as_intentional() {
+        let (mut worker, rx, _scratch) =
+            script_worker("update-eof", "#!/bin/sh\nwhile read -r line; do :; done\n");
+        assert!(!worker.stopped_cleanly_for_update());
+        let exit = worker.close_for_update(Duration::from_secs(2));
+        let got = rx.recv_timeout(Duration::from_secs(5));
+        assert!(matches!(got, Ok(Delivery::Ended(_))), "{got:?}");
+        assert!(exit.load(Ordering::Acquire));
+        assert!(worker.stopped_cleanly_for_update());
+    }
+
     #[cfg(unix)]
     #[test]
     fn update_reaps_a_hung_worker_and_rejects_an_unclean_exit() {
-        let (mut worker, rx, _scratch) = hung_worker("update-hang");
+        let (mut worker, rx, _scratch) = script_worker("update-hang", "#!/bin/sh\nexec sleep 30\n");
         // The session keeps the worker until its Ended delivery even if
         // the application must cancel the updater handoff.
         let exit = worker.close_for_update(Duration::from_millis(200));
@@ -890,6 +945,10 @@ mod tests {
             matches!(got, Ok(Delivery::Ended(Ending { error: None, ref exit })) if exit.contains("signal")),
             "{got:?}"
         );
-        assert!(wait_for_update(&[exit]).is_err());
+        assert!(!worker.stopped_cleanly_for_update());
+        assert_eq!(
+            check_update_exits(&[exit], false),
+            Err("An engine worker stopped with an error. Try the update again.".into())
+        );
     }
 }

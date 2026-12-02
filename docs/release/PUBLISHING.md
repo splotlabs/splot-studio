@@ -22,25 +22,31 @@ latest in one request. The same workflow then checks public downloads.
    `studio-publish-stable` environments. Permit protected `v*` tags only. Keep
    existing protection rules. Do not configure other jobs to use these
    environments.
-5. Provision the Windows signing method described in [Signing](SIGNING.md).
+5. Set the `STUDIO_RELEASE_SETTINGS_TOKEN` secret in `studio-publish-stable`.
+   Use a fine-grained credential scoped to this repository with
+   **Administration: Read**. This permission lets the publisher check the
+   immutable release setting through GitHub's repository API.
+6. Provision the Windows signing method described in [Signing](SIGNING.md).
    Set `STUDIO_WINDOWS_SIGNING_RUNNER` to the JSON runner specification for
    that method. If it uses a private runner group, restrict that group to this
    repository and the stable release workflow. Use a fresh runner for each
    job. Install Git, PowerShell, Python, rustup and the Windows SDK on it.
-6. Set the code signing variables and credentials in their respective
+7. Set the code signing variables and credentials in their respective
    protected environments. See [Signing](SIGNING.md).
-7. Set the repository variable `SPLOT_STUDIO_UPDATE_KEYS` to the public
+8. Set the repository variable `SPLOT_STUDIO_UPDATE_KEYS` to the public
    verification key lines. Use the same key IDs for the signing secrets in
    `studio-sign-update`. Keep private keys in the protected environment.
-8. Complete the prepublication gates in [issue #30](https://github.com/splotlabs/splot-studio/issues/30).
+9. Complete the prepublication gates in [issue #30](https://github.com/splotlabs/splot-studio/issues/30).
    Record the evidence there, including native upgrade tests and the legal
    review. Close each required issue and check its item. For #107, check its
    prepublication item and keep the issue open until public delivery succeeds.
 
 The workflow refuses a tag without protection or a commit outside `main`.
-The GitHub token can write releases only in the publisher job. GitHub does
-not expose the immutable releases setting to that token. Set it before
-the first tag. The public delivery job checks that the release is immutable.
+The GitHub workflow token can write releases only in the publisher job.
+The publisher uses the settings credential only to read the immutable
+release setting. It checks the setting before it creates a draft and again
+immediately before publication. The public delivery job checks that the
+published release is immutable.
 
 ## First release and later releases
 
@@ -54,9 +60,9 @@ the first tag. The public delivery job checks that the release is immutable.
 5. For the first release, coordinate website activation after public
    verification. Later releases use the same installer aliases.
 
-Use the same workflow to retry a tag. Select that tag with
-`gh workflow run release.yml --ref vX.Y.Z`. To preserve successful builds,
-rerun the failed jobs in the original run while its artifacts are available.
+To retry an unpublished tag, run `gh workflow run release.yml --ref vX.Y.Z`.
+To preserve successful builds, rerun the failed jobs in the original run
+while its artifacts are available.
 
 ## Recovery
 
@@ -70,7 +76,11 @@ rerun the failed jobs in the original run while its artifacts are available.
 - **GitHub or Apple notary service unavailable.** Wait for service to resume.
   Rerun the failed job. Preserve the existing tag and candidate details.
 - **Failed public check.** Check the release URL and the reported target.
-  Rerun the public delivery job if GitHub delayed delivery. If the release
+  Rerun the public delivery job if GitHub delayed delivery. You can also run
+  `gh workflow run release.yml --ref vX.Y.Z -f verify-only=true`.
+  Use the published tag while it is still latest. The job compares the locked
+  asset digests with `SHA256SUMS.txt` and checks the public download bytes.
+  This check works after the original build artifacts expire. If the release
   contains a defect, fix it in a higher release version.
   A public verification failure cannot reverse downloads.
 - **Update key rotation.** Follow the rotation procedure in

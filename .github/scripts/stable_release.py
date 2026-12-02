@@ -3,6 +3,7 @@
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 import argparse
+import hashlib
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -46,13 +47,13 @@ def require(condition, message):
         raise ValueError(message)
 
 
-def command(*args):
+def command(*args, timeout=600, env=None):
     # Call sites choose the executable. Pass values as argv entries.
-    return subprocess.check_output(args, timeout=600).decode().strip()
+    return subprocess.check_output(args, timeout=timeout, env=env).decode().strip()
 
 
-def api(endpoint, *args):
-    result = command("gh", "api", endpoint, *args)
+def api(endpoint, *args, timeout=30, env=None):
+    result = command("gh", "api", endpoint, *args, timeout=timeout, env=env)
     return json.loads(result) if result else None
 
 
@@ -67,15 +68,17 @@ def stable(tag):
 
 
 def releases_for_tag(releases, tag):
+    version = stable(tag)
     matching = [release for release in releases if release["tag_name"] == tag]
     require(len(matching) <= 1, "The tag has more than one release.")
     previous = [
         release["tag_name"]
         for release in releases
         if not release["draft"] and not release["prerelease"] and release["tag_name"] != tag
+        and TAG_PATTERN.fullmatch(release["tag_name"])
     ]
     latest = max(previous, key=stable, default="")
-    require(not latest or stable(tag) > stable(latest), f"Use a version after {latest}.")
+    require(not latest or version > stable(latest), f"Use a version after {latest}.")
     return (matching[0] if matching else None), latest
 
 
@@ -95,7 +98,7 @@ def check_operator():
 
 
 def head():
-    return command("git", "rev-parse", "HEAD")
+    return command("git", "rev-parse", "HEAD", timeout=20)
 
 
 def check_commit(tag):
@@ -110,7 +113,7 @@ def check_commit(tag):
     main = api(f"{API}/commits/main")["sha"]
     relation = api(f"{API}/compare/{commit}...{main}")["status"]
     require(relation in ("identical", "ahead"), "The release commit must be on main.")
-    require(not command("git", "status", "--porcelain"), "Use a clean Studio checkout.")
+    require(not command("git", "status", "--porcelain", timeout=30), "Use a clean Studio checkout.")
     return commit
 
 
@@ -266,16 +269,21 @@ def manifest(command_name, contract, directory):
     )
 
 
+def expected_asset_names(lane_contracts):
+    native = {name for contract in lane_contracts for name in lane_names(contract).values()}
+    return {CHECKSUM, *NOTICES, *source_hashes(), *native}
+
+
 def check_candidate(directory, tag, commit, lane_contracts):
     files = asset_fingerprints(directory)
-    expected = {CHECKSUM, *NOTICES, *source_hashes()}
+    require(set(files) == expected_asset_names(lane_contracts),
+            "The candidate asset list differs from the release contract.")
     for name, path in NOTICES.items():
         require(files.get(name) == file_digest(path), f"The notice {name} differs from the release commit.")
     for name, digest in source_hashes().items():
         require(files.get(name, (0, ""))[1] == digest, f"The source archive {name} differs from its pin.")
     for contract in lane_contracts:
         names = lane_names(contract)
-        expected.update(names.values())
         build = read_json(directory / names["build"])
         check_build(build, contract, commit)
         recorded = build["artifacts"]
@@ -285,7 +293,6 @@ def check_candidate(directory, tag, commit, lane_contracts):
             require(files.get(name, (0, ""))[1] == digest, f"The asset {name} differs from BUILD.json.")
         require(files[names["alias"]] == files[names["installer"]], "The installer alias has different bytes.")
         manifest("verify-manifest", contract, directory)
-    require(set(files) == expected, "The candidate asset list differs from the release contract.")
     require((directory / CHECKSUM).read_text() == checksums_text(files),
             f"The checksums for {tag} differ from the finalized assets.")
     return files
@@ -334,6 +341,13 @@ def check_gates():
     section = checklist.partition("## Prepublication blockers")[2].partition("\n## ")[0]
     checked = {int(number) for number in re.findall(r"^- \[[xX]\] #(\d+)\b", section, re.M)}
     require(set(ISSUES) | {107} <= checked, "Mark all prepublication gates complete in issue #30.")
+
+
+def check_repository_immutability(token):
+    require(token, "Configure the protected release settings credential.")
+    settings = api(f"{API}/immutable-releases", "--method", "GET",
+                   env={**os.environ, "GH_TOKEN": token})
+    require(settings["enabled"] is True, "Enable GitHub immutable releases before publication.")
 
 
 def release_notes(tag, commit):
@@ -392,14 +406,16 @@ def upload_draft(release_id, tag, commit, files):
         assert_draft(release_id, tag, commit)
         upload = f"https://uploads.github.com/{API}/releases/{release_id}/assets?name={name}"
         api(upload, "--method", "POST", "--header", "Content-Type: application/octet-stream",
-            "--input", str(CANDIDATE / name))
+            "--input", str(CANDIDATE / name), timeout=600)
 
 
 def publish():
+    settings_token = os.environ.pop("RELEASE_SETTINGS_TOKEN", "")
     check_operator()
     tag = release_ref()
     commit = check_commit(tag)
     check_gates()
+    check_repository_immutability(settings_token)
     files = check_candidate(CANDIDATE, tag, commit, contracts(tag))
     release, _ = releases_for_tag(pages(f"{API}/releases"), tag)
     name, body = release_notes(tag, commit)
@@ -420,6 +436,7 @@ def publish():
         require(current and current["id"] == release_id, "The draft changed during upload.")
         check_remote(release_id, files)
         assert_draft(release_id, tag, commit)
+        check_repository_immutability(settings_token)
         release = api(f"{API}/releases/{release_id}", "--method", "PATCH",
                       *notes, "-F", "draft=false", "-f", "make_latest=true")
     else:
@@ -430,29 +447,58 @@ def publish():
     summarize(f"Published [{tag}]({release['html_url']}) at `{commit}`. Public verification is pending.")
 
 
+def immutable_fingerprints(release, tag, commit, lane_contracts):
+    require(release["tag_name"] == tag and release["immutable"] is True
+            and release["draft"] is False, "The expected release is not immutable and latest.")
+    check_release_owner(release, tag, commit)
+    # Publication compared this complete asset list and each digest with the
+    # candidate. GitHub now locks the assets and tag to this release.
+    assets = remote_assets(release["id"])
+    expected = expected_asset_names(lane_contracts)
+    require(len(assets) == len(expected) and {asset["name"] for asset in assets} == expected,
+            "The immutable release has a different asset list.")
+    files = {}
+    for asset in assets:
+        name = asset["name"]
+        size, digest = asset["size"], asset["digest"]
+        require(asset["state"] == "uploaded" and type(size) is int and size > 0
+                and isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest),
+                f"GitHub has no verified size and digest for {name}.")
+        files[name] = (size, digest.removeprefix("sha256:"))
+
+    checksum = next(asset for asset in assets if asset["name"] == CHECKSUM)
+    checksum_id = checksum["id"]
+    expected_checksums = checksums_text(files).encode("ascii")
+    size, digest = files[CHECKSUM]
+    require(type(checksum_id) is int and checksum_id > 0 and size == len(expected_checksums),
+            "GitHub has no matching checksum asset.")
+    raw = subprocess.check_output(
+        ["gh", "api", f"{API}/releases/assets/{checksum_id}", "--header", "Accept: application/octet-stream"],
+        timeout=30,
+    )
+    require(raw == expected_checksums and hashlib.sha256(raw).hexdigest() == digest,
+            "The immutable checksum asset differs from the release digests.")
+    return files
+
+
 def public_delivery():
     tag = release_ref()
-    commit = head()
-    files = asset_fingerprints(CANDIDATE)
-    update_assets = {
-        name: identity for name, identity in files.items()
-        if name.startswith(("releases.", "studio-update.")) or name.endswith(".nupkg")
-        or (name.startswith("splot-studio-") and name.endswith((".pkg", ".AppImage", ".exe")))
-    }
+    commit = check_commit(tag)
+    lane_contracts = contracts(tag)
     for attempt in range(3):
         try:
             release = api(f"{API}/releases/latest")
-            require(release["tag_name"] == tag and release["immutable"] is True,
-                    "The expected release is not immutable and latest.")
-            check_release_owner(release, tag, commit)
-            check_remote(release["id"], files)
+            files = immutable_fingerprints(release, tag, commit, lane_contracts)
             break
         except (ValueError, subprocess.SubprocessError):
             if attempt == 2:
                 raise
             time.sleep(5)
+    keys = ("alias", "releases", "manifest", "signature", "package")
+    names_by_lane = [lane_names(contract) for contract in lane_contracts]
+    downloads = [names[key] for names in names_by_lane for key in keys]
     with ThreadPoolExecutor(max_workers=3) as executor:
-        checks = [executor.submit(verify, tag, {name: identity}) for name, identity in update_assets.items()]
+        checks = [executor.submit(verify, tag, {name: files[name]}) for name in downloads]
         result = max(check.result() for check in checks)
     summarize(f"Public delivery for [{tag}]({release['html_url']}) "
               f"{'failed' if result else 'passed'} at `{commit}`.")

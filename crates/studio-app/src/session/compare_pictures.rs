@@ -121,7 +121,14 @@ impl Session {
                 _ => Vec::new(),
             },
             Delivery::Ended(ending) => {
-                self.compare_previewer = None;
+                let intentional = self
+                    .compare_previewer
+                    .take()
+                    .is_some_and(|(_, worker)| worker.stopped_cleanly_for_update());
+                if intentional {
+                    self.compare_pictures.released_for_update();
+                    return Outcome::nothing();
+                }
                 let incompatible = matches!(
                     ending.error,
                     Some(ProtocolError::IncompatibleVersion { .. })

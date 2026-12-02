@@ -1318,7 +1318,9 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
     assert!(matches!(only(&sample).command,
         Command::PictureSample { ordinal: 0, grain: GrainPolicy::Apply, point: sent, .. } if sent == point));
     let old_sample = only(&sample).request_id;
+    assert!(preview.update_busy());
     preview.sample_answer(old_sample, 1, GrainPolicy::Apply, point, 900);
+    assert!(preview.update_busy());
     assert_eq!(preview.view().viewer.sample_copy, "");
 
     let grain_request = preview.input(Input::Grain(GrainPolicy::Skip));
@@ -1335,6 +1337,7 @@ fn exact_samples_follow_the_displayed_output_plane_and_grain() {
     let sample = preview.input(ask());
     let exact = only(&sample).request_id;
     preview.sample_answer(exact, 0, GrainPolicy::Skip, point, 1023);
+    assert!(!preview.update_busy());
     assert_eq!(preview.view().viewer.sample_copy, "1023");
     assert_eq!(
         preview.view().viewer.sample_text,

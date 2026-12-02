@@ -68,6 +68,54 @@ fn metadata() -> (serde_json::Value, Vec<u8>) {
 }
 
 #[test]
+fn metadata_applies_the_size_limit_across_chunks() {
+    let cancel = AtomicBool::new(false);
+    let chunks = || (&b"abc"[..]).chain(&b"def"[..]);
+    assert_eq!(read_metadata(chunks(), 6, &cancel).unwrap(), b"abcdef");
+    assert!(matches!(
+        read_metadata(chunks(), 5, &cancel),
+        Err(TrustError::Integrity)
+    ));
+    assert!(matches!(
+        read_metadata(chunks(), 0, &cancel),
+        Err(TrustError::Integrity)
+    ));
+}
+
+#[test]
+fn metadata_stops_after_the_read_that_cancels() {
+    struct CancelAfterRead<'a> {
+        cancel: &'a AtomicBool,
+        reads: u8,
+    }
+
+    impl Read for CancelAfterRead<'_> {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.reads += 1;
+            bytes[0] = b'a';
+            self.cancel.store(true, Ordering::Relaxed);
+            Ok(1)
+        }
+    }
+
+    let cancel = AtomicBool::new(false);
+    let mut reader = CancelAfterRead {
+        cancel: &cancel,
+        reads: 0,
+    };
+    assert!(matches!(
+        read_metadata(&mut reader, 2, &cancel),
+        Err(TrustError::Cancelled)
+    ));
+    assert_eq!(reader.reads, 1);
+    assert!(matches!(
+        read_metadata(&mut reader, 2, &cancel),
+        Err(TrustError::Cancelled)
+    ));
+    assert_eq!(reader.reads, 1);
+}
+
+#[test]
 fn build_identity_binds_exact_valid_public_key_input() {
     let (_, old, _) = keys();
     let input = format!("old {}\n", hex(old.public_key().as_ref()));
@@ -302,6 +350,41 @@ fn discovery_requires_a_tag_redirect_and_pins_the_github_chain() {
     let mut pinned = ReleaseRedirects::new(tagged.path());
     pinned.observe(&cdn).unwrap();
     assert_eq!(pinned.finish().unwrap(), None);
+}
+
+#[test]
+fn discovery_accepts_only_canonical_root_relative_redirects() {
+    let asset = "studio-update.win-x64-stable.json";
+    let latest = format!("/splotlabs/splot-studio/releases/latest/download/{asset}");
+    let tagged: Uri = format!("{RELEASES}/download/v1.2.3/{asset}")
+        .parse()
+        .unwrap();
+    let mut discovery = ReleaseRedirects::new(&latest);
+    assert_eq!(discovery.follow(tagged.path()).unwrap(), tagged);
+    assert!(discovery.follow(tagged.path()).is_err());
+    assert_eq!(discovery.finish().unwrap().as_deref(), Some("v1.2.3"));
+
+    for rejected in [
+        format!("//github.com{}", tagged.path()),
+        format!("https://example.com{}", tagged.path()),
+        format!("{}?next=1", tagged.path()),
+        format!("{}#fragment", tagged.path()),
+        tagged.path().replace("/download/v", "/download/./v"),
+        tagged.path().replace("/download/v", "/download/%76"),
+        tagged.path().replace("/download/v", "/download\\v"),
+        tagged.path().replace("splotlabs", "another-owner"),
+        tagged.path().trim_start_matches('/').to_owned(),
+    ] {
+        assert!(
+            ReleaseRedirects::new(&latest).follow(&rejected).is_err(),
+            "{rejected}"
+        );
+    }
+    assert!(
+        ReleaseRedirects::new(tagged.path())
+            .follow(tagged.path())
+            .is_err()
+    );
 }
 
 #[test]
