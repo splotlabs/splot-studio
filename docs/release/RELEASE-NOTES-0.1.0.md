@@ -105,10 +105,12 @@ and [#23](https://github.com/splotlabs/splot-studio/issues/23).
   and an explicit `-target /`. For in-app updates, open the signed package in Installer
   and use the copy in `~/Applications`. Keep your per-user Studio data folder.
   For an archive or package-manager build, use its original installation method to update.
-- **Repair.** If the installer cannot start, Studio keeps its current version available.
-  Close open dialogs and finish active work before you try **Restart to Update** again.
-  If the installation still needs repair, quit Studio. Use the verified stable installer
-  for the same target when it is available. Keep the per-user data folder.
+- **Repair.** If Windows blocks the update, close programs that have files open in the
+  Studio installation. Finish active work and try **Restart to Update** again. If Studio
+  cannot start after an interrupted update, use the verified stable download for your target.
+  On Windows, run Setup again in the same install location. On Linux, replace the damaged
+  AppImage and give the replacement execute permission. On macOS, run the signed installer
+  again for your account. Keep the per-user data folder, source media and previous output.
 - **Remove a managed installation.** Quit Studio. Use Windows' installed-app removal for
   Setup, remove `Splot Studio.app` on macOS, or remove the AppImage on Linux. Keep the
   separate per-user data folder to retain the queue and settings. Keep media and results

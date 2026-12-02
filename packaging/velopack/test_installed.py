@@ -384,9 +384,20 @@ class Installation:
 
     def __exit__(self, *exc):
         if sys.platform == "win32":
-            updater = self.place / "Update.exe"
-            if updater.is_file():
-                run(updater, "uninstall", "--silent", env=self.env)
+            try:
+                updater = self.place / "Update.exe"
+                owned = self.scratch.resolve() / "installed"
+                if (exc[1] is not None and not self.windows_default
+                        and not (self.bin / "sq.version").is_file() and self.place.is_dir()
+                        and self.place.resolve() == owned):
+                    # The updater needs the installed manifest to uninstall Studio.
+                    shutil.rmtree(owned)
+                elif updater.is_file():
+                    run(updater, "uninstall", "--silent", env=self.env)
+            except (OSError, subprocess.SubprocessError) as cleanup:
+                if exc[1] is None:
+                    raise
+                exc[1].add_note(f"Windows fixture cleanup failed. {cleanup}")
         elif sys.platform == "darwin" and not self.expand_pkg:
             app = self.place / APP
             if app.is_dir():
@@ -685,14 +696,15 @@ def test_windows_locked_destination(install, source, manifest, baseline, before,
         else:
             probe.rename(install.bin)
             raise ValueError("The fixture handle did not block the directory rename.")
-        prior_log = log.read_bytes() if log.is_file() else b""
+        if log.is_file():
+            log.rename(install.scratch / "before-locked-apply.log")
         install.service("apply", restart=True)
         wait_restart(marker, json.loads(manifest.read_bytes()), state)
         blocked = b"Unable to start the update, because one or more running processes prevented it."
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             output = log.read_bytes() if log.is_file() else b""
-            if output.startswith(prior_log) and blocked in output[len(prior_log):]:
+            if blocked in output:
                 print("Velopack reported a blocked backup rename.", flush=True)
                 break
             time.sleep(0.05)
@@ -785,7 +797,7 @@ def wait_windows_switch_point(process, find, message):
     deadline = time.monotonic() + 15
     while process.poll() is None and time.monotonic() < deadline:
         path = find()
-        if path is not None:
+        if path is not None and process.poll() is None:
             return path
         time.sleep(0.05)
     raise ValueError(message)
@@ -828,6 +840,9 @@ def interrupt_windows_switch(install, helper, package, cache):
             backup = wait_windows_switch_point(
                 process, backup_after_switch, "The updater did not reach the blocked second rename."
             )
+            stage_lock.enter_context(hold_windows_rename(backup))
+            if process.poll() is not None or current.exists() or not backup.is_dir():
+                raise ValueError("The updater left the blocked rename before the test could stop it.")
             print("Stopping the fixture updater between its two directory renames.", flush=True)
             process.kill()
             process.wait(timeout=15)
@@ -936,7 +951,7 @@ def test_linux_native_interruption(scratch, source, feed, channel, suffix, phase
         install.service("Current")
         assert_data(install, copies, state)
         return {**evidence, "old_appimage_sha256": old_image, "new_appimage_sha256": new_image,
-                "retry_passed": phase == "before", "output_sha256": recovered}
+                "retry_passed": True if phase == "before" else None, "output_sha256": recovered}
 
 
 def test_linux_cross_filesystem_repair(scratch, source, feed, channel, suffix):

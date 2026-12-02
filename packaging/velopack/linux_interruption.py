@@ -84,8 +84,8 @@ def interrupt(install, before, after, phase):
         raise ValueError("The Linux runner has no system mv.")
     config = probe / "configuration.json"
     config.write_text(json.dumps({
-        "destination": str(install.image),
-        "cache": str(install.data / "verified-update-packages" / "VelopackTemp"),
+        "destination": str(install.image.resolve(strict=True)),
+        "cache": str(install.data.resolve(strict=True) / "verified-update-packages" / "VelopackTemp"),
         "phase": phase,
         "before": before,
         "after": after,
