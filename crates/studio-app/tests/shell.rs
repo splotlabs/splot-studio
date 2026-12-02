@@ -342,6 +342,11 @@ fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
 }
 
 fn update_controls_use_the_keyboard(window: &AppWindow) {
+    window.set_advanced_open(true);
+    assert!(window.get_update_draft_open());
+    window.set_advanced_open(false);
+    assert!(!window.get_update_draft_open());
+
     let events = Rc::new(RefCell::new(Vec::new()));
     window.on_automatic_updates_changed({
         let events = events.clone();

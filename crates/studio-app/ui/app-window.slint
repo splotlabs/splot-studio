@@ -61,7 +61,7 @@ export component AppWindow inherits Window {
     in property <bool> update-defer-enabled;
     in property <string> update-notes-url;
     in property <bool> update-transition;
-    out property <bool> update-draft-open: root.sheet-open || root.validation-open || root.export-open;
+    out property <bool> update-draft-open: root.advanced-open || root.sheet-open || root.validation-open || root.export-open;
     callback update-draft-changed();
     changed update-draft-open => { root.update-draft-changed(); }
     callback check-updates();

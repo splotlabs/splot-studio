@@ -6,7 +6,7 @@
 //! worker and handles all process and pipe operations.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
@@ -44,6 +44,17 @@ struct Request {
 struct Latest {
     request: Mutex<Option<(Request, Task)>>,
     generation: AtomicU64,
+    worker_exit: Mutex<Option<Arc<AtomicBool>>>,
+}
+
+impl Latest {
+    fn record_connection(&self, connection: Option<&Connection>) {
+        *self
+            .worker_exit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) =
+            connection.map(|connection| connection.worker.clean_exit());
+    }
 }
 
 struct Client {
@@ -290,6 +301,21 @@ impl Session {
         }
     }
 
+    pub(super) fn close_advanced_for_update(&mut self) -> Option<Arc<AtomicBool>> {
+        let exit = self.advanced.client.as_ref().and_then(|client| {
+            client
+                .latest
+                .worker_exit
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .clone()
+        });
+        // Closing the client disconnects its loop. Its idle connection then
+        // drops its Worker and starts the same watchdog as the other workers.
+        self.close_advanced();
+        exit
+    }
+
     pub(super) fn close_advanced(&mut self) -> Outcome {
         if !self.advanced.open {
             return Outcome::nothing();
@@ -432,6 +458,7 @@ fn serve(engine: &Path, post: &Post, latest: &Latest, incoming: &Receiver<()>) {
         {
             connection = None;
         }
+        latest.record_connection(connection.as_ref());
         if current() {
             post(
                 Route::Advanced(request.generation),
@@ -627,6 +654,36 @@ mod tests {
     use std::time::Instant;
     use studio_domain::options::OPTIONS_SCHEMA_VERSION;
     use studio_domain::protocol::Capabilities;
+
+    #[test]
+    fn update_closes_advanced_client_and_keeps_its_worker_exit_check() {
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine process for this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        let exit = Arc::new(AtomicBool::new(false));
+        let (wake, incoming) = sync_channel(1);
+        session.advanced.open = true;
+        session.advanced.client = Some(Client {
+            wake,
+            latest: Arc::new(Latest {
+                worker_exit: Mutex::new(Some(Arc::clone(&exit))),
+                ..Latest::default()
+            }),
+        });
+
+        let tracked = session.close_idle_workers_for_update();
+
+        assert!(!session.advanced.open);
+        assert!(
+            incoming
+                .try_recv()
+                .is_err_and(|error| error == std::sync::mpsc::TryRecvError::Disconnected)
+        );
+        assert!(matches!(tracked.as_slice(), [worker] if Arc::ptr_eq(worker, &exit)));
+    }
 
     #[test]
     fn stale_validation_cannot_reappear_after_an_edit_or_close() {

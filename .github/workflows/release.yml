@@ -122,7 +122,7 @@ jobs:
         shell: bash
         run: |
           stage=$(python3 -B .github/scripts/stable_release.py extract "$LANE")
-          python3 -B packaging/velopack/sign.py mac-ci -- cargo xtask managed-package --stage "$stage" --signed
+          python3 -B packaging/velopack/sign.py mac-ci --stage "$stage"
       - name: Sign Windows
         if: runner.os == 'Windows'
         env:

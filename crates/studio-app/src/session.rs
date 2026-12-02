@@ -1736,6 +1736,7 @@ impl Session {
     pub(crate) fn close_idle_workers_for_update(
         &mut self,
     ) -> Vec<Arc<std::sync::atomic::AtomicBool>> {
+        let advanced = self.close_advanced_for_update();
         [
             self.previewer.as_mut(),
             self.inspector.as_mut(),
@@ -1747,6 +1748,7 @@ impl Session {
         .into_iter()
         .flatten()
         .map(|(_, worker)| worker.close_for_update(engine::EXIT_GRACE))
+        .chain(advanced)
         .collect()
     }
 

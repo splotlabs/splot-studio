@@ -735,7 +735,7 @@ impl Controller {
         if let Some(window) = weak.upgrade() {
             window.set_reveal_error(SharedString::new());
         }
-        let spawned = std::thread::Builder::new()
+        let spawned = crate::file_task::thread()
             .name("show-in-folder".to_owned())
             .spawn(move || {
                 if let Err(e) = reveal::show_in_folder(&path) {

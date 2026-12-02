@@ -90,8 +90,8 @@ No stable installer is available yet. Managed updates require production verific
 The first release must verify migration, updates and removal on each target. See [#106](https://github.com/splotlabs/splot-studio/issues/106)
 and [#23](https://github.com/splotlabs/splot-studio/issues/23).
 
-- **Install on macOS.** On the **Select a Destination** page, choose
-  **Install for me only** to use in-app updates.
+- **Install on macOS.** The signed package installs Studio in your Applications
+  folder for in-app updates.
 - **Migrate from an archive.** Finish active work. Quit Studio. Install the first verified
   managed version when it becomes available. Keep the existing per-user `SplotStudio` folder
   for your queue and settings. If you use `SPLOT_STUDIO_DATA_DIR`, use the same folder with
@@ -101,8 +101,8 @@ and [#23](https://github.com/splotlabs/splot-studio/issues/23).
   full packages and does not downgrade or switch channels.
 - **Continue offline or in an unmanaged installation.** Keep using the installed version
   if a check fails. For a read-only installation, ask the administrator to update it.
-  On macOS, quit Studio before you update a system-wide installation that belongs to
-  an administrator. Use the latest signed installer. Keep the per-user data folder.
+  On macOS, ask the administrator to remove an older system-wide copy. Then use
+  the latest signed package to install Studio for your account. Keep the per-user data folder.
   For an archive or package-manager build, use its original installation method to update.
 - **Repair.** If the installer cannot start, Studio keeps its current version available.
   Close open dialogs and finish active work before you try **Restart to Update** again.

@@ -463,6 +463,10 @@ impl Worker {
     pub(crate) fn close_for_update(&mut self, grace: Duration) -> Arc<AtomicBool> {
         self.close_input();
         self.start_shutdown_watchdog(grace);
+        self.clean_exit()
+    }
+
+    pub(crate) fn clean_exit(&self) -> Arc<AtomicBool> {
         Arc::clone(&self.exit)
     }
 

@@ -14,7 +14,6 @@ from pathlib import Path
 import plistlib
 import re
 import secrets
-import shlex
 import shutil
 import stat
 import struct
@@ -109,7 +108,7 @@ def prepare(folder):
                 "--timestamp", "--sign", app, *keychain_args,
                 folder / "Contents" / "MacOS" / name)
         args = [
-            "--signAppIdentity", app, "--signInstallIdentity", installer,
+            "--signAppIdentity", app,
             "--notaryProfile", profile, "--signEntitlements",
             str(Path(__file__).with_name("unsigned-test.entitlements")), *keychain_args,
         ]
@@ -221,8 +220,49 @@ def verify_embedded_package(setup, package):
                 offset += len(part)
 
 
-def check_notary_log(log):
-    # vpk logs each successful notarytool response as a JSON object.
+def notary_profile_args():
+    args = ["--keychain-profile", need("SPLOT_MAC_NOTARY_PROFILE")]
+    if keychain := os.environ.get("SPLOT_MAC_KEYCHAIN"):
+        args += ["--keychain", keychain]
+    return args
+
+
+def submission_id(record):
+    identifier = record.get("id")
+    if (record.get("status") == "Accepted" and isinstance(identifier, str)
+            and re.fullmatch(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}", identifier)):
+        return identifier.lower()
+    return None
+
+
+def finalize_mac_installer(unsigned, signed, log):
+    if sys.platform != "darwin" or not unsigned.is_file() or signed.exists():
+        raise ValueError("Use a new installer output path on the macOS runner.")
+    _, identity = apple_identities()
+    profile_args = notary_profile_args()
+    args = ["--keychain", os.environ["SPLOT_MAC_KEYCHAIN"]] if "SPLOT_MAC_KEYCHAIN" in os.environ else []
+    run("Sign the final current-user installer", "productsign", "--timestamp",
+        "--sign", identity, *args, unsigned, signed)
+    digest = asset(signed)["sha256"]
+    output, _ = run("Submit the final installer for notarization", "xcrun", "notarytool",
+                    "submit", signed, "--wait", "--output-format", "json", *profile_args)
+    identifier = submission_id(json.loads(output))
+    if not identifier:
+        raise ValueError("Apple did not accept the final installer. Review the protected notary account.")
+    if digest != asset(signed)["sha256"]:
+        raise ValueError("Check that the signed installer stayed unchanged during notarization.")
+    run("Staple the final installer", "xcrun", "stapler", "staple", signed)
+    # The receipt digest describes the signed archive before stapling.
+    with log.open("a", encoding="utf-8") as file:
+        record = {
+            "id": identifier, "status": "Accepted", "sha256": digest, "name": signed.name,
+            "stapled_sha256": asset(signed)["sha256"],
+        }
+        file.write("\n" + json.dumps(record) + "\n")
+
+
+def check_notary_log(log, installer):
+    # The pinned Velopack CLI emits the app submission response as JSON.
     text = log.read_text(encoding="utf-8", errors="replace")
     accepted = []
     decoder = json.JSONDecoder()
@@ -231,22 +271,27 @@ def check_notary_log(log):
             submission, _ = decoder.raw_decode(text, match.start())
         except json.JSONDecodeError:
             continue
-        if submission.get("status") == "Accepted":
-            submission_id = submission.get("id", "")
-            if re.fullmatch(r"[a-fA-F0-9-]{36}", submission_id):
-                accepted.append(submission_id.lower())
-    if len(set(accepted)) != 2 or len(accepted) != 2:
+        if identifier := submission_id(submission):
+            accepted.append((identifier, submission))
+    if len(accepted) != 2 or accepted[0][0] == accepted[1][0]:
         raise ValueError("Require accepted app and installer notarization submissions.")
-    keychain = os.environ.get("SPLOT_MAC_KEYCHAIN")
-    profile_args = ["--keychain-profile", need("SPLOT_MAC_NOTARY_PROFILE")]
-    if keychain:
-        profile_args += ["--keychain", keychain]
-    for submission_id in accepted:
+    installer_receipt = accepted[1][1]
+    if (installer_receipt.get("name") != installer.name
+            or installer_receipt.get("stapled_sha256") != asset(installer)["sha256"]):
+        raise ValueError("Check the stapled installer against its notarization record.")
+    profile_args = notary_profile_args()
+    for (identifier, submission), filename in zip(accepted, ("notarize.zip", installer.name)):
         output, _ = run("Read the notarization log", "xcrun", "notarytool", "log",
-                        submission_id, *profile_args)
+                        identifier, *profile_args)
         report = json.loads(output)
-        if report.get("status") != "Accepted" or str(report.get("jobId")).lower() != submission_id:
+        if (report.get("status") != "Accepted" or str(report.get("jobId")).lower() != identifier
+                or report.get("archiveFilename") != filename):
             raise ValueError("Check the accepted notarization log.")
+        if filename == installer.name and (
+            not re.fullmatch(r"[0-9a-f]{64}", submission.get("sha256", ""))
+            or str(report.get("sha256")).lower() != submission["sha256"]
+        ):
+            raise ValueError("Check the Apple receipt digest against the submitted installer.")
         for issue in report.get("issues") or []:
             if issue.get("severity") != "warning" or re.search(
                     r"ffmpeg|ffprobe", issue.get("path", ""), re.I):
@@ -277,7 +322,7 @@ def verify(folder, log):
                 update,
             ):
                 verify_mac_app(bundle, app_id)
-            check_notary_log(log)
+            check_notary_log(log, installer)
         elif sys.platform == "win32":
             thumbprint = windows_certificate()
             setup = exactly_one(folder, "*-Setup.exe")
@@ -426,14 +471,12 @@ def verify_manifest(folder, version, channel, target):
                 "-sigfile", signature_file)
 
 
-def mac_ci(command):
+def mac_ci(stage):
     if sys.platform != "darwin" or os.environ.get("RUNNER_OS") != "macOS":
         raise ValueError("Use the protected disposable macOS runner.")
-    if not command:
-        raise ValueError("Specify the managed package command.")
+    if not stage.is_dir():
+        raise ValueError("Specify the managed package stage directory.")
     apple_identities()
-    old_list, _ = run("Read the user keychain list", "security", "list-keychains", "-d", "user")
-    old_keychains = shlex.split(old_list.decode())
     with tempfile.TemporaryDirectory() as temp:
         temp = Path(temp)
         keychain = temp / "studio.keychain-db"
@@ -448,7 +491,7 @@ def mac_ci(command):
                 cert.write_bytes(base64.b64decode(need(f"SPLOT_MAC_{kind}_P12_BASE64"), validate=True))
                 run(f"Import the {kind.lower()} certificate", "security", "import", cert,
                     "-k", keychain, "-P", need(f"SPLOT_MAC_{kind}_P12_PASSWORD"),
-                    "-T", "/usr/bin/codesign", "-T", "/usr/bin/productbuild")
+                    "-T", "/usr/bin/codesign", "-T", "/usr/bin/productsign")
                 cert.unlink()
             run("Authorize the Apple signing tools", "security", "set-key-partition-list",
                 "-S", "apple-tool:,apple:,codesign:", "-s", "-k", password, keychain)
@@ -458,26 +501,27 @@ def mac_ci(command):
                 "--keychain", keychain, "--key", key, "--key-id", need("SPLOT_MAC_NOTARY_KEY_ID"),
                 "--issuer", need("SPLOT_MAC_NOTARY_ISSUER"))
             key.unlink()
-            run("Select the temporary signing keychain", "security", "list-keychains", "-d", "user",
-                "-s", keychain, *old_keychains)
             env = {name: value for name, value in os.environ.items()
                    if "_P12_" not in name and not name.startswith("SPLOT_MAC_NOTARY_KEY")
                    and name != "SPLOT_MAC_NOTARY_ISSUER"}
             env.update(SPLOT_MAC_KEYCHAIN=str(keychain), SPLOT_MAC_NOTARY_PROFILE=profile)
-            if subprocess.run(command, env=env, check=False).returncode:
+            if subprocess.run(
+                ["cargo", "xtask", "managed-package", "--stage", str(stage.resolve()), "--signed"],
+                cwd=ROOT, env=env, check=False,
+            ).returncode:
                 raise ValueError("The managed package command failed.")
         finally:
-            try:
-                run("Restore the user keychain list", "security", "list-keychains",
-                    "-d", "user", "-s", *old_keychains)
-            finally:
-                run("Delete the temporary signing keychain", "security", "delete-keychain", keychain)
+            run("Delete the temporary signing keychain", "security", "delete-keychain", keychain)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("check-keys")
+    finalizer = commands.add_parser("finalize-mac-installer")
+    finalizer.add_argument("unsigned", type=Path)
+    finalizer.add_argument("signed", type=Path)
+    finalizer.add_argument("log", type=Path)
     for name in ("prepare", "verify", "manifest", "verify-manifest"):
         cmd = commands.add_parser(name)
         cmd.add_argument("folder", type=Path)
@@ -487,14 +531,13 @@ def main():
             cmd.add_argument("version")
             cmd.add_argument("channel")
             cmd.add_argument("target")
-    commands.add_parser("mac-ci").add_argument("command", nargs=argparse.REMAINDER)
+    commands.add_parser("mac-ci").add_argument("--stage", type=Path, required=True)
     args = vars(parser.parse_args())
     action = args.pop("action")
-    if action == "mac-ci":
-        args["command"] = args["command"][1:] if args["command"][:1] == ["--"] else args["command"]
     try:
         {"check-keys": update_crypto, "prepare": prepare, "verify": verify, "manifest": manifest,
-         "verify-manifest": verify_manifest, "mac-ci": mac_ci}[action](**args)
+         "verify-manifest": verify_manifest, "mac-ci": mac_ci,
+         "finalize-mac-installer": finalize_mac_installer}[action](**args)
     except ValueError as error:
         parser.exit(1, f"{error}\n")
     except (OSError, KeyError, TypeError, plistlib.InvalidFileException):

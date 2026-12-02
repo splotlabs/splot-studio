@@ -38,7 +38,7 @@ impl Unavailable {
             Self::Unsupported => "Managed updates are unavailable for this build.",
             #[cfg(target_os = "macos")]
             Self::ReadOnly => {
-                "Studio cannot replace this app. Quit Studio. Install the latest signed macOS package."
+                "Studio cannot replace this app. Quit Studio. Install the signed package for your account. Open Studio from Applications in your home folder."
             }
             #[cfg(not(target_os = "macos"))]
             Self::ReadOnly => "Studio cannot write to this installation.",

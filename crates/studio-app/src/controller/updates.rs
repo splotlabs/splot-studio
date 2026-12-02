@@ -16,7 +16,7 @@ use super::{Controller, current, deliver, with};
 use crate::engine::{self, Delivery};
 use crate::session::Route;
 use crate::ui::AppWindow;
-use crate::update_service::{Failure, Service, Stage, Status};
+use crate::update_service::{Failure, PreferenceRequest, Service, Stage, Status};
 
 #[derive(Default)]
 pub(super) struct Updates {
@@ -27,7 +27,7 @@ pub(super) struct Updates {
     notice: RefCell<String>,
     busy: Cell<Option<bool>>,
     skip_exit_apply: Cell<bool>,
-    preference: Cell<Option<Preference>>,
+    preference: Cell<Option<PreferenceRequest>>,
     quit_after_preference: Cell<bool>,
 }
 
@@ -45,6 +45,16 @@ enum Preference {
 }
 
 impl Updates {
+    fn acknowledge_preference(&self, status: &Status) -> bool {
+        if let Some((request, saved)) = status.preference_reply
+            && self.preference.get() == Some(request)
+        {
+            self.preference.set(None);
+            return saved;
+        }
+        false
+    }
+
     pub(super) fn frozen(&self) -> bool {
         self.transition.get().is_some()
     }
@@ -152,14 +162,14 @@ impl Controller {
 
     fn update_preference(&self, preference: Preference) {
         self.update_command(|service| {
-            let accepted = match preference {
+            let request = match preference {
                 Preference::Automatic(enabled) => service.set_automatic(enabled),
                 Preference::Defer => service.defer(),
             };
-            if accepted {
-                self.updates.preference.set(Some(preference));
+            if let Some(request) = request {
+                self.updates.preference.set(Some(request));
             }
-            accepted
+            request.is_some()
         });
     }
 
@@ -348,23 +358,7 @@ impl Controller {
         {
             self.updates.transition.set(Some(Transition::Applying));
         }
-        let preference_saved = match self.updates.preference.get() {
-            Some(Preference::Automatic(enabled)) => status.automatic == enabled,
-            Some(Preference::Defer) => matches!(stage, Stage::Deferred { .. }),
-            None => false,
-        };
-        if preference_saved
-            || matches!(
-                stage,
-                Stage::Failed(Failure::Storage)
-                    | Stage::ApplyFailed {
-                        failure: Failure::Storage,
-                        ..
-                    }
-            )
-        {
-            self.updates.preference.set(None);
-        }
+        let preference_saved = self.updates.acknowledge_preference(&status);
         self.updates.status.replace(Some(status));
         if self.updates.preference.get().is_none()
             && self.updates.quit_after_preference.replace(false)
@@ -457,6 +451,38 @@ fn description(stage: &Stage) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_last_preference_reply_completes_the_pending_change() {
+        let updates = Updates::default();
+        let latest = PreferenceRequest(2);
+        updates.preference.set(Some(latest));
+        updates.quit_after_preference.set(true);
+        let mut status = Status {
+            automatic: false,
+            stage: Stage::Idle,
+            preference_reply: None,
+        };
+        // The value already matches the last toggle. Neither a normal status
+        // nor the first identical toggle acknowledges the last request.
+        assert!(!updates.acknowledge_preference(&status));
+        status.preference_reply = Some((PreferenceRequest(0), true));
+        assert!(!updates.acknowledge_preference(&status));
+        assert_eq!(updates.preference.get(), Some(latest));
+        assert!(updates.quit_after_preference.get());
+        status.preference_reply = Some((latest, true));
+        assert!(updates.acknowledge_preference(&status));
+        assert_eq!(updates.preference.get(), None);
+
+        updates.preference.set(Some(PreferenceRequest(3)));
+        status.stage = Stage::Failed(Failure::Storage);
+        status.preference_reply = Some((latest, false));
+        assert!(!updates.acknowledge_preference(&status));
+        assert_eq!(updates.preference.get(), Some(PreferenceRequest(3)));
+        status.preference_reply = Some((PreferenceRequest(3), false));
+        assert!(!updates.acknowledge_preference(&status));
+        assert_eq!(updates.preference.get(), None);
+    }
 
     #[test]
     fn update_controls_disable_only_after_a_terminal_storage_failure() {

@@ -34,18 +34,19 @@ Use both certificates from the same Apple team.
 6. Run the wrapper on a disposable macOS release runner.
 
 ```sh
-python3 packaging/velopack/sign.py mac-ci -- cargo xtask managed-package --signed
+python3 packaging/velopack/sign.py mac-ci --stage "$stage"
 ```
 
 The wrapper uses a temporary keychain with a notarization profile.
-It restores the previous keychain search list when the command exits.
+The signing tools use that keychain by path. The wrapper removes it when the command exits.
 For a provisioned runner, set `SPLOT_MAC_NOTARY_PROFILE` and, if necessary, `SPLOT_MAC_KEYCHAIN`.
-Make the Installer certificate available to `productbuild` via the user keychain search list.
+Make the Installer certificate available to `productsign`.
 
 The build signs the engine, `ffmpeg` and `ffprobe` before Velopack processes the bundle.
 Velopack adds UpdateMac and signs the app recursively with hardened runtime, timestamp and empty entitlements.
 It notarizes and staples the app before it creates the full package.
-It then signs, notarizes and staples the installer.
+The managed build reuses the Velopack component in the current-user installer.
+It signs, notarizes and staples that installer after the rebuild.
 The release check assesses final installer bytes and the app in each distribution with Apple's tools.
 The release check reads both notarization logs and rejects warnings that refer to FFmpeg tools.
 A notarization failure stops the lane. [Apple notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/)

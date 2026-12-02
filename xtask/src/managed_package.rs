@@ -94,6 +94,10 @@ pub fn run(args: &[&str]) -> Result<(), String> {
             .as_ref()
             .map(|options| (options, signing_log.as_path())),
     )?;
+    if target.os == Os::Macos {
+        let installer = pending.join(format!("{PACKAGE_ID}-{}-Setup.pkg", target.channel));
+        finalize_macos_installer(&work, &installer, signed.then_some(signing_log.as_path()))?;
+    }
     fs::remove_file(pending.join(format!("RELEASES-{}", target.channel)))
         .map_err(|error| error.to_string())?;
     let payload = verify(target, &work, &pending, &layout, &build)?;
@@ -376,6 +380,101 @@ fn pack(
     }
 }
 
+fn finalize_macos_installer(
+    work: &Path,
+    installer: &Path,
+    signing_log: Option<&Path>,
+) -> Result<(), String> {
+    let stock = work.join("stock-macos-pkg");
+    let components = work.join("macos-components");
+    let distribution = work.join("macos-distribution.xml");
+    let unsigned = work.join("macos-current-user.pkg");
+    fs::create_dir(&components).map_err(|error| error.to_string())?;
+    command(
+        Command::new("pkgutil")
+            .arg("--expand")
+            .arg(installer)
+            .arg(&stock),
+    )?;
+    let stock_distribution = fs::read_to_string(stock.join("Distribution"))
+        .map_err(|error| format!("Cannot read the Velopack installer distribution. {error}"))?;
+    fs::write(
+        &distribution,
+        current_user_distribution(&stock_distribution)?,
+    )
+    .map_err(|error| error.to_string())?;
+
+    // Keep the Velopack component receipt, scripts and signed app payload.
+    command(
+        Command::new("pkgutil")
+            .arg("--flatten")
+            .arg(stock.join("1.pkg"))
+            .arg(components.join("1.pkg")),
+    )?;
+    command(
+        Command::new("productbuild")
+            .arg("--distribution")
+            .arg(&distribution)
+            .arg("--package-path")
+            .arg(&components)
+            .arg("--resources")
+            .arg(stock.join("Resources"))
+            .arg(&unsigned)
+            .current_dir(&components),
+    )?;
+    let finalized = if let Some(log) = signing_log {
+        let signed_dir = work.join("macos-final-signed");
+        fs::create_dir(&signed_dir).map_err(|error| error.to_string())?;
+        let name = installer
+            .file_name()
+            .ok_or("Missing macOS installer name.")?;
+        let signed = signed_dir.join(name);
+        capture(
+            "python3",
+            &[
+                "packaging/velopack/sign.py",
+                "finalize-mac-installer",
+                path_text(&unsigned)?,
+                path_text(&signed)?,
+                path_text(log)?,
+            ],
+        )?;
+        signed
+    } else {
+        unsigned
+    };
+
+    let domains = capture("installer", &["-dominfo", "-pkg", path_text(&finalized)?])?;
+    if domains.trim() != "CurrentUserHomeDirectory" {
+        return Err("The macOS installer must allow only the current user domain.".into());
+    }
+    let expanded = work.join("final-macos-pkg");
+    command(
+        Command::new("pkgutil")
+            .arg("--expand")
+            .arg(&finalized)
+            .arg(&expanded),
+    )?;
+    for directory in ["1.pkg", "Resources"] {
+        if package::hashes(&stock.join(directory))? != package::hashes(&expanded.join(directory))? {
+            return Err(format!("The final macOS installer changed {directory}."));
+        }
+    }
+    fs::rename(finalized, installer).map_err(|error| error.to_string())
+}
+
+fn current_user_distribution(stock: &str) -> Result<String, String> {
+    let domains = r#"<domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>"#;
+    if stock.matches("<domains").count() != 1 || !stock.contains(domains) {
+        return Err("Unexpected Velopack macOS installer domains.".into());
+    }
+    let home = domains.replace(
+        r#"enable_localSystem="true""#,
+        r#"enable_localSystem="false""#,
+    );
+    Ok(stock.replace(domains, &home))
+}
+
 fn runtime(os: Os) -> &'static str {
     match os {
         Os::Linux => "linux-x64",
@@ -624,6 +723,22 @@ fn command(command: &mut Command) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn macos_distribution_enables_only_the_home_domain() -> Result<(), String> {
+        let domains = r#"<domains enable_anywhere="false" enable_currentUserHome="true" enable_localSystem="true"/>"#;
+        let stock = format!(
+            "<installer-gui-script>{domains}<pkg-ref>#1.pkg</pkg-ref></installer-gui-script>"
+        );
+        let expected = stock.replace(
+            r#"enable_localSystem="true""#,
+            r#"enable_localSystem="false""#,
+        );
+        assert_eq!(current_user_distribution(&stock)?, expected);
+        assert!(current_user_distribution(&expected).is_err());
+        assert!(current_user_distribution(&format!("{stock}{domains}")).is_err());
+        Ok(())
+    }
 
     #[test]
     fn signed_pack_requires_the_exact_provisioned_production_build() {

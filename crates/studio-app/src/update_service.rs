@@ -6,7 +6,7 @@
 use std::fs;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
@@ -28,6 +28,10 @@ const SETTINGS_MAX_BYTES: u64 = 4096;
 
 type Notify = Arc<dyn Fn(Status) + Send + Sync>;
 
+/// Identifies one accepted request to change an update preference.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct PreferenceRequest(pub(crate) u64);
+
 /// A snapshot for the update controls.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Status {
@@ -35,6 +39,7 @@ pub struct Status {
     pub automatic: bool,
     /// The current operation or result.
     pub stage: Stage,
+    pub(crate) preference_reply: Option<(PreferenceRequest, bool)>,
 }
 
 /// Update status. Only a verified package can reach Ready.
@@ -208,6 +213,7 @@ enum Kind {
 struct Admission {
     flight: Option<(Kind, Arc<AtomicBool>)>,
     automatic_allowed: bool,
+    media_busy: bool,
 }
 
 impl Default for Admission {
@@ -215,6 +221,7 @@ impl Default for Admission {
         Self {
             flight: None,
             automatic_allowed: true,
+            media_busy: false,
         }
     }
 }
@@ -222,7 +229,7 @@ impl Default for Admission {
 #[derive(Default)]
 struct Controls {
     admission: Mutex<Admission>,
-    media_busy: AtomicBool,
+    next_preference: AtomicU64,
     apply_available: AtomicBool,
     closing: AtomicBool,
 }
@@ -243,6 +250,22 @@ impl Controls {
             cancel,
             kind,
         })
+    }
+
+    fn set_media_busy(&self, busy: bool) -> bool {
+        self.admission
+            .lock()
+            .is_ok_and(|mut admission| std::mem::replace(&mut admission.media_busy, busy))
+    }
+
+    fn media_busy(&self) -> bool {
+        self.admission
+            .lock()
+            .map_or(true, |admission| admission.media_busy)
+    }
+
+    fn next_preference(&self) -> PreferenceRequest {
+        PreferenceRequest(self.next_preference.fetch_add(1, Ordering::Relaxed))
     }
 
     fn set_automatic(&self, enabled: bool, submit: impl FnOnce() -> bool) -> bool {
@@ -280,6 +303,14 @@ impl Flight {
         self.cancel.load(Ordering::Acquire)
     }
 
+    fn admit_download(&self) -> bool {
+        self.controls.admission.lock().is_ok_and(|admission| {
+            !admission.media_busy
+                && (self.kind != Kind::Automatic || admission.automatic_allowed)
+                && !self.cancelled()
+        })
+    }
+
     fn finish(&self) {
         if let Ok(mut admission) = self.controls.admission.lock()
             && admission
@@ -301,8 +332,8 @@ impl Drop for Flight {
 enum Command {
     Check(Flight),
     Wake,
-    Automatic(bool),
-    Defer(Flight),
+    Automatic(PreferenceRequest, bool),
+    Defer(Flight, PreferenceRequest),
     Handoff(Flight, bool),
 }
 
@@ -323,7 +354,10 @@ impl Service {
         let notify: Notify = Arc::new(notify);
         let (send, receive) = mpsc::sync_channel(16);
         let controls = Arc::new(Controls {
-            media_busy: AtomicBool::new(media_busy),
+            admission: Mutex::new(Admission {
+                media_busy,
+                ..Admission::default()
+            }),
             ..Controls::default()
         });
         let data_dir = data_dir.map(Path::to_owned);
@@ -331,6 +365,7 @@ impl Service {
         let worker_notify = Arc::clone(&notify);
         notify(Status {
             automatic: false,
+            preference_reply: None,
             stage: Stage::Detecting,
         });
         if std::thread::Builder::new()
@@ -346,6 +381,7 @@ impl Service {
         {
             notify(Status {
                 automatic: false,
+                preference_reply: None,
                 stage: Stage::Failed(Failure::Worker),
             });
         }
@@ -355,9 +391,7 @@ impl Service {
     /// Requests a manual check. Returns false if a request is already in progress.
     #[must_use]
     pub fn check(&self, media_busy: bool) -> bool {
-        self.controls
-            .media_busy
-            .store(media_busy, Ordering::Release);
+        self.set_media_busy(media_busy);
         self.controls
             .begin(Kind::Manual)
             .is_some_and(|flight| self.send.try_send(Command::Check(flight)).is_ok())
@@ -365,17 +399,22 @@ impl Service {
 
     /// Pauses download admission during media work. Wakes the updater on idle.
     pub fn set_media_busy(&self, busy: bool) {
-        if self.controls.media_busy.swap(busy, Ordering::AcqRel) && !busy {
+        if self.controls.set_media_busy(busy) && !busy {
             let _ = self.send.try_send(Command::Wake);
         }
     }
 
     /// Requests an automatic update preference change.
     #[must_use]
-    pub fn set_automatic(&self, enabled: bool) -> bool {
-        self.controls.set_automatic(enabled, || {
-            self.send.try_send(Command::Automatic(enabled)).is_ok()
-        })
+    pub fn set_automatic(&self, enabled: bool) -> Option<PreferenceRequest> {
+        let request = self.controls.next_preference();
+        self.controls
+            .set_automatic(enabled, || {
+                self.send
+                    .try_send(Command::Automatic(request, enabled))
+                    .is_ok()
+            })
+            .then_some(request)
     }
 
     /// Cancels a check or download so pending settings can save before exit.
@@ -386,15 +425,16 @@ impl Service {
     /// Requests that Studio keep the current version until another manual check
     /// or a newer release arrives.
     #[must_use]
-    pub fn defer(&self) -> bool {
+    pub fn defer(&self) -> Option<PreferenceRequest> {
+        let request = self.controls.next_preference();
         self.controls
             .begin(Kind::Manual)
-            .is_some_and(|flight| self.send.try_send(Command::Defer(flight)).is_ok())
+            .is_some_and(|flight| self.send.try_send(Command::Defer(flight, request)).is_ok())
+            .then_some(request)
     }
 
     pub(crate) fn handoff_ready(&self) -> bool {
-        !self.controls.media_busy.load(Ordering::Acquire)
-            && self.controls.apply_available.load(Ordering::Acquire)
+        !self.controls.media_busy() && self.controls.apply_available.load(Ordering::Acquire)
     }
 
     /// Requests a verified handoff. The caller must complete all shutdown
@@ -441,6 +481,7 @@ impl Worker {
             Err(reason) => {
                 notify(Status {
                     automatic: false,
+                    preference_reply: None,
                     stage: Stage::Unavailable(reason),
                 });
                 return None;
@@ -449,6 +490,7 @@ impl Worker {
         let Some(data_dir) = data_dir else {
             notify(Status {
                 automatic: false,
+                preference_reply: None,
                 stage: Stage::Unavailable(Unavailable::NoDataFolder),
             });
             return None;
@@ -456,6 +498,7 @@ impl Worker {
         if !update_install::can_replace(&locator) {
             notify(Status {
                 automatic: false,
+                preference_reply: None,
                 stage: Stage::Unavailable(Unavailable::ReadOnly),
             });
             return None;
@@ -469,6 +512,7 @@ impl Worker {
         let Ok(settings) = settings else {
             notify(Status {
                 automatic: false,
+                preference_reply: None,
                 stage: Stage::Failed(Failure::SettingsUnavailable),
             });
             return None;
@@ -498,12 +542,18 @@ impl Worker {
             match command {
                 Command::Check(flight) => self.check(&flight),
                 Command::Wake => {}
-                Command::Automatic(enabled) => self.automatic(enabled),
-                Command::Defer(_flight) => self.defer(),
+                Command::Automatic(request, enabled) => {
+                    let saved = self.automatic(enabled);
+                    self.notify_preference(request, saved);
+                }
+                Command::Defer(_flight, request) => {
+                    let saved = self.defer();
+                    self.notify_preference(request, saved);
+                }
                 Command::Handoff(flight, restart) => self.apply(&flight, restart),
             }
             if let Some((_, kind)) = self.available.as_ref()
-                && !self.controls.media_busy.load(Ordering::Acquire)
+                && !self.controls.media_busy()
                 && let Some(flight) = self.controls.begin(*kind)
             {
                 self.download(&flight);
@@ -520,7 +570,16 @@ impl Worker {
         self.stage = stage;
         (self.notify)(Status {
             automatic: self.settings.automatic,
+            preference_reply: None,
             stage: self.stage.clone(),
+        });
+    }
+
+    fn notify_preference(&self, request: PreferenceRequest, saved: bool) {
+        (self.notify)(Status {
+            automatic: self.settings.automatic,
+            stage: self.stage.clone(),
+            preference_reply: Some((request, saved)),
         });
     }
 
@@ -539,22 +598,20 @@ impl Worker {
         true
     }
 
-    fn automatic(&mut self, enabled: bool) {
+    fn automatic(&mut self, enabled: bool) -> bool {
         let mut settings = self.settings.clone();
         settings.automatic = enabled;
-        if self.store(settings) {
-            self.publish(self.stage.clone());
-        }
+        self.store(settings)
     }
 
-    fn defer(&mut self) {
+    fn defer(&mut self) -> bool {
         let Some(source) = self
             .ready
             .as_ref()
             .map(|ready| ready.source.as_ref())
             .or_else(|| self.available.as_ref().map(|(source, _)| source))
         else {
-            return;
+            return false;
         };
         let version = source.version().to_owned();
         let mut settings = self.settings.clone();
@@ -564,7 +621,9 @@ impl Worker {
             self.available = None;
             self.ready = None;
             self.publish(Stage::Deferred { version });
+            return true;
         }
+        false
     }
 
     fn check(&mut self, flight: &Flight) {
@@ -630,7 +689,7 @@ impl Worker {
         if self.store(settings) {
             self.available = Some((source, flight.kind));
             self.publish(Stage::Available { version });
-            if !self.controls.media_busy.load(Ordering::Acquire) {
+            if !self.controls.media_busy() {
                 self.download(flight);
             }
         }
@@ -645,8 +704,25 @@ impl Worker {
             return;
         }
         let version = source.version().to_owned();
+        let manager = match source.manager(self.locator.clone()) {
+            Ok(manager) => manager,
+            Err(error) => {
+                self.failed(error);
+                return;
+            }
+        };
+        // This is the transfer admission point. Setting media busy before
+        // this point defers the package. Setting it later lets the transfer finish.
+        if !flight.admit_download() {
+            if flight.cancelled() {
+                self.publish(Stage::Idle);
+            } else {
+                self.available = Some((source, kind));
+            }
+            return;
+        }
         let source = Arc::new(source);
-        let result = source.manager(self.locator.clone()).and_then(|manager| {
+        let result = {
             self.publish(Stage::Downloading {
                 version: version.clone(),
                 percent: 0,
@@ -654,20 +730,20 @@ impl Worker {
             source.download(&manager, &flight.cancel, &|percent| {
                 (self.notify)(Status {
                     automatic: self.settings.automatic,
+                    preference_reply: None,
                     stage: Stage::Downloading {
                         version: version.clone(),
                         percent,
                     },
                 });
-            })?;
-            Ok(manager)
-        });
+            })
+        };
         if flight.cancelled() {
             self.publish(Stage::Idle);
             return;
         }
         match result {
-            Ok(manager) => {
+            Ok(()) => {
                 self.ready = Some(Ready { source, manager });
                 flight.finish();
                 self.publish(Stage::Ready { version });
@@ -693,7 +769,7 @@ impl Worker {
         };
         let version = ready.source.version().to_owned();
         self.publish(Stage::Applying);
-        if self.controls.media_busy.load(Ordering::Acquire) {
+        if self.controls.media_busy() {
             self.ready = Some(ready);
             self.publish(Stage::ApplyFailed {
                 version,
@@ -763,13 +839,28 @@ mod tests {
         };
         service.set_media_busy(true);
         service.set_media_busy(false);
-        assert!(service.set_automatic(false));
+        assert!(service.set_automatic(false).is_some());
         assert!(matches!(receive.try_recv(), Ok(Command::Wake)));
         assert!(service.controls.begin(Kind::Automatic).is_none());
-        assert!(matches!(receive.try_recv(), Ok(Command::Automatic(false))));
+        assert!(matches!(
+            receive.try_recv(),
+            Ok(Command::Automatic(_, false))
+        ));
         assert!(service.controls.begin(Kind::Manual).is_some());
-        assert!(service.set_automatic(true));
+        assert!(service.set_automatic(true).is_some());
         assert!(service.controls.begin(Kind::Automatic).is_some());
+    }
+
+    #[test]
+    fn new_media_work_blocks_a_discovered_package_until_idle() {
+        let controls = Arc::new(Controls::default());
+        let Some(flight) = controls.begin(Kind::Automatic) else {
+            unreachable!("Discovery must acquire admission.");
+        };
+        assert!(!controls.set_media_busy(true));
+        assert!(!flight.admit_download());
+        assert!(controls.set_media_busy(false));
+        assert!(flight.admit_download());
     }
 
     #[test]

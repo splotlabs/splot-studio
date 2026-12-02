@@ -105,6 +105,59 @@ class SigningTest(unittest.TestCase):
                 sign.prepare(folder)
             run.assert_not_called()
 
+    def test_mac_installer_receipt_matches_pre_staple_bytes(self):
+        with tempfile.TemporaryDirectory() as work:
+            folder = Path(work)
+            unsigned = folder / "unsigned.pkg"
+            signed = folder / "Splot-Studio-Setup.pkg"
+            log = folder / "signing.log"
+            unsigned.write_bytes(b"current-user installer")
+            app_id = "58bf6328-52e2-47a3-aa02-95c0859c01f9"
+            pkg_id = "ca433436-134b-4907-9e7b-4fa7157cd152"
+            log.write_text(f'[INF] {{"status":"Accepted","id":"{app_id}"}}\n', encoding="utf-8")
+            identities = ("Developer ID Application: Example (ABCDEFGHIJ)",
+                          "Developer ID Installer: Example (ABCDEFGHIJ)")
+            signing_calls = []
+
+            def apple(_, tool, *args):
+                signing_calls.append((tool, *args))
+                if tool == "productsign":
+                    self.assertEqual(args[-2:], (unsigned, signed))
+                    signed.write_bytes(unsigned.read_bytes() + b" CMS")
+                elif args[:2] == ("notarytool", "submit"):
+                    self.assertEqual(args[2], signed)
+                    return json.dumps({"status": "Accepted", "id": pkg_id}).encode(), b""
+                elif args[:2] == ("stapler", "staple"):
+                    signed.write_bytes(signed.read_bytes() + b" ticket")
+                else:
+                    self.fail(f"Unexpected Apple tool: {tool} {args[:2]}")
+                return b"", b""
+
+            with (patch.object(sign.sys, "platform", "darwin"),
+                  patch.object(sign, "apple_identities", return_value=identities),
+                  patch.object(sign, "notary_profile_args", return_value=["--keychain-profile", "test"]),
+                  patch.object(sign, "run", side_effect=apple)):
+                sign.finalize_mac_installer(unsigned, signed, log)
+            self.assertEqual([call[:2] for call in signing_calls],
+                             [("productsign", "--timestamp"), ("xcrun", "notarytool"), ("xcrun", "stapler")])
+            receipt = json.loads(log.read_text().splitlines()[-1])
+            self.assertNotEqual(receipt["sha256"], sign.asset(signed)["sha256"])
+
+            def notary_logs(digest):
+                return [(json.dumps({
+                    "status": "Accepted", "jobId": identifier.upper(),
+                    "archiveFilename": archive, "sha256": digest, "issues": None,
+                }).encode(), b"") for identifier, archive in (
+                    (app_id, "notarize.zip"), (pkg_id, signed.name)
+                )]
+
+            with patch.object(sign, "notary_profile_args", return_value=[]):
+                with patch.object(sign, "run", side_effect=notary_logs(receipt["sha256"])):
+                    sign.check_notary_log(log, signed)
+                with patch.object(sign, "run", side_effect=notary_logs(sign.asset(signed)["sha256"])):
+                    with self.assertRaisesRegex(ValueError, "receipt digest"):
+                        sign.check_notary_log(log, signed)
+
     def test_setup_contains_exact_package(self):
         with tempfile.TemporaryDirectory() as work:
             setup, package = (Path(work) / filename for filename in ("setup.exe", "release.nupkg"))

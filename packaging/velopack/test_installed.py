@@ -212,13 +212,33 @@ def fixture_builds(scratch, feed, lane, target, channel):
     return source, revision
 
 
+def verify_macos_domain(artifact):
+    domains = run("/usr/sbin/installer", "-dominfo", "-pkg", artifact, capture=True)
+    if domains.split() != [b"CurrentUserHomeDirectory"]:
+        raise ValueError(f"Require the current-user Installer domain. {domains!r}")
+
+
+def test_macos_reject_system_domain(artifact):
+    system_app = Path("/Applications") / APP
+    if system_app.exists() or system_app.is_symlink():
+        raise ValueError("Use a runner without a system installation of Splot Studio.")
+    run("sudo", "-n", "/usr/bin/true")
+    result = subprocess.run(
+        ["sudo", "-n", "/usr/sbin/installer", "-pkg", artifact, "-allowUntrusted", "-target", "/"],
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=180,
+    )
+    print(result.stdout.decode(errors="replace"), end="", flush=True)
+    if result.returncode == 0 or system_app.exists() or system_app.is_symlink():
+        raise ValueError("The package accepted the system installation destination.")
+
+
 class Installation:
-    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, system_domain=False):
+    def __init__(self, scratch, initial, channel, suffix, *, expand_pkg, admin_owned=False):
         self.scratch = scratch
         self.initial = initial
         self.artifact = initial / f"{APP_ID}-{channel}{suffix}"
         self.expand_pkg = expand_pkg
-        self.system_domain = system_domain
+        self.admin_owned = admin_owned
         self.fuse_launch = False
         self.macos_permissions = None
         self.place = scratch / "installed"
@@ -239,22 +259,26 @@ class Installation:
         if sys.platform == "win32":
             run(self.artifact, "--silent", "--installto", self.place, env=self.env)
         elif sys.platform == "darwin":
-            if self.expand_pkg:
+            verify_macos_domain(self.artifact)
+            if self.expand_pkg or self.admin_owned:
                 expanded = self.scratch / "expanded"
                 run("pkgutil", "--expand-full", self.artifact, expanded)
                 self.place.mkdir()
                 run("ditto", expanded / "1.pkg/Payload" / APP, self.place / APP)
             else:
                 user_home = Path.home()
-                target = "/" if self.system_domain else "CurrentUserHomeDirectory"
-                self.place = Path("/Applications") if self.system_domain else user_home / "Applications"
+                self.place = user_home / "Applications"
                 bundle_path = self.place / APP
                 if bundle_path.exists() or bundle_path.is_symlink():
                     raise ValueError("Use a runner without an existing copy of Splot Studio.")
                 installer_env = {**self.env, "HOME": str(user_home)}
-                privilege = ("sudo", "-n") if self.system_domain else ()
-                run(*privilege, "/usr/sbin/installer", "-pkg", self.artifact, "-allowUntrusted",
-                    "-target", target, env=installer_env)
+                run("/usr/sbin/installer", "-pkg", self.artifact, "-allowUntrusted",
+                    "-target", "CurrentUserHomeDirectory", env=installer_env)
+            if self.admin_owned:
+                # The canonical package cannot install system-wide. Exercise
+                # an administrator-owned legacy installation in scratch.
+                run("sudo", "-n", "chown", "-R", "root:wheel", self.place / APP)
+            if not self.expand_pkg:
                 parent = self.place.stat()
                 bundle = (self.place / APP).stat()
                 self.macos_permissions = {
@@ -264,11 +288,11 @@ class Installation:
                     "install_parent_writable": os.access(self.place, os.W_OK),
                     "installed_bundle_uid": bundle.st_uid,
                 }
-                wanted_uid = 0 if self.system_domain else os.geteuid()
-                if bundle.st_uid != wanted_uid:
+                wanted_uid = 0 if self.admin_owned else os.geteuid()
+                if os.geteuid() == 0 or bundle.st_uid != wanted_uid:
                     raise ValueError(f"Check the installed macOS bundle owner. {self.macos_permissions}")
-                if not self.system_domain and not self.macos_permissions["install_parent_writable"]:
-                    raise ValueError(f"Use a writable macOS user install folder. {self.macos_permissions}")
+                if not self.macos_permissions["install_parent_writable"]:
+                    raise ValueError(f"Use a writable macOS fixture parent. {self.macos_permissions}")
         else:
             self.place.mkdir()
             shutil.copy2(self.artifact, self.image)
@@ -282,7 +306,7 @@ class Installation:
         elif sys.platform == "darwin" and not self.expand_pkg:
             app = self.place / APP
             if app.is_dir():
-                if self.system_domain:
+                if self.admin_owned:
                     run("sudo", "-n", "rm", "-r", "--", app)
                 else:
                     shutil.rmtree(app)
@@ -564,11 +588,11 @@ def scenario(scratch, source, feed, lane, channel, suffix, desired, expand_pkg):
                 "artifacts": metadata["artifacts"], "output_sha256": changed}
 
 
-def test_macos_system_install(scratch, source, feed, channel, suffix):
+def test_macos_admin_owned_bundle(scratch, source, feed, channel, suffix):
     initial = feed.scratch / VERSIONS[0] / "artifacts"
     feed.mode, feed.version = "healthy", VERSIONS[1]
     requests = len(feed.requests)
-    with Installation(scratch, initial, channel, suffix, expand_pkg=False, system_domain=True) as install:
+    with Installation(scratch, initial, channel, suffix, expand_pkg=False, admin_owned=True) as install:
         media, hashes = install.verify(source, initial / "BUILD.json", "fresh")
         state = install.seed(media / "clip ü.mp4", media / "clip ü out.ivf")
         copies = saved_bytes(media, install.data)
@@ -576,7 +600,7 @@ def test_macos_system_install(scratch, source, feed, channel, suffix):
         assert_data(install, copies, state)
         _, after = install.verify(source, initial / "BUILD.json", "after-system-rejection")
         if after != hashes or len(feed.requests) != requests:
-            raise ValueError("The system installation used the update feed or changed the output.")
+            raise ValueError("The administrator-owned bundle used the update feed or changed the output.")
         return install.macos_permissions
 
 
@@ -596,12 +620,18 @@ def main():
             source, revision = fixture_builds(scratch, feed, lane, target, channel)
         finally:
             (scratch / "test-key.pem").unlink(missing_ok=True)
+        system_destination_rejected = None
+        if sys.platform == "darwin" and not expand_pkg:
+            artifact = scratch / VERSIONS[0] / "artifacts" / f"{APP_ID}-{channel}{suffix}"
+            verify_macos_domain(artifact)
+            test_macos_reject_system_domain(artifact)
+            system_destination_rejected = True
         evidence = [
             scenario(scratch / ("install-" + desired), source, feed, lane, channel, suffix, desired, expand_pkg)
             for desired in VERSIONS[1:]
         ]
-        macos_system = (
-            test_macos_system_install(scratch / "install-system", source, feed, channel, suffix)
+        macos_admin_owned = (
+            test_macos_admin_owned_bundle(scratch / "install-admin-owned", source, feed, channel, suffix)
             if sys.platform == "darwin" and not expand_pkg else None
         )
         for path in feed.requests:
@@ -614,7 +644,8 @@ def main():
         "run_attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
         "installer": suffix,
         "pkg_expanded_without_installer": expand_pkg,
-        "macos_system_install": macos_system,
+        "macos_system_destination_rejected": system_destination_rejected,
+        "macos_admin_owned_bundle": macos_admin_owned,
         "upgrades": evidence,
     }
     text = json.dumps(report, indent=2)
