@@ -1691,15 +1691,109 @@ impl Session {
         snapshot
     }
 
-    /// Stops everything: the converting file is journalled as interrupted
-    /// and the journal written, then every worker is told to stop (a
-    /// running job cancels and removes its temporary file) and killed if it
-    /// has not exited within [`engine::EXIT_GRACE`]. Blocks until done.
+    pub(crate) fn update_busy(&self) -> bool {
+        self.state.update_busy()
+            || self.job.is_some()
+            || self.hello.is_some()
+            || self.probe.is_some()
+            || self.preflight.is_some()
+            || !self.preflight_queue.is_empty()
+            || self.prepared.is_some()
+            || self.encode_save.is_some()
+            || self.confirming.is_some()
+            || !self.records.is_empty()
+            || self.batch.update_busy()
+            || self.export_active()
+            || self.compare_worker.is_some()
+            || self.metrics.update_busy()
+            || self.lab_worker.is_some()
+            || self.analysis.waiting()
+            || matches!(
+                self.trace.last_verdict(),
+                Some(crate::trace::Verdict::Checking)
+            )
+            || self.decisions.busy()
+            || self.preview.update_busy()
+            || self.compare_pictures.update_busy()
+            || self.analyze_dialog
+            || self.compare_dialog.is_some()
+            || self.locating.is_some()
+    }
+
+    pub(crate) fn confirm_update_save(
+        &self,
+        notify: impl FnOnce(Result<(), String>) + Send + 'static,
+    ) {
+        if let Some(writer) = &self.journal {
+            writer.submit_confirmed(self.journal_snapshot(self.view()), notify);
+        } else {
+            notify(Err(
+                "Studio cannot save the session. Check the data folder.".into(),
+            ));
+        }
+    }
+
+    pub(crate) fn close_idle_workers_for_update(
+        &mut self,
+    ) -> Vec<Arc<std::sync::atomic::AtomicBool>> {
+        [
+            self.previewer.as_mut(),
+            self.inspector.as_mut(),
+            self.compare_previewer.as_mut(),
+            self.trace_worker.as_mut(),
+            self.batch_worker.as_mut(),
+            self.metrics_worker.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        .map(|(_, worker)| worker.close_for_update())
+        .collect()
+    }
+
+    pub(crate) fn finish_update(&mut self) {
+        self.shut_down = true;
+        self.journal.take();
+    }
+
+    /// Writes and confirms the current snapshot, even after an earlier write failed.
+    pub(crate) fn confirm_journal(&self) -> Result<(), String> {
+        let writer = self.journal.as_ref().ok_or_else(|| {
+            self.state.save_error().map_or_else(
+                || {
+                    self.state.journal_problem().map_or_else(
+                        || "The journal is unavailable.".to_owned(),
+                        |problem| crate::present::queue::journal_problem(problem).0,
+                    )
+                },
+                str::to_owned,
+            )
+        })?;
+        writer.flush();
+        let (send, receive) = std::sync::mpsc::sync_channel(1);
+        writer.submit_confirmed(self.journal_snapshot(self.view()), move |result| {
+            let _ = send.send(result);
+        });
+        receive
+            .recv()
+            .map_err(|_| "The journal writer stopped before it confirmed the save.".to_owned())?
+    }
+
+    pub(crate) const fn is_shut_down(&self) -> bool {
+        self.shut_down
+    }
+
+    /// Stops the session workers and confirms the final journal save.
     ///
-    /// The temporary files that exports and reports left are removed here,
-    /// on this thread, also those whose cleanup thread did not answer yet.
-    /// The window calls this only after its event loop ended.
-    pub fn shutdown(&mut self) {
+    /// # Errors
+    /// Returns an error if Studio cannot confirm that it saved the final journal.
+    pub fn shutdown(&mut self) -> Result<(), String> {
+        self.stop_workers();
+        self.confirm_journal()
+    }
+
+    /// Records interrupted work before it stops the workers. Then it removes
+    /// temporary report and export files. Call after the event loop stops.
+    pub(crate) fn stop_workers(&mut self) {
         if self.shut_down {
             return;
         }
@@ -1730,16 +1824,14 @@ impl Session {
         }
         self.clean_reports_now();
         self.exports.clean_up(&*self.disk);
-        self.persist();
-        if let Some(writer) = &self.journal {
-            writer.flush();
-        }
     }
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
-        self.shutdown();
+        if !self.shut_down {
+            let _ = self.shutdown();
+        }
     }
 }
 
@@ -1770,5 +1862,108 @@ fn ending_text(ending: &Ending) -> String {
     match &ending.error {
         None => ending.exit.clone(),
         Some(e) => format!("{e}; {}", ending.exit),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::Startup;
+    use crate::testing::Scratch;
+    use std::{fs, io};
+
+    #[test]
+    fn final_journal_retries_an_identical_snapshot_after_a_failed_write()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("final-journal");
+        let folder = scratch.path("data");
+        fs::write(&folder, b"cannot write into this file")?;
+        let path = folder.join(journal::FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {})?;
+        let mut session = Session::new(
+            AppState::new(Startup::default()),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        assert!(session.shutdown().is_err());
+        assert_eq!(fs::read(&folder)?, b"cannot write into this file");
+        fs::remove_file(&folder)?;
+        fs::create_dir(&folder)?;
+        session.shutdown()?;
+
+        let journal::Loaded::Found(saved) = journal::load(&path) else {
+            return Err(io::Error::other("The final journal does not load.").into());
+        };
+        assert_eq!(saved.view.workspace, journal::JournalWorkspace::Compare);
+        assert_eq!(saved, session.journal_snapshot(session.view()));
+        Ok(())
+    }
+
+    #[test]
+    fn final_journal_reports_unavailable_storage() {
+        let mut session = Session::new(
+            AppState::new(Startup {
+                recovered: None,
+                problem: Some(JournalProblem::NoFolder(
+                    "The data folder is unavailable".into(),
+                )),
+            }),
+            Err("No engine in this test.".to_owned()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        let result = session.shutdown();
+        assert!(result.is_err_and(|error| error.contains("The data folder is unavailable")));
+    }
+}
+
+#[cfg(test)]
+mod update_save_tests {
+    use std::fs;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::testing::Scratch;
+
+    #[test]
+    fn update_save_requires_a_confirmed_snapshot_and_recovers_after_a_write_failure()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("update-save");
+        let folder = scratch.path("session");
+        let path = folder.join(journal::FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {})?;
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+        let confirm = |session: &Session| {
+            let (send, receive) = mpsc::channel();
+            session.confirm_update_save(move |result| {
+                let _ = send.send(result);
+            });
+            receive.recv_timeout(Duration::from_secs(10))
+        };
+        assert!(confirm(&session)?.is_err());
+        fs::create_dir(&folder)?;
+        let _ = session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Analyze),
+            Instant::now(),
+        );
+        assert_eq!(confirm(&session)?, Ok(()));
+        let journal::Loaded::Found(restored) = journal::load(&path) else {
+            unreachable!("the confirmed snapshot is absent")
+        };
+        assert_eq!(restored.view.workspace, journal::JournalWorkspace::Analyze);
+        session.finish_update();
+        Ok(())
     }
 }

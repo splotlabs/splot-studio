@@ -21,6 +21,7 @@
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command as Process, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread;
@@ -326,6 +327,25 @@ impl From<io::Error> for SpawnError {
     }
 }
 
+// Detached workers still count until their reader has confirmed process exit.
+static ACTIVE_WORKERS: AtomicUsize = AtomicUsize::new(0);
+static REAP_UNCONFIRMED: AtomicBool = AtomicBool::new(false);
+
+struct ActiveWorker;
+
+impl ActiveWorker {
+    fn start() -> Self {
+        ACTIVE_WORKERS.fetch_add(1, Ordering::Relaxed);
+        Self
+    }
+}
+
+impl Drop for ActiveWorker {
+    fn drop(&mut self) {
+        ACTIVE_WORKERS.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// A running engine process.
 #[derive(Debug)]
 pub struct Worker {
@@ -333,6 +353,7 @@ pub struct Worker {
     child: Arc<Mutex<Child>>,
     /// Disconnects when the reader thread has reaped the child.
     reaped: Option<Receiver<()>>,
+    exit: Arc<AtomicBool>,
 }
 
 impl Worker {
@@ -397,6 +418,9 @@ impl Worker {
         };
         let (reaped_tx, reaped) = mpsc::channel::<()>();
         let reader_child = Arc::clone(&child);
+        let exit = Arc::new(AtomicBool::new(false));
+        let reader_exit = Arc::clone(&exit);
+        let active = ActiveWorker::start();
         let reader = thread::Builder::new()
             .name("engine-events".to_owned())
             .spawn(move || {
@@ -453,8 +477,17 @@ impl Worker {
                 } else {
                     reap(&reader_child, STREAM_END_GRACE)
                 };
+                let status = lock(&reader_child).try_wait().ok().flatten();
+                if status.is_none() {
+                    REAP_UNCONFIRMED.store(true, Ordering::Release);
+                }
+                reader_exit.store(
+                    error.is_none() && status.is_some_and(|status| status.success()),
+                    Ordering::Release,
+                );
                 deliver(Delivery::Ended(Ending { error, exit }));
                 drop(reaped_tx);
+                drop(active);
             });
         if let Err(e) = reader {
             kill_and_reap(&child);
@@ -464,6 +497,7 @@ impl Worker {
             stdin: Some(stdin),
             child,
             reaped: Some(reaped),
+            exit,
         })
     }
 
@@ -484,6 +518,11 @@ impl Worker {
     /// cancelled.
     pub fn close_input(&mut self) {
         self.stdin = None;
+    }
+
+    pub(crate) fn close_for_update(&mut self) -> Arc<AtomicBool> {
+        self.close_input();
+        Arc::clone(&self.exit)
     }
 
     /// Kills the process now. The reader thread still reaps it and delivers
@@ -519,6 +558,27 @@ impl Drop for Worker {
             // No thread to wait with: do not leave the process behind.
             let _ = lock(&self.child).kill();
         }
+    }
+}
+
+/// Runs off the event loop after admission freezes and idle workers receive EOF.
+pub(crate) fn wait_for_update(workers: &[Arc<AtomicBool>]) -> Result<(), String> {
+    let deadline = Instant::now() + EXIT_GRACE;
+    loop {
+        if ACTIVE_WORKERS.load(Ordering::Acquire) == 0 {
+            if REAP_UNCONFIRMED.load(Ordering::Acquire) {
+                return Err("Studio cannot confirm that an engine worker stopped. Quit Studio before trying again.".into());
+            }
+            return if workers.iter().all(|worker| worker.load(Ordering::Acquire)) {
+                Ok(())
+            } else {
+                Err("An engine worker stopped with an error. Try the update again.".into())
+            };
+        }
+        if Instant::now() >= deadline {
+            return Err("An engine worker did not stop in time. Try the update again.".into());
+        }
+        thread::sleep(EXIT_POLL);
     }
 }
 

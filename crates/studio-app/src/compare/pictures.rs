@@ -425,6 +425,10 @@ impl Default for Pictures {
 }
 
 impl Pictures {
+    pub(crate) const fn update_busy(&self) -> bool {
+        self.inflight.is_some()
+    }
+
     /// Whether the area changed since the last call.
     pub const fn take_dirty(&mut self) -> bool {
         std::mem::replace(&mut self.dirty, false)

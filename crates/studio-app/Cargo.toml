@@ -39,6 +39,9 @@ directories.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+velopack = { version = "=1.2.161", features = ["public-utils"] }
+ureq = "=3.5.2"
+ring = { version = "=0.17.14", default-features = false }
 
 # The free space of the output folder of an experiment (free_space.rs).
 [target.'cfg(unix)'.dependencies]

@@ -535,12 +535,19 @@ mod tests {
             .collect();
         assert_eq!(sizes, [16, 24, 32, 48, 64, 128, 256]);
 
-        let plist = fs::read_to_string(root.join("packaging/macos/Info.plist"))
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let plist = crate::package::macos_plist().unwrap_or_else(|e| unreachable!("{e}"));
         assert_eq!(plist_string(&plist, "CFBundleIconFile"), Some("AppIcon"));
         assert_eq!(
             plist_string(&plist, "CFBundleIdentifier"),
-            Some("io.github.splotlabs.studio")
+            Some(crate::release::MACOS_BUNDLE_ID)
+        );
+        assert_eq!(
+            plist_string(&plist, "CFBundleShortVersionString"),
+            Some(crate::release::VERSION)
+        );
+        assert_eq!(
+            plist_string(&plist, "CFBundleVersion"),
+            Some(crate::release::VERSION)
         );
 
         let desktop =

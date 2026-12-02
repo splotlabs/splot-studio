@@ -254,7 +254,7 @@ impl Rig {
     /// its own channel and is dropped.
     fn stop(&mut self) {
         if let Some(mut session) = self.session.take() {
-            session.shutdown();
+            let _ = session.shutdown();
         }
         while self.rx.try_recv().is_ok() {}
         while self.saved_rx.try_recv().is_ok() {}

@@ -46,7 +46,7 @@ impl Controller {
             .set_file_name(file_name)
             .save_file();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let path = selected.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| {
                 ctl.metrics(|session| session.metrics_export_picked(path.as_deref()));

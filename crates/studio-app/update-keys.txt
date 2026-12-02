@@ -1,0 +1,2 @@
+# Production verification keys. Each entry contains an ID and a 32-byte
+# Ed25519 public key in hexadecimal, with one space between the values.

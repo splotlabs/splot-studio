@@ -288,6 +288,10 @@ impl Default for Preview {
 }
 
 impl Preview {
+    pub(crate) fn update_busy(&self) -> bool {
+        self.playing || self.inflight.is_some() || self.reference_preview_pending()
+    }
+
     /// Nothing selected, nothing requested.
     #[must_use]
     pub fn new() -> Self {

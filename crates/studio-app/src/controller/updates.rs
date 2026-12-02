@@ -1,0 +1,447 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Admission and safe exit for the updater. Enter only from explicit Restart
+//! or normal Quit. The installer waits for this process to exit before swap.
+
+use std::cell::{Cell, RefCell};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::thread;
+use std::time::Duration;
+
+use slint::{CloseRequestResponse, ComponentHandle, Timer};
+
+use super::{Controller, current, deliver, with};
+use crate::engine::{self, Delivery};
+use crate::session::Route;
+use crate::ui::AppWindow;
+use crate::update_service::{Failure, Service, Stage, Status};
+
+#[derive(Default)]
+pub(super) struct Updates {
+    service: RefCell<Option<Service>>,
+    status: RefCell<Option<Status>>,
+    transition: Cell<Option<Transition>>,
+    deliveries: RefCell<Vec<(Route, Delivery)>>,
+    notice: RefCell<String>,
+    busy: Cell<Option<bool>>,
+    skip_exit_apply: Cell<bool>,
+    preference: Cell<Option<Preference>>,
+    quit_after_preference: Cell<bool>,
+}
+
+#[derive(Clone, Copy)]
+enum Transition {
+    Preparing { restart: bool },
+    Handoff,
+    Applying,
+}
+
+#[derive(Clone, Copy)]
+enum Preference {
+    Automatic(bool),
+    Defer,
+}
+
+impl Updates {
+    pub(super) fn frozen(&self) -> bool {
+        self.transition.get().is_some()
+    }
+
+    pub(super) fn installer_launched(&self) -> bool {
+        self.status
+            .borrow()
+            .as_ref()
+            .is_some_and(|status| matches!(status.stage, Stage::ApplyLaunched))
+    }
+
+    pub(super) fn hold(&self, route: Route, delivery: Delivery) {
+        self.deliveries.borrow_mut().push((route, delivery));
+    }
+}
+
+impl Controller {
+    pub(super) fn wire_updates(self: &Rc<Self>, window: &AppWindow, data_dir: Option<PathBuf>) {
+        let weak = Rc::downgrade(self);
+        Timer::single_shot(Duration::ZERO, move || {
+            with(&weak, |ctl| {
+                let window = ctl.window.clone();
+                let service =
+                    Service::start(data_dir.as_deref(), ctl.media_busy(), move |status| {
+                        let _ = window.upgrade_in_event_loop(move |_| {
+                            if let Some(ctl) = current() {
+                                ctl.update_status(status);
+                            }
+                        });
+                    });
+                ctl.updates.service.replace(Some(service));
+                ctl.draw_updates();
+            });
+        });
+
+        let weak = Rc::downgrade(self);
+        window.on_update_draft_changed(move || with(&weak, |ctl| ctl.draw_updates()));
+        let weak = Rc::downgrade(self);
+        window.on_check_updates(move || {
+            with(&weak, |ctl| {
+                ctl.updates.notice.borrow_mut().clear();
+                if let Some(service) = ctl.updates.service.borrow().as_ref() {
+                    service.check(ctl.media_busy());
+                }
+                ctl.draw_updates();
+            });
+        });
+        let weak = Rc::downgrade(self);
+        window.on_automatic_updates_changed(move |enabled| {
+            with(&weak, |ctl| {
+                ctl.updates.notice.borrow_mut().clear();
+                ctl.update_preference(Preference::Automatic(enabled));
+            });
+        });
+        let weak = Rc::downgrade(self);
+        window.on_defer_update(move || {
+            with(&weak, |ctl| {
+                ctl.updates.notice.borrow_mut().clear();
+                ctl.update_preference(Preference::Defer);
+            });
+        });
+        let weak = Rc::downgrade(self);
+        window.on_restart_for_update(move || with(&weak, |ctl| ctl.begin_update(true)));
+        let weak = Rc::downgrade(self);
+        window.on_update_notes_failed(move || {
+            with(&weak, |ctl| {
+                ctl.updates
+                    .notice
+                    .replace("Cannot open the release notes. Check your default browser.".into());
+                ctl.draw_updates();
+            });
+        });
+        let weak = Rc::downgrade(self);
+        window.on_quit_requested(move || {
+            with(&weak, |ctl| {
+                if !ctl.apply_on_exit() {
+                    let _ = slint::quit_event_loop();
+                }
+            })
+        });
+        let weak = Rc::downgrade(self);
+        window.window().on_close_requested(move || {
+            if weak.upgrade().is_some_and(|ctl| ctl.apply_on_exit()) {
+                CloseRequestResponse::KeepWindowShown
+            } else {
+                CloseRequestResponse::HideWindow
+            }
+        });
+    }
+
+    fn media_busy(&self) -> bool {
+        crate::file_task::busy() || self.session.borrow().update_busy()
+    }
+
+    fn restart_busy(&self, media_busy: bool) -> bool {
+        media_busy
+            || self
+                .window
+                .upgrade()
+                .is_some_and(|window| window.get_update_draft_open())
+    }
+
+    fn update_preference(&self, preference: Preference) {
+        self.update_command(|service| {
+            let accepted = match preference {
+                Preference::Automatic(enabled) => service.set_automatic(enabled),
+                Preference::Defer => service.defer(),
+            };
+            if accepted {
+                self.updates.preference.set(Some(preference));
+            }
+            accepted
+        });
+    }
+
+    fn update_command(&self, command: impl FnOnce(&Service) -> bool) {
+        if !self.updates.service.borrow().as_ref().is_some_and(command) {
+            self.updates
+                .notice
+                .replace("The update service is busy. Try again.".into());
+        }
+        self.draw_updates();
+    }
+
+    pub(super) fn note_media_activity(&self) {
+        if self.updates.busy.get() != Some(self.media_busy()) {
+            self.draw_updates();
+        }
+    }
+
+    pub(super) fn draw_updates(&self) {
+        let Some(window) = self.window.upgrade() else {
+            return;
+        };
+        let busy = self.media_busy();
+        if self.updates.busy.replace(Some(busy)) != Some(busy)
+            && let Some(service) = self.updates.service.borrow().as_ref()
+        {
+            service.set_media_busy(busy);
+        }
+        let status = self.updates.status.borrow();
+        let stage = status
+            .as_ref()
+            .map_or(&Stage::Detecting, |status| &status.stage);
+        let frozen = self.updates.frozen();
+        let usable = !frozen
+            && !matches!(
+                stage,
+                Stage::Detecting | Stage::Unavailable(_) | Stage::Failed(Failure::Worker)
+            );
+        let preference_pending = self.updates.preference.get().is_some();
+        let can_check = usable
+            && !preference_pending
+            && !ready(stage)
+            && !matches!(
+                stage,
+                Stage::Checking
+                    | Stage::Downloading { .. }
+                    | Stage::Applying
+                    | Stage::ApplyLaunched
+            );
+        let can_restart = usable && !preference_pending && ready(stage);
+        let restart_busy = self.restart_busy(busy);
+        let notice = self.updates.notice.borrow();
+        window.set_update_transition(frozen);
+        window.set_automatic_updates(status.as_ref().is_some_and(|status| status.automatic));
+        window.set_update_available(usable && !preference_pending);
+        window.set_update_check_enabled(can_check);
+        window.set_update_restart_enabled(can_restart && !restart_busy);
+        window.set_update_defer_enabled(can_restart);
+        window.set_update_notes_url(
+            update_version(stage)
+                .map_or_else(String::new, |version| {
+                    format!("https://github.com/splotlabs/splot-studio/releases/tag/v{version}")
+                })
+                .into(),
+        );
+        window.set_update_status(match notice.as_str() {
+            "" if preference_pending => "Studio is saving its update settings.".into(),
+            "" if can_restart && restart_busy => format!(
+                "{} Close open dialogs. Finish active work before restarting.",
+                description(stage)
+            )
+            .into(),
+            "" => description(stage).into(),
+            other => other.into(),
+        });
+    }
+
+    fn apply_on_exit(self: &Rc<Self>) -> bool {
+        if self.updates.frozen() {
+            return true;
+        }
+        if self.updates.preference.get().is_some() {
+            self.updates.quit_after_preference.set(true);
+            if let Some(service) = self.updates.service.borrow().as_ref() {
+                service.cancel_transfer_for_quit();
+            }
+            return true;
+        }
+        let eligible =
+            self.updates.status.borrow().as_ref().is_some_and(|status| {
+                status.automatic && matches!(status.stage, Stage::Ready { .. })
+            });
+        if !eligible || self.restart_busy(self.media_busy()) || self.updates.skip_exit_apply.get() {
+            return false;
+        }
+        self.begin_update(false);
+        true
+    }
+
+    fn begin_update(self: &Rc<Self>, restart: bool) {
+        if self.updates.frozen()
+            || self.updates.preference.get().is_some()
+            || !self
+                .updates
+                .status
+                .borrow()
+                .as_ref()
+                .is_some_and(|status| ready(&status.stage))
+        {
+            return;
+        }
+        if self.restart_busy(self.media_busy()) {
+            self.draw_updates();
+            return;
+        }
+        // Every UI action uses this same event loop. Freeze admission before
+        // taking the snapshot, including timer-driven intents.
+        self.updates
+            .transition
+            .set(Some(Transition::Preparing { restart }));
+        self.updates
+            .notice
+            .replace("Studio is saving the session.".into());
+        self.draw_updates();
+        self.session.borrow().confirm_update_save(|result| {
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(ctl) = current() {
+                    ctl.update_saved(result);
+                }
+            });
+        });
+    }
+
+    fn update_saved(self: &Rc<Self>, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.resume_after_update(format!("Cannot save the session. {error}"));
+            return;
+        }
+        self.updates
+            .notice
+            .replace("Studio is stopping idle engine workers.".into());
+        self.draw_updates();
+        let workers = self.session.borrow_mut().close_idle_workers_for_update();
+        let task = thread::Builder::new()
+            .name("update-drain".into())
+            .spawn(move || {
+                let result = engine::wait_for_update(&workers);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ctl) = current() {
+                        ctl.update_drained(result);
+                    }
+                });
+            });
+        if let Err(error) = task {
+            self.resume_after_update(format!("Cannot wait for engine workers. {error}"));
+        }
+    }
+
+    fn update_drained(self: &Rc<Self>, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.resume_after_update(error);
+            return;
+        }
+        let Some(Transition::Preparing { restart }) = self.updates.transition.get() else {
+            return;
+        };
+        if !self
+            .updates
+            .service
+            .borrow()
+            .as_ref()
+            .is_some_and(|service| service.handoff(restart))
+        {
+            self.resume_after_update("The update service is busy. Try again.".into());
+            return;
+        }
+        self.updates.transition.set(Some(Transition::Handoff));
+        self.updates
+            .notice
+            .replace("Studio is starting the installer.".into());
+        self.draw_updates();
+    }
+
+    fn update_status(self: &Rc<Self>, status: Status) {
+        let stage = &status.stage;
+        let launched = matches!(stage, Stage::ApplyLaunched);
+        let failed = matches!(stage, Stage::ApplyFailed { .. });
+        if matches!(stage, Stage::Applying)
+            && matches!(self.updates.transition.get(), Some(Transition::Handoff))
+        {
+            self.updates.transition.set(Some(Transition::Applying));
+        }
+        let preference_saved = match self.updates.preference.get() {
+            Some(Preference::Automatic(enabled)) => status.automatic == enabled,
+            Some(Preference::Defer) => matches!(stage, Stage::Deferred { .. }),
+            None => false,
+        };
+        if preference_saved
+            || matches!(
+                stage,
+                Stage::Failed(Failure::Storage)
+                    | Stage::ApplyFailed {
+                        failure: Failure::Storage,
+                        ..
+                    }
+            )
+        {
+            self.updates.preference.set(None);
+        }
+        self.updates.status.replace(Some(status));
+        if self.updates.preference.get().is_none()
+            && self.updates.quit_after_preference.replace(false)
+        {
+            if preference_saved {
+                if !self.apply_on_exit() {
+                    let _ = slint::quit_event_loop();
+                }
+            } else if let Some(window) = self.window.upgrade() {
+                window.invoke_show_updates();
+            }
+        }
+        let applying = matches!(self.updates.transition.get(), Some(Transition::Applying));
+        if applying && launched {
+            self.session.borrow_mut().finish_update();
+            let _ = slint::quit_event_loop();
+        } else if applying && failed {
+            self.resume_after_update(String::new());
+        } else {
+            self.draw_updates();
+        }
+    }
+
+    fn resume_after_update(&self, notice: String) {
+        self.updates.transition.set(None);
+        self.updates.skip_exit_apply.set(true);
+        self.updates.notice.replace(notice);
+        let deliveries = self.updates.deliveries.take();
+        for (route, delivery) in deliveries {
+            deliver(route, delivery);
+        }
+        if let Some(window) = self.window.upgrade() {
+            window.invoke_show_updates();
+        }
+        self.draw_updates();
+    }
+}
+
+const fn ready(stage: &Stage) -> bool {
+    matches!(
+        stage,
+        Stage::Ready { .. }
+            | Stage::ApplyFailed {
+                failure: Failure::Apply | Failure::MediaBusy,
+                ..
+            }
+    )
+}
+
+fn update_version(stage: &Stage) -> Option<&str> {
+    match stage {
+        Stage::Available { version }
+        | Stage::Downloading { version, .. }
+        | Stage::Ready { version }
+        | Stage::Deferred { version }
+        | Stage::ApplyFailed { version, .. } => Some(version),
+        _ => None,
+    }
+}
+
+fn description(stage: &Stage) -> String {
+    match stage {
+        Stage::Detecting => "Studio is checking this installation.".into(),
+        Stage::Unavailable(reason) => reason.message().into(),
+        Stage::Idle => "Check for updates when you are ready.".into(),
+        Stage::Checking => "Studio is checking for updates.".into(),
+        Stage::Current => "This version is current.".into(),
+        Stage::Available { version } => format!("Studio {version} is available."),
+        Stage::Downloading { version, percent } => {
+            format!("Studio is downloading version {version}. {percent}% complete.")
+        }
+        Stage::Ready { version } => format!("Studio {version} is ready to install."),
+        Stage::Deferred { version } => {
+            format!("Studio {version} is deferred. Check for updates to select it again.")
+        }
+        Stage::Failed(failure) | Stage::ApplyFailed { failure, .. } => failure.message().into(),
+        Stage::Applying | Stage::ApplyLaunched => "Studio is starting the installer.".into(),
+    }
+}

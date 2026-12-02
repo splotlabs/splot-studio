@@ -12,8 +12,12 @@ mod checks;
 mod doctor;
 mod identity;
 mod inspect;
+mod managed_package;
 mod notices;
 mod package;
+mod release;
+#[path = "../../packaging/release_contract.rs"]
+mod release_contract;
 mod run;
 mod sha256;
 mod smoke;
@@ -33,7 +37,18 @@ usage:
                               target/package/; FFmpeg from native/ffmpeg/out/<target>/,
                               or DIR for a placeholder package that must not be shipped;
                               --smoke runs the smoke test on it afterwards
+    cargo xtask managed-package [--stage DIR] [--signed]
+                              build and verify a native managed package and feed;
+                              DIR is an unpacked raw package for this checkout;
+                              use --signed only in the protected release job
+    cargo xtask release-contract [--lane NAME | --target TRIPLE | --all-targets]
+                              [--tag TAG [--previous-stable TAG]]
+                              check the stable version and print the release contract
+                              --lane checks this host. --target selects any supported target.
+                              --all-targets prints a JSON array of release lanes.
     cargo xtask smoke [ARCHIVE] unpack a package and run it with a clean environment
+    cargo xtask installed-smoke BIN_DIR BUILD_JSON SCRATCH HASHES_JSON
+                               test an installed app and engine against BUILD.json
     cargo xtask engine-identity build the engine portable and at the release CPU floor
                               (x86-64 only), encode the same sources with both and
                               require identical output
@@ -64,8 +79,16 @@ fn main() -> ExitCode {
                 }
             })
         }
+        ["managed-package", rest @ ..] => managed_package::run(rest),
+        ["release-contract", rest @ ..] => release::run(rest),
         ["smoke"] => smoke::run(None),
         ["smoke", archive] => smoke::run(Some(PathBuf::from(archive))),
+        ["installed-smoke", bin, manifest, scratch, hashes] => smoke::installed(
+            &PathBuf::from(bin),
+            &PathBuf::from(manifest),
+            &PathBuf::from(scratch),
+            &PathBuf::from(hashes),
+        ),
         ["engine-identity"] => identity::run(),
         _ => {
             eprintln!("{USAGE}");

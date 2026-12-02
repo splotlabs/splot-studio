@@ -8,8 +8,8 @@ clean machine. What remains before a real release is tracked in
 ## What it does
 
 Splot Studio converts local video files to **AV2**, the successor of AV1, with the
-[Splot](https://github.com/splotlabs/splot) encoder. Processing is local; the app opens
-no network connection.
+[Splot](https://github.com/splotlabs/splot) encoder. Media processing is local and needs no network connection.
+Unsigned test archives and development builds do not contact the update server.
 
 - **Output is video only:** AV2 in an IVF file or an Annex B length-delimited `.obu`
   stream. Audio, subtitles, attachments, chapters and extra video tracks of a source
@@ -71,7 +71,7 @@ Check the download first: each archive has a `.sha256` file
 (`sha256sum -c <file>.sha256` on Linux, `shasum -a 256` on macOS,
 `Get-FileHash -Algorithm SHA256` on Windows).
 
-## Install, update, uninstall (by hand)
+## Install, update and remove a test archive
 
 - **Install:** unpack the archive anywhere you can write to. Linux and Windows: keep
   the folder together and start `splot-studio` (`splot-studio.exe`). macOS: move
@@ -84,7 +84,63 @@ Check the download first: each archive has a `.sha256` file
   Windows `%LOCALAPPDATA%\SplotStudio`. Your videos and converted files are never
   touched.
 
-There is no installer, no updater and no background service.
+## Managed installation preview
+
+No stable installer is available yet. Managed updates require production verification keys.
+The first release must verify migration, updates and removal on each target. See [#106](https://github.com/splotlabs/splot-studio/issues/106)
+and [#23](https://github.com/splotlabs/splot-studio/issues/23).
+
+- **Migrate from an archive.** Finish active work. Quit Studio. Install the first verified
+  managed version when it becomes available. Keep the existing per-user `SplotStudio` folder
+  for your queue and settings. If you use `SPLOT_STUDIO_DATA_DIR`, use the same folder with
+  the new installation.
+- **Update or defer.** Use [Software Updates](../../README.md#software-updates) in a managed
+  installation. Studio uses the stable channel for the current target. The updater prepares
+  full packages and does not downgrade or switch channels.
+- **Continue offline or in an unmanaged installation.** Keep using the installed version
+  if a check fails. For a read-only installation, ask the administrator to update it.
+  For an archive or package-manager build, use its original installation method to update.
+- **Repair.** If the installer cannot start, Studio keeps its current version available.
+  Close open dialogs and finish active work before you try **Restart to Update** again.
+  If the installation still needs repair, quit Studio. Use the verified stable installer
+  for the same target when it is available. Keep the per-user data folder.
+- **Remove a managed installation.** Quit Studio. Use Windows' installed-app removal for
+  Setup, remove `Splot Studio.app` on macOS, or remove the AppImage on Linux. Keep the
+  separate per-user data folder to retain the queue and settings. Keep media and results
+  in their own locations.
+
+Automatic updates check GitHub for Studio releases and download signed release information
+and the verified package over HTTPS. The updater makes no automatic network requests in
+development, unmanaged or opt-out mode. An explicit check in a managed installation can
+still use the network after you opt out. **Release Notes** opens the selected release in
+your default browser.
+
+## Stable release contract
+
+The Velopack package ID is `SplotLabs.SplotStudio`. The macOS bundle ID is
+`io.github.splotlabs.studio`. The display name is Splot Studio. The executable
+is `splot-studio.exe` on Windows and `splot-studio` on macOS and Linux.
+
+The Cargo workspace supplies the Studio version. The first version is `0.1.0`.
+A stable tag has the form
+`vX.Y.Z` and must exceed the previous stable version. Stable downloads use the
+same installer names on each complete release. The package workflow checks the
+native target and executable versions before staging.
+
+| Target | Stable channel | Installer alias |
+| --- | --- | --- |
+| Windows x86_64 | `win-x64-stable` | `splot-studio-windows-x86_64-setup.exe` |
+| macOS arm64 | `osx-arm64-stable` | `splot-studio-macos-arm64.pkg` |
+| Linux x86_64 | `linux-x64-stable` | `splot-studio-linux-x86_64.AppImage` |
+
+Read the IDs, version, channel and installer alias for a target with
+`cargo xtask release-contract --target <rust-target-triple>`.
+Use `--tag <tag> --previous-stable <tag>` to check a proposed release.
+For a tagged package workflow run, enter the previous stable tag. Enter
+`none` only for the first stable release.
+Drafts and prereleases do not supply stable downloads. The
+[stable release workflow](PUBLISHING.md) publishes managed installers after
+the required checks. Managed builds can contact GitHub for updates.
 
 ## Known limitations
 

@@ -173,7 +173,7 @@ impl Controller {
             dialog = dialog.add_filter(plan.format_label(), &[plan.extension()]);
         }
         let weak = Rc::downgrade(self);
-        if slint::spawn_local(async move {
+        if crate::file_task::spawn_local(async move {
             let file = if batch {
                 dialog.pick_folder().await
             } else {

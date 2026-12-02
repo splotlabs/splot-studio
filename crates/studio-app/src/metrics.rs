@@ -345,6 +345,12 @@ impl Metrics {
         std::mem::replace(&mut self.dirty, false)
     }
 
+    pub(crate) fn update_busy(&self) -> bool {
+        self.measurement.as_ref().is_some_and(Measurement::active)
+            || self.export.is_some()
+            || self.asking.is_some()
+    }
+
     /// The engine process must stay: it measures, or it holds the rows for a report.
     pub(crate) fn needs_worker(&self) -> bool {
         self.measurement

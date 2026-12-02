@@ -6,7 +6,7 @@
 use std::cell::RefCell;
 use std::io;
 use std::rc::{Rc, Weak};
-use std::thread::{self, JoinHandle};
+use std::thread::JoinHandle;
 
 use slint::ComponentHandle;
 
@@ -41,7 +41,7 @@ pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
         let Some(window) = weak.upgrade() else { return };
         let timeline = window.global::<TimelineUi>();
         let snapshot = timeline.get_exact_statistics().to_string();
-        if snapshot.is_empty() || timeline.get_exporting() {
+        if window.get_update_transition() || snapshot.is_empty() || timeline.get_exporting() {
             return;
         }
         timeline.set_exporting(true);
@@ -67,7 +67,7 @@ pub(super) fn bind(window: &AppWindow, writers: &Rc<ReportWriters>) {
         let Some(window) = weak.upgrade() else { return };
         let view = window.global::<CoefficientView>();
         let snapshot = view.get_report().to_string();
-        if snapshot.is_empty() || view.get_exporting() {
+        if window.get_update_transition() || snapshot.is_empty() || view.get_exporting() {
             return;
         }
         view.set_exporting(true);
@@ -104,7 +104,7 @@ fn save_report(
         .add_filter(filter.0, &[filter.1])
         .save_file();
     let weak = window.as_weak();
-    if slint::spawn_local(async move {
+    if crate::file_task::spawn_local(async move {
         let Some(chosen) = dialog.await else {
             if let Some(window) = weak.upgrade() {
                 finish(&window, "".into());
@@ -117,7 +117,7 @@ fn save_report(
         let path = chosen.path().to_path_buf();
         let completion = weak.clone();
         let staging = writers.staging.clone();
-        let result = thread::Builder::new()
+        let result = crate::file_task::thread()
             .name("analysis-report".into())
             .spawn(move || {
                 let outcome =

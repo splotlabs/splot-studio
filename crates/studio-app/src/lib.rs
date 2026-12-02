@@ -40,6 +40,7 @@ pub mod engine;
 pub mod experiment;
 pub mod export_jobs;
 pub mod export_setup;
+mod file_task;
 pub mod free_space;
 pub mod instance;
 pub mod investigation;
@@ -62,6 +63,9 @@ pub mod state;
 #[cfg(test)]
 mod testing;
 pub mod trace;
+pub mod update_install;
+pub mod update_service;
+pub mod update_trust;
 pub mod workspace;
 
 use std::path::PathBuf;
@@ -148,11 +152,16 @@ pub fn display_version() -> String {
 #[must_use]
 pub fn version_text() -> String {
     format!(
-        "{APP_NAME} {}\ncommit: {}\nprotocol version: {}\n{}\n",
+        "{APP_NAME} {}\ncommit: {}\nprotocol version: {}\n{}\nupdate trust: {}\n",
         env!("CARGO_PKG_VERSION"),
         BUILD_COMMIT.unwrap_or("not recorded (development build)"),
         studio_domain::protocol::PROTOCOL_VERSION,
-        cpu::describe()
+        cpu::describe(),
+        if cfg!(studio_installed_update_test) {
+            "installed-test"
+        } else {
+            "production"
+        }
     )
 }
 
@@ -245,20 +254,28 @@ impl Studio {
 
     /// Runs the event loop until the window closes or Quit, then records a
     /// converting file as interrupted, stops its worker and reaps it.
-    /// Encoding never continues in the background.
+    /// Encoding never continues in the background. Shows a notice if the
+    /// final journal save fails.
     ///
     /// # Errors
-    /// Returns the event loop's [`slint::PlatformError`].
+    /// Returns a [`slint::PlatformError`] if a window or its event loop fails.
     pub fn run(self) -> Result<(), slint::PlatformError> {
         let result = self.window.run();
-        self.ctl.shutdown();
+        let save = self.ctl.shutdown();
+        drop(self);
+        if let Err(message) = save {
+            eprintln!("{APP_NAME}: cannot save the final session. {message}");
+            if result.is_ok() {
+                show_notice("Splot Studio could not save the session", &message)?;
+            }
+        }
         result
     }
 }
 
 impl Drop for Studio {
     fn drop(&mut self) {
-        self.ctl.shutdown();
+        self.ctl.shutdown_if_running();
     }
 }
 
@@ -310,7 +327,12 @@ pub fn build_with_engine(
         writer,
         instance.as_ref().map(|owner| owner.dir().to_owned()),
     );
-    let ctl = Controller::start(&window, session, files);
+    let ctl = Controller::start(
+        &window,
+        session,
+        files,
+        instance.as_ref().map(|owner| owner.dir().to_owned()),
+    );
     Ok(Studio {
         window,
         ctl,

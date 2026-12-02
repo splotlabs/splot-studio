@@ -6,7 +6,7 @@
 // Values come from Rust; every callback is an intent that Rust validates and
 // answers by setting properties back.
 
-import { AboutSlint, Button, Palette } from "std-widgets.slint";
+import { AboutSlint, Button, CheckBox, Palette } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { ActionButton, Caption, PrimaryButton, Tone, Wordmark, WorkspaceSwitch } from "controls.slint";
 import { Playback, StageState } from "stage.slint";
@@ -52,6 +52,24 @@ export enum WorkspaceView { encode, analyze, compare }
 export component AppWindow inherits Window {
     // Identity
     in property <string> app-version;
+
+    in property <string> update-status: "Studio is checking this installation.";
+    in-out property <bool> automatic-updates;
+    in property <bool> update-available;
+    in property <bool> update-check-enabled;
+    in property <bool> update-restart-enabled;
+    in property <bool> update-defer-enabled;
+    in property <string> update-notes-url;
+    in property <bool> update-transition;
+    out property <bool> update-draft-open: root.sheet-open || root.validation-open || root.export-open;
+    callback update-draft-changed();
+    changed update-draft-open => { root.update-draft-changed(); }
+    callback check-updates();
+    callback automatic-updates-changed(bool);
+    callback restart-for-update();
+    callback defer-update();
+    callback update-notes-failed();
+
 
     // Workspace shell
     in property <WorkspaceView> workspace: WorkspaceView.encode;
@@ -301,6 +319,10 @@ export component AppWindow inherits Window {
         about.show();
     }
 
+    public function show-updates() {
+        updates-popup.show();
+    }
+
     public function show-jobs() {
         jobs-popup.show();
     }
@@ -492,6 +514,11 @@ export component AppWindow inherits Window {
 
         Menu {
             title: "Help";
+            MenuItem {
+                title: "Software Updates…";
+                enabled: !root.update-transition;
+                activated => { root.show-updates(); }
+            }
             MenuItem {
                 title: "About Splot Studio";
                 role: MenuItemRole.about;
@@ -1071,6 +1098,112 @@ export component AppWindow inherits Window {
             related-decline => { root.job-related-decline(); }
             stop-validation-batch => { root.stop-validation-batch(); }
             stop-export-batch => { DecodeExport.cancel-batch(); }
+        }
+    }
+
+    updates-popup := PopupWindow {
+        close-policy: close-on-click-outside;
+        forward-focus: close-updates;
+        width: min(460px, root.width - 2 * Tokens.space-3);
+        x: (root.width - self.width) / 2;
+        y: max(0px, (root.height - self.height) / 3);
+
+        Rectangle {
+            background: Tokens.raised;
+            border-color: Tokens.border-strong;
+            border-width: 1px;
+            border-radius: Tokens.radius-large;
+            accessible-role: groupbox;
+            accessible-label: "Software Updates";
+
+            VerticalLayout {
+                padding: Tokens.space-6;
+                spacing: Tokens.space-3;
+
+                Text {
+                    text: "Software Updates";
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    font-weight: Tokens.weight-semibold;
+                }
+                Text {
+                    text: "Installed version " + root.app-version;
+                    color: Tokens.text-secondary;
+                    font-size: Tokens.type-caption * 1rem;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: root.update-status;
+                    accessible-live-region: polite;
+                    color: Tokens.text;
+                    font-size: Tokens.type-body * 1rem;
+                    wrap: word-wrap;
+                }
+                CheckBox {
+                    text: "Check for and download updates automatically";
+                    checked <=> root.automatic-updates;
+                    enabled: root.update-available;
+                    toggled => {
+                        root.automatic-updates-changed(self.checked);
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    Button {
+                        text: "Check for Updates";
+                        enabled: root.update-check-enabled;
+                        clicked => { root.check-updates(); }
+                    }
+                    Button {
+                        text: "Release Notes";
+                        enabled: root.update-notes-url != "" && !root.update-transition;
+                        clicked => {
+                            if !Platform.open-url(root.update-notes-url) {
+                                root.update-notes-failed();
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: Tokens.space-2;
+                    Button {
+                        text: "Restart to Update";
+                        enabled: root.update-restart-enabled;
+                        clicked => { root.restart-for-update(); }
+                    }
+                    Button {
+                        text: "Defer";
+                        enabled: root.update-defer-enabled;
+                        clicked => { root.defer-update(); }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    close-updates := Button {
+                        text: "Close";
+                        clicked => { updates-popup.close(); }
+                    }
+                }
+            }
+        }
+    }
+
+    if root.update-transition : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Tokens.raised;
+        TouchArea { }
+        FocusScope {
+            init => { self.focus(); }
+            key-pressed(_) => { accept }
+            key-released(_) => { accept }
+        }
+        Text {
+            text: root.update-status;
+            accessible-live-region: polite;
+            color: Tokens.text;
+            font-size: Tokens.type-body * 1rem;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            wrap: word-wrap;
         }
     }
 

@@ -17,6 +17,7 @@ mod metrics;
 mod presets;
 mod timeline;
 mod trace;
+mod updates;
 
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -64,6 +65,7 @@ pub struct Controller {
     export_draft: RefCell<Option<crate::export_setup::Draft>>,
     /// The window was not minimized when last looked at.
     visible: Cell<bool>,
+    updates: updates::Updates,
 }
 
 thread_local! {
@@ -95,8 +97,20 @@ fn current() -> Option<Rc<Controller>> {
     CONTROLLER.with(|c| c.borrow().upgrade())
 }
 
+pub(crate) fn file_task_changed() {
+    if let Some(ctl) = current() {
+        ctl.note_media_activity();
+    }
+}
+
 fn deliver(route: Route, delivery: Delivery) {
     if let Some(ctl) = current() {
+        if ctl.updates.frozen() {
+            if matches!(delivery, Delivery::Ended(_)) {
+                ctl.updates.hold(route, delivery);
+            }
+            return;
+        }
         ctl.check_visible();
         let outcome = ctl
             .session
@@ -107,7 +121,7 @@ fn deliver(route: Route, delivery: Delivery) {
 }
 
 fn with(ctl: &Weak<Controller>, f: impl FnOnce(&Rc<Controller>)) {
-    if let Some(ctl) = ctl.upgrade() {
+    if let Some(ctl) = ctl.upgrade().filter(|ctl| !ctl.updates.frozen()) {
         f(&ctl);
     }
 }
@@ -142,7 +156,12 @@ fn physical(logical: f32, scale: f32) -> i64 {
 impl Controller {
     /// Wires every callback of `window` to `session`, draws it and starts
     /// the engine handshake. `files` are added as if picked.
-    pub fn start(window: &AppWindow, session: Session, files: Vec<PathBuf>) -> Rc<Self> {
+    pub fn start(
+        window: &AppWindow,
+        session: Session,
+        files: Vec<PathBuf>,
+        data_dir: Option<PathBuf>,
+    ) -> Rc<Self> {
         let report_writers = Rc::new(timeline::ReportWriters::new(session.staging()));
         let ctl = Rc::new(Self {
             window: window.as_weak(),
@@ -159,6 +178,7 @@ impl Controller {
             investigation_task: RefCell::default(),
             export_draft: RefCell::default(),
             visible: Cell::new(true),
+            updates: updates::Updates::default(),
         });
         CONTROLLER.with(|c| *c.borrow_mut() = Rc::downgrade(&ctl));
         ctl.draw(window);
@@ -206,10 +226,7 @@ impl Controller {
                 });
             }
         });
-        window.on_quit_requested(|| {
-            // Only fails when no event loop is running, so there is nothing to quit.
-            let _ = slint::quit_event_loop();
-        });
+        ctl.wire_updates(window, data_dir);
         ctl.wire_advanced(window);
         ctl.wire_presets(window);
         ctl.wire_preview(window);
@@ -260,6 +277,9 @@ impl Controller {
 
     /// Applies an intent and handles what it leads to.
     pub fn dispatch(self: &Rc<Self>, intent: Intent) {
+        if self.updates.frozen() {
+            return;
+        }
         self.check_visible();
         if matches!(intent, Intent::ConvertRequested) && self.block_invalid_advanced() {
             return;
@@ -629,6 +649,7 @@ impl Controller {
                 UiEffect::Engine(status) => show_engine(&window, &status),
             }
         }
+        self.note_media_activity();
         let session = self.session.borrow();
         let state = session.state();
         if state.active().is_some() {
@@ -746,7 +767,7 @@ impl Controller {
             .add_filter("All files", &["*"]);
         let picked = dialog.pick_files();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let paths = picked.await.map_or_else(Vec::new, |files| {
                 files.iter().map(|f| f.path().to_path_buf()).collect()
             });
@@ -772,7 +793,7 @@ impl Controller {
             .add_filter("All files", &["*"]);
         let picked = dialog.pick_files();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let paths = picked.await.map_or_else(Vec::new, |files| {
                 files.iter().map(|f| f.path().to_path_buf()).collect()
             });
@@ -794,7 +815,7 @@ impl Controller {
             .set_parent(&window.window().window_handle())
             .pick_file();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let path = picked.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| {
                 let outcome = ctl.session.borrow_mut().locate_picked(path);
@@ -824,7 +845,7 @@ impl Controller {
         }
         let picked = dialog.save_file();
         let weak = Rc::downgrade(self);
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let path = picked.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| ctl.dispatch(Intent::DestinationPicked(path)));
         });
@@ -833,16 +854,28 @@ impl Controller {
         }
     }
 
+    /// Cleans up when Studio drops before the normal close path.
+    pub fn shutdown_if_running(&self) {
+        if !self.session.borrow().is_shut_down() {
+            let _ = self.shutdown();
+        }
+    }
+
     /// Stops the timers and the session (see [`Session::shutdown`]).
-    pub fn shutdown(&self) {
+    pub fn shutdown(&self) -> Result<(), String> {
         self.preset_files.invalidate();
         self.export_draft.borrow_mut().take();
         self.clock.stop();
         self.cancel_deadline.stop();
         self.resize_settle.stop();
         self.compare_resize_settle.stop();
-        self.session.borrow_mut().shutdown();
+        self.session.borrow_mut().stop_workers();
         self.report_writers.finish();
+        if self.updates.installer_launched() {
+            Ok(())
+        } else {
+            self.session.borrow().confirm_journal()
+        }
     }
 }
 

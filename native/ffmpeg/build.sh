@@ -17,6 +17,7 @@ set -euo pipefail
 
 usage() {
     echo "usage: $0 linux-x86_64|windows-x86_64|macos-arm64" >&2
+    echo "       $0 --fetch-sources DESTINATION" >&2
     exit 2
 }
 
@@ -25,14 +26,18 @@ die() {
     exit 1
 }
 
-[[ $# -eq 1 ]] || usage
-target=$1
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=versions.env disable=SC1091 # plain shellcheck does not follow it
 source "$here/versions.env"
 
+downloads=$here/work/downloads
+target=${1:-}
 case $target in
+--fetch-sources)
+    [[ $# -eq 2 && -n $2 ]] || usage
+    ;;
 linux-x86_64)
+    [[ $# -eq 1 ]] || usage
     [[ $(uname -s) == Linux && $(uname -m) == x86_64 ]] ||
         die "$target is built on Linux x86_64"
     exe=
@@ -40,6 +45,7 @@ linux-x86_64)
     jobs=$(nproc)
     ;;
 windows-x86_64)
+    [[ $# -eq 1 ]] || usage
     [[ ${MSYSTEM:-} == UCRT64 && $(uname -m) == x86_64 ]] ||
         die "$target is built in an MSYS2 UCRT64 shell"
     exe=.exe
@@ -47,6 +53,7 @@ windows-x86_64)
     jobs=$(nproc)
     ;;
 macos-arm64)
+    [[ $# -eq 1 ]] || usage
     [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] ||
         die "$target is built on macOS arm64"
     exe=
@@ -59,11 +66,6 @@ macos-arm64)
     usage
     ;;
 esac
-
-downloads=$here/work/downloads
-work=$here/work/$target
-prefix=$work/prefix
-out=$here/out/$target
 
 sha256() {
     if command -v sha256sum >/dev/null 2>&1; then
@@ -83,6 +85,7 @@ fetch() {
     fi
     rm -f "$file" "$file.part"
     curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
+        --connect-timeout 10 --max-time 120 \
         --silent --show-error --output "$file.part" "$url"
     local got
     got=$(sha256 "$file.part")
@@ -139,6 +142,18 @@ json_lines() {
 mkdir -p "$downloads"
 fetch "$FFMPEG_URL" "$FFMPEG_SHA256"
 fetch "$DAV1D_URL" "$DAV1D_SHA256"
+
+if [[ $target == --fetch-sources ]]; then
+    destination=$2
+    mkdir -p "$destination"
+    cp "$downloads/${FFMPEG_URL##*/}" "$destination/"
+    cp "$downloads/${DAV1D_URL##*/}" "$destination/"
+    exit 0
+fi
+
+work=$here/work/$target
+prefix=$work/prefix
+out=$here/out/$target
 
 rm -rf "$work" "$out"
 mkdir -p "$work/src" "$work/build-ffmpeg" "$out/licenses/ffmpeg" "$out/licenses/dav1d"

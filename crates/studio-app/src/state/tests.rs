@@ -224,6 +224,15 @@ impl App {
     }
 }
 
+#[test]
+fn update_allows_waiting_files_and_blocks_a_run_transition() {
+    let mut app = App::new();
+    app.add(&["/m/a.y4m", "/m/b.y4m"], ready);
+    assert!(!app.state.update_busy());
+    app.apply(Intent::ConvertRequested);
+    assert!(app.state.update_busy());
+}
+
 /// `state` without what it knows about destination checks: each intent
 /// checks the destinations again.
 fn without_checks(state: &AppState) -> AppState {

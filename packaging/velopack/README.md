@@ -1,0 +1,26 @@
+# Managed package tests
+
+Build the controlled FFmpeg tools for this machine with
+`native/ffmpeg/build.sh <lane>`. Install the .NET SDK version in
+[`global.json`](../../global.json). On Linux, install `squashfs-tools` and
+`unzip`.
+
+Run `cargo xtask managed-package` to build and verify a local test package.
+To reuse a raw package, give `--stage DIR` the unpacked package directory
+that contains its `BUILD.json`. Use a raw package from the same Studio
+checkout and host. The command checks its file hashes before packaging it.
+
+Find verified artifacts under `target/managed-package/<lane>-<pid>/artifacts/`.
+The installer is unsigned. On macOS, the app has an ad-hoc signature.
+The feed contains one full update package for the lane. The test command
+does not publish the installer or feed.
+
+The in-app `BUILD.json` identifies the Studio version, commit, protocol,
+platform and FFmpeg build. The separate `BUILD.json` lists SHA-256 hashes
+of the final artifacts and extracted native payload. This includes the
+re-signed app bytes on macOS. Hash keys are paths relative to their
+respective artifact and payload directories.
+
+The command downloads the pinned Velopack tool package from NuGet and
+checks its SHA-256 before installation. It includes the
+[Velopack MIT notice](LICENSE.txt) with the app.

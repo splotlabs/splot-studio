@@ -20,6 +20,9 @@ is missing or not among the reviewed identifiers in `xtask/src/notices.rs`.
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 | studio-domain, studio-engine, studio-app |
 | `slint` | 1.19.0 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app |
 | `slint-build` | 1.19.0 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app (build) |
+| `velopack` | 1.2.161 | MIT | studio-app |
+| `ureq` | 3.5.2 | MIT OR Apache-2.0 | studio-app |
+| `ring` | 0.17.14 | Apache-2.0 AND ISC | studio-app |
 | `rfd` | 0.18.0 | MIT | studio-app |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | studio-engine (Unix), studio-app (Unix) |
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | studio-app (Windows) |
@@ -44,6 +47,19 @@ Slint embeds the Inter variable font (`i-slint-common`, `sharedfontique/`) as it
 font; it is part of the `splot-studio` executable. Copyright 2020 The Inter Project
 Authors, licensed under the **SIL Open Font License 1.1** (Reserved Font Name). Packages
 reproduce the crate's notice for it.
+
+## Velopack and the TLS root store
+
+Studio uses Velopack to install verified updates. The Velopack Rust package omits its
+MIT licence text. Studio includes the text from the [upstream 1.2.161 tag] in the
+generated Rust crate notices. The same licence applies to the Velopack-owned helpers
+that `vpk 1.2.161` adds to the managed packages.
+
+The TLS stack uses the `webpki-roots 1.0.12` certificate dataset under
+CDLA-Permissive-2.0. Packages include the agreement from that crate in
+`licenses/RUST-CRATES.txt`.
+
+[upstream 1.2.161 tag]: https://github.com/velopack/velopack/blob/92d6a1c91716729d449034df5c50307dcce39493/LICENSE
 
 ## FFmpeg (bundled in packages only)
 

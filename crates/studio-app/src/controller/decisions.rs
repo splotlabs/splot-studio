@@ -5,7 +5,6 @@
 //! of its export. The Slint thread writes no file.
 
 use std::rc::Rc;
-use std::thread;
 use std::time::Instant;
 
 use slint::ComponentHandle;
@@ -59,12 +58,12 @@ impl Controller {
             .set_title("Export Decision Explanation")
             .add_filter("Text", &["txt"])
             .set_file_name("Decision explanation.txt");
-        let spawned = slint::spawn_local(async move {
+        let spawned = crate::file_task::spawn_local(async move {
             let Some(file) = dialog.save_file().await else {
                 return;
             };
             let path = file.path().to_path_buf();
-            let worker = thread::Builder::new()
+            let worker = crate::file_task::thread()
                 .name("studio-decision-export".into())
                 .spawn(move || {
                     let done = crate::decisions::export(&path, &text, staging.as_ref());

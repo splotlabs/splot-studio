@@ -9,7 +9,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
 use std::time::Duration;
 
 use studio_domain::job::SourceFacts;
@@ -55,7 +54,7 @@ impl Client {
         let (wake, incoming) = sync_channel(1);
         let latest = Arc::<Latest>::default();
         let queries = Arc::clone(&latest);
-        thread::Builder::new()
+        crate::file_task::thread()
             .name("advanced-options".into())
             .spawn(move || serve(&engine, &post, &queries, &incoming))?;
         Ok(Self { wake, latest })

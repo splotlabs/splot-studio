@@ -281,12 +281,62 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
 
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
 
+    update_controls_use_the_keyboard(&window);
+
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
     assert!(
         studio_app::NoticeWindow::new().is_ok(),
         "NoticeWindow with embedded icon did not build"
     );
+}
+
+fn update_controls_use_the_keyboard(window: &AppWindow) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    window.on_automatic_updates_changed({
+        let events = events.clone();
+        move |enabled| {
+            events
+                .borrow_mut()
+                .push(if enabled { "automatic" } else { "manual" })
+        }
+    });
+    let listen = |event| {
+        let events = events.clone();
+        move || events.borrow_mut().push(event)
+    };
+    window.on_check_updates(listen("check"));
+    window.on_update_notes_failed(listen("notes"));
+    window.on_defer_update(listen("defer"));
+    window.on_restart_for_update(listen("restart"));
+    window.set_update_available(true);
+    window.set_update_check_enabled(true);
+    window.set_update_notes_url(
+        "https://github.com/splotlabs/splot-studio/releases/tag/v1.2.3".into(),
+    );
+    window.set_update_defer_enabled(true);
+    window.set_update_restart_enabled(true);
+    window.set_automatic_updates(true);
+    window.invoke_show_updates();
+
+    // The popup gives Close the initial focus. Move through its controls.
+    for _ in 0..5 {
+        press(window, Key::Backtab);
+        press(window, Key::Return);
+    }
+    assert_eq!(
+        &*events.borrow(),
+        &["defer", "restart", "notes", "check", "manual"]
+    );
+    events.borrow_mut().clear();
+    press(window, Key::Escape);
+    window.set_update_restart_enabled(false);
+    window.invoke_show_updates();
+    press(window, Key::Backtab);
+    press(window, Key::Backtab);
+    press(window, Key::Return);
+    assert_eq!(&*events.borrow(), &["notes"]);
+    press(window, Key::Escape);
 }
 
 fn assert_scrolled_round_trip(platform: &MinimalSoftwareWindow, window: &AppWindow) -> AppState {

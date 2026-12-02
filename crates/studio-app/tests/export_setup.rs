@@ -263,6 +263,6 @@ fn a_keyboard_selected_frame_exports_through_the_journal_and_worker()
     assert_eq!(layout["endianness"], "little");
     assert_eq!(std::fs::read(source)?, CLIP);
     assert!(std::fs::read_to_string(journal_path)?.contains("output.yuv"));
-    rig.session.borrow_mut().shutdown();
+    rig.session.borrow_mut().shutdown()?;
     Ok(())
 }

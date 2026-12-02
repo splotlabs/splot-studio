@@ -5,7 +5,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
 Template for Splot Studio.app/Contents/Info.plist. `cargo xtask package`
-replaces @VERSION@ and @MIN_MACOS@ and checks that nothing is left over.
+replaces @BUNDLE_ID@, @VERSION@ and @MIN_MACOS@.
 -->
 <plist version="1.0">
 <dict>
@@ -18,7 +18,7 @@ replaces @VERSION@ and @MIN_MACOS@ and checks that nothing is left over.
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.splotlabs.studio</string>
+	<string>@BUNDLE_ID@</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>

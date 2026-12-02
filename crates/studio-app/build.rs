@@ -12,6 +12,29 @@ const WINDOW_ICON_PNG: &str = "../../packaging/icons/splot-studio.png";
 const WINDOWS_ICON_ICO: &str = "../../packaging/windows/splot-studio.ico";
 
 fn main() -> Result<(), Box<dyn Error>> {
+    const ORIGIN: &str = "SPLOT_STUDIO_TEST_UPDATE_ORIGIN";
+    const KEYS: &str = "SPLOT_STUDIO_TEST_UPDATE_KEYS";
+    println!("cargo:rustc-check-cfg=cfg(studio_installed_update_test)");
+    println!("cargo:rerun-if-env-changed={ORIGIN}");
+    println!("cargo:rerun-if-env-changed={KEYS}");
+    match (env::var(ORIGIN), env::var(KEYS)) {
+        (Ok(origin), Ok(keys))
+            if origin
+                .strip_prefix("http://127.0.0.1:")
+                .and_then(|port| port.parse::<u16>().ok())
+                .is_some_and(|port| port != 0)
+                && PathBuf::from(&keys).is_absolute() =>
+        {
+            println!("cargo:rustc-cfg=studio_installed_update_test");
+            println!("cargo:rerun-if-changed={keys}");
+        }
+        (Err(env::VarError::NotPresent), Err(env::VarError::NotPresent)) => {}
+        _ => {
+            return Err(
+                io::Error::other("Supply a loopback test origin and absolute key path.").into(),
+            );
+        }
+    }
     println!("cargo:rerun-if-changed={WINDOW_ICON_PNG}");
     println!("cargo:rerun-if-changed={WINDOWS_ICON_ICO}");
 

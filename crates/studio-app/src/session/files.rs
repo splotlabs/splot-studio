@@ -10,7 +10,6 @@ use std::collections::VecDeque;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::thread;
 use std::time::Instant;
 
 use super::{Changed, Outcome, Route, Session};
@@ -67,7 +66,7 @@ impl Session {
     ) -> io::Result<()> {
         let post = Arc::clone(&self.post);
         let disk = Arc::clone(&self.disk);
-        thread::Builder::new()
+        crate::file_task::thread()
             .name(name.into())
             .spawn(move || post(route, work(&*disk)))
             .map(drop)
