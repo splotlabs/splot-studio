@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import time
 import tomllib
 from urllib.parse import quote
 
@@ -70,6 +71,30 @@ def require_pr_state(repository, app_login, expected):
         raise SystemExit("The release PR changed. Run the workflow again.")
 
 
+def require_pushed_pr_state(repository, app_login, pr, ref, commit):
+    previous = pr_state(pr)
+    expected = (pr["number"], True, commit)
+    for check in range(6):
+        head = output("git", "ls-remote", "origin", ref).partition("\t")[0]
+        if head != commit:
+            raise SystemExit(
+                f"The release branch changed. Expected {commit}, found {head or 'no ref'}."
+                " Run the workflow again."
+            )
+        actual = pr_state(open_release_pr(repository, app_login))
+        if actual == expected:
+            return
+        if actual != previous:
+            break
+        if check < 5:
+            print(f"Wait for GitHub to report release PR #{pr['number']} at {commit}.", flush=True)
+            time.sleep(1)
+    raise SystemExit(
+        f"The release PR state did not match. Expected {expected}, found {actual}."
+        " Run the workflow again."
+    )
+
+
 def mark_ready(repository, app_login, pr, reviewed_head):
     if not pr or pr["head"]["sha"] != reviewed_head:
         raise SystemExit("Specify the current release PR head. Review it before retrying.")
@@ -113,28 +138,30 @@ def update_draft(repository, app_login, pr, main, title):
         print("A newer revision of main is available.")
         return
     expected = pr_state(pr)
+    pushed = None
     if not pr or len(parents) > 1 or output("git", "rev-parse", f"{parents[0]}^{{tree}}") != tree:
         app_id = output("gh", "api", f"users/{quote(app_login, safe='')}", "--jq", ".id")
         email = f"{app_id}+{app_login}@users.noreply.github.com"
         # Use the prepared main tree and retain both parents. A normal push
         # rejects a new remote commit that the prepared commit does not contain.
         parent_args = [arg for parent in parents for arg in ("-p", parent)]
-        commit = output(
+        pushed = output(
             "git", "-c", f"user.name={app_login}", "-c", f"user.email={email}",
             "commit-tree", tree, *parent_args, "-m", title,
         )
         require_pr_state(repository, app_login, expected)
         subprocess.run(
             ["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
-             "push", "origin", f"{commit}:{ref}"],
+             "push", "origin", f"{pushed}:{ref}"],
             check=True,
         )
-        if pr:
-            expected = (pr["number"], True, commit)
 
     if pr:
         if pr["title"] != title:
-            require_pr_state(repository, app_login, expected)
+            if pushed is None:
+                require_pr_state(repository, app_login, expected)
+            else:
+                require_pushed_pr_state(repository, app_login, pr, ref, pushed)
             print(output("gh", "api", "--method", "PATCH", f"repos/{repository}/pulls/{pr['number']}",
                          "-f", f"title={title}", "--jq", ".html_url"))
     else:

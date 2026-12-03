@@ -8,7 +8,15 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_pr import edited_by_reviewer, external_packages, mark_ready, open_release_pr, pr_state, update_draft
+from release_pr import (
+    edited_by_reviewer,
+    external_packages,
+    mark_ready,
+    open_release_pr,
+    pr_state,
+    require_pushed_pr_state,
+    update_draft,
+)
 
 
 REPOSITORY = "splotlabs/splot-studio"
@@ -69,6 +77,37 @@ class ReleasePrTests(unittest.TestCase):
     def test_detects_new_commits_or_review_state_changes(self):
         self.assertNotEqual(pr_state(PR), pr_state({**PR, "draft": False}))
         self.assertNotEqual(pr_state(PR), pr_state({**PR, "head": {**PR["head"], "sha": "edited"}}))
+
+    def test_post_push_checks_stop_for_concurrent_changes(self):
+        ref = f"refs/heads/{PR['head']['ref']}"
+        pushed = {**PR, "head": {**PR["head"], "sha": "pushed"}}
+        for proposal, tip, error in (
+            (None, "pushed", "release PR state"),
+            ({**PR, "number": 44}, "pushed", "release PR state"),
+            ({**PR, "draft": False}, "pushed", "release PR state"),
+            ({**PR, "head": {**PR["head"], "sha": "competing"}}, "pushed", "release PR state"),
+            (PR, "competing", "release branch changed"),
+            (pushed, "competing", "release branch changed"),
+            (PR, "", "release branch changed"),
+        ):
+            with self.subTest(proposal=proposal, tip=tip):
+                with (patch("release_pr.open_release_pr", return_value=proposal),
+                      patch("release_pr.output", return_value=f"{tip}\t{ref}" if tip else ""),
+                      patch("release_pr.time.sleep") as sleep):
+                    with self.assertRaisesRegex(SystemExit, error):
+                        require_pushed_pr_state(REPOSITORY, APP, PR, ref, "pushed")
+                sleep.assert_not_called()
+
+    def test_post_push_wait_is_bounded(self):
+        ref = f"refs/heads/{PR['head']['ref']}"
+        with (patch("release_pr.open_release_pr", return_value=PR) as current,
+              patch("release_pr.output", return_value=f"pushed\t{ref}") as remote,
+              patch("release_pr.time.sleep") as sleep):
+            with self.assertRaisesRegex(SystemExit, "Expected .*pushed.*found .*candidate"):
+                require_pushed_pr_state(REPOSITORY, APP, PR, ref, "pushed")
+        self.assertEqual(current.call_count, 6)
+        self.assertEqual(remote.call_count, 6)
+        self.assertEqual(sleep.call_count, 5)
 
     def test_ignores_workspace_bumps_and_detects_external_updates(self):
         template = '''
@@ -158,24 +197,38 @@ class DraftBranchTests(unittest.TestCase):
                     Path("CHANGELOG.md").write_text("refreshed draft\n")
                     pr = {**PR, "title": "chore: release v0.2.0",
                           "head": {**PR["head"], "ref": ref.removeprefix("refs/heads/"), "sha": first_draft}}
-                    current.return_value = pr
-                    update_draft(REPOSITORY, APP, pr, main, "chore: release v0.2.0")
+
+                    def read_draft(*_):
+                        tip = git("ls-remote", "origin", ref).split()[0]
+                        if tip == first_draft or not sleep.called:
+                            return pr
+                        return {**pr, "head": {**pr["head"], "sha": tip}}
+
+                    current.side_effect = read_draft
+                    title = "chore: release v0.3.0"
+                    with patch("time.sleep") as sleep:
+                        update_draft(REPOSITORY, APP, pr, main, title)
+                    sleep.assert_called_once_with(1)
+                    current.side_effect = None
                     refreshed = git("ls-remote", "origin", ref).split()[0]
                     self.assertEqual(git("rev-list", "--parents", "-1", refreshed).split()[1:],
                                      [first_draft, main])
                     self.assertEqual(git("diff", "--name-only", main, refreshed), "CHANGELOG.md")
-                    self.assertEqual(len(edits), 1)
+                    self.assertEqual(len(edits), 2)
+                    self.assertIn("PATCH", edits[1])
+                    self.assertIn(f"title={title}", edits[1])
                     self.assertEqual(git("show", f"{refreshed}:product"), "new main input")
 
-                    current.return_value = {**pr, "head": {**pr["head"], "sha": refreshed}}
-                    update_draft(REPOSITORY, APP, current.return_value, main, "chore: release v0.2.0")
+                    current.return_value = {**pr, "title": title,
+                                            "head": {**pr["head"], "sha": refreshed}}
+                    update_draft(REPOSITORY, APP, current.return_value, main, title)
                     self.assertEqual(git("ls-remote", "origin", ref).split()[0], refreshed)
-                    self.assertEqual(len(edits), 1)
+                    self.assertEqual(len(edits), 2)
                     Path("CHANGELOG.md").write_text("concurrent draft\n")
                     competing_commit.append(git("commit-tree", git("rev-parse", f"{refreshed}^{{tree}}"),
                                                 "-p", refreshed, "-m", "reviewer edit"))
                     with self.assertRaises(subprocess.CalledProcessError) as rejected:
-                        update_draft(REPOSITORY, APP, current.return_value, main, "chore: release v0.2.0")
+                        update_draft(REPOSITORY, APP, current.return_value, main, title)
                     self.assertIn(b"non-fast-forward", rejected.exception.stderr)
                     self.assertEqual(git("ls-remote", "origin", ref).split()[0], competing_commit[0])
                 os.chdir("..")
