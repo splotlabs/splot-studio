@@ -11,7 +11,7 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::scan::{Mismatch, ScanEnd, ScanOutcome, ScanRequest, ScanResult};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSetup, ExternalReference, RawReferenceLayout, Reference,
-    ReferenceFormat, Side, StreamInput,
+    ReferenceFormat, StreamInput,
 };
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
@@ -54,6 +54,57 @@ fn setup(depth: u8, changed: bool) -> Result<ComparisonSetup, Box<dyn Error>> {
         bitstream(&format!("c01-reference-layout-{variant}{depth}bit.ivf")),
     );
     setup.grain = GrainPolicy::Skip;
+    Ok(setup)
+}
+
+fn extended_setup(dir: &Path, frames: u32) -> Result<ComparisonSetup, Box<dyn Error>> {
+    let mut setup = setup(10, false)?;
+    let Reference::External(reference) = &mut setup.a else {
+        return Err("Expected an external reference.".into());
+    };
+    let ReferenceFormat::Raw(layout) = &mut reference.format else {
+        return Err("Expected a raw reference layout.".into());
+    };
+
+    let raw = fs::read(reference.path.to_path_buf()?)?;
+    let frame_bytes = raw.len() / layout.frames as usize;
+    let mut repeated_raw = Vec::with_capacity(frame_bytes * frames as usize);
+    for frame in 0..frames as usize {
+        let source = frame % layout.frames as usize;
+        let start = source * frame_bytes;
+        repeated_raw.extend_from_slice(&raw[start..start + frame_bytes]);
+    }
+    let raw_path = dir.join("extended.yuv");
+    fs::write(&raw_path, repeated_raw)?;
+    reference.path = WirePath::from_path(&raw_path);
+    layout.frames = u64::from(frames);
+
+    let source_path = fixture("c01-reference-layout-10bit.ivf");
+    let source = fs::read(source_path)?;
+    let mut packets = Vec::new();
+    let mut offset = 32;
+    while offset < source.len() {
+        let size = u32::from_le_bytes(source[offset..offset + 4].try_into()?) as usize;
+        let record_len = 12 + size;
+        packets.push(source[offset..offset + record_len].to_vec());
+        offset += record_len;
+    }
+    if packets.len() != 4 || frames % packets.len() as u32 != 0 {
+        return Err("Expected a frame count that repeats the four-frame fixture.".into());
+    }
+    let mut ivf = source[..32].to_vec();
+    ivf[24..28].copy_from_slice(&frames.to_le_bytes());
+    for repetition in 0..frames / packets.len() as u32 {
+        for (index, packet) in packets.iter().enumerate() {
+            let mut record = packet.clone();
+            let timestamp = u64::from(repetition * packets.len() as u32 + index as u32);
+            record[4..12].copy_from_slice(&timestamp.to_le_bytes());
+            ivf.extend_from_slice(&record);
+        }
+    }
+    let stream_path = dir.join("extended.ivf");
+    fs::write(&stream_path, ivf)?;
+    setup.b.path = WirePath::from_path(&stream_path);
     Ok(setup)
 }
 
@@ -204,26 +255,32 @@ fn unmatched_tails_and_unverified_mappings_cannot_report_equality() -> TestResul
 #[test]
 fn accepted_cancellation_has_no_verified_result() -> TestResult {
     let mut inspect = Inspect::spawn()?;
-    let request = ScanRequest::of(&session(&mut inspect, setup(10, false)?)?)?;
-    let target = inspect.next_id + 1;
-    let [describe, scan, cancel] = inspect.send(vec![
-        Command::CompareDescribe {
-            input: request.setup.describe(Side::B)?,
-        },
-        start(&request),
-        Command::CompareScanCancel { scan: target },
-    ])?[..] else {
-        return Err("Expected three request IDs.".into());
+    let dir = tempfile::tempdir()?;
+    let request = ScanRequest::of(&session(&mut inspect, extended_setup(dir.path(), 512)?)?)?;
+    let [scan] = inspect.send(vec![start(&request)])?[..] else {
+        return Err("Expected one scan request ID.".into());
     };
-    assert_eq!(scan, target);
+    loop {
+        let answer = inspect.next()?;
+        assert_eq!(answer.request_id, scan);
+        match answer.body {
+            Event::CompareScanProgress {
+                scanned_samples, ..
+            } if scanned_samples > 0 => break,
+            Event::CompareScanProgress { .. } => {}
+            other => return Err(format!("{other:?}").into()),
+        }
+    }
+
+    let [cancel] = inspect.send(vec![Command::CompareScanCancel { scan }])?[..] else {
+        return Err("Expected one cancellation request ID.".into());
+    };
     let mut acknowledged = false;
     loop {
         let answer = inspect.next()?;
         match (answer.request_id, answer.body) {
-            (id, Event::CompareProgress { .. } | Event::CompareDescribed { .. })
-                if id == describe => {}
-            (id, Event::CompareScanProgress { .. }) if id == scan => {}
             (id, Event::CancelRequested) if id == cancel => acknowledged = true,
+            (id, Event::CompareScanProgress { .. }) if id == scan => {}
             (id, Event::CompareScanned { end }) if id == scan => {
                 assert!(acknowledged);
                 assert_eq!(end, ScanEnd::Cancelled);
