@@ -200,3 +200,44 @@ fn build_identity_requires_the_same_clean_studio_commit() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn publication_failure_keeps_historical_evidence_and_explains_installation() -> TestResult {
+    let scratch = Scratch::new("task-publication-failure");
+    let path = scratch.path("stdout.json");
+    for (failure, message) in [
+        (
+            "installation_unconfirmed",
+            "The CLI could not confirm that it installed the file.",
+        ),
+        (
+            "directory_sync_failed",
+            "The CLI installed the file. The directory sync failed.",
+        ),
+    ] {
+        let mut json = report();
+        json["status"] = "infrastructure_failure".into();
+        json["publication_failure"] = failure.into();
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        let OpenFile::Result(imported) = read_open(&path)? else {
+            return Err("not a task result".into());
+        };
+
+        let summary = imported.summary();
+        assert!(
+            summary.starts_with("Validate · Infrastructure failure"),
+            "{summary}"
+        );
+        assert!(summary.contains(message), "{summary}");
+        assert!(
+            summary.contains("Malformed input. Checked 1 OBUs."),
+            "{summary}"
+        );
+        assert!(imported.detail().contains("File byte 3."));
+
+        json["status"] = "partial".into();
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        assert!(read_open(&path).is_err());
+    }
+    Ok(())
+}
