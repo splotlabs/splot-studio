@@ -21,8 +21,8 @@ use studio_domain::compare::{
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::{Command, Event};
-use studio_domain::task::{PublicationFailure, TaskStatus};
-use studio_engine::cli::task::{self, Worker};
+use studio_domain::task::TaskStatus;
+use studio_engine::cli::task::{self, OutputFile, Worker};
 use studio_engine::cli::{MetricCommand, MetricOperation};
 use studio_engine::regression::{encode_baseline, read_baseline};
 
@@ -91,41 +91,51 @@ pub(super) fn run(options: &MetricCommand) -> ExitCode {
         }
     };
     let cancelled = || cancellation.requested();
-    let result = evaluated(evidence, options, baseline.as_ref(), &sources, &cancelled);
+    let result = evaluated(evidence, options, baseline.as_ref(), &cancelled);
     finish(command, options, &sources, result, &cancelled)
-}
-
-enum BaselineOutput {
-    NotWritten,
-    Published,
-    Failed(PublicationFailure),
 }
 
 fn finish(
     command: &str,
     options: &MetricCommand,
     sources: &[&Path],
-    outcome: Result<(MetricResult, BaselineOutput), MetricDiagnostic>,
+    outcome: Result<(MetricResult, Option<OutputFile<'_>>), MetricDiagnostic>,
     cancelled: &dyn Fn() -> bool,
 ) -> ExitCode {
-    let (result, baseline_output) =
-        outcome.unwrap_or_else(|diagnostic| (diagnostic.into(), BaselineOutput::NotWritten));
-    let (status, publication_failure) = match baseline_output {
-        BaselineOutput::Failed(failure) => (TaskStatus::InfrastructureFailure, Some(failure)),
-        _ => (result.status(), None),
+    let (result, file) = outcome.unwrap_or_else(|diagnostic| (diagnostic.into(), None));
+    let status = match file {
+        Some(OutputFile::EncodingFailed) => TaskStatus::InfrastructureFailure,
+        _ => result.status(),
     };
-    let render = |out: &mut dyn Write| render(out, command, status, &result);
+    let publication_requested = file.is_some() || options.output.report.is_some();
     match task::finish(
         command,
-        (status, publication_failure),
+        (status, file),
         &result,
         &options.output,
         sources,
-        render,
-        &|| !matches!(baseline_output, BaselineOutput::Published) && cancelled(),
+        |out, status| render(out, command, status, &result),
+        cancelled,
     ) {
         Ok(()) => ExitCode::from(status.exit_code()),
         Err(task::OutputError::Cancelled) => ExitCode::from(TaskStatus::Cancelled.exit_code()),
+        Err(error @ task::OutputError::Encode(_)) if options.output.json => {
+            report_error(&error);
+            let failure = MetricResult::from(MetricDiagnostic::ResultEncoding);
+            let file = publication_requested.then_some(OutputFile::EncodingFailed);
+            if let Err(error) = task::finish(
+                command,
+                (failure.status(), file),
+                &failure,
+                &options.output,
+                sources,
+                |out, status| render(out, command, status, &failure),
+                &|| false,
+            ) {
+                report_error(&error);
+            }
+            ExitCode::from(failure.status().exit_code())
+        }
         Err(error) => {
             report_error(&error);
             ExitCode::from(TaskStatus::InfrastructureFailure.exit_code())
@@ -309,22 +319,18 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
     }
 }
 
-fn evaluated(
+fn evaluated<'options>(
     evidence: Evidence,
-    options: &MetricCommand,
+    options: &'options MetricCommand,
     baseline: Option<&Baseline>,
-    sources: &[&Path],
     cancelled: &dyn Fn() -> bool,
-) -> Result<(MetricResult, BaselineOutput), MetricDiagnostic> {
+) -> Result<(MetricResult, Option<OutputFile<'options>>), MetricDiagnostic> {
     let (measurement, rows) = match evidence {
         Evidence::Comparison(comparison) => {
             return if cancelled() {
                 Err(MetricDiagnostic::Cancelled)
             } else {
-                Ok((
-                    MetricResult::Comparison { comparison },
-                    BaselineOutput::NotWritten,
-                ))
+                Ok((MetricResult::Comparison { comparison }, None))
             };
         }
         Evidence::Measurement(measurement, rows) => (measurement, rows),
@@ -341,10 +347,10 @@ fn evaluated(
                 baseline: Box::new(baseline.clone()),
                 regression,
             },
-            BaselineOutput::NotWritten,
+            None,
         ));
     }
-    let baseline_output = if matches!(measurement.end, MeasurementEnd::Complete)
+    let file = if matches!(measurement.end, MeasurementEnd::Complete)
         && let MetricOperation::Measure(Some(new)) = &options.operation
     {
         let baseline = match new.expected_sse {
@@ -364,37 +370,18 @@ fn evaluated(
                 });
             }
         };
-        publish_baseline(&new.path, &baseline, sources, cancelled)?
+        Some(match encode_baseline(&baseline) {
+            Ok(bytes) => OutputFile::Prepared {
+                path: &new.path,
+                bytes,
+            },
+            Err(error) => {
+                report_error(&error);
+                OutputFile::EncodingFailed
+            }
+        })
     } else {
-        BaselineOutput::NotWritten
+        None
     };
-    Ok((
-        MetricResult::Measurement { measurement, rows },
-        baseline_output,
-    ))
-}
-
-fn publish_baseline(
-    path: &Path,
-    baseline: &Baseline,
-    sources: &[&Path],
-    cancelled: &dyn Fn() -> bool,
-) -> Result<BaselineOutput, MetricDiagnostic> {
-    let bytes = match encode_baseline(baseline) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            report_error(&error);
-            return Ok(BaselineOutput::Failed(
-                PublicationFailure::InstallationUnconfirmed,
-            ));
-        }
-    };
-    match task::publish(path, sources, &bytes, cancelled) {
-        Ok(()) => Ok(BaselineOutput::Published),
-        Err(task::OutputError::Cancelled) => Err(MetricDiagnostic::Cancelled),
-        Err(error) => {
-            report_error(&error);
-            Ok(BaselineOutput::Failed(error.publication_failure()))
-        }
-    }
+    Ok((MetricResult::Measurement { measurement, rows }, file))
 }

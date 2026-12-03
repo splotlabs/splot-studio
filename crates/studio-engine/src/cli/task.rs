@@ -296,6 +296,11 @@ impl OutputError {
 
 struct ReportBytes(Vec<u8>);
 
+// Allow room for the longest publication failure field and its status.
+const PUBLICATION_FAILURE_HEADROOM: usize = r#","publication_failure":"installation_unconfirmed""#
+    .len()
+    + r#""infrastructure_failure""#.len();
+
 impl ReportBytes {
     fn encode(&mut self, report: &TaskReport<impl Serialize>) -> Result<(), OutputError> {
         self.0.clear();
@@ -303,13 +308,18 @@ impl ReportBytes {
         self.write_all(b"\n").map_err(serde_json::Error::io)?;
         Ok(())
     }
+
+    fn check_room(&self, len: usize) -> io::Result<()> {
+        if len > MAX_TASK_REPORT_BYTES - self.0.len() {
+            return Err(io::Error::other("The task report exceeded the byte limit."));
+        }
+        Ok(())
+    }
 }
 
 impl Write for ReportBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_TASK_REPORT_BYTES - self.0.len() {
-            return Err(io::Error::other("The task report exceeded the byte limit."));
-        }
+        self.check_room(bytes.len())?;
         self.0.extend_from_slice(bytes);
         Ok(bytes.len())
     }
@@ -317,6 +327,19 @@ impl Write for ReportBytes {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// A separate file requested for publication with the task result.
+pub enum OutputFile<'a> {
+    /// The file is ready to publish after the task result checks.
+    Prepared {
+        /// The new path.
+        path: &'a Path,
+        /// The complete file contents.
+        bytes: Vec<u8>,
+    },
+    /// An encoding error prevented publication.
+    EncodingFailed,
 }
 
 /// Prints a final result and optionally publishes a JSON report without replacing any file.
@@ -327,21 +350,29 @@ impl Write for ReportBytes {
 /// [`OutputError::Cancelled`].
 pub fn finish<T: Serialize>(
     command: &str,
-    (status, publication_failure): (TaskStatus, Option<PublicationFailure>),
+    (status, file): (TaskStatus, Option<OutputFile<'_>>),
     result: T,
     options: &TaskOutput,
     sources: &[&Path],
-    render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    render: impl FnOnce(&mut dyn Write, TaskStatus) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), OutputError> {
     let mut interrupted = cancelled();
-    let save = options.report.as_deref().filter(|_| {
-        !interrupted
-            && !matches!(
-                status,
-                TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
-            )
-    });
+    let can_publish = !interrupted
+        && !matches!(
+            status,
+            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
+        );
+    let report_path = options.report.as_deref().filter(|_| can_publish);
+    let prepared = match &file {
+        Some(OutputFile::Prepared { path, bytes }) if can_publish => {
+            Some((*path, bytes.as_slice()))
+        }
+        _ => None,
+    };
+    let save = prepared.map(|(path, _)| path).or(report_path);
+    let publication_failure = matches!(file, Some(OutputFile::EncodingFailed))
+        .then_some(PublicationFailure::InstallationUnconfirmed);
     let mut report = TaskReport {
         schema: TASK_REPORT_SCHEMA,
         engine_version: env!("CARGO_PKG_VERSION").into(),
@@ -352,20 +383,28 @@ pub fn finish<T: Serialize>(
         result,
     };
     let mut bytes = ReportBytes(Vec::new());
-    if options.json || save.is_some() {
+    if options.json || report_path.is_some() {
         bytes.encode(&report)?;
+        if options.json && save.is_some() {
+            bytes
+                .check_room(PUBLICATION_FAILURE_HEADROOM)
+                .map_err(serde_json::Error::io)?;
+        }
     }
     let (published, publication_error) = if let Some(path) = save {
-        match publish(path, sources, &bytes.0, cancelled) {
+        let contents = prepared.map_or(bytes.0.as_slice(), |(_, contents)| contents);
+        match publish(path, sources, contents, cancelled) {
             Ok(()) => (true, None),
             Err(OutputError::Cancelled) => {
                 interrupted = true;
                 (false, None)
             }
-            Err(error) if options.json => {
+            Err(error) if options.json || prepared.is_some() => {
                 report.status = TaskStatus::InfrastructureFailure;
                 report.publication_failure = Some(error.publication_failure());
-                bytes.encode(&report)?;
+                if options.json {
+                    bytes.encode(&report)?;
+                }
                 (false, Some(error))
             }
             Err(error) => return Err(error),
@@ -389,7 +428,7 @@ fn deliver(
     report: &mut TaskReport<impl Serialize>,
     json: Option<&mut ReportBytes>,
     published: bool,
-    render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    render: impl FnOnce(&mut dyn Write, TaskStatus) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), OutputError> {
     let stopped = !published
@@ -409,7 +448,7 @@ fn deliver(
     } else if stopped {
         writeln!(stdout, "{}", OutputError::Cancelled)
     } else {
-        render(stdout)
+        render(stdout, report.status)
     }
     .and_then(|()| stdout.flush())
     .map_err(OutputError::Stdout)?;
@@ -422,6 +461,34 @@ fn deliver(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oversized_json_prevents_publication_of_a_prepared_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("baseline.json");
+        let file = OutputFile::Prepared {
+            path: &path,
+            bytes: b"{}\n".to_vec(),
+        };
+        let options = TaskOutput {
+            json: true,
+            ..TaskOutput::default()
+        };
+        let evidence = "x".repeat(MAX_TASK_REPORT_BYTES);
+        let result = finish(
+            "measure",
+            (TaskStatus::Complete, Some(file)),
+            &evidence,
+            &options,
+            &[],
+            |_, _| Err(io::Error::other("Expected the JSON writer.")),
+            &|| false,
+        );
+        assert!(matches!(result, Err(OutputError::Encode(_))));
+        assert!(!path.exists());
+        Ok(())
+    }
 
     #[test]
     fn cancellation_preserves_published_and_failed_statuses()
@@ -452,7 +519,7 @@ mod tests {
                 &mut report,
                 Some(&mut bytes),
                 published,
-                |_| Err(io::Error::other("Expected the JSON writer.")),
+                |_, _| Err(io::Error::other("Expected the JSON writer.")),
                 &|| true,
             );
             let decoded: TaskReport<String> = serde_json::from_slice(&stdout)?;

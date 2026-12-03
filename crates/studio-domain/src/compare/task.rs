@@ -58,6 +58,8 @@ pub enum MetricDiagnostic {
     BaselineExpectation,
     /// The baseline file cannot be published.
     BaselineWrite,
+    /// The task result could not be encoded for delivery.
+    ResultEncoding,
     /// The worker stopped or sent invalid evidence.
     Worker,
     /// The operation was cancelled.
@@ -149,6 +151,7 @@ impl MetricResult {
                 MetricDiagnostic::Cancelled => TaskStatus::Cancelled,
                 MetricDiagnostic::InvalidBaseline
                 | MetricDiagnostic::BaselineWrite
+                | MetricDiagnostic::ResultEncoding
                 | MetricDiagnostic::Worker => TaskStatus::InfrastructureFailure,
             },
         }
