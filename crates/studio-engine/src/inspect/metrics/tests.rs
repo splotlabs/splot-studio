@@ -643,6 +643,68 @@ fn reference_session(a: &Path, b: &Path) -> Result<ComparisonSession, Box<dyn Er
     )?)
 }
 
+#[test]
+fn structural_measurements_check_both_reference_sample_domains() -> TestResult {
+    use studio_domain::compare::{ExternalReference, RawReferenceLayout, ReferenceFormat};
+
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/c01-reference-layout");
+    let a = fixtures.join("layout-8bit-a.yuv");
+    let b = fixtures.join("c01-reference-layout-8bit.ivf");
+    let layout: RawReferenceLayout =
+        serde_json::from_slice(&fs::read(fixtures.join("layout-8bit.json"))?)?;
+    let (revision, facts_b) = facts(&b)?;
+    let mut setup = ComparisonSetup::new(
+        Reference::External(ExternalReference {
+            path: WirePath::from_path(&a),
+            grain: GrainPolicy::Apply,
+            format: ReferenceFormat::Raw(layout),
+        }),
+        StreamInput {
+            path: WirePath::from_path(&b),
+            selection: LayerDecodeSelection::Default,
+            encode: None,
+        },
+    );
+    setup.grain = GrainPolicy::Skip;
+    let (_, facts_a) = described(&setup.describe(Side::A)?)?;
+    let session = ComparisonSession::resolve(setup, revision, facts_a, facts_b)?;
+    let request = MetricRequest::of_with_structural(
+        &session,
+        MetricRange::All,
+        Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    )?;
+    let (rows, end) = measured(&request);
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), 4);
+    assert!(
+        rows.iter()
+            .all(|row| row.sse == [0; 3] && row.structural.is_some())
+    );
+
+    for (side, expected, verified) in [
+        (0, AnalysisFailure::InvalidRequest, false),
+        (1, AnalysisFailure::Unsupported, true),
+    ] {
+        let mut altered = request.clone();
+        let mut domains = altered.native_domains.ok_or("Expected native domains.")?;
+        domains[side].primaries = None;
+        altered.native_domains = Some(domains);
+        let (rows, end, inputs_verified) = measure(
+            &altered,
+            &|| false,
+            &|| false,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
+        .ok_or("The process ended early.")?;
+        assert_eq!(rows, []);
+        assert_eq!(inputs_verified, verified);
+        assert!(matches!(end, MetricEnd::Failed { code, .. } if code == expected));
+    }
+    Ok(())
+}
+
 /// Windows denies replacement while the verified stream handle is open.
 #[cfg(unix)]
 #[test]
