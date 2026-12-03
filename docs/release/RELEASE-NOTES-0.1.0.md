@@ -1,7 +1,7 @@
 # Splot Studio 0.1.0
 
-Splot Studio 0.1.0 is pre-alpha. The stable channel distributes complete, verified
-installers and updates.
+Splot Studio 0.1.0 is pre-alpha. The stable release workflow publishes installers
+and updates after the release checks pass.
 
 ## What it does
 
@@ -55,8 +55,8 @@ have no package.
 
 ## Managed installation
 
-Find the `v0.1.0` entry on [GitHub Releases](https://github.com/splotlabs/splot-studio/releases).
-Use the installer for your operating system and processor.
+Check [GitHub Releases](https://github.com/splotlabs/splot-studio/releases) for `v0.1.0`.
+If the release is available, use the installer for your operating system and processor.
 
 | Target | Installer filename |
 | --- | --- |
