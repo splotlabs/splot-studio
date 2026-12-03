@@ -1482,6 +1482,61 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         "compare-reference-setup-dark-2x.ppm",
     );
 
+    // Capture a valid raw layout at normal and minimum Compare widths.
+    rig.press(Key::DownArrow);
+    rig.press(Key::DownArrow);
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    rig.press(Key::Tab);
+    rig.press(layout);
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-reference-raw-layout-light.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        2.0,
+        "compare-reference-raw-layout-light-2x.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "compare-reference-raw-layout-dark.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-reference-raw-layout-dark-2x.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        1.0,
+        716.0,
+        "compare-reference-raw-layout-light-min-width.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        2.0,
+        716.0,
+        "compare-reference-raw-layout-light-min-width-2x.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        716.0,
+        "compare-reference-raw-layout-dark-min-width.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        716.0,
+        "compare-reference-raw-layout-dark-min-width-2x.ppm",
+    );
+    // Keep the initial Format focus before the import starts.
+    rig.press(Key::Backtab);
+    rig.press(Key::Backtab);
+
     rig.global().invoke_import_reference(true, 1, "{}".into());
     rig.settle("missing layout fields", ANSWER_TIMEOUT, |_| true);
     assert!(
@@ -1800,50 +1855,6 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
-    rig.snapshot(
-        slint::language::ColorScheme::Light,
-        1.0,
-        "compare-reference-raw-layout-light.ppm",
-    );
-    rig.snapshot(
-        slint::language::ColorScheme::Light,
-        2.0,
-        "compare-reference-raw-layout-light-2x.ppm",
-    );
-    rig.snapshot(
-        slint::language::ColorScheme::Dark,
-        1.0,
-        "compare-reference-raw-layout-dark.ppm",
-    );
-    rig.snapshot(
-        slint::language::ColorScheme::Dark,
-        2.0,
-        "compare-reference-raw-layout-dark-2x.ppm",
-    );
-    rig.snapshot_at_width(
-        slint::language::ColorScheme::Light,
-        1.0,
-        716.0,
-        "compare-reference-raw-layout-light-min-width.ppm",
-    );
-    rig.snapshot_at_width(
-        slint::language::ColorScheme::Light,
-        2.0,
-        716.0,
-        "compare-reference-raw-layout-light-min-width-2x.ppm",
-    );
-    rig.snapshot_at_width(
-        slint::language::ColorScheme::Dark,
-        1.0,
-        716.0,
-        "compare-reference-raw-layout-dark-min-width.ppm",
-    );
-    rig.snapshot_at_width(
-        slint::language::ColorScheme::Dark,
-        2.0,
-        716.0,
-        "compare-reference-raw-layout-dark-min-width-2x.ppm",
-    );
     let expected = Input::ImportReference {
         raw: true,
         grain: GrainPolicy::Skip,
