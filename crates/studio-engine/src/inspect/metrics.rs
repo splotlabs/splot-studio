@@ -419,6 +419,7 @@ fn pairs(
         identity.grain,
         *selection,
     )?));
+    let mut ms_ssim = structural::MsSsim::default();
     let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
@@ -447,7 +448,16 @@ fn pairs(
         let sse = pair_error(&frame_a, &frame_b)?;
         let structural = request
             .structural
-            .map(|metric| pair_structural(metric, &request.format, &frame_a, &frame_b, cancelled))
+            .map(|metric| {
+                pair_structural(
+                    metric,
+                    &request.format,
+                    &frame_a,
+                    &frame_b,
+                    &mut ms_ssim,
+                    cancelled,
+                )
+            })
             .transpose()?;
         on_row(MetricRow {
             a: ordinal_a,
@@ -699,12 +709,16 @@ fn pair_structural(
     format: &PictureFormat,
     a: &Frame<'_>,
     b: &Frame<'_>,
+    ms_ssim: &mut structural::MsSsim,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<StructuralScores, Refusal> {
-    let score = |a: &Plane<'_>, b: &Plane<'_>| {
+    let mut score = |a: &Plane<'_>, b: &Plane<'_>| {
         let value = match metric {
             StructuralMetric::SsimWang2004Gaussian11V1 => {
                 structural::ssim(a, b, format.bit_depth, cancelled)?
+            }
+            StructuralMetric::MsSsimWang2003Gaussian11V1 => {
+                ms_ssim.compute(a, b, format.bit_depth, cancelled)?
             }
         };
         StructuralScore::try_from(value)
