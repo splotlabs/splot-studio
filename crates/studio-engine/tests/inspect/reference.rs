@@ -181,6 +181,17 @@ fn reference_picture(
     })
 }
 
+fn limited_rgb(preview: &mut Inspect, output: &PairedOutput) -> TestResult {
+    let (rgb, pixels) = reference_picture(preview, output, PictureSurface::Rgb)?;
+    let Event::Picture { picture } = rgb.body else {
+        return Err(format!("Expected limited-range RGB. Received {:?}.", rgb.body).into());
+    };
+    assert_eq!(picture.basis.matrix, ColorMatrix::Bt709);
+    assert!(!picture.basis.assumed);
+    assert_eq!(pixels.ok_or("Read the RGB pixel.")?.len(), 3);
+    Ok(())
+}
+
 fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
     let [a, b] = sides;
     let (event, pixels) = preview_request(preview, |generation| Command::ComparePictures {
@@ -277,13 +288,7 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         }
 
         let middle = outputs(&pair, 2)?;
-        let (rgb, pixels) = reference_picture(&mut preview, &middle[0], PictureSurface::Rgb)?;
-        let Event::Picture { picture } = rgb.body else {
-            return Err(format!("Expected limited-range RGB. Received {:?}.", rgb.body).into());
-        };
-        assert_eq!(picture.basis.matrix, ColorMatrix::Bt709);
-        assert!(!picture.basis.assumed);
-        assert_eq!(pixels.ok_or("Read the RGB pixel.")?.len(), 3);
+        limited_rgb(&mut preview, &middle[0])?;
         difference_picture(&mut preview, &middle, depth)?;
         assert_sample(&sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
         for (ordinal, point, expected) in [
