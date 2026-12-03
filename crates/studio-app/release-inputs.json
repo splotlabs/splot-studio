@@ -1,8 +1,13 @@
 {
+  "cargo_release_profiles": {
+    ".cargo/config.toml": {},
+    "Cargo.toml": {}
+  },
   "files": {
     "LICENSE.md": "32239086f11e4180f12eb068a033ce1ccd33be31c6a1a225cb4e6d14d48e223f",
     "THIRD-PARTY-NOTICES.md": "b6853e177ba8c62071de730d231e7d9f17295558755b548e5177a3b0811246ee",
     "global.json": "fb21e5c3c690bb880374ed4ec8517639d8e73fd887022142ae60897fa73e1893",
+    "native/ffmpeg/README.md": "b295f66fff3d8b86b43c71115a3ed4c6fbc758b5930a30753c44b7eb585ab470",
     "native/ffmpeg/build.sh": "f99ce8a237e73e1395c5cc45b5d9e14f79ee1361c546383d146d3f5ef12da195",
     "native/ffmpeg/versions.env": "a76fb6bfd02c4116ee4c12b06899f7f0162d15cfe8e78dca87ab5745ce0d4bc7",
     "packaging/icons/splot-studio.png": "f18ebfd26b0b892f90863cf10630541877ac1ed230e1c03d99e53664e4d05033",
@@ -29,7 +34,8 @@
     "packaging/velopack/unsigned-test.entitlements": "55a9c3dbd2e3925788619684eace456de8fcbdd4e0afb681237cdcff36d6bda9",
     "packaging/windows/splot-studio.ico": "251db4d6471f9280d1deeeac5f1db65923bc0964056c1bd91ec7aa345b2ce991",
     "rust-toolchain.toml": "cc6e55c02ff2406f76ac09f073ebfad055bdfca3dc6ce0e77ef4922f9e466735",
-    "xtask/src/managed_package.rs": "64edb514193f41caa573005bcd1dec5dbfb1f94f1b2acfab4f2385eba4e58a4c",
+    "xtask/src/inspect.rs": "0f3e45add6833df04bad5d37a73126bdfbada7ed0aacce42ebdd41a5ae3b3998",
+    "xtask/src/managed_package.rs": "51fe6b6ded286e582244d53da7e36d8238071a1704c18afaafb8810a6cd6c500",
     "xtask/src/notices.rs": "72cfad0ce0883dbae7e7ad58ee87926b91b5c210c8701cbcf63c731a2a0868bd",
     "xtask/src/package.rs": "388961c70abe300e9a7793e9554d5235b24962c097353c597a8010bfe09fcca8"
   },

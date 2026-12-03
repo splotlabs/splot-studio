@@ -135,7 +135,7 @@ cargo xtask doctor          # check toolchain and native prerequisites
 cargo xtask run --release   # build app and matching engine, then launch
 ```
 
-Run checks or build unsigned test packages:
+Use Python 3.11 or later for the checks.
 
 ```sh
 cargo xtask ci --fast       # fmt, SPDX & crate-boundary checks, clippy, unit tests
