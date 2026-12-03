@@ -580,6 +580,19 @@ impl ComparisonSession {
         })
     }
 
+    /// Whether the declared or selected samples of this side include film grain.
+    #[must_use]
+    pub fn includes_grain(&self, side: Side) -> bool {
+        if let (Side::A, Reference::External(reference)) = (side, &self.setup.a) {
+            return reference.grain == GrainPolicy::Apply;
+        }
+        self.setup.grain == GrainPolicy::Apply
+            && self
+                .facts(side)
+                .domain
+                .is_some_and(|domain| domain.film_grain)
+    }
+
     /// Whether sample values of matched outputs can be compared as they are.
     #[must_use]
     pub fn compatibility(&self) -> Compatibility {
@@ -591,13 +604,12 @@ impl ComparisonSession {
                 .collect();
             return Compatibility::Refused { reasons };
         };
-        let decoded_grain =
-            |domain: SampleDomain| domain.film_grain && self.setup.grain == GrainPolicy::Apply;
-        let reference_grain = match &self.setup.a {
-            Reference::External(reference) => reference.grain == GrainPolicy::Apply,
-            _ => decoded_grain(a),
-        };
-        sample_compatibility(a, b, reference_grain, decoded_grain(b))
+        sample_compatibility(
+            a,
+            b,
+            self.includes_grain(Side::A),
+            self.includes_grain(Side::B),
+        )
     }
 
     fn track(&self, side: Side) -> Track<'_> {
