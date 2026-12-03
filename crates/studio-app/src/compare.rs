@@ -25,8 +25,10 @@ use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
-    PairingRefusal, Position, Reference, Side, SideFacts, StreamInput,
+    ExternalReference, PairingRefusal, Position, Reference, ReferenceFormat, Side, SideFacts,
+    StreamInput,
 };
+use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::Event;
@@ -65,17 +67,31 @@ impl SavedComparison {
             && match &self.setup.a {
                 Reference::EncodeSource => true,
                 Reference::Stream(input) => stream(input),
+                Reference::External(reference) => reference.path.to_path_buf().is_ok(),
             }
     }
 }
 
 /// Something the user did in the Compare workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     /// Compare with Source, on the shown converted file.
     PairResult,
     /// Choose File, for one side.
     Pick(Side),
+    /// Choose an independent Y4M or raw reference for side A.
+    PickReference,
+    /// Apply the explicit file format and film grain variant.
+    ImportReference {
+        /// Use raw planes when true. Use Y4M when false.
+        raw: bool,
+        /// Film grain variant of the samples the file contains.
+        grain: GrainPolicy,
+        /// JSON layout descriptor for raw planes.
+        layout: String,
+    },
+    /// Close the reference setup without changing the pair.
+    CancelReference,
     /// An alignment basis, by its index in the list the workspace shows.
     Basis(usize),
     /// The index offset of the assumed alignment.
@@ -189,7 +205,7 @@ pub struct ReadProgress {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status<'a> {
     /// No pair. The files picked so far, A then B.
-    Empty([Option<&'a StreamInput>; 2]),
+    Empty((Option<&'a Reference>, Option<&'a StreamInput>)),
     /// The engine reads the files of this pair.
     Reading(&'a ComparisonSetup),
     /// Both sides are read.
@@ -219,8 +235,12 @@ impl<'a> Status<'a> {
 #[derive(Debug, Default)]
 pub struct Compare {
     /// Files picked while the pair is incomplete, A then B.
-    picked: [Option<StreamInput>; 2],
+    picked: (Option<Reference>, Option<StreamInput>),
+    reference_path: Option<WirePath>,
+    reference_error: Option<String>,
     pair: Option<Pair>,
+    /// The verified session stays visible until Studio checks its replacement.
+    replacement: Option<Box<ComparisonSession>>,
     /// The identity of the facts the journal recorded.
     expected: Option<EvidenceIdentity>,
     notice: Option<String>,
@@ -260,13 +280,13 @@ impl Compare {
     /// What the journal records.
     #[must_use]
     pub fn saved(&self) -> Option<SavedComparison> {
-        let pair = self.pair.as_ref()?;
+        let (setup, identity) = match self.status() {
+            Status::Ready(session) => (&session.setup, session.identity()),
+            status => (status.setup()?, self.expected.clone()),
+        };
         Some(SavedComparison {
-            setup: pair.setup().clone(),
-            identity: match pair {
-                Pair::Ready(session) | Pair::Checking { session, .. } => session.identity(),
-                _ => self.expected.clone(),
-            },
+            setup: setup.clone(),
+            identity,
             // The picture area owns the position and the view. The session
             // adds them.
             position: None,
@@ -277,8 +297,11 @@ impl Compare {
     /// What the workspace shows.
     #[must_use]
     pub fn status(&self) -> Status<'_> {
+        if let Some(session) = &self.replacement {
+            return Status::Ready(session);
+        }
         match &self.pair {
-            None => Status::Empty([self.picked[0].as_ref(), self.picked[1].as_ref()]),
+            None => Status::Empty((self.picked.0.as_ref(), self.picked.1.as_ref())),
             Some(Pair::Saved(setup)) => Status::Reading(setup),
             Some(Pair::Reading(reading)) => Status::Reading(&reading.setup),
             Some(Pair::Ready(session) | Pair::Checking { session, .. }) => Status::Ready(session),
@@ -394,23 +417,123 @@ impl Compare {
         vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
     }
 
+    /// The reference file awaiting setup.
+    #[must_use]
+    pub fn reference_draft(&self) -> Option<(&WirePath, &str)> {
+        self.reference_path
+            .as_ref()
+            .map(|path| (path, self.reference_error.as_deref().unwrap_or_default()))
+    }
+
+    pub(crate) fn set_reference_draft(&mut self, path: Option<WirePath>) {
+        self.reference_path = path;
+        self.reference_error = None;
+        self.dirty = true;
+    }
+
+    /// Whether Studio checks a new reference while the previous pair stays visible.
+    #[must_use]
+    pub const fn importing_reference(&self) -> bool {
+        self.replacement.is_some()
+    }
+
+    pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
+        let effects = self.stop_reference("You stopped the reference import.");
+        self.set_reference_draft(None);
+        effects
+    }
+
+    pub(crate) fn import_reference(
+        &mut self,
+        raw: bool,
+        grain: GrainPolicy,
+        layout: &str,
+    ) -> Vec<Effect> {
+        let Some(path) = self
+            .reference_path
+            .clone()
+            .filter(|_| !self.importing_reference())
+        else {
+            return Vec::new();
+        };
+        let format = if raw {
+            const MAX_LAYOUT_BYTES: usize = 8192;
+            if layout.len() > MAX_LAYOUT_BYTES {
+                self.reference_error = Some("The layout exceeds 8192 bytes.".into());
+                self.dirty = true;
+                return Vec::new();
+            }
+            match serde_json::from_str(layout) {
+                Ok(layout) => ReferenceFormat::Raw(layout),
+                Err(error) => {
+                    self.reference_error = Some(format!("Correct the raw layout JSON. {error}"));
+                    self.dirty = true;
+                    return Vec::new();
+                }
+            }
+        } else {
+            ReferenceFormat::Y4m
+        };
+        let reference = Reference::External(ExternalReference {
+            path,
+            grain,
+            format,
+        });
+        let Some(Pair::Ready(previous)) = self.pair.take_if(|pair| matches!(pair, Pair::Ready(_)))
+        else {
+            return self.pick_reference(reference);
+        };
+        let mut setup = ComparisonSetup::new(reference, previous.setup.b.clone());
+        setup.grain = previous.setup.grain;
+        if let (Reference::External(previous_reference), Reference::External(new_reference)) =
+            (&previous.setup.a, &setup.a)
+            && previous_reference.path == new_reference.path
+        {
+            setup.basis = previous.setup.basis;
+        }
+        self.reference_error = None;
+        self.replacement = Some(previous);
+        self.read(setup)
+    }
+
     /// Sets the stream of `side`. The pair is read once both sides are set.
     pub(crate) fn pick(&mut self, side: Side, input: StreamInput) -> Vec<Effect> {
-        self.dirty = true;
-        let (a, b) = match (self.pair.take(), side) {
-            (Some(pair), Side::A) => (Some(input), Some(pair.setup().b.clone())),
-            (Some(pair), Side::B) => match &pair.setup().a {
-                Reference::Stream(a) => (Some(a.clone()), Some(input)),
-                // The source belonged to the replaced result.
-                Reference::EncodeSource => (None, Some(input)),
-            },
-            (None, Side::A) => (Some(input), self.picked[1].take()),
-            (None, Side::B) => (self.picked[0].take(), Some(input)),
-        };
+        if self.importing_reference() {
+            return Vec::new();
+        }
+        match side {
+            Side::A => self.pick_reference(Reference::Stream(input)),
+            Side::B => {
+                let a = self
+                    .pair
+                    .as_ref()
+                    .map(|pair| &pair.setup().a)
+                    .and_then(|a| {
+                        // The encode source belonged to the result this replaces.
+                        (!matches!(a, Reference::EncodeSource)).then(|| a.clone())
+                    })
+                    .or_else(|| self.picked.0.take());
+                self.set_picks(a, Some(input))
+            }
+        }
+    }
+
+    fn pick_reference(&mut self, a: Reference) -> Vec<Effect> {
+        let b = self
+            .pair
+            .as_ref()
+            .map(|pair| pair.setup().b.clone())
+            .or_else(|| self.picked.1.take());
+        self.set_picks(Some(a), b)
+    }
+
+    fn set_picks(&mut self, a: Option<Reference>, b: Option<StreamInput>) -> Vec<Effect> {
+        self.set_reference_draft(None);
         match (a, b) {
-            (Some(a), Some(b)) => self.start(ComparisonSetup::new(Reference::Stream(a), b)),
+            (Some(a), Some(b)) => self.start(ComparisonSetup::new(a, b)),
             (a, b) => {
-                self.picked = [a, b];
+                self.picked = (a, b);
+                self.pair = None;
                 self.expected = None;
                 self.notice = None;
                 self.notice_is_check = false;
@@ -421,7 +544,9 @@ impl Compare {
 
     fn start(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
-        self.picked = [None, None];
+        self.picked = (None, None);
+        self.replacement = None;
+        self.set_reference_draft(None);
         self.notice = None;
         self.notice_is_check = false;
         self.expected = None;
@@ -459,6 +584,9 @@ impl Compare {
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
             }
             Err(refusal) => {
+                if self.importing_reference() {
+                    return self.fail(refusal.to_string());
+                }
                 self.pair = Some(Pair::Failed {
                     setup,
                     message: refusal.to_string(),
@@ -481,7 +609,7 @@ impl Compare {
         let input = match (side, &mut setup.a) {
             (Side::B, _) => &mut setup.b,
             (Side::A, Reference::Stream(input)) => input,
-            (Side::A, Reference::EncodeSource) => return Vec::new(),
+            (Side::A, Reference::EncodeSource | Reference::External(_)) => return Vec::new(),
         };
         let declared = selection == LayerDecodeSelection::Default
             || session.facts(side).operating_points.contains(&selection);
@@ -541,6 +669,12 @@ impl Compare {
     }
 
     fn fail(&mut self, message: String) -> Vec<Effect> {
+        if let Some(previous) = self.replacement.take() {
+            self.pair = Some(Pair::Ready(previous));
+            self.reference_error = Some(message);
+            self.dirty = true;
+            return vec![Effect::Stop];
+        }
         if let Some(pair) = self.pair.take() {
             if matches!(pair, Pair::Checking { .. }) {
                 // The failure replaces the progress of the check.
@@ -564,8 +698,19 @@ impl Compare {
     /// Stops the check of the shown session. The session, its position and
     /// its measurement stay as they were read.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
+        if self.importing_reference() {
+            return self.stop_reference("You stopped the reference import.");
+        }
         if self.unchecked("You stopped the check.") {
             vec![Effect::Stop]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn stop_reference(&mut self, why: &str) -> Vec<Effect> {
+        if self.importing_reference() {
+            self.fail(why.into())
         } else {
             Vec::new()
         }
@@ -659,13 +804,22 @@ impl Compare {
             self.pair = Some(Pair::Reading(reading));
             return Vec::new();
         };
+        let replacing = self.importing_reference();
+        if replacing {
+            self.notice = None;
+            self.notice_is_check = false;
+        }
         // The app attached the job of a picked file by its path. A file that
         // the job did not publish, or that Studio cannot check against the
         // job, is an independent stream and keeps no settings.
-        if let Reference::Stream(input) = &mut setup.a {
+        if !matches!(setup.a, Reference::EncodeSource) {
+            let a_stream = match &mut setup.a {
+                Reference::Stream(input) => Some((Side::A, input, &a)),
+                _ => None,
+            };
             let mut changed = Vec::new();
             let mut older = Vec::new();
-            for (side, input, facts) in [(Side::A, &mut *input, &a), (Side::B, &mut setup.b, &b)] {
+            for (side, input, facts) in a_stream.into_iter().chain([(Side::B, &mut setup.b, &b)]) {
                 match input.encode.as_deref() {
                     Some(job) if !job.checkable(input.selection) => older.push(side),
                     Some(job) if !job.published(input.selection, facts) => changed.push(side),
@@ -705,6 +859,10 @@ impl Compare {
         match ComparisonSession::resolve(setup.clone(), codec_revision, a, b) {
             Ok(session) => {
                 let identity = session.identity();
+                if replacing {
+                    self.replacement = None;
+                    self.set_reference_draft(None);
+                }
                 // A dropped job already says what changed.
                 if self.expected.is_some() && self.expected != identity && self.notice.is_none() {
                     self.notice = Some(
@@ -717,6 +875,9 @@ impl Compare {
                 self.pair = Some(Pair::Ready(Box::new(session)));
             }
             Err(refusal) => {
+                if replacing {
+                    return self.fail(refusal.to_string());
+                }
                 self.pair = Some(Pair::Failed {
                     setup,
                     message: refusal.to_string(),

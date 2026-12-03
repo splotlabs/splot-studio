@@ -66,16 +66,23 @@ impl Controller {
         });
     }
 
-    /// Asks for one AV2 file of the comparison.
-    pub(super) fn show_compare_dialog(self: &Rc<Self>, window: &AppWindow) {
+    /// Asks for one file of the comparison.
+    pub(super) fn show_compare_dialog(self: &Rc<Self>, window: &AppWindow, reference: bool) {
         let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Choose an AV2 Stream to Compare")
+            .set_title(if reference {
+                "Choose a Y4M or Raw Reference"
+            } else {
+                "Choose an AV2 Stream to Compare"
+            })
             .set_parent(&window.window().window_handle());
         // A convenience, not a capability claim. See `show_open_dialog` for macOS.
         #[cfg(not(target_os = "macos"))]
-        let dialog = dialog
-            .add_filter("AV2 streams", &["ivf", "obu"])
-            .add_filter("All files", &["*"]);
+        let dialog = if reference {
+            dialog.add_filter("Reference samples", &["y4m", "yuv", "raw"])
+        } else {
+            dialog.add_filter("AV2 streams", &["ivf", "obu"])
+        }
+        .add_filter("All files", &["*"]);
         let picked = dialog.pick_file();
         let weak = Rc::downgrade(self);
         let spawned = crate::file_task::spawn_local(async move {

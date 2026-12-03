@@ -129,7 +129,7 @@ fn write_y4m(path: &Path, frames: usize) {
 }
 
 /// What the window sent.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Sent {
     Compare(CompareInput),
     Metrics(Input),

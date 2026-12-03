@@ -360,7 +360,7 @@ fn picked_files_wait_for_both_sides_and_keep_only_verified_jobs() {
         compare.pick(Side::B, stream("two.ivf", Some(job(5, 600)))),
         [Effect::Stop]
     );
-    assert!(matches!(compare.status(), Status::Empty([None, Some(_)])));
+    assert!(matches!(compare.status(), Status::Empty((None, Some(_)))));
     assert_eq!(compare.saved(), None);
     let [a, b] = requests(&compare.pick(Side::A, stream("one.ivf", Some(job(5, 500)))));
     // Two encodes of one source: the job's frame order aligns them.
@@ -400,7 +400,7 @@ fn picked_files_wait_for_both_sides_and_keep_only_verified_jobs() {
     );
 
     assert_eq!(compare.close(), [Effect::Stop]);
-    assert!(matches!(compare.status(), Status::Empty([None, None])));
+    assert!(matches!(compare.status(), Status::Empty((None, None))));
     assert_eq!(compare.saved(), None);
 }
 

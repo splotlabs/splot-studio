@@ -284,6 +284,16 @@ impl Plan {
         };
         let a = match &session.setup.a {
             Reference::Stream(input) => stream(Side::A, input, 1),
+            Reference::External(reference) => session
+                .a
+                .digest
+                .clone()
+                .map(|digest| PictureTarget::Reference {
+                    reference: Box::new(reference.clone()),
+                    fingerprint: session.a.fingerprint,
+                    digest: Box::new(digest),
+                })
+                .ok_or_else(|| "Studio has no digest of side A.".to_owned()),
             Reference::EncodeSource => session
                 .setup
                 .b
@@ -1290,7 +1300,9 @@ impl Pictures {
             };
             let header: &PictureHeader = &picture.header;
             let origin = match target {
-                PictureTarget::Source { .. } => PictureOrigin::Source,
+                PictureTarget::Source { .. } | PictureTarget::Reference { .. } => {
+                    PictureOrigin::Source
+                }
                 PictureTarget::Document { .. } => PictureOrigin::Document,
                 PictureTarget::Result { .. } => PictureOrigin::Result,
             };

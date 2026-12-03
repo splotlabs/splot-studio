@@ -59,8 +59,8 @@ use crate::recovery::{self, RestoredView};
 /// picture view of the comparison.
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
-/// native identity and digest.
-pub const VERSION: u32 = 8;
+/// native identity and digest. Format 9 adds external reference inputs to Compare.
+pub const VERSION: u32 = 9;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -416,6 +416,27 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a published file in a format that has none",
         ));
     }
+    if version < 9 {
+        let external_input =
+            |input: &DescribeInput| matches!(input, DescribeInput::Reference { .. });
+        let external_identity = |identity: &studio_domain::compare::EvidenceIdentity| {
+            external_input(&identity.a.input) || external_input(&identity.b.input)
+        };
+        let comparison = file.view.comparison.as_ref().is_some_and(|saved| {
+            matches!(saved.setup.a, Reference::External(_))
+                || saved.identity.as_ref().is_some_and(external_identity)
+        });
+        let metrics = file
+            .view
+            .metrics
+            .as_ref()
+            .is_some_and(|saved| external_identity(&saved.request.identity));
+        if comparison || metrics {
+            return Err(FileError::Limit(
+                "an external reference in a format that has none",
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -424,7 +445,7 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
     let compared = view.comparison.iter().flat_map(|saved| {
         let a = match &saved.setup.a {
             Reference::Stream(a) => Some(a),
-            Reference::EncodeSource => None,
+            Reference::EncodeSource | Reference::External(_) => None,
         };
         a.into_iter().chain([&saved.setup.b])
     });
@@ -500,7 +521,7 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     if let Some(saved) = &view.comparison {
         let streams = match &saved.setup.a {
             Reference::Stream(a) => vec![a, &saved.setup.b],
-            Reference::EncodeSource => vec![&saved.setup.b],
+            Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
         };
         for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
             if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
@@ -737,8 +758,10 @@ fn comparison_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
     }
     let mut paths = Vec::new();
     stream(&mut saved.setup.b, &mut paths);
-    if let Reference::Stream(a) = &mut saved.setup.a {
-        stream(a, &mut paths);
+    match &mut saved.setup.a {
+        Reference::Stream(a) => stream(a, &mut paths),
+        Reference::External(reference) => paths.push(&mut reference.path),
+        Reference::EncodeSource => {}
     }
     paths
 }
@@ -759,6 +782,7 @@ const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
     match input {
         DescribeInput::Source { source } => &mut source.path,
         DescribeInput::Stream { path, .. } => path,
+        DescribeInput::Reference { reference } => &mut reference.path,
     }
 }
 

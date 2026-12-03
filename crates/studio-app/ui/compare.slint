@@ -6,7 +6,7 @@
 // settings differ. The pictures of the pair are in compare-pictures.slint.
 // Rust owns every value and string. This view computes no number.
 
-import { CheckBox, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
+import { CheckBox, ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
 import { ActionButton, Caption, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
 import { MetricsSection } from "metrics.slint";
 import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
@@ -80,6 +80,15 @@ export global Comparison {
     // All of the above as plain text.
     in property <string> summary;
 
+    in property <bool> reference-setup;
+    in property <bool> reference-importing;
+    in property <string> reference-name;
+    in property <string> reference-error;
+    in property <string> reference-example;
+
+    callback pick-reference();
+    callback import-reference(bool, int, string);
+    callback cancel-reference();
     callback pick(int);
     callback choose-basis(int);
     callback edit-offset(int);
@@ -96,6 +105,7 @@ component SideCard inherits PanelCard {
     in property <string> title;
     in property <CompareSide> side;
     in property <bool> busy;
+    in property <bool> allow-reference;
     // A pair exists: the card offers the actions of its side.
     in property <bool> paired;
     in property <CompareActions> actions;
@@ -132,6 +142,20 @@ component SideCard inherits PanelCard {
                 enabled: !root.busy;
                 clicked => {
                     root.pick();
+                }
+            }
+        }
+
+        if root.allow-reference: HorizontalLayout {
+            alignment: start;
+
+            ActionButton {
+                compact: true;
+                text: "Import Reference…";
+                description: "Choose an independent Y4M or raw sample file for side A.";
+                enabled: !root.busy && !Comparison.reference-setup;
+                clicked => {
+                    Comparison.pick-reference();
                 }
             }
         }
@@ -290,9 +314,90 @@ component Section inherits PanelCard {
     }
 }
 
+component ReferenceSetup inherits Section {
+    title: "Reference setup";
+    status: Comparison.reference-importing ? "Studio checks " + Comparison.reference-name + "." : Comparison.reference-name;
+    private property <int> format-index;
+    private property <int> grain-index;
+    private property <string> layout;
+    callback copy(string);
+
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+
+        ComboBox {
+            model: ["Choose format", "Y4M", "Raw planes"];
+            current-index <=> root.format-index;
+            accessible-label: "Reference file format";
+            enabled: !Comparison.reference-importing;
+        }
+
+        ComboBox {
+            model: ["Choose film grain variant", "Before film grain", "With film grain"];
+            current-index <=> root.grain-index;
+            accessible-label: "Film grain variant of the reference samples";
+            enabled: !Comparison.reference-importing;
+        }
+    }
+
+    if root.format-index == 2: Caption {
+        text: "Paste the complete raw layout as JSON. Use null for metadata that the producer did not declare.";
+        wrap: word-wrap;
+    }
+
+    if root.format-index == 2: TextEdit {
+        height: 128px;
+        text <=> root.layout;
+        placeholder-text: "Raw layout JSON";
+        wrap: word-wrap;
+        accessible-label: "Raw layout JSON";
+        enabled: !Comparison.reference-importing;
+    }
+
+    if Comparison.reference-error != "": Text {
+        text: Comparison.reference-error;
+        color: Tokens.error;
+        font-size: Tokens.type-body * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-2;
+
+        ActionButton {
+            text: "Import";
+            primary: true;
+            enabled: !Comparison.reference-importing && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
+            description: "Read the reference with the selected format and film grain variant.";
+            clicked => {
+                Comparison.import-reference(root.format-index == 2, root.grain-index, root.layout);
+            }
+        }
+
+        if root.format-index == 2: ActionButton {
+            text: "Copy Layout Example";
+            description: "Copy an example. Edit each value to match the reference file.";
+            clicked => {
+                root.copy(Comparison.reference-example);
+            }
+        }
+
+        ActionButton {
+            text: Comparison.reference-importing ? "Stop Import" : "Cancel";
+            description: "Close the reference setup.";
+            clicked => {
+                Comparison.cancel-reference();
+            }
+        }
+    }
+}
+
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
-    property <bool> busy: Comparison.state == CompareState.reading;
+    property <bool> busy: Comparison.state == CompareState.reading || Comparison.reference-importing;
     property <bool> focus-active: ComparePictures.focus-viewer && Comparison.state == CompareState.ready && ComparePictures.available;
 
     // The window copies `text` to the clipboard.
@@ -316,6 +421,7 @@ export component CompareView inherits ScrollView {
 
             SideCard {
                 title: "Side A";
+                allow-reference: true;
                 side: Comparison.a;
                 point <=> Comparison.a-point;
                 busy: root.busy;
@@ -362,6 +468,12 @@ export component CompareView inherits ScrollView {
                 reencode => {
                     Comparison.reencode(1);
                 }
+            }
+        }
+
+        if !root.focus-active && Comparison.reference-setup: ReferenceSetup {
+            copy(text) => {
+                root.copy(text);
             }
         }
 
@@ -415,6 +527,7 @@ export component CompareView inherits ScrollView {
                 text: "Apply film grain";
                 accessible-description: "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
                 checked <=> Comparison.grain;
+                enabled: !Comparison.reference-importing;
                 toggled => {
                     Comparison.set-grain(self.checked);
                 }
@@ -435,6 +548,7 @@ export component CompareView inherits ScrollView {
                     model: Comparison.basis-labels;
                     current-index <=> Comparison.basis-index;
                     accessible-label: "Alignment basis";
+                    enabled: !Comparison.reference-importing;
                     selected => {
                         Comparison.choose-basis(self.current-index);
                     }
@@ -446,6 +560,7 @@ export component CompareView inherits ScrollView {
                     maximum: Comparison.offset-limit;
                     value <=> Comparison.offset;
                     accessible-label: "Index offset from side A to side B";
+                    enabled: !Comparison.reference-importing;
                     edited(value) => {
                         Comparison.edit-offset(value);
                     }

@@ -427,6 +427,30 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move |side| send(Input::Pick(if side == 0 { Side::A } else { Side::B }))
     });
+    global.on_pick_reference({
+        let send = send.clone();
+        move || send(Input::PickReference)
+    });
+    global.on_import_reference({
+        use studio_domain::preview::GrainPolicy;
+        let send = send.clone();
+        move |raw, grain, layout| {
+            let grain = match grain {
+                1 => GrainPolicy::Skip,
+                2 => GrainPolicy::Apply,
+                _ => return,
+            };
+            send(Input::ImportReference {
+                raw,
+                grain,
+                layout: layout.into(),
+            });
+        }
+    });
+    global.on_cancel_reference({
+        let send = send.clone();
+        move || send(Input::CancelReference)
+    });
     global.on_choose_basis({
         let send = send.clone();
         move |index| {

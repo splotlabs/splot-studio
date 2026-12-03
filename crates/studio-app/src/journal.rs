@@ -39,7 +39,7 @@
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
 //! Version 21 removes retired third-party decode checks from completed job
-//! reports.
+//! reports. Version 22 adds external reference inputs to Compare.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -94,7 +94,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;

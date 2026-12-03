@@ -213,7 +213,12 @@ impl Rig {
             let inputs: Vec<Input> = self.inputs.borrow_mut().drain(..).collect();
             for input in inputs {
                 let outcome = self.session.compare_input(input, Instant::now());
-                if outcome.ui.contains(&UiEffect::ShowCompareDialog) {
+                if outcome.ui.iter().any(|effect| {
+                    matches!(
+                        effect,
+                        UiEffect::ShowCompareDialog | UiEffect::ShowReferenceDialog
+                    )
+                }) {
                     let picked = self.picks.pop_front();
                     self.session.compare_picked(picked);
                 }
@@ -1392,6 +1397,166 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.global().get_progress(), "");
 
     operating_points(&mut rig, &scratch);
+    external_reference(&mut rig, &scratch, first_ivf);
+}
+
+/// The reference import runs through the compiled Compare workspace and its normal worker routes.
+fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
+    let path = scratch.media("reference.yuv");
+    let mut bytes = Vec::new();
+    for frame in 0..5 {
+        for y in 0..36 {
+            for x in 0..64 {
+                bytes.push(((x + 3 * y + 7 * frame) % 200 + 16) as u8);
+            }
+        }
+        bytes.extend([128; 32 * 18 * 2]);
+    }
+    fs::write(&path, &bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    let layout = r#"{
+        "width": 64, "height": 36,
+        "sample_format": { "bit_depth": 8, "chroma": "yuv420" },
+        "storage_bits": 8, "endianness": "none",
+        "planes": [
+            { "name": "y", "width": 64, "height": 36, "row_bytes": 64 },
+            { "name": "u", "width": 32, "height": 18, "row_bytes": 32 },
+            { "name": "v", "width": 32, "height": 18, "row_bytes": 32 }
+        ],
+        "frame_bytes": 3456, "frames": 5, "frame_rate": null,
+        "primaries": null, "transfer": null, "matrix": null,
+        "full_range": false, "chroma_position": null
+    }"#;
+
+    // Reach Import Reference with the keyboard. Discard actions from other controls.
+    let mut opened = false;
+    for _ in 0..30 {
+        rig.press(Key::Tab);
+        rig.press(Key::Return);
+        if rig
+            .inputs
+            .borrow_mut()
+            .drain(..)
+            .any(|input| input == Input::PickReference)
+        {
+            opened = true;
+            break;
+        }
+    }
+    assert!(opened, "Import Reference must be available by keyboard");
+    rig.picks.push_back(path.clone());
+    rig.global().invoke_pick_reference();
+    rig.settle("reference setup", ANSWER_TIMEOUT, |_| true);
+    assert!(rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_reference_name(), "reference.yuv");
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-reference-setup-dark-2x.ppm",
+    );
+
+    rig.global().invoke_import_reference(true, 1, "{}".into());
+    rig.settle("missing layout fields", ANSWER_TIMEOUT, |_| true);
+    assert!(
+        rig.global()
+            .get_reference_error()
+            .contains("Correct the raw layout JSON.")
+    );
+    assert!(rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_state(), CompareState::Empty);
+
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    rig.settle("reference awaiting side B", ANSWER_TIMEOUT, |_| true);
+    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_a().name, "reference.yuv");
+    rig.picks.push_back(stream);
+    rig.global().invoke_pick(1);
+    rig.compared("external reference");
+    assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
+    assert!(
+        rig.session().alignment().is_err(),
+        "raw frame rate was not declared"
+    );
+    assert!(!rig.global().get_a_actions().can_analyze);
+    assert!(matches!(
+        rig.session().compatibility(),
+        Compatibility::Exact { .. }
+    ));
+    rig.global().invoke_choose_basis(1);
+    rig.global().invoke_edit_offset(-1);
+    rig.pictured(
+        "assumed raw reference alignment",
+        &[PictureInput::Seek(2), PictureInput::Surface(1)],
+    );
+    assert_eq!(
+        rig.session.compare_position(),
+        Some(studio_domain::compare::Position {
+            a: Some(2),
+            b: Some(1)
+        })
+    );
+    let lines = rig.sample(17, 9);
+    assert_eq!(lines[0], "Y luma (17, 9)");
+    assert!(
+        lines[1].contains("74") && lines[1].ends_with("(8 bits), output 2"),
+        "{lines:?}"
+    );
+
+    let before = rig.session().identity();
+    rig.pictured("release the reference", &[PictureInput::Sample(None, None)]);
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Encode));
+    // Windows releases the file when the preview worker exits.
+    bytes[2 * 3456 + 9 * 64 + 17] = 75;
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    while let Err(e) = fs::write(&path, &bytes) {
+        assert!(Instant::now() < deadline, "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
+    rig.picks.push_back(path.clone());
+    rig.global().invoke_pick_reference();
+    rig.settle("reference setup for replacement", ANSWER_TIMEOUT, |_| true);
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    rig.compared("the replaced reference");
+    assert_ne!(rig.session().identity(), before);
+    assert_eq!(
+        rig.session().setup.basis,
+        AlignmentBasis::AssumedOffset { offset: -1 }
+    );
+    rig.pictured(
+        "replacement reference samples",
+        &[PictureInput::Seek(2), PictureInput::Surface(1)],
+    );
+    let lines = rig.sample(17, 9);
+    assert!(lines[1].contains("75"), "{lines:?}");
+
+    // A valid JSON descriptor with an inconsistent stride must fail in the worker.
+    let saved = rig.session.compare().saved();
+    let position = rig.session.compare_position();
+    rig.picks.push_back(path);
+    rig.global().invoke_pick_reference();
+    rig.settle(
+        "reference setup with an invalid stride",
+        ANSWER_TIMEOUT,
+        |_| true,
+    );
+    rig.global().invoke_import_reference(
+        true,
+        1,
+        layout
+            .replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#)
+            .into(),
+    );
+    rig.settle("invalid raw reference stride", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert_eq!(rig.global().get_state(), CompareState::Ready);
+    assert!(
+        rig.global()
+            .get_reference_error()
+            .contains("Studio cannot read side A.")
+    );
+    assert_eq!(rig.session.compare().saved(), saved);
+    assert_eq!(rig.session.compare_position(), position);
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze

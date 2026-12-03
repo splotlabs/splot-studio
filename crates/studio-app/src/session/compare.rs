@@ -20,6 +20,11 @@ use crate::compare::{Compare, Effect, Input, SideActions, Status};
 use crate::present::compare::basis_at;
 use crate::state::RelatedAction;
 
+pub(super) enum CompareDialog {
+    Stream(Side),
+    Reference,
+}
+
 impl Session {
     /// The Compare workspace.
     #[must_use]
@@ -46,6 +51,19 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
+        if self.compare.importing_reference()
+            && matches!(
+                input,
+                Input::Pick(_)
+                    | Input::PickReference
+                    | Input::Basis(_)
+                    | Input::Offset(_)
+                    | Input::Grain(_)
+                    | Input::OperatingPoint(..)
+            )
+        {
+            return outcome;
+        }
         let effects = match input {
             Input::PairResult => {
                 return match self.state.comparable() {
@@ -63,11 +81,22 @@ impl Session {
             Input::Pick(side) => {
                 // One dialog at a time: its answer belongs to the side it was asked for.
                 if self.compare_dialog.is_none() {
-                    self.compare_dialog = Some(side);
+                    self.compare_dialog = Some(CompareDialog::Stream(side));
                     outcome.ui.push(UiEffect::ShowCompareDialog);
                 }
                 return outcome;
             }
+            Input::PickReference => {
+                if self.compare_dialog.is_none() {
+                    self.compare_dialog = Some(CompareDialog::Reference);
+                    outcome.ui.push(UiEffect::ShowReferenceDialog);
+                }
+                return outcome;
+            }
+            Input::ImportReference { raw, grain, layout } => {
+                self.compare.import_reference(raw, grain, &layout)
+            }
+            Input::CancelReference => self.compare.cancel_reference(),
             // A policy edit waits for the next save (any change of the pair
             // or the queue, or quit), so stepping the offset costs no write each.
             Input::Basis(index) => {
@@ -129,8 +158,16 @@ impl Session {
     pub fn compare_actions(&self, side: Side) -> SideActions {
         let status = self.compare.status();
         let input = status.setup().and_then(|setup| stream_of(setup, side));
-        let source = status.setup().is_some() && input.is_none();
+        let reference = status
+            .setup()
+            .map(|setup| &setup.a)
+            .filter(|_| side == Side::A);
+        let source = matches!(reference, Some(Reference::EncodeSource));
+        let external = matches!(reference, Some(Reference::External(_)));
         let analyze = match status {
+            _ if external => {
+                Err("Analyze reads AV2 streams. Side A contains imported samples.".into())
+            }
             _ if source => {
                 Err("Side A is the source of the encode. Analyze reads AV2 streams.".into())
             }
@@ -146,6 +183,7 @@ impl Session {
         };
         let job = match input.filter(|input| input.encode.is_some()) {
             None if source => Err("The source has no encode job of its own.".into()),
+            None if external => Err("The reference has no recorded encode job.".into()),
             None => Err(format!("Side {side} has no recorded encode job.")),
             Some(input) => match (self.state.publisher(input), self.state.related_refusal()) {
                 (None, _) => Err(format!(
@@ -214,9 +252,17 @@ impl Session {
     /// The Compare dialog closed; `None` means it was cancelled. A file that
     /// a completed encode of the list published keeps the settings of that job.
     pub fn compare_picked(&mut self, path: Option<PathBuf>) -> Outcome {
-        let (Some(side), Some(path), false) = (self.compare_dialog.take(), path, self.shut_down)
+        let (Some(dialog), Some(path), false) = (self.compare_dialog.take(), path, self.shut_down)
         else {
             return Outcome::nothing();
+        };
+        let CompareDialog::Stream(side) = dialog else {
+            self.compare
+                .set_reference_draft(Some(WirePath::from_path(&path)));
+            return Outcome {
+                compare: self.compare.take_dirty(),
+                ..Outcome::nothing()
+            };
         };
         let input = self.state.published(&path).unwrap_or_else(|| StreamInput {
             path: WirePath::from_path(&path),
@@ -328,6 +374,6 @@ fn stream_of(setup: &ComparisonSetup, side: Side) -> Option<&StreamInput> {
     match (side, &setup.a) {
         (Side::B, _) => Some(&setup.b),
         (Side::A, Reference::Stream(input)) => Some(input),
-        (Side::A, Reference::EncodeSource) => None,
+        (Side::A, Reference::EncodeSource | Reference::External(_)) => None,
     }
 }

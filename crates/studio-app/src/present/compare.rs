@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use studio_domain::compare::{
     AlignmentBasis, Clock, ClockFault, ComparisonSession, ComparisonSetup, Compatibility,
     ConfigCell, ConfigComparison, ConfigDifference, ConfigPair, DomainMismatch, DomainProperty,
-    EncodeProvenance, MAX_OPERATING_POINTS, Mapping, Reference, SampleDomain, Segment, Side,
-    SideFacts, StreamInput,
+    EncodeProvenance, ExternalReference, MAX_OPERATING_POINTS, Mapping, Reference, ReferenceFormat,
+    SampleDomain, Segment, Side, SideFacts, StreamInput,
 };
 use studio_domain::job::{Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -156,7 +156,7 @@ fn path_text(path: &WirePath) -> String {
     )
 }
 
-fn name_text(path: &WirePath) -> String {
+pub(crate) fn name_text(path: &WirePath) -> String {
     path.to_path_buf()
         .map_or_else(|_| "Unreadable path".to_owned(), |path| file_name(&path))
 }
@@ -368,7 +368,7 @@ pub fn point_at(compare: &Compare, side: Side, index: usize) -> Option<LayerDeco
     let input = match (side, &session.setup.a) {
         (Side::B, _) => &session.setup.b,
         (Side::A, Reference::Stream(input)) => input,
-        (Side::A, Reference::EncodeSource) => return None,
+        (Side::A, Reference::EncodeSource | Reference::External(_)) => return None,
     };
     choices(input, session.facts(side)).get(index).copied()
 }
@@ -421,11 +421,45 @@ fn source_side(encode: Option<&EncodeProvenance>, facts: Option<(&SideFacts, u64
     }
 }
 
+fn reference_side(reference: &ExternalReference, facts: Option<(&SideFacts, u64)>) -> SideText {
+    let format = match &reference.format {
+        ReferenceFormat::Y4m => "Y4M",
+        ReferenceFormat::Raw(_) => "Raw planes",
+    };
+    let grain = match reference.grain {
+        GrainPolicy::Apply => "with film grain",
+        GrainPolicy::Skip => "before film grain",
+    };
+    let mut lines = vec![
+        format!("Independent reference · {format}"),
+        format!("Declared sample variant · {grain}"),
+    ];
+    let mut exact = vec![path_text(&reference.path)];
+    if let Some((facts, outputs)) = facts {
+        lines.extend(domain_lines(facts.domain.as_ref()));
+        lines.push(format!(
+            "{} · {}",
+            pictures(outputs),
+            clock_text(&facts.clock)
+        ));
+        if let Some(digest) = &facts.digest {
+            exact.push(format!("SHA-256 {}", digest.sha256));
+        }
+    }
+    SideText {
+        name: name_text(&reference.path),
+        lines,
+        exact,
+        ..SideText::default()
+    }
+}
+
 fn sides(setup: &ComparisonSetup, session: Option<&ComparisonSession>) -> (SideText, SideText) {
     let facts = |side| session.map(|session| (session.facts(side), session.outputs(side)));
     let a = match &setup.a {
         Reference::EncodeSource => source_side(setup.b.encode.as_deref(), facts(Side::A)),
         Reference::Stream(input) => stream_side(input, facts(Side::A)),
+        Reference::External(reference) => reference_side(reference, facts(Side::A)),
     };
     (a, stream_side(&setup.b, facts(Side::B)))
 }
@@ -790,6 +824,7 @@ pub fn job(compare: &Compare) -> (String, String) {
     };
     let a = match &setup.a {
         Reference::Stream(input) => name_text(&input.path),
+        Reference::External(reference) => name_text(&reference.path),
         Reference::EncodeSource => setup
             .b
             .encode
@@ -856,12 +891,19 @@ pub fn view(compare: &Compare) -> View {
         summary: String::new(),
     };
     match compare.status() {
-        Status::Empty([a, b]) => {
-            (view.a, view.b) = (picked(a), picked(b));
-            if a.is_some() || b.is_some() {
-                "Choose the other AV2 file."
+        Status::Empty((a, b)) => {
+            view.a = match a {
+                Some(Reference::External(reference)) => reference_side(reference, None),
+                Some(Reference::Stream(input)) => picked(Some(input)),
+                _ => picked(None),
+            };
+            view.b = picked(b);
+            if a.is_some() {
+                "Choose an AV2 file for side B."
+            } else if b.is_some() {
+                "Choose an AV2 file or import a reference for side A."
             } else {
-                "In Encode, select a converted file and use Compare with Source. Or choose two AV2 files here."
+                "Choose two AV2 files or import a reference for side A. In Encode, use Compare with Source to compare a converted file with its source."
             }
             .clone_into(&mut view.message);
         }
