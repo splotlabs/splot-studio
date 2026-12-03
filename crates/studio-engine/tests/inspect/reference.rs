@@ -707,12 +707,26 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
         y: 0,
     };
     let mut warm = Inspect::spawn_mode("preview")?;
-    assert_sample(&sample(&mut warm, &old_row, point)?, point, 16);
+    let mut rendered = Inspect::spawn_mode("preview")?;
+    // Repeat the requests to exercise rendered pictures and held samples from the caches.
+    for _ in 0..2 {
+        let (answer, pixels) = preview_request(&mut warm, |generation| Command::ComparePictures {
+            generation,
+            a: Some(old_row[0].clone()),
+            b: Some(old_row[1].clone()),
+            grain: GRAIN,
+            surface: PictureSurface::Y,
+            content: PairContent::Sides,
+            view: PictureView::Native { x: 0, y: 0 },
+            size: PictureBox::clamped(1, 1),
+        })?;
+        assert!(matches!(answer.body, Event::ComparePictures { .. }));
+        assert_eq!(pixels.ok_or("Read the paired planes.")?, [16; 6]);
+        assert_sample(&sample(&mut warm, &old_row, point)?, point, 16);
+        limited_rgb(&mut rendered, &old_row[0])?;
+    }
 
-    // A verified handle prevents writes while it is open on Windows.
-    #[cfg(not(unix))]
-    drop(warm);
-
+    // Both workers stay open while the producer overwrites the reference.
     let modified = fs::metadata(&path)?.modified()?;
     fs::copy(fixture("replacement-after/reference.yuv"), &path)?;
     File::options()
@@ -725,11 +739,7 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     assert_ne!(old.identity(), new.identity());
 
     let mut cold = Inspect::spawn_mode("preview")?;
-    #[cfg(unix)]
-    let previews = [&mut cold, &mut warm];
-    #[cfg(not(unix))]
-    let previews = [&mut cold];
-    for preview in previews {
+    for preview in [&mut cold, &mut warm] {
         assert_sample_refused(
             &sample(preview, &old_row, point)?,
             PictureFailure::SourceChanged,
@@ -748,6 +758,69 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
             "{event:?}"
         );
     }
+    let (answer, pixels) = reference_picture(&mut rendered, &old_row[0], PictureSurface::Rgb)?;
+    assert_sample_refused(&answer.body, PictureFailure::SourceChanged);
+    assert!(pixels.is_none());
+    limited_rgb(&mut rendered, &outputs(&new, 0)?[0])?;
+    Ok(())
+}
+
+fn play_reference(preview: &mut Inspect, output: &PairedOutput) -> Result<u64, Box<dyn Error>> {
+    let generation = preview.next_id;
+    let (first, pixels) = preview_request(preview, |generation| Command::Play {
+        generation,
+        target: output.target.clone(),
+        from: output.ordinal,
+        view: PictureView::Fit,
+        size: SIZE,
+        options: PictureOptions::default(),
+    })?;
+    assert!(matches!(first.body, Event::Picture { picture } if picture.frame == output.ordinal));
+    assert!(pixels.is_some());
+    Ok(generation)
+}
+
+#[test]
+fn reference_playback_releases_the_file_at_normal_end() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reference.yuv");
+    fs::copy(fixture("replacement-before/reference.yuv"), &path)?;
+    let reference = external(&path, ReferenceFormat::Raw(raw_layout("layout-8bit.json")?));
+    let pair = session(&mut Inspect::spawn()?, setup(reference, 8))?;
+    let output = outputs(&pair, 3)?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let generation = play_reference(&mut preview, &output[0])?;
+    let ended = preview.next()?;
+    assert_eq!(ended.request_id, generation);
+    assert!(
+        matches!(ended.body, Event::PlaybackEnded { generation: ended, frame: Some(3) } if ended == generation)
+    );
+    fs::copy(fixture("replacement-after/reference.yuv"), &path)?;
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn reference_playback_reports_a_changed_file_after_the_first_picture() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("reference.yuv");
+    let replacement = dir.path().join("replacement.yuv");
+    fs::copy(fixture("replacement-before/reference.yuv"), &path)?;
+    fs::copy(fixture("replacement-after/reference.yuv"), &replacement)?;
+    // Slow playback leaves time for the producer to replace the first reference.
+    let mut layout = raw_layout("layout-8bit.json")?;
+    layout.frame_rate = Some(Rational { num: 1, den: 2 });
+    let reference = external(&path, ReferenceFormat::Raw(layout));
+    let mut setup = setup(reference, 8);
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    let pair = session(&mut Inspect::spawn()?, setup)?;
+    let output = outputs(&pair, 0)?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let generation = play_reference(&mut preview, &output[0])?;
+    fs::rename(replacement, &path)?;
+    let ended = preview.next()?;
+    assert_eq!(ended.request_id, generation);
+    assert_sample_refused(&ended.body, PictureFailure::SourceChanged);
     Ok(())
 }
 

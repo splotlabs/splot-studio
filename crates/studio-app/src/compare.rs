@@ -288,6 +288,10 @@ impl Compare {
             Status::Ready(session) => (&session.setup, session.identity()),
             status => (status.setup()?, self.expected.clone()),
         };
+        // A new reference stays in Compare until the engine accepts it.
+        if matches!(setup.a, Reference::External(_)) && identity.is_none() {
+            return None;
+        }
         Some(SavedComparison {
             setup: setup.clone(),
             identity,

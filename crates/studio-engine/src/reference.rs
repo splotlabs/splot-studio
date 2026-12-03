@@ -112,6 +112,25 @@ impl Geometry {
             }
     }
 
+    fn frames(&self, file_bytes: u64) -> Result<u64, Error> {
+        let payload = file_bytes
+            .checked_sub(self.header_bytes)
+            .ok_or(Error::Changed)?;
+        let record = self.record_bytes();
+        if !payload.is_multiple_of(record) {
+            return Err(Error::Layout(
+                "The Y4M file has an incomplete frame record.",
+            ));
+        }
+        let frames = payload / record;
+        if frames == 0 {
+            return Err(Error::Layout(
+                "Select a reference file with at least one complete frame.",
+            ));
+        }
+        Ok(frames)
+    }
+
     fn offset(&self, ordinal: u64) -> u64 {
         // A validated file fits in u64, and the caller bounds the ordinal.
         self.header_bytes + ordinal * self.record_bytes()
@@ -179,7 +198,7 @@ impl Geometry {
 fn raw(
     layout: &RawReferenceLayout,
     grain: GrainPolicy,
-) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
+) -> Result<(SampleDomain, Geometry, Option<Rational>, u64), Error> {
     // Assigned CICP values from ITU-T H.273 (07/2024). Code 2 means unspecified.
     if !matches!(layout.primaries, None | Some(1 | 2 | 4..=12 | 22)) {
         return Err(Error::Layout(
@@ -237,6 +256,13 @@ fn raw(
             "Set frame_bytes to the sum of the stored plane sizes.",
         ));
     }
+    let size = geometry
+        .frame_bytes
+        .checked_mul(layout.frames)
+        .filter(|&size| size != 0)
+        .ok_or(Error::Layout(
+            "Set a positive frame count that fits the reference file size.",
+        ))?;
     if layout
         .frame_rate
         .is_some_and(|rate| rate.num == 0 || rate.den == 0)
@@ -261,7 +287,7 @@ fn raw(
             ));
         }
     }
-    Ok((domain, geometry, layout.frame_rate))
+    Ok((domain, geometry, layout.frame_rate, size))
 }
 
 fn y4m(
@@ -392,7 +418,7 @@ fn local_path(path: &Path) -> bool {
 }
 
 pub(crate) struct Reader {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     id: FileId,
     stamp: FileChangeStamp,
@@ -419,6 +445,11 @@ impl Reader {
         if !local_path(&path) {
             return Err(Error::Path);
         }
+        // An invalid descriptor cannot be evidence of a change in the file.
+        let raw_layout = match &reference.format {
+            ReferenceFormat::Raw(layout) => Some(raw(layout, reference.grain)?),
+            ReferenceFormat::Y4m => None,
+        };
         let mut file = source::open_verified(&path).map_err(|error| {
             if expected.is_some() {
                 Error::Changed
@@ -434,35 +465,25 @@ impl Reader {
         if expected.is_some_and(|(expected, _)| fingerprint != expected) {
             return Err(Error::Changed);
         }
+        if let Some((_, _, _, size)) = &raw_layout
+            && *size != fingerprint.len
+        {
+            return Err(Error::Layout(
+                "The file length does not match the reference layout. Check the frame count and strides.",
+            ));
+        }
         let stamp = FileChangeStamp::of(&metadata);
         let id = FileId::of_file(&file, &path)?;
         let mut hashed =
             HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
         let mut buffer = BufReader::new(&mut hashed);
         let mut row = Vec::new();
-        let parsed = (|| {
-            let (domain, geometry, rate) = match &reference.format {
-                ReferenceFormat::Raw(layout) => raw(layout, reference.grain)?,
-                ReferenceFormat::Y4m => y4m(&mut buffer, reference.grain)?,
+        let parsed: Result<_, Error> = (|| {
+            let (domain, geometry, rate) = match raw_layout {
+                Some((domain, geometry, rate, _)) => (domain, geometry, rate),
+                None => y4m(&mut buffer, reference.grain)?,
             };
-            let payload = fingerprint
-                .len
-                .checked_sub(geometry.header_bytes)
-                .ok_or(Error::Changed)?;
-            let record = geometry.record_bytes();
-            let frames = payload / record;
-            if !payload.is_multiple_of(record)
-                || matches!(&reference.format, ReferenceFormat::Raw(layout) if frames != layout.frames)
-            {
-                return Err(Error::Layout(
-                    "The file length does not match the reference layout. Check the frame count and strides.",
-                ));
-            }
-            if frames == 0 {
-                return Err(Error::Layout(
-                    "Select a reference file with at least one complete frame.",
-                ));
-            }
+            let frames = geometry.frames(fingerprint.len)?;
             let mut sent = Instant::now();
             for ordinal in 0..frames {
                 geometry.read_record(&mut buffer, ordinal, &mut row, None, cancelled)?;
@@ -494,7 +515,7 @@ impl Reader {
             return Err(Error::Changed);
         }
         Ok(Self {
-            file,
+            file: Some(file),
             path,
             id,
             stamp,
@@ -543,12 +564,50 @@ impl Reader {
         self.rate.map_or(0, |rate| u64::from(rate.num / rate.den))
     }
 
+    /// Releases the handle while the preview worker has no active request.
+    pub(crate) fn release(&mut self) {
+        self.file = None;
+    }
+
+    /// Verifies the reopened file before the worker uses cached samples.
+    pub(crate) fn resume(
+        &mut self,
+        reference: &ExternalReference,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), Error> {
+        if self.file.is_some() {
+            return self.unchanged();
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // Unix supplies a change time independent of the modification time.
+        // Use the full digest when the file system cannot prove continuity.
+        #[cfg(unix)]
+        if let Ok(file) = source::open_verified(&self.path)
+            && FileId::of_file(&file, &self.path).is_ok_and(|id| id == self.id)
+            && source::still_verified(&self.path, &self.id, self.fingerprint, &file, self.stamp)
+                .is_ok()
+        {
+            self.file = Some(file);
+            return Ok(());
+        }
+        *self = Self::open(
+            reference,
+            Some((self.fingerprint, &self.digest)),
+            cancelled,
+            progress,
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
         source::still_verified(
             &self.path,
             &self.id,
             self.fingerprint,
-            &self.file,
+            self.file.as_ref().ok_or(Error::Changed)?,
             self.stamp,
         )
         .map_err(|_| Error::Changed)
@@ -563,9 +622,9 @@ impl Reader {
             return Err(Error::Ordinal(ordinal));
         }
         self.unchanged()?;
-        self.file
-            .seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
-        let mut reader = BufReader::new(Checked::new(&mut self.file, cancelled));
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
+        let mut reader = BufReader::new(Checked::new(file, cancelled));
         let mut planes = std::array::from_fn(|_| Vec::new());
         let outcome = self.geometry.read_record(
             &mut reader,
@@ -650,9 +709,7 @@ mod tests {
         Ok(())
     }
 
-    #[test]
-    fn raw_stride_cancellation_and_exact_words() -> Result<(), Box<dyn std::error::Error>> {
-        let json = r#"{
+    const RAW_10_BIT_LAYOUT: &str = r#"{
             "width": 3, "height": 1,
             "sample_format": {"bit_depth": 10, "chroma": "monochrome"},
             "storage_bits": 16, "endianness": "little",
@@ -661,6 +718,10 @@ mod tests {
             "primaries": null, "transfer": null, "matrix": null,
             "full_range": null, "chroma_position": null
         }"#;
+
+    #[test]
+    fn raw_stride_cancellation_and_exact_words() -> Result<(), Box<dyn std::error::Error>> {
+        let json = RAW_10_BIT_LAYOUT;
         assert!(
             serde_json::from_str::<RawReferenceLayout>(&json.replace("\"full_range\": null, ", ""))
                 .is_err()
@@ -723,6 +784,72 @@ mod tests {
         assert!(matches!(
             Reader::open(&reference, None, &cancelled, &mut |_, _| {}),
             Err(Error::Cancelled)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_raw_descriptor_errors_without_hashing_an_expected_file()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("samples.yuv");
+        std::fs::write(&path, [0; 16])?;
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout.clone()),
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let expected = Some((facts.fingerprint, digest));
+        for invalid in [
+            RawReferenceLayout {
+                endianness: ReferenceEndianness::Big,
+                ..layout.clone()
+            },
+            RawReferenceLayout {
+                frames: 0,
+                ..layout.clone()
+            },
+            RawReferenceLayout {
+                frames: 1,
+                ..layout.clone()
+            },
+            RawReferenceLayout {
+                frames: u64::MAX,
+                ..layout
+            },
+        ] {
+            let invalid = ExternalReference {
+                format: ReferenceFormat::Raw(invalid),
+                ..reference.clone()
+            };
+            let checks = Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                checks.get() >= 3
+            };
+            let result = Reader::open(&invalid, expected, &cancelled, &mut |_, _| {});
+            assert!(matches!(result, Err(Error::Layout(_))));
+        }
+
+        // A sample error can still be evidence of changed contents.
+        let modified = std::fs::metadata(&path)?.modified()?;
+        let mut changed = [0; 16];
+        changed[1] = 4;
+        std::fs::write(&path, changed)?;
+        File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(modified)?;
+        assert_eq!(
+            SourceFingerprint::of(&std::fs::metadata(&path)?),
+            facts.fingerprint
+        );
+        assert!(matches!(
+            Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
+            Err(Error::Changed)
         ));
         Ok(())
     }
