@@ -18,6 +18,7 @@ export enum CompareArrangement { one, two, wipe }
 export global ComparePictures {
     // The comparison is read: the area is shown.
     in property <bool> available;
+    in property <bool> focus-viewer-available;
     in property <StageState> state;
     // Why there is no picture, or what the engine does for the selected row.
     in property <string> message;
@@ -715,8 +716,13 @@ export component ComparePicturesPanel inherits FocusScope {
                 label: ComparePictures.focus-viewer ? "Exit Focus Viewer" : "Focus Viewer";
                 description: "Expand the comparison picture area. Press Escape to exit Focus Viewer.";
                 checked: ComparePictures.focus-viewer;
+                enabled: ComparePictures.focus-viewer-available || ComparePictures.focus-viewer;
                 toggled => {
-                    ComparePictures.focus-viewer = !ComparePictures.focus-viewer;
+                    if ComparePictures.focus-viewer {
+                        ComparePictures.focus-viewer = false;
+                    } else if ComparePictures.focus-viewer-available {
+                        ComparePictures.focus-viewer = true;
+                    }
                 }
             }
 

@@ -451,7 +451,14 @@ export component CompareView inherits ScrollView {
     in property <bool> modal-open;
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.reference-importing;
     private property <bool> initial-reference-read: Comparison.state == CompareState.reading && Comparison.reference-importing;
-    property <bool> focus-active: ComparePictures.focus-viewer && Comparison.state == CompareState.ready && ComparePictures.available;
+    private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
+    property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
+        && Comparison.state == CompareState.ready && ComparePictures.available;
+    changed focus-viewer-available => {
+        if !root.focus-viewer-available {
+            ComparePictures.focus-viewer = false;
+        }
+    }
 
     // The window copies `text` to the clipboard.
     callback copy(string);

@@ -290,6 +290,7 @@ pub struct Session {
     compare_previewer: Option<(u64, Worker)>,
     compare_previewers_started: u64,
     investigation: crate::investigation::Investigation,
+    engine_version: Option<String>,
     lab: crate::experiment::Lab,
     /// The inspect process that measures a trial, with its spawn number.
     lab_worker: Option<(u64, Worker)>,
@@ -397,6 +398,7 @@ impl Session {
             compare_previewer: None,
             compare_previewers_started: 0,
             investigation: crate::investigation::Investigation::restored(record),
+            engine_version: None,
             lab: crate::experiment::Lab::restored(experiment),
             lab_worker: None,
             lab_workers_started: 0,
@@ -544,7 +546,13 @@ impl Session {
 
     fn engine_answered(&mut self, status: EngineStatus, now: Instant) -> Outcome {
         let answer = match &status {
-            EngineStatus::Ready { capabilities, .. } => Ok(capabilities.clone()),
+            EngineStatus::Ready {
+                engine,
+                capabilities,
+            } => {
+                self.engine_version = Some(engine.version.clone());
+                Ok(capabilities.clone())
+            }
             EngineStatus::NotFound(path) => Err(format!(
                 "The encoding engine is missing ({}). Reinstall Splot Studio.",
                 path.display()

@@ -14,8 +14,8 @@ use super::{Intent, Outcome, Session, analysis, int};
 use crate::compare::Status;
 use crate::experiment::Experiment;
 use crate::investigation::{
-    Bookmark, Input, Investigation, Loaded, MAX_LABEL, Provenance, Record, Snapshot, Target, clean,
-    document_of, report, trace_of,
+    Bookmark, Input, Investigation, Loaded, MAX_LABEL, OpenFile, Provenance, Record, RelinkError,
+    Snapshot, Target, clean, document_of, report, trace_of,
 };
 use crate::present::analysis::row_title;
 use crate::workspace::Workspace;
@@ -69,6 +69,12 @@ impl Session {
             Input::Notes(text) => self.investigation.set_notes(&text),
             Input::Note(index, text) => self.investigation.set_note(index, &text),
             Input::Remove(index) => self.investigation.remove(index),
+            Input::StepResult(forward) => {
+                if let Some(result) = self.investigation.result_mut() {
+                    result.step(forward);
+                }
+                return outcome;
+            }
             Input::Add => self.bookmark_selection(),
             Input::Go(index) => {
                 let Some(mark) = self.investigation.record().bookmarks.get(index) else {
@@ -315,6 +321,50 @@ impl Session {
                 codec_revision: self.codec_revision(),
             },
         )
+    }
+
+    /// The saved result uses the current engine build and codec revision.
+    #[must_use]
+    pub fn investigation_build_matches(&self) -> bool {
+        self.investigation.result().is_some_and(|result| {
+            result.matches_build(
+                self.engine_version.as_deref(),
+                self.codec_revision(),
+                crate::BUILD_COMMIT,
+            )
+        })
+    }
+
+    /// Take a user-selected file, without opening any media for a CLI result.
+    pub fn investigation_file_opened(&mut self, opened: OpenFile, now: Instant) -> Outcome {
+        if self.shut_down {
+            return Outcome::nothing();
+        }
+        match opened {
+            OpenFile::Investigation(loaded) => self.investigation_opened(*loaded, now),
+            OpenFile::Result(imported) => {
+                self.investigation.import(imported);
+                Outcome::nothing()
+            }
+        }
+    }
+
+    /// The complete source identity for one explicit relink.
+    #[must_use]
+    pub fn investigation_reference(
+        &self,
+        index: usize,
+    ) -> Option<studio_domain::analysis::SourceDigest> {
+        self.investigation.result()?.reference(index).cloned()
+    }
+
+    /// Show the result of reading an explicit relink candidate.
+    pub fn investigation_relinked(&mut self, index: usize, verification: Result<(), RelinkError>) {
+        if !self.shut_down
+            && let Some(result) = self.investigation.result_mut()
+        {
+            result.relinked(index, verification);
+        }
     }
 
     /// Takes an opened investigation in place of the documents, the

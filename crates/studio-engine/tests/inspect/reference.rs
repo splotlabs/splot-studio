@@ -349,7 +349,8 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         let raw = fs::read(fixture(file))?;
         let frame_bytes =
             usize::try_from(raw_layout(&format!("layout-{depth}bit.json"))?.frame_bytes)?;
-        let mut y4m = format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace}\n").into_bytes();
+        let mut y4m =
+            format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace} XNOTE=source\n").into_bytes();
         for (ordinal, frame) in raw.chunks_exact(frame_bytes).enumerate() {
             let marker = match ordinal {
                 1 => b"FRAME XNOTE=first-tag\n".as_slice(),
@@ -691,6 +692,58 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
         }
     ));
     assert_eq!(scope(&request, 0, Some(&end)), Scope::Partial);
+    Ok(())
+}
+
+#[test]
+fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let layout = raw_layout("layout-8bit.json")?;
+    let reference = external(
+        &fixture("layout-8bit-a.yuv"),
+        ReferenceFormat::Raw(layout.clone()),
+    );
+    let pair = session(&mut inspect, setup(reference, 8))?;
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let mut transposed = layout.clone();
+    std::mem::swap(&mut transposed.width, &mut transposed.height);
+    for plane in &mut transposed.planes {
+        std::mem::swap(&mut plane.width, &mut plane.height);
+        plane.row_bytes = u64::from(plane.width);
+    }
+
+    // Both layouts describe the same number of bytes. The missing file
+    // distinguishes a geometry refusal from an attempt to open side A.
+    let path = dir.path().join("missing.yuv");
+    let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
+        return Err("Select an external reference.".into());
+    };
+    *reference = external(&path, ReferenceFormat::Raw(transposed));
+    request.validate()?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::InvalidRequest,
+            message: "The reference layout changed. Read the comparison again.".into(),
+        }
+    );
+
+    let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
+        return Err("Select an external reference.".into());
+    };
+    reference.format = ReferenceFormat::Raw(layout);
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ));
     Ok(())
 }
 

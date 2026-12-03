@@ -33,15 +33,17 @@
 
 use std::fmt;
 use std::fs;
-use std::io::{self, Read as _};
+use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
 use studio_domain::job::WirePath;
+use studio_domain::task::MAX_TASK_REPORT_BYTES;
 
 use super::{Bookmark, MAX_BOOKMARK_NOTE, MAX_BOOKMARKS, MAX_LABEL, MAX_NOTES, Target, clean};
 use crate::compare::SavedComparison;
@@ -78,6 +80,8 @@ pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
 /// The largest investigation file this build writes or reads.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
+pub(super) const READ_CHUNK_BYTES: usize = 16 << 10;
+
 /// The most documents a file can list. The workspace restores four.
 const MAX_DOCUMENTS: usize = 16;
 
@@ -97,6 +101,12 @@ pub enum FileError {
     File(io::Error),
     /// The data is larger than [`MAX_FILE_BYTES`].
     Size,
+    /// The CLI result exceeds its format's byte limit.
+    ResultSize,
+    /// The CLI result uses a schema this version of Studio cannot read.
+    ResultSchema(u32),
+    /// A field of a CLI result is malformed.
+    Result(&'static str),
     /// The data is not an investigation file.
     Format(serde_json::Error),
     /// The file has a format version that this build does not read.
@@ -116,6 +126,14 @@ impl fmt::Display for FileError {
                 f,
                 "Use an investigation file of at most {MAX_FILE_BYTES} bytes."
             ),
+            Self::ResultSize => write!(
+                f,
+                "Use a CLI result of at most {MAX_TASK_REPORT_BYTES} bytes."
+            ),
+            Self::ResultSchema(version) => {
+                write!(f, "Studio cannot open CLI result schema {version}.")
+            }
+            Self::Result(what) => write!(f, "The CLI result has {what}. Studio cannot open it."),
             // The parser message can repeat text of the file. Only the place is shown.
             Self::Format(error) => write!(
                 f,
@@ -277,18 +295,160 @@ pub fn save(
 /// When the file is not a regular file, is too large, has another format
 /// version, is malformed or is over a limit.
 pub fn load(path: &Path) -> Result<Loaded, FileError> {
-    let regular = || FileError::File(io::Error::other("Select a regular file."));
-    if !fs::symlink_metadata(path)?.is_file() {
-        return Err(regular());
-    }
-    let file = crate::open::read_options().open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(regular());
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    let bytes = read_bounded(path, MAX_FILE_BYTES)?;
     let path = std::path::absolute(path)?;
     parse(&bytes, path.parent().unwrap_or(Path::new("")))
+}
+
+/// Open a user-selected regular file without following its final component.
+pub(super) fn open_regular(path: &Path) -> Result<fs::File, FileError> {
+    if !fs::symlink_metadata(path)?.is_file() {
+        return Err(regular_file_required());
+    }
+    open_regular_handle(path)
+}
+
+fn open_regular_handle(path: &Path) -> Result<fs::File, FileError> {
+    let file = crate::open::read_options_no_follow().open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(regular_file_required());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
+
+        if metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(regular_file_required());
+        }
+    }
+    Ok(file)
+}
+
+fn regular_file_required() -> FileError {
+    FileError::File(io::Error::other("Select a regular file."))
+}
+
+fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
+    let file = open_regular(path)?;
+    if file.metadata()?.len() > max {
+        return Err(FileError::Size);
+    }
+    let mut bytes = Vec::new();
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(FileError::Size);
+    }
+    Ok(bytes)
+}
+
+pub(super) fn read_open_bytes(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, FileError> {
+    check_cancelled(cancelled)?;
+    let file = open_regular(path)?;
+    if file.metadata()?.len() > MAX_TASK_REPORT_BYTES as u64 {
+        return Err(FileError::ResultSize);
+    }
+    read_open_contents(file, cancelled)
+}
+
+fn read_open_contents(
+    mut reader: impl Read,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<u8>, FileError> {
+    let mut bytes = Vec::new();
+    let prefix = MAX_FILE_BYTES + 1;
+    append_bounded(&mut reader, &mut bytes, prefix, cancelled)?;
+    if bytes.len() as u64 <= MAX_FILE_BYTES {
+        return Ok(bytes);
+    }
+    if has_native_prefix(&bytes) {
+        return Err(FileError::Size);
+    }
+    let max = MAX_TASK_REPORT_BYTES as u64;
+    append_bounded(reader, &mut bytes, max + 1 - prefix, cancelled)?;
+    if bytes.len() as u64 > max {
+        return Err(FileError::ResultSize);
+    }
+    Ok(bytes)
+}
+
+fn append_bounded(
+    reader: impl Read,
+    bytes: &mut Vec<u8>,
+    count: u64,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), FileError> {
+    let mut reader = reader.take(count);
+    let mut chunk = [0; READ_CHUNK_BYTES];
+    loop {
+        check_cancelled(cancelled)?;
+        match reader.read(&mut chunk) {
+            Ok(0) => return Ok(()),
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), FileError> {
+    if cancelled() {
+        return Err(io::Error::new(
+            io::ErrorKind::Interrupted,
+            "Studio stopped reading the file.",
+        )
+        .into());
+    }
+    Ok(())
+}
+
+// A CLI report cannot contain these native fields. If the prefix does
+// not identify the format, keep the CLI budget for reordered reports.
+fn has_native_prefix(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(field_identifier, rename_all = "snake_case")]
+    enum Field {
+        Version,
+        View,
+        Root,
+        AppVersion,
+        CodecRevision,
+        #[serde(other)]
+        Other,
+    }
+
+    struct Probe<'a>(&'a mut bool);
+
+    impl<'de> Visitor<'de> for Probe<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a file header")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut field = map.next_key()?;
+            if matches!(field, Some(Field::CodecRevision)) {
+                map.next_value::<IgnoredAny>()?;
+                field = map.next_key()?;
+            }
+            *self.0 = matches!(
+                field,
+                Some(Field::Version | Field::View | Field::Root | Field::AppVersion)
+            );
+            Ok(())
+        }
+    }
+
+    let mut native = false;
+    // The visitor stops before the first format-specific value. The full
+    // parser checks the complete document after the read.
+    let _ = serde_json::Deserializer::from_slice(bytes).deserialize_map(Probe(&mut native));
+    native
 }
 
 /// The investigation in `bytes`, for a file in folder `root`.
@@ -484,15 +644,17 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
         .filter_map(|stream| stream.encode.as_deref())
 }
 
+pub(super) fn valid_digest(digest: &SourceDigest) -> bool {
+    digest.sha256.len() == 64
+        && digest
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn check(file: &InvestigationFile) -> Result<(), FileError> {
     let long = |text: &str, max: usize| text.chars().nth(max).is_some();
-    let digest = |digest: &SourceDigest| {
-        digest.sha256.len() == 64
-            && digest
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    };
+    let digest = valid_digest;
     let malformed =
         || FileError::Limit("a SHA-256 value that is not 64 lowercase hexadecimal digits");
     if long(&file.app_version, MAX_REVISION)
@@ -864,7 +1026,7 @@ const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
 
 /// Whether `path` is an absolute path on a local disk with no `..` part.
 /// A network share path would make an open reach another machine.
-fn plain_local(path: &Path) -> bool {
+pub(super) fn plain_local(path: &Path) -> bool {
     path.is_absolute()
         && path.components().all(|part| match part {
             Component::Normal(_) | Component::RootDir => true,
@@ -913,5 +1075,101 @@ impl Places<'_> {
         // A link must not lead out of the folder.
         let real = fs::canonicalize(&candidate).ok()?;
         (real.starts_with(fs::canonicalize(self.root).ok()?) && real.is_file()).then_some(candidate)
+    }
+}
+
+#[cfg(test)]
+mod io_tests {
+    use std::cell::Cell;
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::testing::Scratch;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[test]
+    fn oversized_native_open_stops_at_its_bound_with_reordered_fields() -> TestResult {
+        for start in [
+            br#"{ "version": 8, "#.as_slice(),
+            br#"{ "view": {}, "#,
+            br#"{ "root": {}, "#,
+            br#"{ "app_version": "0.2.0", "#,
+            br#"{ "codec_revision": null, "view": {}, "#,
+        ] {
+            let mut bytes = start.to_vec();
+            bytes.resize(2 * usize::try_from(MAX_FILE_BYTES)?, b' ');
+            bytes.extend_from_slice(br#""field": null }"#);
+            let mut reader = Cursor::new(bytes);
+            assert!(matches!(
+                read_open_contents(&mut reader, &|| false),
+                Err(FileError::Size)
+            ));
+            assert_eq!(reader.position(), MAX_FILE_BYTES + 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_cli_budget_accepts_a_later_schema_field() -> TestResult {
+        let mut bytes =
+            br#"{"codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#.to_vec();
+        bytes.resize(usize::try_from(MAX_FILE_BYTES)? + 32, b' ');
+        bytes.extend_from_slice(
+            br#""engine_version":"0.2.0","command":"analyze",
+                "status":"unsupported","result":{
+                    "source":"work.ivf","analysis":null,
+                    "failure":{"code":"unsupported","reason":"Unsupported input."}
+                },"schema":1}"#,
+        );
+        let dir = Scratch::new("investigation-open-cli");
+        let path = dir.path("report.json");
+        fs::write(&path, bytes)?;
+        assert!(matches!(
+            crate::investigation::read_open(&path)?,
+            crate::investigation::OpenFile::Result(_)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn open_observes_cancellation_between_reads() {
+        let mut reader = Cursor::new(vec![b' '; 2 * READ_CHUNK_BYTES]);
+        let started = Cell::new(false);
+        let result = read_open_contents(&mut reader, &|| started.replace(true));
+        assert!(matches!(
+            result,
+            Err(FileError::File(error)) if error.kind() == io::ErrorKind::Interrupted
+        ));
+        assert_eq!(reader.position(), READ_CHUNK_BYTES as u64);
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn the_file_handle_open_refuses_a_final_symlink() -> TestResult {
+        let dir = Scratch::new("investigation-open-link");
+        let source = dir.path("work.json");
+        let link = dir.path("alias.json");
+        fs::write(&source, b"{}")?;
+        assert!(open_regular_handle(&source)?.metadata()?.is_file());
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&source, &link)?;
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+            let result = std::os::windows::fs::symlink_file(&source, &link);
+            if result.as_ref().is_err_and(|err| {
+                err.raw_os_error().and_then(|code| u32::try_from(code).ok())
+                    == Some(ERROR_PRIVILEGE_NOT_HELD)
+            }) {
+                // A Windows account without symlink privileges cannot create this fixture.
+                return Ok(());
+            }
+            result?;
+        }
+        assert!(open_regular_handle(&link).is_err());
+        assert!(open_regular(&link).is_err());
+        Ok(())
     }
 }

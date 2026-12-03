@@ -19,12 +19,19 @@ export struct BookmarkRow {
     usable: bool,
 }
 
+export struct ResultSourceRow {
+    label: string,
+    identity: string,
+    state: string,
+    can-relink: bool,
+}
+
 export global Investigation {
     // "Investigation", or "Investigation · 3" with bookmarks.
     in property <string> label: "Investigation";
     in-out property <string> notes;
     in property <[BookmarkRow]> bookmarks;
-    // The record that the rows were made for. Rust owns it.
+    // Changes when Studio opens a file. Rust owns it.
     in-out property <int> generation;
     in property <bool> can-bookmark;
     // Why the selection cannot be bookmarked now.
@@ -36,6 +43,18 @@ export global Investigation {
     in property <bool> busy;
     // Open would replace notes or bookmarks that no file holds.
     in property <bool> confirm-open;
+    in property <string> result-verdict;
+    in property <string> result-summary;
+    in property <string> result-build;
+    in property <string> result-trust;
+    in property <string> result-record;
+    in property <string> result-detail;
+    in property <string> result-position;
+    in property <string> result-notes;
+    in property <[ResultSourceRow]> result-sources;
+    in property <bool> result-previous;
+    in property <bool> result-next;
+    in property <bool> result-relinking;
 
     callback edit-notes(string);
     callback add-bookmark();
@@ -46,6 +65,9 @@ export global Investigation {
     callback open();
     callback confirm-open-answer(bool);
     callback export-report();
+    callback relink-result(int);
+    callback cancel-result-relink();
+    callback step-result(bool);
 }
 
 export component InvestigationPanel inherits Rectangle {
@@ -53,6 +75,14 @@ export component InvestigationPanel inherits Rectangle {
 
     public function focus-notes() {
         notes.focus();
+    }
+
+    private property <int> open-generation: Investigation.generation;
+    changed open-generation => {
+        if Investigation.result-verdict != "" {
+            panel-focus.focus();
+            viewport.content-y = 0px;
+        }
     }
 
     background: Tokens.raised;
@@ -66,7 +96,7 @@ export component InvestigationPanel inherits Rectangle {
     accessible-label: "Investigation";
 
     // Escape from any control closes the panel. Never a Tab stop.
-    FocusScope {
+    panel-focus := FocusScope {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
@@ -88,7 +118,7 @@ export component InvestigationPanel inherits Rectangle {
                 font-weight: Tokens.weight-semibold;
             }
 
-            ScrollView {
+            viewport := ScrollView {
                 min-height: 0px;
                 vertical-stretch: 1;
                 content-width: self.visible-width;
@@ -101,7 +131,7 @@ export component InvestigationPanel inherits Rectangle {
                     spacing: Tokens.space-2;
                     padding-right: Tokens.space-4;
 
-                    Caption {
+                    if Investigation.result-verdict == "": Caption {
                         text: "Studio keeps the notes and bookmarks with this window. Save them to an investigation file to keep or share them. The file names your media files. It does not contain them.";
                     }
 
@@ -127,7 +157,7 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 primary: true;
                                 text: "Replace and Open…";
-                                description: "Choose an investigation file. It can replace the current notes, bookmarks and experiment results.";
+                                description: "Choose an investigation or a CLI result.";
                                 clicked => {
                                     Investigation.confirm-open-answer(true);
                                 }
@@ -143,6 +173,176 @@ export component InvestigationPanel inherits Rectangle {
                                 clicked => {
                                     Investigation.confirm-open-answer(false);
                                 }
+                            }
+                        }
+                    }
+
+                    if Investigation.result-verdict != "": VerticalLayout {
+                        spacing: Tokens.space-3;
+                        accessible-role: groupbox;
+                        accessible-label: "Saved CLI result";
+
+                        VerticalLayout {
+                            spacing: Tokens.space-1;
+
+                            Label {
+                                text: Investigation.result-verdict;
+                                font-size: Tokens.type-title * 1rem;
+                                wrap: word-wrap;
+                                accessible-live-region: polite;
+                            }
+
+                            Caption {
+                                text: Investigation.result-trust;
+                                accessible-live-region: polite;
+                            }
+                        }
+
+                        if Investigation.result-record != "": VerticalLayout {
+                            spacing: Tokens.space-1;
+                            accessible-role: groupbox;
+                            accessible-label: "Selected record";
+
+                            Label {
+                                text: Investigation.result-record;
+                                wrap: char-wrap;
+                                accessible-label: Investigation.result-record + "\n"
+                                    + Investigation.result-detail + "\n"
+                                    + Investigation.result-position;
+                                accessible-live-region: polite;
+                            }
+
+                            Label {
+                                text: Investigation.result-detail;
+                                font-weight: Tokens.weight-regular;
+                                wrap: char-wrap;
+                                accessible-role: none;
+                            }
+
+                            HorizontalLayout {
+                                spacing: Tokens.space-2;
+                                alignment: start;
+
+                                if Investigation.result-previous || Investigation.result-next: Button {
+                                    text: "Previous";
+                                    accessible-label: "Previous result record";
+                                    enabled: Investigation.result-previous;
+                                    clicked => { Investigation.step-result(false); }
+                                }
+
+                                if Investigation.result-previous || Investigation.result-next: Button {
+                                    text: "Next";
+                                    accessible-label: "Next result record";
+                                    enabled: Investigation.result-next;
+                                    clicked => { Investigation.step-result(true); }
+                                }
+
+                                Caption {
+                                    text: Investigation.result-position;
+                                    vertical-alignment: center;
+                                    accessible-role: none;
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            height: 1px;
+                            background: Tokens.border-subtle;
+                        }
+
+                        VerticalLayout {
+                            spacing: Tokens.space-1;
+                            accessible-role: groupbox;
+                            accessible-label: "Report details";
+
+                            SectionTitle { text: "Report details"; }
+
+                            Label {
+                                text: Investigation.result-summary;
+                                font-weight: Tokens.weight-regular;
+                                wrap: word-wrap;
+                            }
+                        }
+
+                        if Investigation.result-sources.length > 0: VerticalLayout {
+                            spacing: Tokens.space-2;
+                            accessible-role: groupbox;
+                            accessible-label: "Sources";
+
+                            SectionTitle { text: "Sources"; }
+
+                            for source[i] in Investigation.result-sources: VerticalLayout {
+                                spacing: Tokens.space-1;
+
+                                HorizontalLayout {
+                                    spacing: Tokens.space-2;
+
+                                    Label {
+                                        text: source.label;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                        wrap: char-wrap;
+                                    }
+
+                                    if source.can-relink: Button {
+                                        text: "Relink…";
+                                        accessible-label: "Relink " + source.label;
+                                        accessible-description: "Choose a local file. Studio checks its SHA-256.";
+                                        enabled: !Investigation.busy;
+                                        clicked => { Investigation.relink-result(i); }
+                                    }
+                                }
+
+                                Caption {
+                                    text: source.identity;
+                                    wrap: char-wrap;
+                                }
+
+                                Caption {
+                                    text: source.state;
+                                    accessible-live-region: polite;
+                                }
+                            }
+
+                            if Investigation.result-relinking: HorizontalLayout {
+                                alignment: start;
+                                spacing: Tokens.space-2;
+
+                                Caption {
+                                    text: "Studio checks the selected file.";
+                                    accessible-live-region: polite;
+                                }
+
+                                Button {
+                                    text: "Cancel";
+                                    accessible-label: "Cancel source check";
+                                    clicked => { Investigation.cancel-result-relink(); }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            spacing: Tokens.space-1;
+                            accessible-role: groupbox;
+                            accessible-label: "Build details";
+
+                            SectionTitle { text: "Build details"; }
+
+                            Caption {
+                                text: Investigation.result-build;
+                                wrap: char-wrap;
+                            }
+                        }
+
+                        if Investigation.result-notes != "": VerticalLayout {
+                            spacing: Tokens.space-1;
+
+                            SectionTitle { text: "Notes from the saved report"; }
+
+                            Label {
+                                text: Investigation.result-notes;
+                                font-weight: Tokens.weight-regular;
+                                wrap: char-wrap;
                             }
                         }
                     }
@@ -257,7 +457,7 @@ export component InvestigationPanel inherits Rectangle {
                 Button {
                     text: "Open…";
                     accessible-label: "Open Investigation";
-                    accessible-description: "Open an investigation file. It replaces the documents, the comparison, the notes and the bookmarks.";
+                    accessible-description: "Open an investigation or a saved CLI result.";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.open();
