@@ -36,7 +36,8 @@ use std::fs;
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf, Prefix};
 
-use serde::{Deserialize, Serialize};
+use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
@@ -343,7 +344,7 @@ fn read_open_contents(
     if bytes.len() as u64 <= MAX_FILE_BYTES {
         return Ok(bytes);
     }
-    if starts_with_native_version(&bytes) {
+    if has_native_prefix(&bytes) {
         return Err(FileError::Size);
     }
     let max = MAX_TASK_REPORT_BYTES as u64;
@@ -384,19 +385,49 @@ pub(super) fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), FileEr
     Ok(())
 }
 
-// The native writer puts version first. A CLI report cannot contain that
-// top-level field. Other field orders still use the full JSON parser.
-fn starts_with_native_version(bytes: &[u8]) -> bool {
-    let Some(fields) = bytes.trim_ascii_start().strip_prefix(b"{") else {
-        return false;
-    };
-    let mut value = serde_json::Deserializer::from_slice(fields).into_iter::<String>();
-    value
-        .next()
-        .is_some_and(|key| key.is_ok_and(|key| key == "version"))
-        && fields[value.byte_offset()..]
-            .trim_ascii_start()
-            .starts_with(b":")
+// A CLI report cannot contain these native fields. If the prefix does
+// not identify the format, keep the CLI budget for reordered reports.
+fn has_native_prefix(bytes: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    #[serde(field_identifier, rename_all = "snake_case")]
+    enum Field {
+        Version,
+        View,
+        Root,
+        AppVersion,
+        CodecRevision,
+        #[serde(other)]
+        Other,
+    }
+
+    struct Probe<'a>(&'a mut bool);
+
+    impl<'de> Visitor<'de> for Probe<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a file header")
+        }
+
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+            let mut field = map.next_key()?;
+            if matches!(field, Some(Field::CodecRevision)) {
+                map.next_value::<IgnoredAny>()?;
+                field = map.next_key()?;
+            }
+            *self.0 = matches!(
+                field,
+                Some(Field::Version | Field::View | Field::Root | Field::AppVersion)
+            );
+            Ok(())
+        }
+    }
+
+    let mut native = false;
+    // The visitor stops before the first format-specific value. The full
+    // parser checks the complete document after the read.
+    let _ = serde_json::Deserializer::from_slice(bytes).deserialize_map(Probe(&mut native));
+    native
 }
 
 /// The investigation in `bytes`, for a file in folder `root`.
@@ -958,30 +989,38 @@ mod io_tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn oversized_native_open_stops_at_its_bound() -> TestResult {
-        let start = br#"{ "version": 8, "view": "#;
-        let mut bytes = start.to_vec();
-        bytes.resize(2 * usize::try_from(MAX_FILE_BYTES)?, b' ');
-        let mut reader = Cursor::new(bytes);
-        assert!(matches!(
-            read_open_contents(&mut reader, &|| false),
-            Err(FileError::Size)
-        ));
-        assert_eq!(reader.position(), MAX_FILE_BYTES + 1);
+    fn oversized_native_open_stops_at_its_bound_with_reordered_fields() -> TestResult {
+        for start in [
+            br#"{ "version": 8, "#.as_slice(),
+            br#"{ "view": {}, "#,
+            br#"{ "root": {}, "#,
+            br#"{ "app_version": "0.2.0", "#,
+            br#"{ "codec_revision": null, "view": {}, "#,
+        ] {
+            let mut bytes = start.to_vec();
+            bytes.resize(2 * usize::try_from(MAX_FILE_BYTES)?, b' ');
+            bytes.extend_from_slice(br#""field": null }"#);
+            let mut reader = Cursor::new(bytes);
+            assert!(matches!(
+                read_open_contents(&mut reader, &|| false),
+                Err(FileError::Size)
+            ));
+            assert_eq!(reader.position(), MAX_FILE_BYTES + 1);
+        }
         Ok(())
     }
 
     #[test]
     fn the_cli_budget_accepts_a_later_schema_field() -> TestResult {
-        let mut bytes = br#"{"command":"analyze","#.to_vec();
+        let mut bytes =
+            br#"{"codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","#.to_vec();
         bytes.resize(usize::try_from(MAX_FILE_BYTES)? + 32, b' ');
         bytes.extend_from_slice(
-            br#""schema":1,"engine_version":"0.2.0",
-                "codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            br#""engine_version":"0.2.0","command":"analyze",
                 "status":"unsupported","result":{
                     "source":"work.ivf","analysis":null,
                     "failure":{"code":"unsupported","reason":"Unsupported input."}
-                }}"#,
+                },"schema":1}"#,
         );
         let dir = Scratch::new("investigation-open-cli");
         let path = dir.path("report.json");
