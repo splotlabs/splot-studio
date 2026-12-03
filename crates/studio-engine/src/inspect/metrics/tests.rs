@@ -38,11 +38,14 @@ fn copy(fixture: &str) -> Result<Copy, Box<dyn Error>> {
 }
 
 fn facts(path: &Path) -> Result<(String, SideFacts), Box<dyn Error>> {
-    let input = DescribeInput::Stream {
+    described(&DescribeInput::Stream {
         path: WirePath::from_path(path),
         selection: LayerDecodeSelection::Default,
-    };
-    match describe(&input, &|| false, &mut |_, _| {}) {
+    })
+}
+
+fn described(input: &DescribeInput) -> Result<(String, SideFacts), Box<dyn Error>> {
+    match describe(input, &|| false, &mut |_, _| {}) {
         Event::CompareDescribed {
             codec_revision,
             facts,
@@ -593,6 +596,135 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
     assert_eq!(kept, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
+    );
+    Ok(())
+}
+
+fn reference_session(a: &Path, b: &Path) -> Result<ComparisonSession, Box<dyn Error>> {
+    use studio_domain::compare::{ExternalReference, ReferenceFormat};
+
+    let (revision, facts_b) = facts(b)?;
+    let frames = usize::try_from(facts_b.outputs.ok_or("Count the stream outputs.")?)?;
+    let mut y4m = b"YUV4MPEG2 W200 H104 F24:1 Ip C420\n".to_vec();
+    for _ in 0..frames {
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.resize(y4m.len() + 200 * 104 * 3 / 2, 128);
+    }
+    fs::write(a, y4m)?;
+    let mut setup = ComparisonSetup::new(
+        Reference::External(ExternalReference {
+            path: WirePath::from_path(a),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        }),
+        StreamInput {
+            path: WirePath::from_path(b),
+            selection: LayerDecodeSelection::Default,
+            encode: None,
+        },
+    );
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    setup.grain = GrainPolicy::Skip;
+    let (_, facts_a) = described(&setup.describe(Side::A)?)?;
+    Ok(ComparisonSession::resolve(
+        setup, revision, facts_a, facts_b,
+    )?)
+}
+
+/// Windows denies writes and replacement while the verified reference handle is open.
+#[cfg(unix)]
+#[test]
+fn a_reference_replaced_during_the_stream_tail_read_invalidates_measured_rows() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    let session = reference_session(&a, &b.path)?;
+    for (range, stop_after_row) in [
+        (MetricRange::Rows { first: 0, last: 0 }, false),
+        (MetricRange::All, true),
+    ] {
+        let request = MetricRequest::of(&session, range)?;
+        fs::copy(&a, &replacement)?;
+        File::options()
+            .write(true)
+            .open(&replacement)?
+            .set_modified(fs::metadata(&a)?.modified()?)?;
+        let rows = Cell::new(0);
+        let tail_checks = Cell::new(0);
+        let outcome = run(
+            &request,
+            &|| stop_after_row && rows.get() == 1,
+            &|| {
+                if rows.get() == 1 {
+                    tail_checks.set(tail_checks.get() + 1);
+                    // The second check occurs inside the first read of the stream tail.
+                    if tail_checks.get() == 2 {
+                        assert!(fs::rename(&replacement, &a).is_ok());
+                    }
+                }
+                false
+            },
+            &AtomicBool::new(false),
+            &mut |_| rows.set(rows.get() + 1),
+        );
+        assert_eq!(rows.get(), 1);
+        assert!(!replacement.exists());
+        assert_eq!(
+            SourceFingerprint::of(&fs::metadata(&a)?),
+            request.identity.a.fingerprint
+        );
+        assert_eq!(
+            outcome.err().map(|error| error.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_stop_before_the_first_row_still_verifies_the_reference_digest() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let a = b.path.with_file_name("reference.y4m");
+    let session = reference_session(&a, &b.path)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let stopped = || {
+        measure(
+            &request,
+            &|| true,
+            &|| false,
+            &AtomicBool::new(true),
+            &mut |_, _| {},
+        )
+        .ok_or("The process ended early.")
+    };
+    assert_eq!(stopped()?, (Vec::new(), MetricEnd::Cancelled));
+
+    let modified = fs::metadata(&a)?.modified()?;
+    let mut bytes = fs::read(&a)?;
+    if let Some(last) = bytes.last_mut() {
+        *last ^= 1;
+    }
+    fs::write(&a, bytes)?;
+    File::options()
+        .write(true)
+        .open(&a)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&a)?),
+        request.identity.a.fingerprint
+    );
+
+    let (rows, end) = stopped()?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
         "{end:?}"
     );
     Ok(())
