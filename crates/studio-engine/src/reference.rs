@@ -180,6 +180,22 @@ fn raw(
     layout: &RawReferenceLayout,
     grain: GrainPolicy,
 ) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
+    // Assigned CICP values from ITU-T H.273 (07/2024). Code 2 means unspecified.
+    if !matches!(layout.primaries, None | Some(1 | 2 | 4..=12 | 22)) {
+        return Err(Error::Layout(
+            "Use an assigned H.273 color primaries code or null.",
+        ));
+    }
+    if !matches!(layout.transfer, None | Some(1 | 2 | 4..=18)) {
+        return Err(Error::Layout(
+            "Use an assigned H.273 transfer characteristics code or null.",
+        ));
+    }
+    if !matches!(layout.matrix, None | Some(0..=2 | 4..=17)) {
+        return Err(Error::Layout(
+            "Use an assigned H.273 matrix coefficients code or null.",
+        ));
+    }
     let domain = SampleDomain {
         width: layout.width,
         height: layout.height,
@@ -308,8 +324,8 @@ fn y4m(
     }
     let chroma_position = match header.chroma_siting {
         Some(Y4mChromaSiting::Mpeg2) => Some(ChromaSamplePosition::Left as u32),
-        // Splot's Y4M writer also uses 420jpeg when the input siting is unknown.
-        Some(Y4mChromaSiting::Jpeg) | None => None,
+        Some(Y4mChromaSiting::Jpeg) => Some(ChromaSamplePosition::Center as u32),
+        None => None,
         Some(Y4mChromaSiting::PalDv) => {
             return Err(Error::Layout(
                 "Y4M PAL-DV chroma siting cannot share one position for both chroma planes.",
@@ -611,19 +627,27 @@ mod tests {
     }
 
     #[test]
-    fn y4m_preserves_undeclared_color_and_siting() -> Result<(), Error> {
-        let header = b"YUV4MPEG2 W2 H2 F30000:1001 Ip C420jpeg XYSCSS=420JPEG\n";
-        let (domain, _, rate) = y4m(&mut Cursor::new(header), GrainPolicy::Skip)?;
-        assert_eq!(domain.chroma_position, None);
-        assert_eq!(domain.matrix, None);
-        assert_eq!(domain.full_range, None);
-        assert_eq!(
-            rate,
-            Some(Rational {
-                num: 30_000,
-                den: 1001
-            })
-        );
+    fn y4m_preserves_declared_and_unknown_siting() -> Result<(), Error> {
+        for (tags, position) in [
+            ("C420jpeg XYSCSS=420JPEG", Some((1, 1))),
+            ("XYSCSS=420JPEG", Some((1, 1))),
+            ("C420mpeg2", Some((0, 0))),
+            ("C420", None),
+            ("C420p10", None),
+        ] {
+            let header = format!("YUV4MPEG2 W2 H2 F30000:1001 Ip {tags}\n");
+            let (domain, _, rate) = y4m(&mut Cursor::new(header), GrainPolicy::Skip)?;
+            assert_eq!(domain.chroma_position, position, "{tags}");
+            assert_eq!(domain.matrix, None);
+            assert_eq!(domain.full_range, None);
+            assert_eq!(
+                rate,
+                Some(Rational {
+                    num: 30_000,
+                    den: 1001
+                })
+            );
+        }
         Ok(())
     }
 
