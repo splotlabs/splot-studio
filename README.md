@@ -68,6 +68,8 @@ Pair a converted file with its verified source (**Compare with Source**), or ope
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
 - **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
 
+For raw planes exported by Studio, copy the `compare_layout` object from the end of the JSON report into **Raw layout (JSON)**. Select the film grain variant recorded in the report's `grain` field. Studio includes the object when one layout can describe all exported outputs. If the object has no clock, use **Assumed index offset** when you know how the outputs correspond.
+
 ## Experiment. And keep notes.
 
 - **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Studio checks estimated disk use against free space, encodes one trial at a time, measures PSNR automatically, and plots comparable trials by size vs. quality without ranking noisy wall-clock times.

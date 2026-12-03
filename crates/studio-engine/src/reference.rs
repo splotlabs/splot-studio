@@ -338,6 +338,11 @@ fn raw(
     Ok((domain, geometry, layout.frame_rate, size))
 }
 
+/// Whether the layout meets the same requirements used when Studio imports it.
+pub(crate) fn supports_raw_layout(layout: &RawReferenceLayout) -> bool {
+    raw(layout, GrainPolicy::Skip).is_ok()
+}
+
 fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
     // Y4mReader prefers C. Omit C from this parse to read the XYSCSS declaration.
     let mut extension = line
