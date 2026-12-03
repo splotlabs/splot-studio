@@ -846,7 +846,7 @@ impl Compare {
             return self.confirm_reference(reading);
         }
         let Reading {
-            mut setup,
+            setup,
             facts: [Some(a), Some(b)],
             codec_revision: Some(codec_revision),
             reference_before_check,
@@ -859,6 +859,17 @@ impl Compare {
         if reference_before_check.is_some_and(|previous| previous != a) {
             return self.fail("The reference changed during import. Select it again.".into());
         }
+        self.accept_read(setup, codec_revision, a, b)
+    }
+
+    fn accept_read(
+        &mut self,
+        mut setup: ComparisonSetup,
+        codec_revision: String,
+        a: SideFacts,
+        b: SideFacts,
+    ) -> Vec<Effect> {
+        let replacing = self.importing_reference();
         if replacing {
             self.notice = None;
             self.notice_is_check = false;
