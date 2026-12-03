@@ -43,6 +43,7 @@ pub(super) struct Report<'a> {
     pub request: &'a MetricRequest,
     pub rows: &'a [MetricRow],
     pub end: &'a MetricEnd,
+    pub inputs_verified: bool,
 }
 
 #[derive(Serialize)]
@@ -323,9 +324,7 @@ impl<'a> Metadata<'a> {
                 measured,
                 completion,
                 failure,
-                // A stop before the first row can leave the inputs unchecked.
-                inputs_verified: matches!(report.end, MetricEnd::Complete)
-                    || (measured != 0 && matches!(report.end, MetricEnd::Cancelled)),
+                inputs_verified: report.inputs_verified,
                 scope: scope(request, measured, Some(report.end)),
             },
             aggregate: Values::of(report.rows, format),

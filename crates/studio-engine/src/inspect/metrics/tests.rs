@@ -79,7 +79,7 @@ fn request(a: &Path, b: &Path) -> Result<MetricRequest, Box<dyn Error>> {
 /// Runs a measurement to its end and checks that the pages hold exactly its rows.
 fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     let mut pages = Vec::new();
-    let (rows, end) = measure(
+    let (rows, end, verified) = measure(
         request,
         &|| false,
         &|| false,
@@ -91,7 +91,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
         },
     )
     .unwrap_or_else(|| unreachable!("the process does not end"));
-    if !matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged) {
+    if verified {
         assert_eq!(pages, rows);
     }
     (rows, end)
@@ -340,8 +340,8 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
         sent += rows.len();
     });
     assert_eq!(
-        full.map(|(rows, end)| (rows.len(), end)),
-        Some((pairs, MetricEnd::Complete))
+        full.map(|(rows, end, verified)| (rows.len(), end, verified)),
+        Some((pairs, MetricEnd::Complete, true))
     );
     assert_eq!(sent, pairs);
     let total = polls.get();
@@ -389,7 +389,10 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
         rows.set(rows.get() + 1);
     });
     assert_eq!(
-        outcome.err().map(|refusal| refusal.code),
+        outcome
+            .and_then(std::convert::identity)
+            .err()
+            .map(|refusal| refusal.code),
         Some(AnalysisFailure::Cancelled)
     );
     assert_eq!(rows.get(), 2);
@@ -407,11 +410,14 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
         &mut |_, _| {},
     )
     .ok_or("the process does not end")?;
-    assert_eq!((full.0.len(), full.1), (4, MetricEnd::Complete));
+    assert_eq!(
+        (full.0.len(), full.1, full.2),
+        (4, MetricEnd::Complete, true)
+    );
     for limit in [0, polls.get() / 2] {
         let polls = Cell::new(0_u32);
         let mut pages = Vec::new();
-        let (rows, end) = measure(
+        let (rows, end, verified) = measure(
             &request,
             &|| {
                 polls.set(polls.get() + 1);
@@ -426,6 +432,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
         )
         .ok_or("the process does not end")?;
         assert_eq!(end, MetricEnd::Cancelled, "{limit}");
+        assert!(verified);
         assert_eq!(pages, rows);
         if limit == 0 {
             assert_eq!(rows, []);
@@ -491,7 +498,7 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     fs::write(&a.path, b"replaced")?;
     assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
     // A stop does not hide a changed input.
-    let (rows, end) = measure(
+    let (rows, end, verified) = measure(
         &request,
         &|| true,
         &|| false,
@@ -500,6 +507,7 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     )
     .ok_or("the process does not end")?;
     assert_eq!(rows, []);
+    assert!(!verified);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
         "{end:?}"
@@ -585,7 +593,7 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
         Some(AnalysisFailure::SourceChanged)
     );
     // The whole measurement ends the same way and keeps no row.
-    let (kept, end) = measure(
+    let (kept, end, verified) = measure(
         &request,
         &|| true,
         &|| false,
@@ -594,6 +602,7 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
     )
     .ok_or("the process does not end")?;
     assert_eq!(kept, []);
+    assert!(!verified);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
         "{end:?}"
@@ -630,6 +639,97 @@ fn reference_session(a: &Path, b: &Path) -> Result<ComparisonSession, Box<dyn Er
     Ok(ComparisonSession::resolve(
         setup, revision, facts_a, facts_b,
     )?)
+}
+
+/// Windows denies replacement while the verified stream handle is open.
+#[cfg(unix)]
+#[test]
+fn replacing_side_b_during_reference_preflight_discards_the_rows() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let reference = b.path.with_file_name("reference.y4m");
+    let session = reference_session(&reference, &b.path)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let replacement = b.path.with_file_name("replacement.ivf");
+    fs::copy(&b.path, &replacement)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&b.path)?.modified()?)?;
+
+    let replaced = Cell::new(false);
+    let (rows, end, verified) = measure(
+        &request,
+        &|| {
+            if !replaced.replace(true) {
+                assert!(fs::rename(&replacement, &b.path).is_ok());
+            }
+            false
+        },
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    )
+    .ok_or("The process ended early.")?;
+    assert!(replaced.get());
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&b.path)?),
+        request.identity.b.fingerprint
+    );
+    assert_eq!(rows, []);
+    assert!(!verified);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
+fn input_verification_can_pass_when_the_measurement_fails() -> TestResult {
+    let a = copy("syn-frame-sef-families-64x64.ivf")?;
+    let b = copy("syn-mlayer2-derived-sef-8bit.obu")?;
+    let mut request = request(&a.path, &b.path)?;
+    request.format.width -= 1;
+    let (rows, end, inputs_verified) = measure(
+        &request,
+        &|| false,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _| {},
+    )
+    .ok_or("The process ended early.")?;
+    assert_eq!(rows, []);
+    assert!(inputs_verified);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            ..
+        }
+    ));
+
+    let report = Report {
+        request: &request,
+        rows: &rows,
+        end: &end,
+        inputs_verified,
+    };
+    let directory = tempfile::tempdir()?;
+    let json_file = directory.path().join("metrics.json");
+    export(
+        &json_file,
+        &report,
+        MetricReportFormat::Json,
+        &|_| Ok(()),
+        &|| false,
+    )?;
+    let data: Value = serde_json::from_slice(&fs::read(json_file)?)?;
+    assert_eq!(data["metadata"]["coverage"]["inputs_verified"], true);
+    assert_eq!(data["metadata"]["coverage"]["completion"], "failed");
+    Ok(())
 }
 
 /// Windows denies writes and replacement while the verified reference handle is open.
@@ -704,7 +804,7 @@ fn a_stop_during_reference_verification_keeps_no_rows() -> TestResult {
     );
 
     let checks = Cell::new(0);
-    let (rows, end) = measure(
+    let (rows, end, verified) = measure(
         &request,
         &|| {
             checks.set(checks.get() + 1);
@@ -717,7 +817,10 @@ fn a_stop_during_reference_verification_keeps_no_rows() -> TestResult {
     )
     .ok_or("The process ended early.")?;
     assert!(checks.get() >= 8);
-    assert_eq!((rows, end), (Vec::new(), MetricEnd::Cancelled));
+    assert_eq!(
+        (rows, end, verified),
+        (Vec::new(), MetricEnd::Cancelled, false)
+    );
 
     // Without a stop, the full read detects the changed tail at the same path,
     // even though the file still has its original length and modification time.
@@ -793,6 +896,7 @@ fn json_and_csv_reports_agree_and_state_policy_and_coverage() -> TestResult {
         request: &request,
         rows: &rows,
         end: &end,
+        inputs_verified: true,
     };
     let directory = tempfile::tempdir()?;
     let (json_file, csv_file) = (
@@ -937,6 +1041,7 @@ fn hostile_names_cannot_become_formulas_or_break_records() -> TestResult {
         request: &request,
         rows: &rows,
         end: &end,
+        inputs_verified: false,
     };
     let directory = tempfile::tempdir()?;
     let (json_file, csv_file) = (
@@ -983,6 +1088,7 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
         request: &request,
         rows: &[],
         end: &MetricEnd::Cancelled,
+        inputs_verified: false,
     };
     let directory = tempfile::tempdir()?;
     let entries = |directory: &Path| fs::read_dir(directory).map(Iterator::count);

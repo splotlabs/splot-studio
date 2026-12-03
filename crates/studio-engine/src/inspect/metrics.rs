@@ -44,9 +44,10 @@ use super::compare::reference_refusal;
 use super::document::{Checked, HashReader, Refusal};
 use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
 use crate::job::Stop;
+use crate::output::FileId;
 use crate::picture::Frame;
 use crate::reference;
-use crate::source::{self, Selection, Source};
+use crate::source::{self, FileChangeStamp, Selection, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
 #[derive(Debug)]
@@ -119,6 +120,7 @@ struct Measured {
     request: MetricRequest,
     rows: Vec<MetricRow>,
     end: MetricEnd,
+    inputs_verified: bool,
 }
 
 impl Archive {
@@ -143,7 +145,7 @@ impl Archive {
                         );
                     },
                 );
-                let Some((rows, end)) = measured else {
+                let Some((rows, end, inputs_verified)) = measured else {
                     // The process ends. The inputs were not checked, so no end is sent.
                     shared.ledger().settle(operation);
                     return;
@@ -157,6 +159,7 @@ impl Archive {
                             request: *request,
                             rows,
                             end: end.clone(),
+                            inputs_verified,
                         },
                     ));
                 }
@@ -196,6 +199,7 @@ impl Archive {
             request: &measured.request,
             rows: &measured.rows,
             end: &measured.end,
+            inputs_verified: measured.inputs_verified,
         };
         let prepared = |partial: &std::path::Path| {
             let event = Event::CompareMetricsExportPrepared {
@@ -216,7 +220,7 @@ impl Archive {
 /// Measures the pairs of `request` in order. `emit` receives the index of
 /// the first row and at most [`MAX_METRIC_ROWS_PER_MESSAGE`] rows.
 ///
-/// The rows that stay valid are returned with the end: all of them for a
+/// The verified rows are returned with the end and input verification status: all of them for a
 /// complete measurement, those before the stop or the failure otherwise,
 /// and none when an input changed. `cancelled` is a stop of this
 /// measurement or the end of the process. `ended` is the end of the process
@@ -228,7 +232,7 @@ pub(super) fn measure(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     emit: &mut dyn FnMut(u64, &[MetricRow]),
-) -> Option<(Vec<MetricRow>, MetricEnd)> {
+) -> Option<(Vec<MetricRow>, MetricEnd, bool)> {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
     let mut reported = Instant::now();
@@ -247,12 +251,12 @@ pub(super) fn measure(
     if ended() {
         return None;
     }
-    let end = match outcome {
+    let inputs_verified = outcome.is_ok();
+    if !inputs_verified {
+        rows.clear();
+    }
+    let end = match outcome.and_then(std::convert::identity) {
         Ok(()) => MetricEnd::Complete,
-        Err(Refusal { code, message, .. }) if code == AnalysisFailure::SourceChanged => {
-            rows.clear();
-            MetricEnd::Failed { code, message }
-        }
         // A stop during reference preflight has no rows. Later stops retain only verified rows.
         Err(Refusal {
             code: AnalysisFailure::Cancelled,
@@ -268,16 +272,17 @@ pub(super) fn measure(
         emit(sent as u64, page);
         sent += page.len();
     }
-    Some((rows, end))
+    Some((rows, end, inputs_verified))
 }
 
+/// Returns the measurement outcome only after both inputs pass verification.
 fn run(
     request: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_row: &mut dyn FnMut(MetricRow),
-) -> Result<(), Refusal> {
+) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
     let identity = &request.identity;
@@ -301,7 +306,7 @@ fn run(
         cancelled,
         stop,
         on_row,
-    );
+    )?;
     // The bytes after the last measured picture are part of the identity.
     // The end of the process ends the read of those bytes. A stop or a
     // failure does not: the rows before it must come from the compared files.
@@ -313,9 +318,6 @@ fn run(
         Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
-    if matches!(&outcome, Err(refusal) if refusal.code == AnalysisFailure::SourceChanged) {
-        return outcome;
-    }
     if let Some(file) = &file_a {
         file.unchanged()?;
     }
@@ -333,11 +335,12 @@ fn run(
             .map_err(|error| reference_refusal(&error))?;
     }
     verified?;
-    match outcome {
-        // A stop can end a read or a decode with another code.
-        Err(_) if cancelled() => Err(cancelled_read()),
-        outcome => outcome,
-    }
+    // A stop can end a read or a decode with another code.
+    Ok(if outcome.is_err() && cancelled() {
+        Err(cancelled_read())
+    } else {
+        outcome
+    })
 }
 
 /// Verifies the reference before reading the first pair. Keep the reader
@@ -381,7 +384,7 @@ fn pairs(
     cancelled: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_row: &mut dyn FnMut(MetricRow),
-) -> Result<(), Refusal> {
+) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
     let mut a = match (stream_a, &identity.a.input) {
@@ -424,7 +427,10 @@ fn pairs(
     });
     // The source is checked after a stop or a failure too.
     a.unchanged()?;
-    measured
+    match measured {
+        Err(error) if error.code == AnalysisFailure::SourceChanged => Err(error),
+        outcome => Ok(outcome),
+    }
 }
 
 fn cancelled_read() -> Refusal {
@@ -459,6 +465,9 @@ fn rest(mut hashed: Hashed<'_>, cancelled: &dyn Fn() -> bool) -> Result<SourceDi
 struct StreamFile {
     side: Side,
     file: File,
+    path: PathBuf,
+    id: FileId,
+    stamp: FileChangeStamp,
     fingerprint: SourceFingerprint,
     digest: SourceDigest,
 }
@@ -483,12 +492,18 @@ impl StreamFile {
         if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
             return Err(changed(side));
         }
-        Ok(Some(Self {
+        let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
+        let verified = Self {
             side,
             file,
+            path,
+            id,
+            stamp: FileChangeStamp::of(&metadata),
             fingerprint: identity.fingerprint,
             digest,
-        }))
+        };
+        verified.unchanged()?;
+        Ok(Some(verified))
     }
 
     fn hashed<'a>(&'a mut self, cancelled: &'a dyn Fn() -> bool) -> Hashed<'a> {
@@ -496,17 +511,16 @@ impl StreamFile {
         HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
     }
 
-    /// The file still has the size and the modification time of the comparison.
+    /// The current path and open handle still identify the same file.
     fn unchanged(&self) -> Result<(), Refusal> {
-        let unchanged = self
-            .file
-            .metadata()
-            .is_ok_and(|after| SourceFingerprint::of(&after) == self.fingerprint);
-        if unchanged {
-            Ok(())
-        } else {
-            Err(changed(self.side))
-        }
+        source::still_verified(
+            &self.path,
+            &self.id,
+            self.fingerprint,
+            &self.file,
+            self.stamp,
+        )
+        .map_err(|_| changed(self.side))
     }
 
     /// The bytes read have the digest of the comparison.
