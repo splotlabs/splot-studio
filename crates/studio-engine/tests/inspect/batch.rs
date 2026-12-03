@@ -20,7 +20,10 @@ fn validate(source: &Path) -> Command {
     }
 }
 
-fn outcome(inspect: &mut Inspect, id: u64) -> Result<BatchOutcome, Box<dyn std::error::Error>> {
+pub(super) fn outcome(
+    inspect: &mut Inspect,
+    id: u64,
+) -> Result<BatchOutcome, Box<dyn std::error::Error>> {
     loop {
         let envelope = inspect.next()?;
         assert_eq!(envelope.request_id, id);
