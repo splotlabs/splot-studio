@@ -223,6 +223,9 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
     );
     let [input]: [CompareInput; 1] = inputs.take().try_into().unwrap_or_else(|_| unreachable!());
     rig.session.compare_input(input, now);
+    rig.settle("the reference import", ANSWER_TIMEOUT, |session| {
+        !session.compare().importing_reference()
+    });
     rig.pick(Side::B, &av2);
     rig.compared("the canonical external reference and AV2 pair");
     rig.window.global::<Comparison>().invoke_set_grain(false);
