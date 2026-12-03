@@ -156,9 +156,8 @@ impl Geometry {
                 }
                 reader.read_exact(row)?;
                 if bytes == 2 {
-                    let samples = row
-                        .chunks_exact(2)
-                        .map(|p| u16::from_le_bytes([p[0], p[1]]));
+                    let (words, _) = row.as_chunks::<2>();
+                    let samples = words.iter().copied().map(u16::from_le_bytes);
                     if samples.clone().any(|sample| u32::from(sample) > peak) {
                         return Err(Error::Sample(ordinal));
                     }
@@ -337,19 +336,17 @@ fn y4m(
     ))
 }
 
-/// Verifies declared numerical domains before comparing a decoded output with
-/// a reference. A post-grain stream can contain outputs with no grain.
+/// Compares the declared reference with the actual decoder output variant.
+/// The reference does not declare grain separately for each output.
 pub(crate) fn check_pair(
     reference: SampleDomain,
     picture: &splot_decode::Picture,
-    grain: GrainPolicy,
 ) -> Result<(), &'static str> {
     use studio_domain::compare::{Compatibility, sample_compatibility};
 
     let decoded = crate::inspect::compare::picture_domain(picture)
         .ok_or("Studio cannot read the sample domain of side B.")?;
-    let applies_grain = grain == GrainPolicy::Apply;
-    let decoded_grain = applies_grain && (decoded.film_grain || reference.film_grain);
+    let decoded_grain = picture.film_grain_state() == splot_decode::FilmGrainState::Applied;
     match sample_compatibility(reference, decoded, reference.film_grain, decoded_grain) {
         Compatibility::Exact { .. } => Ok(()),
         Compatibility::Refused { .. } => {
@@ -606,6 +603,16 @@ mod tests {
             serde_json::from_str::<RawReferenceLayout>(&json.replace("\"full_range\": null, ", ""))
                 .is_err()
         );
+        let extra_format_field = json.replace(
+            r#""chroma": "monochrome""#,
+            r#""chroma": "monochrome", "packing": "msb""#,
+        );
+        assert!(serde_json::from_str::<RawReferenceLayout>(&extra_format_field).is_err());
+        let extra_rate_field = json.replace(
+            r#""frame_rate": null"#,
+            r#""frame_rate": {"num": 24, "den": 1, "start": 10}"#,
+        );
+        assert!(serde_json::from_str::<RawReferenceLayout>(&extra_rate_field).is_err());
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("samples.yuv");
         std::fs::write(
@@ -658,9 +665,9 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     #[test]
-    fn replacement_invalidates_named_reference() -> Result<(), Box<dyn std::error::Error>> {
+    fn verified_reference_rejects_replacement() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("reference.y4m");
         let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04";
@@ -673,8 +680,19 @@ mod tests {
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
         let path_b = directory.path().join("replacement.y4m");
         std::fs::write(&path_b, bytes)?;
-        std::fs::rename(&path_b, &path)?;
-        assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
+        let replacement = std::fs::rename(&path_b, &path);
+        #[cfg(unix)]
+        {
+            replacement?;
+            assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
+        }
+        #[cfg(windows)]
+        {
+            assert!(replacement.is_err());
+            assert_eq!(reader.read_at(0, &|| false)?[0], [1, 2, 3, 4]);
+            drop(reader);
+            std::fs::rename(&path_b, &path)?;
+        }
         Ok(())
     }
 }

@@ -71,12 +71,12 @@ pub(super) fn read_facts(
         DescribeInput::Reference { reference } => {
             Reader::open(reference, None, cancelled, progress)
                 .map(|reader| reader.facts())
-                .map_err(reference_refusal)
+                .map_err(|error| reference_refusal(&error))
         }
     }
 }
 
-pub(super) fn reference_refusal(error: reference::Error) -> Refusal {
+pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
     let code = match error {
         reference::Error::Path | reference::Error::Ordinal(_) => AnalysisFailure::InvalidRequest,
         reference::Error::Changed => AnalysisFailure::SourceChanged,

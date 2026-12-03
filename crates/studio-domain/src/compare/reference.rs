@@ -6,7 +6,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::export::ExportSampleFormat;
-use crate::job::{Rational, WirePath};
+use crate::job::{ChromaLayout, Rational, WirePath};
 use crate::preview::{GrainPolicy, SamplePlane};
 
 /// A local reference file and the sample variant it contains.
@@ -67,6 +67,7 @@ pub struct RawReferenceLayout {
     /// Visible luma height.
     pub height: u32,
     /// The native bit depth and chroma layout.
+    #[serde(deserialize_with = "sample_format")]
     pub sample_format: ExportSampleFormat,
     /// Stored bits per sample, including the unused bits of a word.
     pub storage_bits: u8,
@@ -79,7 +80,7 @@ pub struct RawReferenceLayout {
     /// The number of frames in the file.
     pub frames: u64,
     /// Frames per second for a constant clock starting at zero, if known.
-    #[serde(deserialize_with = "declared")]
+    #[serde(deserialize_with = "frame_rate")]
     pub frame_rate: Option<Rational>,
     /// H.273 color primaries, if known.
     #[serde(deserialize_with = "declared")]
@@ -104,4 +105,30 @@ where
     T: Deserialize<'de>,
 {
     Option::deserialize(deserializer)
+}
+
+fn sample_format<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<ExportSampleFormat, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct DeclaredFormat {
+        bit_depth: u8,
+        chroma: ChromaLayout,
+    }
+
+    let DeclaredFormat { bit_depth, chroma } = DeclaredFormat::deserialize(deserializer)?;
+    Ok(ExportSampleFormat { bit_depth, chroma })
+}
+
+fn frame_rate<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Rational>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Rate {
+        num: u32,
+        den: u32,
+    }
+
+    let rate = Option::<Rate>::deserialize(deserializer)?;
+    Ok(rate.map(|Rate { num, den }| Rational { num, den }))
 }

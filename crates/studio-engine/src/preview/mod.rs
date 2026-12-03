@@ -593,7 +593,7 @@ impl Stopped {
         Self::Unavailable(code, message.into())
     }
 
-    fn from_reference(error: reference::Error) -> Self {
+    fn from_reference(error: &reference::Error) -> Self {
         let code = match error {
             reference::Error::Cancelled => return Self::Superseded,
             reference::Error::Changed => PictureFailure::SourceChanged,
@@ -895,7 +895,7 @@ impl Target {
                     &|| context.superseded(),
                     &mut |read, total| context.progress(PictureStage::Scan, read, Some(total)),
                 )
-                .map_err(Stopped::from_reference)?;
+                .map_err(|error| Stopped::from_reference(&error))?;
                 Ok(Self::Reference(Box::new(ReferencePictures {
                     reader,
                     next: 0,
@@ -929,7 +929,10 @@ impl Target {
     fn check(&self) -> Outcome<()> {
         match self {
             Self::Source(s) => s.check(),
-            Self::Reference(r) => r.reader.unchanged().map_err(Stopped::from_reference),
+            Self::Reference(r) => r
+                .reader
+                .unchanged()
+                .map_err(|error| Stopped::from_reference(&error)),
             Self::Result(r) => r.check(),
         }
     }
@@ -1049,7 +1052,7 @@ impl Target {
                 let planes = r
                     .reader
                     .read_at(ordinal, &|| context.superseded())
-                    .map_err(Stopped::from_reference)?;
+                    .map_err(|error| Stopped::from_reference(&error))?;
                 r.next += 1;
                 let format = r.reader.format();
                 Ok(Some((

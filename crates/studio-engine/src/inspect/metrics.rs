@@ -361,7 +361,7 @@ fn pairs(
                 cancelled,
                 &mut |_, _| {},
             )
-            .map_err(reference_refusal)?;
+            .map_err(|error| reference_refusal(&error))?;
             if reader.format() != request.format {
                 return Err(invalid(
                     "The reference layout changed. Read the comparison again.",
@@ -383,7 +383,7 @@ fn pairs(
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
         if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
-            reference::check_pair(reader.domain(), picture, identity.grain)
+            reference::check_pair(reader.domain(), picture)
                 .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
         }
         let sse = pair_error(
@@ -524,7 +524,7 @@ impl<R: Read> Pictures<R> {
                     return reader
                         .read_at(ordinal, cancelled)
                         .map(Held::Planes)
-                        .map_err(reference_refusal);
+                        .map_err(|error| reference_refusal(&error));
                 }
                 Self::Source(source) => source.next()?,
                 Self::Stream(stream) => stream.next(cancelled)?,
@@ -543,7 +543,9 @@ impl<R: Read> Pictures<R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
-            Self::Reference(reader) => reader.unchanged().map_err(reference_refusal),
+            Self::Reference(reader) => reader
+                .unchanged()
+                .map_err(|error| reference_refusal(&error)),
             Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
             Self::Stream(_) => Ok(()),
         }
