@@ -334,7 +334,7 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
     thread::scope(|scope| {
         let stdout = &mut inspect.stdout;
         let reader = scope.spawn(move || {
-            let result = read_two_progress_then_close(stdout, stdin, sender.clone(), id, size);
+            let result = read_two_progress_then_close(stdout, stdin, &sender, id, size);
             let _ = sender.send(result);
         });
         let result = (|| -> TestResult {
@@ -365,7 +365,7 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
 fn read_two_progress_then_close(
     stdout: &mut ChildStdout,
     stdin: ChildStdin,
-    sender: Sender<Result<(), io::Error>>,
+    sender: &Sender<Result<(), io::Error>>,
     request_id: u64,
     size: u64,
 ) -> Result<(), io::Error> {
