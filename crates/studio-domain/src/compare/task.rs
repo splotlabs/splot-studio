@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::baseline::{Baseline, ComparisonIdentity, Measurement, MeasurementEnd, Regression};
-use super::metrics::{Coverage, MetricRow, Scope};
+use super::metrics::{Coverage, MetricRow, Scope, StructuralMetric};
 use super::{Compatibility, SampleDomain, Side};
 use crate::analysis::AnalysisFailure;
 use crate::task::TaskStatus;
@@ -46,12 +46,24 @@ pub enum MetricDiagnostic {
     MeasurementLimit,
     /// The measurement cannot use the sample format.
     UnsupportedMeasurement,
+    /// One native plane is too small for the selected structural metric.
+    StructuralSize {
+        /// The smallest width and height in samples.
+        minimum: u32,
+    },
     /// The requested range extends past the alignment or contains no matched pair.
     RangeIncomplete,
     /// The file does not exist.
     MissingBaseline,
     /// The file cannot be read or does not conform to the baseline schema.
     InvalidBaseline,
+    /// The requested structural metric differs from the baseline.
+    BaselineMetric {
+        /// The structural metric in the baseline, if any.
+        expected: Option<StructuralMetric>,
+        /// The structural metric in the request, if any.
+        requested: Option<StructuralMetric>,
+    },
     /// The measurement cannot create a baseline under the chosen policy.
     BaselineCoverage,
     /// The expected SSE exceeds the maximum for the measurement.
@@ -79,14 +91,14 @@ pub enum MetricResult {
     Measurement {
         /// Measurement identity, aggregate and coverage.
         measurement: Box<Measurement>,
-        /// Per-pair output ordinals and native-plane SSE.
+        /// Per-pair output ordinals and native-plane scores.
         rows: Vec<MetricRow>,
     },
     /// The measurement was checked against a baseline.
     Regression {
         /// Measurement identity, aggregate and coverage.
         measurement: Box<Measurement>,
-        /// Per-pair output ordinals and native-plane SSE.
+        /// Per-pair output ordinals and native-plane scores.
         rows: Vec<MetricRow>,
         /// The validated baseline, including the reference SSE and threshold.
         baseline: Box<Baseline>,
@@ -139,14 +151,15 @@ impl MetricResult {
             },
             Self::Failure { diagnostic } => match diagnostic {
                 MetricDiagnostic::Input { code, .. } => analysis_status(*code),
-                MetricDiagnostic::Pairing | MetricDiagnostic::MeasurementRefused => {
-                    TaskStatus::Incomparable
-                }
+                MetricDiagnostic::Pairing
+                | MetricDiagnostic::MeasurementRefused
+                | MetricDiagnostic::BaselineMetric { .. } => TaskStatus::Incomparable,
                 MetricDiagnostic::MeasurementLimit
                 | MetricDiagnostic::RangeIncomplete
                 | MetricDiagnostic::BaselineCoverage => TaskStatus::Partial,
                 MetricDiagnostic::BaselineExpectation => TaskStatus::UsageError,
-                MetricDiagnostic::UnsupportedMeasurement => TaskStatus::Unsupported,
+                MetricDiagnostic::UnsupportedMeasurement
+                | MetricDiagnostic::StructuralSize { .. } => TaskStatus::Unsupported,
                 MetricDiagnostic::MissingBaseline => TaskStatus::MissingBaseline,
                 MetricDiagnostic::Cancelled => TaskStatus::Cancelled,
                 MetricDiagnostic::InvalidBaseline

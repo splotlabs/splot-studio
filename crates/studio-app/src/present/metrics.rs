@@ -8,12 +8,12 @@
 use std::fmt::Write as _;
 
 use studio_domain::compare::metrics::{
-    MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope,
-    Scores, policy, scope,
+    MetricEnd, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores,
+    StructuralMetric, StructuralScore, StructuralScores, policy, scope,
 };
 use studio_domain::compare::{ComparisonSession, DescribeInput, InputIdentity};
 
-use super::file_name;
+use super::{chroma, file_name};
 use crate::compare::{Compare, Status};
 use crate::metrics::{Measurement, Metrics, Phase, SavedMetrics, TABLE_ROWS};
 
@@ -22,7 +22,7 @@ pub const GRAPH_WIDTH: f32 = 692.0;
 /// The height of the graph in logical pixels.
 pub const GRAPH_HEIGHT: f32 = 80.0;
 /// The most columns of the graph. A column of more than one row shows the
-/// row with the lowest PSNR.
+/// row with the lowest score.
 pub const GRAPH_COLUMNS: usize = 173;
 
 /// One line of the aggregate table.
@@ -34,6 +34,8 @@ pub struct ValueText {
     pub mse: String,
     /// The PSNR in dB.
     pub psnr: String,
+    /// The structural score, when measured.
+    pub structural: String,
     /// The line in words.
     pub label: String,
 }
@@ -47,15 +49,15 @@ pub struct FrameText {
     pub a: String,
     /// The output ordinal of side B.
     pub b: String,
-    /// The PSNR of Y, U, V and all planes, in dB.
-    pub psnr: [String; 4],
+    /// The scores of Y, U, V and all planes.
+    pub values: [String; 4],
     /// The MSE of all planes.
     pub mse: String,
     /// The whole row in words.
     pub label: String,
 }
 
-/// The graph of the PSNR of all planes over the measured rows.
+/// The graph of the score of all planes over the measured rows.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Graph {
     /// SVG path commands in a [`GRAPH_WIDTH`] by [`GRAPH_HEIGHT`] box.
@@ -88,8 +90,16 @@ pub struct View {
     pub scope: String,
     /// The values are not a score of the whole range.
     pub partial: bool,
+    /// The selected metric cannot measure this pair.
+    pub refusal: String,
+    /// The metric used by the current structural result.
+    pub structural: Option<StructuralMetric>,
+    /// The user can select the pair with the lowest score of a complete measurement.
+    pub can_select_lowest: bool,
     /// The aggregate of the measured rows.
     pub aggregate: Vec<ValueText>,
+    /// The variant and native format of the result.
+    pub policy_summary: String,
     /// The policy of the measures.
     pub policy: Vec<String>,
     /// The graph.
@@ -146,28 +156,87 @@ fn mse_text(error: &SampleError) -> String {
 
 const PLANES: [&str; 3] = ["Y", "U", "V"];
 
-pub(crate) fn aggregate(scores: &Scores, format: &PictureFormat) -> Vec<ValueText> {
-    let line = |plane, error: &SampleError| {
+/// The display name of a structural measure.
+pub(crate) const fn structural_label(metric: StructuralMetric) -> &'static str {
+    match metric {
+        StructuralMetric::SsimWang2004Gaussian11V1 => "SSIM",
+        StructuralMetric::MsSsimWang2003Gaussian11V1 => "MS-SSIM",
+    }
+}
+
+pub(crate) fn structural_text(value: f64) -> String {
+    format!("{value:.6}")
+}
+
+pub(crate) fn aggregate(
+    scores: &Scores,
+    format: &PictureFormat,
+    structural: Option<StructuralScores>,
+) -> Vec<ValueText> {
+    let line = |plane, error: &SampleError, score: Option<StructuralScore>| {
+        let structural_value =
+            score.map_or_else(String::new, |score| structural_text(score.value()));
         let psnr = error.psnr(format.peak());
+        let mut label = format!(
+            "{plane}. Mean squared error: {}. PSNR: {}.",
+            mse_text(error),
+            psnr_words(psnr)
+        );
+        if let Some(measure) = structural {
+            let _ = write!(
+                label,
+                " {}: {structural_value}.",
+                structural_label(measure.metric)
+            );
+        }
         ValueText {
             plane,
             mse: mse_text(error),
             psnr: psnr_text(psnr),
-            label: format!(
-                "{plane}. Mean squared error: {}. PSNR: {}.",
-                mse_text(error),
-                psnr_words(psnr)
-            ),
+            structural: structural_value,
+            label,
         }
     };
     let mut lines: Vec<_> = (0..format.planes())
-        .map(|plane| line(PLANES[plane], &scores.planes[plane]))
+        .map(|plane| {
+            line(
+                PLANES[plane],
+                &scores.planes[plane],
+                structural.and_then(|scores| scores.planes[plane]),
+            )
+        })
         .collect();
-    lines.push(line("All planes", &scores.all));
+    lines.push(line(
+        "All planes",
+        &scores.all,
+        structural.map(|scores| scores.all),
+    ));
     lines
 }
 
 fn frame(index: usize, row: &MetricRow, format: &PictureFormat) -> FrameText {
+    if let Some(scores) = row.structural {
+        let label = structural_label(scores.metric);
+        let all = structural_text(scores.all.value());
+        let [y, u, v] = scores.planes.map(|score| {
+            score.map_or_else(|| "–".to_owned(), |score| structural_text(score.value()))
+        });
+        let mut description = format!(
+            "Picture {} of side A and picture {} of side B. {label} of all planes: {all}.",
+            row.a, row.b
+        );
+        for (plane, score) in PLANES.iter().zip([&y, &u, &v]).take(format.planes()) {
+            let _ = write!(description, " {plane}: {score}.");
+        }
+        return FrameText {
+            index,
+            a: row.a.to_string(),
+            b: row.b.to_string(),
+            values: [y, u, v, all],
+            mse: String::new(),
+            label: description,
+        };
+    }
     let scores = Scores::of(std::slice::from_ref(row), format);
     let peak = format.peak();
     let plane = |at: usize| {
@@ -192,7 +261,7 @@ fn frame(index: usize, row: &MetricRow, format: &PictureFormat) -> FrameText {
         index,
         a: row.a.to_string(),
         b: row.b.to_string(),
-        psnr: [
+        values: [
             psnr_text(plane(0)),
             psnr_text(plane(1)),
             psnr_text(plane(2)),
@@ -217,17 +286,32 @@ fn column_rows(column: usize, columns: usize, rows: usize) -> std::ops::Range<us
     column * rows / columns..(column + 1) * rows / columns
 }
 
-/// The index of the row with the lowest PSNR in each column of the graph.
-fn worst_rows(rows: &[MetricRow], format: &PictureFormat) -> Vec<usize> {
-    let columns = rows.len().min(GRAPH_COLUMNS);
-    (0..columns)
-        .filter_map(|column| {
-            column_rows(column, columns, rows.len()).max_by_key(|at| {
-                // The first of equal rows.
-                (error(&rows[*at], format), std::cmp::Reverse(*at))
-            })
-        })
-        .collect()
+/// The first row with the lowest score in the range.
+pub(crate) fn worst_row(
+    range: std::ops::Range<usize>,
+    rows: &[MetricRow],
+    request: &MetricRequest,
+) -> Option<usize> {
+    if request.structural.is_some() {
+        let score = |at: usize| rows[at].structural.map_or(f64::INFINITY, |s| s.all.value());
+        range.min_by(|a, b| score(*a).total_cmp(&score(*b)))
+    } else {
+        range.min_by_key(|at| std::cmp::Reverse(error(&rows[*at], &request.format)))
+    }
+}
+
+/// The lowest score of a complete measurement.
+#[must_use]
+pub fn lowest_row(metrics: &Metrics) -> Option<usize> {
+    let measurement = metrics.measurement()?;
+    if measurement.end() != Some(&MetricEnd::Complete) {
+        return None;
+    }
+    worst_row(
+        0..measurement.rows().len(),
+        measurement.rows(),
+        measurement.request(),
+    )
 }
 
 /// The row that the graph shows at `share` of its width.
@@ -235,47 +319,76 @@ fn worst_rows(rows: &[MetricRow], format: &PictureFormat) -> Vec<usize> {
 #[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
 pub fn row_at(metrics: &Metrics, share: f32) -> Option<usize> {
     let measurement = metrics.measurement()?;
-    let worst = worst_rows(measurement.rows(), &measurement.request().format);
-    let last = worst.len().checked_sub(1)?;
+    let rows = measurement.rows();
+    let columns = rows.len().min(GRAPH_COLUMNS);
+    let last = columns.checked_sub(1)?;
     #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
     // The share is clamped to 0..1 and there are at most GRAPH_COLUMNS columns.
-    let column = (share.clamp(0.0, 1.0) * worst.len() as f32) as usize;
-    worst.get(column.min(last)).copied()
+    let column = (share.clamp(0.0, 1.0) * columns as f32) as usize;
+    worst_row(
+        column_rows(column.min(last), columns, rows.len()),
+        rows,
+        measurement.request(),
+    )
 }
 
 #[allow(clippy::cast_precision_loss)] // At most `GRAPH_COLUMNS` columns.
-fn graph(rows: &[MetricRow], format: &PictureFormat, selected: Option<usize>) -> Graph {
-    let worst = worst_rows(rows, format);
-    if worst.is_empty() {
+fn graph(rows: &[MetricRow], request: &MetricRequest, selected: Option<usize>) -> Graph {
+    let columns = rows.len().min(GRAPH_COLUMNS);
+    if columns == 0 {
         return Graph::default();
     }
-    let peak = format.peak();
-    let values: Vec<Psnr> = worst
-        .iter()
-        .map(|at| {
-            Scores::of(std::slice::from_ref(&rows[*at]), format)
-                .all
-                .psnr(peak)
+    let psnr = |row: &MetricRow| {
+        let score = Scores::of(std::slice::from_ref(row), &request.format)
+            .all
+            .psnr(request.format.peak());
+        match score {
+            Psnr::Decibels(value) => Some(value),
+            Psnr::Infinite => Some(f64::INFINITY),
+            Psnr::Unavailable => None,
+        }
+    };
+    let values: Option<Vec<f64>> = (0..columns)
+        .map(|column| {
+            let row = &rows[worst_row(column_rows(column, columns, rows.len()), rows, request)?];
+            if request.structural.is_some() {
+                row.structural.map(|scores| scores.all.value())
+            } else {
+                psnr(row)
+            }
         })
         .collect();
-    let finite = || values.iter().filter_map(|value| value.decibels());
-    let identical = values.contains(&Psnr::Infinite);
-    let (low, high) = finite().fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
-        (low.min(value), high.max(value))
-    });
-    let caption = if low.is_finite() {
+    let Some(values) = values else {
+        return Graph::default();
+    };
+    let (low, high) = values
+        .iter()
+        .copied()
+        .filter(|value| value.is_finite())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(low, high), value| {
+            (low.min(value), high.max(value))
+        });
+    let (mut caption, bottom, top) = if let Some(metric) = request.structural {
+        let maximum = 1.0;
+        let bottom = ((low * 100.0).floor() / 100.0).min(maximum - 0.01);
+        let top = ((high * 100.0).ceil() / 100.0).max(bottom + 0.01);
+        let name = structural_label(metric);
+        (
+            format!(
+                "{name} of all planes for each measured pair. Bottom edge: {bottom:.2}. Top edge: {top:.2}."
+            ),
+            bottom,
+            top,
+        )
+    } else if low.is_finite() {
         let (bottom, top) = (low.floor(), high.ceil().max(low.floor() + 1.0));
-        let mut caption = format!(
-            "PSNR of all planes for each measured pair, in dB. Bottom edge: {bottom} dB. Top edge: {top} dB."
-        );
-        if worst.len() < rows.len() {
-            caption.push_str(" Each column shows the lowest value of its pairs.");
-        }
-        if identical {
-            caption
-                .push_str(" Identical pictures have an infinite PSNR. They are at the top edge.");
-        }
-        (caption, bottom, top)
+        (
+            format!(
+                "PSNR of all planes for each measured pair, in dB. Bottom edge: {bottom} dB. Top edge: {top} dB."
+            ),
+            bottom,
+            top,
+        )
     } else {
         (
             "All measured pictures are identical. PSNR is infinite.".to_owned(),
@@ -283,13 +396,16 @@ fn graph(rows: &[MetricRow], format: &PictureFormat, selected: Option<usize>) ->
             1.0,
         )
     };
-    let (caption, bottom, top) = caption;
-    let columns = worst.len();
+    if columns < rows.len() {
+        caption.push_str(" Each column shows the lowest value of its pairs.");
+    }
+    if request.structural.is_none() && low.is_finite() && values.contains(&f64::INFINITY) {
+        caption.push_str(" Identical pictures have an infinite PSNR. They are at the top edge.");
+    }
     let mut commands = String::new();
     #[allow(clippy::cast_possible_truncation)] // Pixel coordinates.
-    let height = |value: Psnr| match value.decibels() {
-        Some(value) => 1.0 + ((top - value) / (top - bottom)) as f32 * (GRAPH_HEIGHT - 2.0),
-        None => 1.0,
+    let height = |value: f64| {
+        1.0 + ((top - value) / (top - bottom)).clamp(0.0, 1.0) as f32 * (GRAPH_HEIGHT - 2.0)
     };
     for (column, value) in values.iter().enumerate() {
         let y = height(*value);
@@ -380,9 +496,58 @@ fn end_text(end: &MetricEnd, measured: u64, total: &str) -> (String, bool) {
     }
 }
 
-pub(crate) fn policy_lines(format: &PictureFormat) -> Vec<String> {
+pub(crate) fn structural_policy_lines(
+    metric: StructuralMetric,
+    format: &PictureFormat,
+) -> Vec<String> {
+    let policy = metric.policy(format);
+    let mut lines = vec![
+        format!("{} · {}", policy.name, policy.id),
+        format!("Implementation: {}.", policy.implementation),
+        format!(
+            "Gaussian window: {} × {}, σ = {}. K1 = {}, K2 = {}. Peak = {}.",
+            policy.window_side, policy.window_side, policy.sigma, policy.k1, policy.k2, policy.peak
+        ),
+        policy.sample_range.to_owned(),
+        policy.edges.to_owned(),
+        policy.covariance.to_owned(),
+        policy.plane_aggregation.to_owned(),
+        policy.plane_weighting.to_owned(),
+        policy.stream_aggregation.to_owned(),
+    ];
+    if let Some(scales) = policy.multiscale {
+        let weights = scales.weights.map(|weight| weight.to_string()).join(", ");
+        lines.extend([
+            format!(
+                "{} scales. Weights: {weights}. Minimum plane size: {} × {}.",
+                scales.scale_count, scales.minimum_plane_side, scales.minimum_plane_side
+            ),
+            scales.downsampling.to_owned(),
+            scales.scale_components.to_owned(),
+            scales.negative_terms.to_owned(),
+        ]);
+    }
+    lines
+}
+
+fn policy_summary(request: &MetricRequest) -> String {
+    let metric = request
+        .structural
+        .map_or("MSE / PSNR", StructuralMetric::name);
+    let format = request.format;
+    format!(
+        "{metric} · {} × {} · {}-bit {}",
+        format.width,
+        format.height,
+        format.bit_depth,
+        chroma(format.chroma)
+    )
+}
+
+pub(crate) fn policy_lines(request: &MetricRequest) -> Vec<String> {
+    let format = &request.format;
     let policy = policy(format);
-    vec![
+    let mut lines = vec![
         format!(
             "{}-bit samples: the peak is {}. {}",
             format.bit_depth, policy.peak, policy.sample_range
@@ -390,7 +555,27 @@ pub(crate) fn policy_lines(format: &PictureFormat) -> Vec<String> {
         policy.plane_weighting.to_owned(),
         policy.aggregation.to_owned(),
         policy.area.to_owned(),
-    ]
+    ];
+    if let Some(metric) = request.structural {
+        if let Some([a, b]) = request.native_domains {
+            let range = |full_range| match full_range {
+                Some(true) => "full range",
+                Some(false) => "limited range",
+                None => "range not declared",
+            };
+            lines.push(format!(
+                "Native format: {} × {}, {}-bit, {}. Side A: {}. Side B: {}.",
+                format.width,
+                format.height,
+                format.bit_depth,
+                chroma(format.chroma),
+                range(a.full_range),
+                range(b.full_range)
+            ));
+        }
+        lines.extend(structural_policy_lines(metric, format));
+    }
+    lines
 }
 
 /// A measurement that the journal or an investigation file kept. It has no
@@ -409,10 +594,12 @@ fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession)
         "Saved measurement. {status} Measure again to see each pair or to export a report."
     );
     view.problem = problem;
-    view.policy = policy_lines(format);
+    view.policy_summary = policy_summary(request);
+    view.policy = policy_lines(request);
+    view.structural = request.structural;
     if saved.measured > 0 {
         (view.scope, view.partial) = scope_text(request, saved.measured, Some(&saved.end));
-        view.aggregate = aggregate(&saved.scores(), format);
+        view.aggregate = aggregate(&saved.scores(), format, saved.structural);
     }
     view
 }
@@ -453,17 +640,20 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     };
     view.available = true;
     let Some(measurement) = metrics.measurement() else {
-        // Say why no measurement can start, before the user asks for one.
-        match MetricRequest::of(session, MetricRange::All) {
+        let next = metrics.request(session);
+        view.can_measure = next.is_ok();
+        if let Some(saved) = metrics.saved() {
+            view.refusal = next
+                .err()
+                .map_or_else(String::new, |refusal| refusal.to_string());
+            return saved_view(view, saved, session);
+        }
+        match next {
             Ok(request) => {
-                view.can_measure = true;
                 view.status = format!(
                     "Not measured. A measurement decodes both sides and compares {}.",
                     pairs(request.coverage.pairs)
                 );
-                if let Some(saved) = metrics.saved() {
-                    return saved_view(view, saved, session);
-                }
             }
             Err(refusal) => {
                 view.status = format!("Quality metrics are not available. {refusal}");
@@ -473,6 +663,12 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
         return view;
     };
     let request = measurement.request();
+    if request.structural != metrics.structural() {
+        view.refusal = metrics
+            .request(session)
+            .err()
+            .map_or_else(String::new, |refusal| refusal.to_string());
+    }
     let (rows, format) = (measurement.rows(), &request.format);
     (view.status, view.problem) = status(measurement);
     if measurement.end().is_some() && !measurement.held() {
@@ -481,20 +677,27 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
     }
     view.running = measurement.active();
     view.can_stop = *measurement.phase() == Phase::Running;
-    view.can_measure = !view.running;
+    view.can_measure = !view.running && view.refusal.is_empty();
     #[allow(clippy::cast_precision_loss)] // A share for a progress bar.
     {
         view.progress = rows.len() as f32 / request.coverage.pairs.max(1) as f32;
     }
     view.can_export = metrics.can_export();
-    view.policy = policy_lines(format);
+    view.policy_summary = policy_summary(request);
+    view.policy = policy_lines(request);
+    view.structural = request.structural;
     if rows.is_empty() {
         return view;
     }
     (view.scope, view.partial) = scope_text(request, rows.len() as u64, measurement.end());
-    view.aggregate = aggregate(&Scores::of(rows, format), format);
+    view.aggregate = aggregate(
+        &Scores::of(rows, format),
+        format,
+        measurement.structural_scores(),
+    );
+    view.can_select_lowest = measurement.end() == Some(&MetricEnd::Complete);
     let selected = metrics.selected().filter(|at| *at < rows.len());
-    view.graph = graph(rows, format, selected);
+    view.graph = graph(rows, request, selected);
     let first = selected.unwrap_or(0) / TABLE_ROWS * TABLE_ROWS;
     let last = (first + TABLE_ROWS).min(rows.len());
     view.frames = (first..last)

@@ -18,7 +18,7 @@ publish = false
 studio-domain = { path = "crates/studio-domain" }
 
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 thiserror = "2"
 # Engine only. Use one Splot release tag for all five dependencies.

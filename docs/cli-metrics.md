@@ -20,6 +20,25 @@ each native sample. It uses `2^bit_depth - 1` as the peak. The engine applies no
 crop, scale, depth change or colour conversion. JSON reports use a tagged
 `infinite` PSNR for identical samples.
 
+Use `--metric ssim` or `--metric ms-ssim` with `measure` to include a
+structural score. Include the same option with `regress` when the baseline
+includes a structural metric. The regression threshold still applies to
+MSE or PSNR.
+
+```sh
+splot-studio-engine measure reference.ivf candidate.ivf --metric ssim --json --report ssim.json
+splot-studio-engine measure reference.ivf candidate.ivf --metric ms-ssim --json
+```
+
+The structural variants use 11 × 11 Gaussian windows with σ = 1.5. They
+include only windows that fit inside the plane. They measure native code
+values with a peak of `2^bit_depth - 1`. Each plane needs at least 11 × 11
+samples for SSIM or 176 × 176 samples for MS-SSIM. MS-SSIM uses five scales.
+An input below the size limit returns `unsupported` with the minimum plane
+size. The JSON includes the exact variant, its full policy, both native sample
+domains, the measured coverage and the per-plane and combined scores. The combined score weights each plane by its
+native sample count. The aggregate gives each measured pair the same weight.
+
 `--range FIRST:LAST` selects inclusive, zero-based alignment rows for `measure`
 and `regress`. A baseline uses complete coverage of both streams by default.
 Select `--coverage matched-pairs` during baseline creation to accept complete
@@ -63,8 +82,8 @@ If publication fails, the JSON result retains its measurement and reports
 means the engine installed the file and could not sync the directory. A value
 of `installation_unconfirmed` means the file can already exist. Check the
 destination before you retry.
-Metric reports contain each measured pair's output ordinals and plane SSE,
-and omit paths. Reports have a 16 MiB limit. The engine checks the JSON size
+Metric reports contain each measured pair's output ordinals and native-plane
+scores. Reports omit paths. Reports have a 16 MiB limit. The engine checks the JSON size
 before publication. An oversized JSON result returns `result_encoding`.
 Use a smaller range for larger measurements. `--cancel-stdin` cancels on one byte
 or end of input. On Unix,

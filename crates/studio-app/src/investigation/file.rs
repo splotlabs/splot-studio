@@ -5,8 +5,9 @@
 //! view record ([`JournalView`]: the documents and their views, the
 //! comparison, the notes, the bookmarks and the last quality measurement)
 //! and where it was saved. Format 3 adds the measurement. Format 7 adds
-//! the experiment. Format 8 adds the published file of an encode job. A
-//! file of an older format opens without them.
+//! the experiment. Format 8 adds the published file of an encode job.
+//! Format 9 adds structural quality policies and measurements. Older
+//! formats open with the data their versions support.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -61,8 +62,9 @@ use crate::recovery::{self, RestoredView};
 /// picture view of the comparison.
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
-/// native identity and digest.
-pub const VERSION: u32 = 8;
+/// native identity and digest. Format 9 adds structural quality policies
+/// and measurements to Compare and experiments.
+pub const VERSION: u32 = 9;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -574,6 +576,22 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     if version < 8 && encode_jobs(&file.view).any(|job| job.file.is_some()) {
         return Err(FileError::Limit(
             "a published file in a format that has none",
+        ));
+    }
+    let structural = |metrics: &SavedMetrics| metrics.request.structural.is_some();
+    if version < 9
+        && (file.view.metrics.as_ref().is_some_and(structural)
+            || file.view.experiment.as_ref().is_some_and(|experiment| {
+                experiment.structural.is_some()
+                    || experiment
+                        .trials
+                        .iter()
+                        .filter_map(|trial| trial.metrics.as_ref())
+                        .any(structural)
+            }))
+    {
+        return Err(FileError::Limit(
+            "a structural quality metric in a format that has none",
         ));
     }
     Ok(())

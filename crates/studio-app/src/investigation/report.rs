@@ -156,7 +156,7 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
     let identity = session.identity();
     let not_applicable = "Metrics: not applicable. The files, the codec, the film grain policy \
                           or the alignment changed after the measurement. Measure again.";
-    let (state, request, scores, end) = match (metrics.measurement(), metrics.saved()) {
+    let (state, request, scores, structural, end) = match (metrics.measurement(), metrics.saved()) {
         (Some(m), _) if identity.as_ref() == Some(&m.request().identity) => {
             let request = m.request();
             let measured = m.rows().len() as u64;
@@ -179,6 +179,7 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
                 state,
                 request,
                 Scores::of(m.rows(), &request.format),
+                m.structural_scores(),
                 m.end(),
             )
         }
@@ -189,7 +190,13 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
                  and the alignment are the same. Studio did not measure it in this session.",
                 ended(&saved.end, saved.measured, &total)
             );
-            (state, &saved.request, saved.scores(), Some(&saved.end))
+            (
+                state,
+                &saved.request,
+                saved.scores(),
+                saved.structural,
+                Some(&saved.end),
+            )
         }
         (None, None) => {
             let _ = writeln!(text, "    Metrics: not computed.");
@@ -217,12 +224,21 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
     if scores.pairs > 0 {
         let (scope, _) = compare_metrics::scope_text(request, scores.pairs, end);
         let _ = writeln!(text, "    Scope: {scope}");
-        for line in compare_metrics::aggregate(&scores, &request.format) {
+        for line in compare_metrics::aggregate(&scores, &request.format, structural) {
             let _ = writeln!(text, "    Aggregate. {}", line.label);
         }
     }
-    for line in compare_metrics::policy_lines(&request.format) {
+    for line in compare_metrics::policy_lines(request) {
         let _ = writeln!(text, "    Policy: {line}");
+    }
+    if let Some(metric) = request.structural {
+        let policy = metric.policy(&request.format);
+        let _ = writeln!(
+            text,
+            "    Method: {}
+    Reference: {}",
+            policy.method, policy.reference
+        );
     }
 }
 
