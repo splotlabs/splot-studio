@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -790,9 +791,17 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
+    // Further back: the actions of side B and its Choose File. Side A is the
+    // source. Its actions are disabled, so the focus passes them.
+    assert_eq!(rig.back(Key::Return), [Input::Reencode(Side::B)]);
+    assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::PickReference]);
+    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
+    assert_eq!(rig.sent(), [] as [PictureInput; 0]);
     // Further back: the sample inspector, the row slider, the picture and
     // the toolbar. Each control answers its keys.
-    rig.sent();
     assert_eq!(
         rig.back_to_pictures(Key::Return),
         [PictureInput::ClearSample],
@@ -887,16 +896,6 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         rig.back_to_pictures(Key::DownArrow),
         [PictureInput::Mode(1)]
     );
-    // Further back: the actions of side B and its Choose File. Side A is the
-    // source. Its actions are disabled, so the focus passes them.
-    rig.inputs.borrow_mut().clear();
-    assert_eq!(rig.back(Key::Return), [Input::Reencode(Side::B)]);
-    assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
-    assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
-    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
-    assert_eq!(rig.back(Key::Return), [Input::PickReference]);
-    assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
-    assert_eq!(rig.sent(), [] as [PictureInput; 0]);
     // Focus Viewer toggles on and Escape restores the surrounding compare chrome.
     rig.area().set_focus_viewer(true);
     assert!(rig.area().get_focus_viewer());
@@ -1810,10 +1809,21 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     });
     assert!(at_view, "The viewer toolbar must be available after Escape");
 
-    // Cancel and Copy Layout Example are between View and Import.
-    rig.press(Key::Backtab);
-    rig.press(Key::Backtab);
-    let submitted = rig.back(" ");
+    // The setup follows the viewer. Reach Import without activating
+    // the intervening controls.
+    let window = WindowInner::from_pub(rig.window.window());
+    let at_import = (0..40).any(|_| {
+        rig.press(Key::Tab);
+        window
+            .focus_item
+            .borrow()
+            .upgrade()
+            .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label))
+            .is_some_and(|label| label == "Import")
+    });
+    assert!(at_import, "Reference Import must be available after Escape");
+    rig.press(Key::Return);
+    let submitted: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
     assert_eq!(submitted, [expected]);
     submitted
         .into_iter()
