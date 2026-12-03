@@ -6,7 +6,8 @@ use crate::analysis::AnalysisFailure;
 use crate::compare::metrics::{
     Coverage, MAX_METRIC_PAIRS, MAX_METRIC_ROWS_PER_MESSAGE, METRICS_SCHEMA, MetricEnd,
     MetricRange, MetricRefusal, MetricRequest, MetricRow, PairRun, PictureFormat, Psnr,
-    SampleError, Scope, Scores, plane_names, policy, scope,
+    SampleError, Scope, Scores, StructuralMetric, StructuralScore, StructuralScoreError,
+    StructuralScores, plane_names, policy, scope,
 };
 use crate::protocol::{Envelope, Event, MAX_MESSAGE_BYTES};
 
@@ -92,6 +93,7 @@ fn planes_keep_their_own_sample_counts() {
         a: 0,
         b: 0,
         sse: [4, 9, 0],
+        structural: None,
     };
     let scores = Scores::of(&[row], &small);
     assert_eq!(scores.planes[0].mse(), Some(1.0));
@@ -120,6 +122,7 @@ fn the_aggregate_sums_the_error_before_the_conversion() {
         a: 0,
         b: 0,
         sse: [sse, 0, 0],
+        structural: None,
     };
     let rows = [row(1), row(100)];
     let scores = Scores::of(&rows, &mono);
@@ -430,6 +433,7 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
             a: u64::MAX,
             b: u64::MAX,
             sse: [u64::MAX; 3],
+            structural: None,
         };
         MAX_METRIC_ROWS_PER_MESSAGE
     ];
@@ -438,6 +442,34 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
         Event::CompareMetricRows {
             first: u64::MAX,
             rows,
+        },
+    );
+    assert!(serde_json::to_vec(&page)?.len() < MAX_MESSAGE_BYTES as usize);
+
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    let structural = MetricRequest::of_with_structural(
+        &offset_session(10, 8, 3),
+        MetricRange::All,
+        Some(metric),
+    )?;
+    let long_score = StructuralScore::try_from(-f64::MIN_POSITIVE)?;
+    let page = Envelope::new(
+        u64::MAX,
+        Event::CompareMetricRows {
+            first: u64::MAX,
+            rows: vec![
+                MetricRow {
+                    a: u64::MAX,
+                    b: u64::MAX,
+                    sse: [u64::MAX; 3],
+                    structural: Some(StructuralScores {
+                        metric,
+                        planes: [Some(long_score); 3],
+                        all: long_score,
+                    }),
+                };
+                structural.rows_per_message()
+            ],
         },
     );
     assert!(serde_json::to_vec(&page)?.len() < MAX_MESSAGE_BYTES as usize);
@@ -452,12 +484,61 @@ fn rows_and_requests_fit_one_message() -> Result<(), Box<dyn std::error::Error>>
         MAX_ALIGNMENT_SEGMENTS
     ];
     let text = serde_json::to_string(&request)?;
+    assert!(!text.contains("structural") && !text.contains("native_domains"));
     assert!(
         text.len() < MAX_MESSAGE_BYTES as usize / 2,
         "{}",
         text.len()
     );
     assert_eq!(serde_json::from_str::<MetricRequest>(&text)?, request);
+    let text = serde_json::to_string(&structural)?;
+    assert_eq!(serde_json::from_str::<MetricRequest>(&text)?, structural);
+    Ok(())
+}
+
+#[test]
+fn structural_scores_require_the_same_policy_and_planes() -> Result<(), Box<dyn std::error::Error>>
+{
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    let session = offset_session(2, 2, 0);
+    let request = MetricRequest::of_with_structural(&session, MetricRange::All, Some(metric))?;
+    let row = |a, values: [f64; 3]| {
+        let planes = values.map(|score| StructuralScore::try_from(score).ok());
+        MetricRow {
+            a,
+            b: a,
+            sse: [0; 3],
+            structural: StructuralScores::from_planes(metric, planes, &request.format),
+        }
+    };
+    let rows = [row(0, [1.0, 0.0, -0.5]), row(1, [0.0, 1.0, 0.5])];
+    assert!(rows.iter().all(|row| request.accepts_row(row)));
+    let combined = StructuralScores::of(metric, &rows, &request.format).ok_or("scores")?;
+    assert_eq!(
+        combined
+            .planes
+            .map(|score| score.map(StructuralScore::value)),
+        [Some(0.5), Some(0.5), Some(0.0)]
+    );
+    assert!((combined.all.value() - 5.0 / 12.0).abs() < 1e-12);
+    let mut broken = rows[0];
+    if let Some(scores) = &mut broken.structural {
+        scores.all = StructuralScore::try_from(1.0)?;
+    }
+    assert!(!request.accepts_row(&broken));
+    assert!(StructuralScores::of(metric, &[broken], &request.format).is_none());
+    assert!(StructuralScores::of(metric, &[], &request.format).is_none());
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.01, 1.01] {
+        assert_eq!(
+            StructuralScore::try_from(invalid),
+            Err(StructuralScoreError)
+        );
+    }
+    assert!(serde_json::from_str::<StructuralScore>("1.01").is_err());
+    assert!(serde_json::from_str::<StructuralMetric>("\"ssim_wang2004_gaussian11_v2\"").is_err());
+    let mut wrong_schema = request.clone();
+    wrong_schema.schema = METRICS_SCHEMA;
+    assert!(wrong_schema.validate().is_err());
     Ok(())
 }
 

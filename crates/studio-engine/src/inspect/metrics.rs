@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The sample error of the matched pictures of a comparison.
+//! The quality metrics of the matched pictures of a comparison.
 //!
 //! Both sides are read once, in display order, each through the reader that
 //! made its facts: a source through the reader of an encode job, a stream
@@ -19,6 +19,7 @@
 //! The process keeps the rows of its newest measurement for the report.
 
 mod report;
+mod structural;
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
@@ -28,22 +29,23 @@ use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use splot_core::stream_reader::TemporalUnitReader;
-use splot_decode::{DataProps, Decoder, Picture, SendStatus};
+use splot_decode::{DataProps, Decoder, FilmGrainState, Picture, SendStatus};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::{
-    MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricReportFormat, MetricRequest, MetricRow,
-    PictureFormat,
+    MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
+    StructuralScore, StructuralScores,
 };
-use studio_domain::compare::{DescribeInput, InputIdentity, Side};
+use studio_domain::compare::{DescribeInput, InputIdentity, SampleDomain, Side};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 
+use super::compare::{picture_domain, source_domain};
 use super::document::{Checked, HashReader, Refusal};
 use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
 use crate::job::Stop;
-use crate::picture::Frame;
+use crate::picture::{Frame, Plane};
 use crate::source::{self, Selection, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
@@ -141,11 +143,17 @@ impl Archive {
                         );
                     },
                 );
-                let Some((rows, end)) = measured else {
+                let Some((rows, mut end)) = measured else {
                     // The process ends. The inputs were not checked, so no end is sent.
                     shared.ledger().settle(operation);
                     return;
                 };
+                // A cancellation that precedes the terminal answer prevents a complete result.
+                let mut ledger = shared.ledger();
+                if end == MetricEnd::Complete && ledger.is_cancelled(operation) {
+                    end = MetricEnd::Cancelled;
+                }
+                ledger.settle(operation);
                 let measured = rows.len() as u64;
                 // A report is made from a request that passed the checks only.
                 if request.validate().is_ok() {
@@ -158,9 +166,6 @@ impl Archive {
                         },
                     ));
                 }
-                // Serialize the terminal answer with a late cancel.
-                let mut ledger = shared.ledger();
-                ledger.settle(operation);
                 shared.send(id, Event::CompareMeasured { measured, end });
                 drop(ledger);
             }
@@ -212,7 +217,7 @@ impl Archive {
 }
 
 /// Measures the pairs of `request` in order. `emit` receives the index of
-/// the first row and at most [`MAX_METRIC_ROWS_PER_MESSAGE`] rows.
+/// the first row and at most [`MetricRequest::rows_per_message`] rows.
 ///
 /// The rows that stay valid are returned with the end: all of them for a
 /// complete measurement, those before the stop or the failure otherwise,
@@ -229,13 +234,12 @@ pub(super) fn measure(
 ) -> Option<(Vec<MetricRow>, MetricEnd)> {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
+    let rows_per_message = request.rows_per_message();
     let mut reported = Instant::now();
     let outcome = run(request, cancelled, ended, stop, &mut |row| {
         rows.push(row);
         let waiting = rows.len() - sent;
-        if waiting >= MAX_METRIC_ROWS_PER_MESSAGE
-            || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL)
-        {
+        if waiting >= rows_per_message || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL) {
             emit(sent as u64, &rows[sent..]);
             sent = rows.len();
             reported = Instant::now();
@@ -261,7 +265,7 @@ pub(super) fn measure(
     for page in rows
         .get(sent..)
         .unwrap_or_default()
-        .chunks(MAX_METRIC_ROWS_PER_MESSAGE)
+        .chunks(rows_per_message)
     {
         emit(sent as u64, page);
         sent += page.len();
@@ -340,13 +344,19 @@ fn pairs(
 ) -> Result<(), Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
+    let [domain_a, domain_b] = request
+        .native_domains
+        .map_or([None; 2], |domains| domains.map(Some));
     let mut a = match (stream_a, &identity.a.input) {
         (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
             StreamSide::new(hashed, identity.grain, *selection)?,
         )),
-        (_, DescribeInput::Source { source }) => {
-            Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
-        }
+        (_, DescribeInput::Source { source }) => Pictures::Source(Box::new(SourceSide::open(
+            source,
+            &request.format,
+            domain_a,
+            stop,
+        )?)),
         (None, DescribeInput::Stream { .. }) => return Err(invalid("Side A has no file.")),
     };
     let DescribeInput::Stream { selection, .. } = &identity.b.input else {
@@ -360,14 +370,34 @@ fn pairs(
     let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
-        let sse = pair_error(
-            &held_a.frame(Side::A, &request.format)?,
-            &held_b.frame(Side::B, &request.format)?,
-        )?;
+        if request.structural.is_some()
+            && identity.grain == GrainPolicy::Apply
+            && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
+        {
+            let states = (a.film_grain_state(), b.film_grain_state());
+            if !matches!(
+                states,
+                (FilmGrainState::None, FilmGrainState::None)
+                    | (FilmGrainState::Applied, FilmGrainState::Applied)
+            ) {
+                return Err(Refusal::new(
+                    AnalysisFailure::Unsupported,
+                    "Film grain must be applied on both outputs or signaled on neither.",
+                ));
+            }
+        }
+        let frame_a = held_a.frame(Side::A, &request.format, domain_a)?;
+        let frame_b = held_b.frame(Side::B, &request.format, domain_b)?;
+        let sse = pair_error(&frame_a, &frame_b)?;
+        let structural = request
+            .structural
+            .map(|metric| pair_structural(metric, &request.format, &frame_a, &frame_b, cancelled))
+            .transpose()?;
         on_row(MetricRow {
             a: ordinal_a,
             b: ordinal_b,
             sse,
+            structural,
         });
         Ok(())
     });
@@ -518,13 +548,38 @@ impl<R: Read> Pictures<R> {
 
 impl Held {
     /// The planes, when the picture has the format of the comparison.
-    fn frame(&self, side: Side, format: &PictureFormat) -> Result<Frame<'_>, Refusal> {
+    fn frame(
+        &self,
+        side: Side,
+        format: &PictureFormat,
+        domain: Option<SampleDomain>,
+    ) -> Result<Frame<'_>, Refusal> {
         let sizes = format
             .plane_sizes()
             .map(|(width, height)| (width as usize, height as usize));
         let frame = match self {
             Self::Planes(planes) => Frame::packed(planes, sizes, format.bit_depth),
-            Self::Picture(picture) => stream::frame(picture),
+            Self::Picture(picture) => {
+                if let Some(expected) = domain {
+                    let matches = picture_domain(picture).is_some_and(|actual| {
+                        // The comparison records whether any output signals film grain.
+                        SampleDomain {
+                            film_grain: expected.film_grain,
+                            ..actual
+                        } == expected
+                            && (!actual.film_grain || expected.film_grain)
+                    });
+                    if !matches {
+                        return Err(Refusal::new(
+                            AnalysisFailure::Unsupported,
+                            format!(
+                                "A picture of side {side} has a different native sample domain."
+                            ),
+                        ));
+                    }
+                }
+                stream::frame(picture)
+            }
         };
         frame
             .filter(|frame| {
@@ -565,6 +620,39 @@ fn pair_error(a: &Frame<'_>, b: &Frame<'_>) -> Result<[u64; 3], Refusal> {
     Ok(sse)
 }
 
+fn pair_structural(
+    metric: StructuralMetric,
+    format: &PictureFormat,
+    a: &Frame<'_>,
+    b: &Frame<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<StructuralScores, Refusal> {
+    let score = |a: &Plane<'_>, b: &Plane<'_>| {
+        let value = match metric {
+            StructuralMetric::SsimWang2004Gaussian11V1 => {
+                structural::ssim(a, b, format.bit_depth, cancelled)?
+            }
+        };
+        StructuralScore::try_from(value)
+            .map(Some)
+            .map_err(|error| Refusal::new(AnalysisFailure::Unsupported, error.to_string()))
+    };
+    let planes = match (&a.chroma, &b.chroma) {
+        (Some(a_uv), Some(b_uv)) => [
+            score(&a.luma, &b.luma)?,
+            score(&a_uv[0], &b_uv[0])?,
+            score(&a_uv[1], &b_uv[1])?,
+        ],
+        _ => [score(&a.luma, &b.luma)?, None, None],
+    };
+    StructuralScores::from_planes(metric, planes, format).ok_or_else(|| {
+        Refusal::new(
+            AnalysisFailure::Unsupported,
+            "The structural scores do not fit the picture format.",
+        )
+    })
+}
+
 fn stopped(stop: Stop) -> Refusal {
     match stop {
         Stop::Cancelled => cancelled_read(),
@@ -588,6 +676,7 @@ impl SourceSide {
     fn open(
         reference: &SourceRef,
         format: &PictureFormat,
+        domain: Option<SampleDomain>,
         stop: &AtomicBool,
     ) -> Result<Self, Refusal> {
         let path = reference
@@ -606,6 +695,12 @@ impl SourceSide {
             return Err(Refusal::new(
                 AnalysisFailure::Unsupported,
                 "The source does not have the sample format of the comparison.",
+            ));
+        }
+        if domain.is_some_and(|expected| source_domain(facts) != expected) {
+            return Err(Refusal::new(
+                AnalysisFailure::Unsupported,
+                "The source has a different native sample domain.",
             ));
         }
         source.start(stop).map_err(stopped)?;

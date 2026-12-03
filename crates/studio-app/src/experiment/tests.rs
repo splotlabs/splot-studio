@@ -356,16 +356,19 @@ fn the_pair_with_the_largest_error_is_the_lowest_psnr() {
             a: 0,
             b: 0,
             sse: [1, 1, 1],
+            structural: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [0, 9, 0],
+            structural: None,
         },
         MetricRow {
             a: 2,
             b: 2,
             sse: [5, 0, 0],
+            structural: None,
         },
     ];
     assert_eq!(

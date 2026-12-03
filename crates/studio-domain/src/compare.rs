@@ -320,6 +320,49 @@ pub struct SampleDomain {
     pub film_grain: bool,
 }
 
+impl SampleDomain {
+    /// Whether the declared domains of two sides allow a native comparison.
+    fn compatibility(self, b: Self, grain_policy: GrainPolicy) -> Compatibility {
+        let a = self;
+        let grain = |domain: SampleDomain| domain.film_grain && grain_policy == GrainPolicy::Apply;
+        let fixed = [
+            (DomainProperty::Width, a.width == b.width),
+            (DomainProperty::Height, a.height == b.height),
+            (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
+            (DomainProperty::Chroma, a.chroma == b.chroma),
+            (DomainProperty::Grain, grain(a) == grain(b)),
+        ];
+        let declared = [
+            (DomainProperty::Primaries, same(a.primaries, b.primaries)),
+            (DomainProperty::Transfer, same(a.transfer, b.transfer)),
+            (DomainProperty::Matrix, same(a.matrix, b.matrix)),
+            (DomainProperty::Range, same(a.full_range, b.full_range)),
+            (
+                DomainProperty::ChromaPosition,
+                same(a.chroma_position, b.chroma_position),
+            ),
+        ];
+        let reasons: Vec<_> = fixed
+            .into_iter()
+            .map(|(property, equal)| (property, Some(equal)))
+            .chain(declared)
+            .filter(|(_, equal)| *equal == Some(false))
+            .map(|(property, _)| DomainMismatch::Differs(property))
+            .collect();
+        if reasons.is_empty() {
+            Compatibility::Exact {
+                undeclared: declared
+                    .into_iter()
+                    .filter(|(_, equal)| equal.is_none())
+                    .map(|(property, _)| property)
+                    .collect(),
+            }
+        } else {
+            Compatibility::Refused { reasons }
+        }
+    }
+}
+
 /// What the engine read from one side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideFacts {
@@ -561,43 +604,7 @@ impl ComparisonSession {
                 .collect();
             return Compatibility::Refused { reasons };
         };
-        let grain =
-            |domain: SampleDomain| domain.film_grain && self.setup.grain == GrainPolicy::Apply;
-        let fixed = [
-            (DomainProperty::Width, a.width == b.width),
-            (DomainProperty::Height, a.height == b.height),
-            (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
-            (DomainProperty::Chroma, a.chroma == b.chroma),
-            (DomainProperty::Grain, grain(a) == grain(b)),
-        ];
-        let declared = [
-            (DomainProperty::Primaries, same(a.primaries, b.primaries)),
-            (DomainProperty::Transfer, same(a.transfer, b.transfer)),
-            (DomainProperty::Matrix, same(a.matrix, b.matrix)),
-            (DomainProperty::Range, same(a.full_range, b.full_range)),
-            (
-                DomainProperty::ChromaPosition,
-                same(a.chroma_position, b.chroma_position),
-            ),
-        ];
-        let reasons: Vec<_> = fixed
-            .into_iter()
-            .map(|(property, equal)| (property, Some(equal)))
-            .chain(declared)
-            .filter(|(_, equal)| *equal == Some(false))
-            .map(|(property, _)| DomainMismatch::Differs(property))
-            .collect();
-        if reasons.is_empty() {
-            Compatibility::Exact {
-                undeclared: declared
-                    .into_iter()
-                    .filter(|(_, equal)| equal.is_none())
-                    .map(|(property, _)| property)
-                    .collect(),
-            }
-        } else {
-            Compatibility::Refused { reasons }
-        }
+        a.compatibility(b, self.setup.grain)
     }
 
     fn track(&self, side: Side) -> Track<'_> {
