@@ -28,8 +28,21 @@ pub struct TaskReport<T> {
     pub command: String,
     /// Completion, delivery and exit policy.
     pub status: TaskStatus,
+    /// What the engine confirmed about the requested output when publication failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_failure: Option<PublicationFailure>,
     /// The evidence, in the schema for this command.
     pub result: T,
+}
+
+/// What the engine confirmed about an output after publication failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationFailure {
+    /// The engine did not confirm installation. The destination can exist.
+    InstallationUnconfirmed,
+    /// The engine installed the file and could not sync its parent directory.
+    DirectorySyncFailed,
 }
 
 /// Completion and policy status for a task.

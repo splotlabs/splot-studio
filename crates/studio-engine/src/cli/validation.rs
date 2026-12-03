@@ -53,7 +53,7 @@ fn run_analyze(source: &Path, output: &TaskOutput) -> Result<TaskStatus, OutputE
     let status = result.status();
     task::finish(
         "analyze",
-        status,
+        (status, None),
         &result,
         output,
         &[source],
@@ -112,7 +112,7 @@ fn run_validate(
     let sources = [source, external_hls.unwrap_or(source)];
     task::finish(
         "validate",
-        status,
+        (status, None),
         &result,
         output,
         &sources,

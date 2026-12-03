@@ -13,7 +13,9 @@ use serde::Serialize;
 use studio_domain::protocol::{
     Command, Envelope, Event, ProtocolError, read_message, write_message,
 };
-use studio_domain::task::{MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport, TaskStatus};
+use studio_domain::task::{
+    MAX_TASK_REPORT_BYTES, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport, TaskStatus,
+};
 use thiserror::Error;
 
 use super::TaskOutput;
@@ -276,6 +278,20 @@ pub enum OutputError {
     /// The publisher refused the request or could not save the report.
     #[error("The report publisher failed. {0}")]
     PublisherExit(ExitStatus),
+    /// The publisher installed the file and could not sync the directory.
+    #[error("The engine installed the file. It could not sync the directory.")]
+    DirectorySyncFailed,
+}
+
+impl OutputError {
+    /// The publication state when an output error occurs during publication.
+    #[must_use]
+    pub const fn publication_failure(&self) -> PublicationFailure {
+        match self {
+            Self::DirectorySyncFailed => PublicationFailure::DirectorySyncFailed,
+            _ => PublicationFailure::InstallationUnconfirmed,
+        }
+    }
 }
 
 struct ReportBytes(Vec<u8>);
@@ -311,7 +327,7 @@ impl Write for ReportBytes {
 /// [`OutputError::Cancelled`].
 pub fn finish<T: Serialize>(
     command: &str,
-    status: TaskStatus,
+    (status, publication_failure): (TaskStatus, Option<PublicationFailure>),
     result: T,
     options: &TaskOutput,
     sources: &[&Path],
@@ -332,6 +348,7 @@ pub fn finish<T: Serialize>(
         codec_revision: env!("SPLOT_CODEC_REVISION").into(),
         command: command.into(),
         status,
+        publication_failure,
         result,
     };
     let mut bytes = ReportBytes(Vec::new());
@@ -347,6 +364,7 @@ pub fn finish<T: Serialize>(
             }
             Err(error) if options.json => {
                 report.status = TaskStatus::InfrastructureFailure;
+                report.publication_failure = Some(error.publication_failure());
                 bytes.encode(&report)?;
                 (false, Some(error))
             }
@@ -423,6 +441,7 @@ mod tests {
                 codec_revision: "test".into(),
                 command: "analyze".into(),
                 status,
+                publication_failure: None,
                 result: "complete scan evidence",
             };
             let mut bytes = ReportBytes(Vec::new());

@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use studio_domain::compare::baseline::{PsnrValue, Regression};
 use studio_domain::compare::metrics::{MetricRow, Scope};
 use studio_domain::compare::task::{MetricDiagnostic, MetricResult};
-use studio_domain::task::{TaskReport, TaskStatus};
+use studio_domain::task::{PublicationFailure, TaskReport, TaskStatus};
 
 type TestResult<T = ()> = Result<T, Box<dyn Error>>;
 const ENGINE: &str = env!("CARGO_BIN_EXE_splot-studio-engine");
@@ -47,11 +47,15 @@ fn run(dir: &Path, args: &[&str], code: u8) -> TestResult<Output> {
 }
 
 fn report(out: &Output, status: TaskStatus) -> TestResult<MetricResult> {
+    Ok(read_report(out, status)?.result)
+}
+
+fn read_report(out: &Output, status: TaskStatus) -> TestResult<TaskReport<MetricResult>> {
     let report: TaskReport<MetricResult> = serde_json::from_slice(&out.stdout)?;
     assert_eq!(report.status, status);
     assert_eq!(out.status.code(), Some(i32::from(status.exit_code())));
     assert_ne!(report.codec_revision, "");
-    Ok(report.result)
+    Ok(report)
 }
 
 fn encode(dir: &Path, depth: u8, name: &str, frames: usize, delta: bool, sha: &str) -> TestResult {
@@ -198,9 +202,12 @@ fn baseline_policy_and_no_clobber_publication() -> TestResult {
         run(path, &define, 0)?;
         let contents = fs::read(path.join(baseline))?;
         let out = run(path, &define, 1)?;
-        let MetricResult::Measurement { measurement, rows } =
-            report(&out, TaskStatus::InfrastructureFailure)?
-        else {
+        let envelope = read_report(&out, TaskStatus::InfrastructureFailure)?;
+        assert_eq!(
+            envelope.publication_failure,
+            Some(PublicationFailure::InstallationUnconfirmed)
+        );
+        let MetricResult::Measurement { measurement, rows } = envelope.result else {
             return Err("Baseline publication failed without measurement evidence.".into());
         };
         assert_eq!(measurement.scope, Scope::WholeStreams);
@@ -268,6 +275,68 @@ fn baseline_policy_and_no_clobber_publication() -> TestResult {
     report(&out, status)?;
 
     assert_report_publication(path)
+}
+
+#[cfg(unix)]
+#[test]
+fn directory_sync_failure_reports_installation_and_keeps_measurement() -> TestResult {
+    use std::io;
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    vector(path, 8)?;
+    let restricted = path.join("restricted");
+    fs::create_dir(&restricted)?;
+    let original = fs::metadata(&restricted)?.permissions();
+    fs::set_permissions(&restricted, fs::Permissions::from_mode(0o300))?;
+    let read = fs::File::open(&restricted);
+    if !matches!(&read, Err(error) if error.kind() == io::ErrorKind::PermissionDenied) {
+        fs::set_permissions(&restricted, original)?;
+        read?;
+        eprintln!("This account can read a write-only directory.");
+        return Ok(());
+    }
+
+    let output = command(path)
+        .args([
+            "measure",
+            REFERENCE,
+            CHANGED,
+            "--json",
+            "--write-baseline",
+            "restricted/baseline.json",
+            "--max-mse-increase",
+            "0",
+        ])
+        .output();
+    fs::set_permissions(&restricted, original)?;
+    let output = output?;
+    let report = read_report(&output, TaskStatus::InfrastructureFailure)?;
+    assert_eq!(
+        report.publication_failure,
+        Some(PublicationFailure::DirectorySyncFailed)
+    );
+    let MetricResult::Measurement { measurement, rows } = report.result else {
+        return Err("Directory sync failed without measurement evidence.".into());
+    };
+    assert_eq!(measurement.scope, Scope::WholeStreams);
+    assert_eq!(measurement.scores.all.sse, 1);
+    assert_eq!(rows.len(), 2);
+    assert!(String::from_utf8_lossy(&output.stderr).contains("could not sync the directory"));
+    run(
+        path,
+        &[
+            "regress",
+            REFERENCE,
+            CHANGED,
+            "--baseline",
+            "restricted/baseline.json",
+            "--json",
+        ],
+        0,
+    )?;
+    Ok(())
 }
 
 fn assert_report_publication(path: &Path) -> TestResult {

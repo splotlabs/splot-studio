@@ -479,7 +479,11 @@ fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestRes
     let unsynced = analyze();
     fs::set_permissions(&reports, permissions)?;
     let unsynced = unsynced?;
-    exit(&unsynced, 1);
+    let unsynced_evidence = evidence(&unsynced, "analyze", 1, "infrastructure_failure")?;
+    assert_eq!(
+        unsynced_evidence["publication_failure"],
+        "directory_sync_failed"
+    );
     let diagnostic = String::from_utf8_lossy(&unsynced.stderr);
     assert!(
         diagnostic.contains("The file was published, but its folder sync failed."),
@@ -488,10 +492,17 @@ fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestRes
     let installed = fs::read(&report)?;
     let result: Value = serde_json::from_slice(&installed)?;
     assert_eq!(result["status"], "complete");
+    assert_eq!(result["publication_failure"], Value::Null);
     assert_eq!(result["result"]["analysis"]["digest"]["sha256"], IVF_SHA256);
+    assert_eq!(unsynced_evidence["result"], result["result"]);
 
     let collision = analyze()?;
-    exit(&collision, 1);
+    let collision_evidence = evidence(&collision, "analyze", 1, "infrastructure_failure")?;
+    assert_eq!(
+        collision_evidence["publication_failure"],
+        "installation_unconfirmed"
+    );
+    assert_eq!(collision_evidence["result"], result["result"]);
     let diagnostic = String::from_utf8_lossy(&collision.stderr);
     assert!(
         diagnostic.contains("the destination already exists"),
