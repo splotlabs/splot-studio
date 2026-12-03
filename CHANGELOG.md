@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - *(compare)* measure native-plane Gaussian SSIM ([#362](https://github.com/splotlabs/splot-studio/pull/362))
+- *(compare)* measure native-plane five-scale MS-SSIM ([#363](https://github.com/splotlabs/splot-studio/pull/363))
 
 ### Other
 
