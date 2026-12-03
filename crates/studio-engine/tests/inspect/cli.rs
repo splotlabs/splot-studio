@@ -220,6 +220,10 @@ fn cli_and_inspect_report_the_same_evidence() -> TestResult {
     assert_eq!(analysis["framing"], "annex_b");
     assert_eq!(analysis["obus"], 11);
     assert_eq!(analysis["digest"]["sha256"], OBU_SHA256);
+    assert!(matches!(
+        inspect.ask(Command::AnalysisClose { document: 1 })?,
+        Event::AnalysisClosed { document: 1 },
+    ));
 
     let mut truncated = ANNEX_B.to_vec();
     truncated.pop();
