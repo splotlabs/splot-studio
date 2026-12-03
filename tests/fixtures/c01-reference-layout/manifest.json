@@ -5,7 +5,7 @@
     "source": "Generated synthetic planar samples. No third-party media or decoder output is used.",
     "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
     "generator": "generate.py, Python 3 standard library",
-    "generator_sha256": "06aa06ff2d8eb7c516a645d1577ad56d12cf84e2bdd81490ef1a0acf90eaaa75",
+    "generator_sha256": "455fd6f385b68df7d417db0204440893bb7e22bfc072c0cbe734d6880b18be6b",
     "oracle": "Expected raw samples use independent arithmetic in this generator. AVM decodes the AV2 streams.",
     "av2_oracle": {
       "name": "AVM",
@@ -358,6 +358,7 @@
         ]
       },
       "expected": {
+        "frame_bytes": 4608,
         "total_bytes_per_stream": 18432,
         "plane_bytes_per_frame": {
           "y": 3072,
@@ -450,6 +451,7 @@
         ]
       },
       "expected": {
+        "frame_bytes": 9216,
         "total_bytes_per_stream": 36864,
         "plane_bytes_per_frame": {
           "y": 6144,
