@@ -29,7 +29,7 @@ use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use splot_core::stream_reader::TemporalUnitReader;
-use splot_decode::{DataProps, Decoder, Picture, SendStatus};
+use splot_decode::{DataProps, Decoder, FilmGrainState, Picture, SendStatus};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
@@ -370,6 +370,22 @@ fn pairs(
     let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
+        if request.structural.is_some()
+            && identity.grain == GrainPolicy::Apply
+            && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
+        {
+            let states = (a.film_grain_state(), b.film_grain_state());
+            if !matches!(
+                states,
+                (FilmGrainState::None, FilmGrainState::None)
+                    | (FilmGrainState::Applied, FilmGrainState::Applied)
+            ) {
+                return Err(Refusal::new(
+                    AnalysisFailure::Unsupported,
+                    "Film grain must be applied on both outputs or signaled on neither.",
+                ));
+            }
+        }
         let frame_a = held_a.frame(Side::A, &request.format, domain_a)?;
         let frame_b = held_b.frame(Side::B, &request.format, domain_b)?;
         let sse = pair_error(&frame_a, &frame_b)?;

@@ -74,11 +74,38 @@ struct Comparison<'a> {
     schema: u32,
     codec_revision: &'a str,
     film_grain: GrainPolicy,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    film_grain_policy: Option<&'static str>,
     alignment: AlignmentBasis,
     side_a: Input<'a>,
     side_b: Input<'a>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    native_domains: Option<[SampleDomain; 2]>,
+    native_domains: Option<[NativeDomain; 2]>,
+}
+
+// A selected range may omit outputs that signal film grain.
+#[derive(Serialize)]
+struct NativeDomain {
+    #[serde(flatten)]
+    format: PictureFormat,
+    primaries: Option<u8>,
+    transfer: Option<u8>,
+    matrix: Option<u8>,
+    full_range: Option<bool>,
+    chroma_position: Option<(u32, u32)>,
+}
+
+impl From<SampleDomain> for NativeDomain {
+    fn from(domain: SampleDomain) -> Self {
+        Self {
+            format: PictureFormat::of(&domain),
+            primaries: domain.primaries,
+            transfer: domain.transfer,
+            matrix: domain.matrix,
+            full_range: domain.full_range,
+            chroma_position: domain.chroma_position,
+        }
+    }
 }
 
 /// One input without its directory.
@@ -307,10 +334,13 @@ impl<'a> Metadata<'a> {
                 schema: identity.schema,
                 codec_revision: &identity.codec_revision,
                 film_grain: identity.grain,
+                film_grain_policy: request.structural.map(|_| {
+                    "The film_grain field selects whether the decoder applies signaled film grain to measured outputs."
+                }),
                 alignment: identity.basis,
                 side_a: input(&identity.a),
                 side_b: input(&identity.b),
-                native_domains: request.native_domains,
+                native_domains: request.native_domains.map(|domains| domains.map(NativeDomain::from)),
             },
             format: Format {
                 width: format.width,
