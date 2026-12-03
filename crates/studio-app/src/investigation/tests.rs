@@ -204,6 +204,96 @@ fn first_difference_and_bookmark_survive_file_relocation() -> TestResult {
 }
 
 #[test]
+fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
+    use crate::metrics::tests::{compared, session};
+
+    let dir = Scratch::new("first-difference-format");
+    let plain = snapshot(&dir.0);
+    let write = |name, snapshot| -> Result<Value, Box<dyn std::error::Error>> {
+        let path = dir.path(name);
+        save(&path, snapshot, None)?;
+        let bytes = fs::read(&path)?;
+        parse(&bytes, &dir.0)?;
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+
+    let compare = compared((4, 10), (4, 10));
+    let ScanRequest { metrics, .. } = ScanRequest::of(session(&compare))?;
+    let pairs = metrics.coverage.pairs;
+    let equal = ScanResult {
+        schema: SCAN_SCHEMA,
+        format: metrics.format,
+        coverage: metrics.coverage,
+        scanned_pairs: pairs,
+        scanned_samples: pairs * metrics.format.plane_samples().iter().sum::<u64>(),
+        identity: metrics.identity.clone(),
+        outcome: ScanOutcome::NoMismatch,
+    };
+    let mut result_only = plain.clone();
+    result_only.view.comparison = compare.saved();
+    result_only.view.metrics = None;
+    result_only.first_difference = Some(Box::new(equal));
+    let saved = write("result.json", result_only)?;
+    assert_eq!(saved["version"], 10);
+
+    let mut bookmark_only = plain.clone();
+    bookmark_only.view.comparison = None;
+    bookmark_only.view.metrics = None;
+    bookmark_only.view.investigation.bookmarks.push(Bookmark {
+        note: String::new(),
+        target: Target::Mismatch {
+            name: "b.ivf".into(),
+            result: Box::new(mismatch(
+                metrics,
+                Mismatch {
+                    output_a: 0,
+                    output_b: 0,
+                    point: SamplePoint {
+                        plane: SamplePlane::Y,
+                        x: 1,
+                        y: 1,
+                    },
+                    a: 316,
+                    b: 317,
+                    delta: 1,
+                },
+                4,
+            )),
+        },
+    });
+    let saved = write("bookmark.json", bookmark_only.clone())?;
+    assert_eq!(saved["version"], 10);
+    assert!(saved.get("first_difference").is_none());
+
+    let mut journal = crate::journal::snapshot(
+        1,
+        crate::state::INITIAL_SETTINGS.into(),
+        &[],
+        bookmark_only.view,
+    );
+    let saved: Value = serde_json::from_slice(&crate::journal::encode(&journal)?)?;
+    assert_eq!(saved["version"], 23);
+    fs::write(
+        dir.path(crate::journal::FILE_NAME),
+        crate::journal::encode(&journal)?,
+    )?;
+    assert!(
+        matches!(crate::journal::load(&dir.path(crate::journal::FILE_NAME)),
+        crate::journal::Loaded::Found(loaded) if loaded.view == journal.view)
+    );
+
+    // Removing the last mismatch bookmark makes both artifacts readable by
+    // the versions that predate the external reference and scan features.
+    journal.view.investigation = plain.view.investigation.clone();
+    let saved: Value = serde_json::from_slice(&crate::journal::encode(&journal)?)?;
+    assert_eq!(saved["version"], 21);
+    let saved = write("plain.json", plain)?;
+    assert_eq!(saved["version"], 8);
+    assert!(saved.get("first_difference").is_none());
+    Ok(())
+}
+
+#[test]
 fn report_requires_matching_media_and_policy_for_first_difference() -> TestResult {
     use crate::metrics::tests::{compared, session};
 
