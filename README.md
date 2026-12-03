@@ -38,6 +38,7 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 | --- | --- |
 | Control over every encoder knob | **Advanced** — search options by name or key, inspect effective values and origins, edit per-frame contexts, and return to Simple with overrides intact |
 | Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; preview exact diffs before importing |
+| Reduce output dimensions | Search for **Output resize** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
 | Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a `.splot-trace` sidecar of partition/mode trials and RDO costs without changing a single output byte |
 | Fast A/B iteration | **Clone settings** or **Re-encode** from any completed job while leaving previous files untouched |
@@ -83,7 +84,6 @@ splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --o
 
 ## Software updates
 
-The update controls are for future managed installations. Studio has no public stable release.
 Source builds and unsigned test archives do not use managed updates.
 Stable Windows Setup files have no Authenticode signature. Stable macOS installers have no
 Developer ID signature or notarization. The installed Mac app has an ad-hoc signature.
@@ -122,7 +122,7 @@ Media processing is local. The updater uses HTTPS to check the Studio release on
 fetch signed update information and a verified package from GitHub release assets.
 The updater sends no telemetry, media, filenames or local file paths.
 If a check fails or the network is unavailable, you can still use the installed version.
-See the [draft release notes](./docs/release/RELEASE-NOTES-0.1.0.md#managed-installation)
+See the [0.1.0 release notes](./docs/release/RELEASE-NOTES-0.1.0.md#managed-installation)
 for migration, repair and removal.
 
 ## Build. From source.
@@ -145,11 +145,16 @@ cargo xtask package --smoke # unsigned test archive in target/package/
 
 Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
 
-> **System & CPU requirements.** Unsigned test packages target 64-bit Linux, Windows 10/11 (both requiring an **x86-64-v3 / AVX2** processor for the engine) and macOS 15+ on Apple silicon. The desktop shell itself is built for baseline x86-64 so unsupported processors get a clear explanation instead of a crash.
+> **System and CPU requirements.** The engine needs an **x86-64-v3** processor with AVX2 on 64-bit Linux and Windows 10 or 11. The macOS package needs macOS 15 or later and Apple silicon. See [system requirements](./docs/release/RELEASE-NOTES-0.1.0.md#system-requirements) for details.
 
 ## Where it stands.
 
-Version `0.1.0` is pre-alpha. The current packages are unsigned test builds. Release blockers live in [#30](https://github.com/splotlabs/splot-studio/issues/30), the workbench roadmap in [#33](https://github.com/splotlabs/splot-studio/issues/33), and build details in [`docs/release/RELEASE-NOTES-0.1.0.md`](./docs/release/RELEASE-NOTES-0.1.0.md).
+Version `0.1.0` is pre-alpha. The stable release workflow publishes installers and
+updates after the prepublication checks pass. Find any published installers on
+[GitHub Releases](https://github.com/splotlabs/splot-studio/releases). See the
+[0.1.0 release notes](./docs/release/RELEASE-NOTES-0.1.0.md) for install instructions and
+limitations, [#30](https://github.com/splotlabs/splot-studio/issues/30) for release evidence,
+and [#33](https://github.com/splotlabs/splot-studio/issues/33) for the workbench roadmap.
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
 - **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
