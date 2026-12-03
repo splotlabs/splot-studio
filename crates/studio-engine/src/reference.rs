@@ -112,6 +112,25 @@ impl Geometry {
             }
     }
 
+    fn frames(&self, file_bytes: u64) -> Result<u64, Error> {
+        let payload = file_bytes
+            .checked_sub(self.header_bytes)
+            .ok_or(Error::Changed)?;
+        let record = self.record_bytes();
+        if !payload.is_multiple_of(record) {
+            return Err(Error::Layout(
+                "The Y4M file has an incomplete frame record.",
+            ));
+        }
+        let frames = payload / record;
+        if frames == 0 {
+            return Err(Error::Layout(
+                "Select a reference file with at least one complete frame.",
+            ));
+        }
+        Ok(frames)
+    }
+
     fn offset(&self, ordinal: u64) -> u64 {
         // A validated file fits in u64, and the caller bounds the ordinal.
         self.header_bytes + ordinal * self.record_bytes()
@@ -464,22 +483,7 @@ impl Reader {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
                 None => y4m(&mut buffer, reference.grain)?,
             };
-            let payload = fingerprint
-                .len
-                .checked_sub(geometry.header_bytes)
-                .ok_or(Error::Changed)?;
-            let record = geometry.record_bytes();
-            let frames = payload / record;
-            if !payload.is_multiple_of(record) {
-                return Err(Error::Layout(
-                    "The Y4M file has an incomplete frame record.",
-                ));
-            }
-            if frames == 0 {
-                return Err(Error::Layout(
-                    "Select a reference file with at least one complete frame.",
-                ));
-            }
+            let frames = geometry.frames(fingerprint.len)?;
             let mut sent = Instant::now();
             for ordinal in 0..frames {
                 geometry.read_record(&mut buffer, ordinal, &mut row, None, cancelled)?;
