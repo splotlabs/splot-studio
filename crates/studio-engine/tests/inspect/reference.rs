@@ -341,9 +341,10 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
     let mut preview = Inspect::spawn_mode("preview")?;
-    for (depth, colorspace, file, expected) in [
-        (8, "420jpeg", "layout-8bit-a.yuv", 74),
-        (10, "420p10", "layout-10bit-le-a.yuv", 296),
+    for (depth, colorspace, file, expected, siting) in [
+        (8, "420jpeg", "layout-8bit-a.yuv", 74, Some((1, 1))),
+        (8, "420mpeg2", "layout-8bit-a.yuv", 74, Some((0, 0))),
+        (10, "420p10", "layout-10bit-le-a.yuv", 296, None),
     ] {
         let raw = fs::read(fixture(file))?;
         let frame_bytes =
@@ -353,7 +354,7 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
             y4m.extend_from_slice(b"FRAME\n");
             y4m.extend_from_slice(frame);
         }
-        let path = dir.path().join(format!("reference-{depth}.y4m"));
+        let path = dir.path().join(format!("reference-{colorspace}.y4m"));
         fs::write(&path, y4m)?;
         let pair = session(
             &mut inspect,
@@ -372,11 +373,24 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
                 domain.full_range,
                 domain.chroma_position
             ),
-            (None, None, None, None, None)
+            (None, None, None, None, siting)
         );
         assert_eq!(pair.a.clock, Clock::constant(RATE));
         assert_eq!(pair.alignment()?.matched(), 4);
         let sides = outputs(&pair, 2)?;
+        if colorspace == "420mpeg2" {
+            assert_eq!(
+                pair.compatibility(),
+                Compatibility::Refused {
+                    reasons: vec![DomainMismatch::Differs(DomainProperty::ChromaPosition)]
+                }
+            );
+            assert_sample_refused(
+                &sample(&mut preview, &sides, LUMA)?,
+                PictureFailure::Unsupported,
+            );
+            continue;
+        }
         let (rgb, pixels) = reference_picture(&mut preview, &sides[0], PictureSurface::Rgb)?;
         assert!(pixels.is_none());
         assert!(
@@ -420,6 +434,51 @@ fn assert_describe_refused(inspect: &mut Inspect, reference: ExternalReference) 
         ),
         "{event:?}"
     );
+    Ok(())
+}
+
+#[test]
+fn raw_reference_accepts_assigned_and_unspecified_cicp_codes() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let file = fixture("layout-10bit-le-a.yuv");
+    let base = raw_layout("layout-10bit.json")?;
+    for (primaries, transfer, matrix, expected) in [
+        (None, None, None, Some((None, None, None))),
+        (Some(2), Some(2), Some(2), Some((None, None, None))),
+        (
+            Some(22),
+            Some(18),
+            Some(17),
+            Some((Some(22), Some(18), Some(17))),
+        ),
+        (Some(1), Some(1), Some(0), Some((Some(1), Some(1), Some(0)))),
+        (Some(255), Some(1), Some(1), None),
+        (Some(13), Some(1), Some(1), None),
+        (Some(1), Some(0), Some(1), None),
+        (Some(1), Some(19), Some(1), None),
+        (Some(1), Some(1), Some(3), None),
+        (Some(1), Some(1), Some(18), None),
+    ] {
+        let layout = RawReferenceLayout {
+            primaries,
+            transfer,
+            matrix,
+            ..base.clone()
+        };
+        let reference = external(&file, ReferenceFormat::Raw(layout));
+        if let Some(expected) = expected {
+            let Event::CompareDescribed { facts, .. } = inspect.ask(Command::CompareDescribe {
+                input: DescribeInput::Reference { reference },
+            })?
+            else {
+                return Err("Read the assigned reference color codes.".into());
+            };
+            let domain = facts.domain.ok_or("Read the reference sample domain.")?;
+            assert_eq!((domain.primaries, domain.transfer, domain.matrix), expected);
+        } else {
+            assert_describe_refused(&mut inspect, reference)?;
+        }
+    }
     Ok(())
 }
 
