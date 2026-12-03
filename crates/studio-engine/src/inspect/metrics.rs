@@ -619,7 +619,7 @@ fn pair_structural(
         };
         StructuralScore::try_from(value)
             .map(Some)
-            .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))
+            .map_err(|error| Refusal::new(AnalysisFailure::Unsupported, error.to_string()))
     };
     let planes = match (&a.chroma, &b.chroma) {
         (Some(a_uv), Some(b_uv)) => [

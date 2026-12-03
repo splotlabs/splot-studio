@@ -4,6 +4,7 @@
 //! Structural quality measures and their versioned policies.
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::{MetricRow, PictureFormat};
 
@@ -137,14 +138,19 @@ impl StructuralScore {
     }
 }
 
+/// The value is not a finite structural score in the interval [-1, 1].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("A structural score must be finite and between -1 and 1.")]
+pub struct StructuralScoreError;
+
 impl TryFrom<f64> for StructuralScore {
-    type Error = &'static str;
+    type Error = StructuralScoreError;
 
     fn try_from(value: f64) -> Result<Self, Self::Error> {
         if (-1.0..=1.0).contains(&value) {
             Ok(Self(value))
         } else {
-            Err("A structural score must be finite and between -1 and 1.")
+            Err(StructuralScoreError)
         }
     }
 }

@@ -6,8 +6,8 @@ use crate::analysis::AnalysisFailure;
 use crate::compare::metrics::{
     Coverage, MAX_METRIC_PAIRS, MAX_METRIC_ROWS_PER_MESSAGE, METRICS_SCHEMA, MetricEnd,
     MetricRange, MetricRefusal, MetricRequest, MetricRow, PairRun, PictureFormat, Psnr,
-    SampleError, Scope, Scores, StructuralMetric, StructuralScore, StructuralScores, plane_names,
-    policy, scope,
+    SampleError, Scope, Scores, StructuralMetric, StructuralScore, StructuralScoreError,
+    StructuralScores, plane_names, policy, scope,
 };
 use crate::protocol::{Envelope, Event, MAX_MESSAGE_BYTES};
 
@@ -528,8 +528,12 @@ fn structural_scores_require_the_same_policy_and_planes() -> Result<(), Box<dyn 
     assert!(!request.accepts_row(&broken));
     assert!(StructuralScores::of(metric, &[broken], &request.format).is_none());
     assert!(StructuralScores::of(metric, &[], &request.format).is_none());
-    assert!(StructuralScore::try_from(f64::NAN).is_err());
-    assert!(StructuralScore::try_from(f64::INFINITY).is_err());
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -1.01, 1.01] {
+        assert_eq!(
+            StructuralScore::try_from(invalid),
+            Err(StructuralScoreError)
+        );
+    }
     assert!(serde_json::from_str::<StructuralScore>("1.01").is_err());
     assert!(serde_json::from_str::<StructuralMetric>("\"ssim_wang2004_gaussian11_v2\"").is_err());
     let mut wrong_schema = request.clone();

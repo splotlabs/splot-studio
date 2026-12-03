@@ -36,7 +36,7 @@ mod structural;
 
 pub use structural::{
     SSIM_K1, SSIM_K2, SSIM_SIGMA, SSIM_WINDOW_SIDE, StructuralMetric, StructuralPolicy,
-    StructuralScore, StructuralScores,
+    StructuralScore, StructuralScoreError, StructuralScores,
 };
 
 /// The request and result schema for sample error alone.
