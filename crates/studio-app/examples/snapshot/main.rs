@@ -873,7 +873,7 @@ fn answer(preview: &mut Preview, mut effects: Vec<preview::Effect>, timed: bool)
             let origin = match target {
                 PictureTarget::Source { .. } => PictureOrigin::Source,
                 PictureTarget::Result { .. } => PictureOrigin::Result,
-                PictureTarget::Document { .. } => continue,
+                PictureTarget::Document { .. } | PictureTarget::Reference { .. } => continue,
             };
             let index = match frame {
                 PictureFrame::Poster => 42,
