@@ -123,6 +123,9 @@ fn describe_failure(diagnostic: MetricDiagnostic) -> String {
             "The expected SSE exceeds the maximum for this measurement.".into()
         }
         MetricDiagnostic::BaselineWrite => "Studio cannot save the baseline.".into(),
+        MetricDiagnostic::ResultEncoding => {
+            "The CLI could not encode the result within the JSON size limit.".into()
+        }
         MetricDiagnostic::Worker => "The worker stopped or sent invalid evidence.".into(),
         MetricDiagnostic::Cancelled => "The operation stopped on request.".into(),
     }
