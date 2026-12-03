@@ -148,9 +148,10 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
-Pull requests run the fast Studio gate on Linux. Changes to Cargo dependencies,
-the Rust toolchain, or Cargo configuration also run the Linux archive smoke test
-in parallel. Both jobs have a 20-minute limit.
+Pull requests run the fast Studio gate and the CLI investigation example in
+parallel on Linux. Changes to Cargo dependencies, the Rust toolchain, or Cargo
+configuration also run the Linux archive smoke test. Each pull request job
+has a 20-minute limit.
 After a merge to `main` and before publication, CI runs the full Studio gate,
 package checks, and installed-update tests on Linux, Windows, and macOS.
 
