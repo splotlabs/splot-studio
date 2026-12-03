@@ -267,10 +267,45 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
 }
 
 #[test]
+fn an_external_reference_requires_the_new_investigation_format() -> TestResult {
+    use studio_domain::compare::{ExternalReference, ReferenceFormat};
+    use studio_domain::preview::GrainPolicy;
+
+    let dir = Scratch::new("external-reference-version");
+    let mut snapshot = snapshot(&dir.0);
+    let comparison = snapshot
+        .view
+        .comparison
+        .as_mut()
+        .unwrap_or_else(|| unreachable!("the fixture needs a comparison"));
+    let reference = Reference::External(ExternalReference {
+        path: WirePath::from_path(&dir.path("reference.y4m")),
+        grain: GrainPolicy::Skip,
+        format: ReferenceFormat::Y4m,
+    });
+    comparison.setup.a = reference.clone();
+    let path = dir.path("reference.json");
+    save(&path, snapshot, None)?;
+    let loaded = load(&path)?;
+    assert_eq!(
+        loaded.view.comparison.map(|saved| saved.setup.a),
+        Some(reference)
+    );
+    let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(value["version"], json!(9));
+    value["version"] = json!(8);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(_))
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
     let dir = Scratch::new("investigation-older-format");
     let mut value = saved_json(&dir)?;
-    assert_eq!(value["version"], json!(VERSION));
+    assert_eq!(value["version"], json!(8));
     if let Some(view) = value["view"].as_object_mut() {
         view.remove("metrics");
     }

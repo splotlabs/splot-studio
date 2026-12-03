@@ -207,25 +207,16 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
 
 #[test]
 fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
-    for (reference_grain, decoded_grain, signals, expected, recovery) in [
+    for (reference_grain, decoded_grain, expected, recovery) in [
         (
             GrainPolicy::Apply,
             GrainPolicy::Skip,
-            true,
-            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
-            "Select Apply film grain to match side A.",
-        ),
-        (
-            GrainPolicy::Apply,
-            GrainPolicy::Skip,
-            false,
             "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
             "Select Apply film grain to match side A.",
         ),
         (
             GrainPolicy::Skip,
             GrainPolicy::Apply,
-            true,
             "The film grain differs: side A has no synthesized grain, side B has synthesized grain.",
             "Clear Apply film grain to match side A.",
         ),
@@ -248,20 +239,10 @@ fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
             &mut compare,
             &effects,
             grain_facts(9000, reference_grain == GrainPolicy::Apply),
-            grain_facts(700, signals),
+            grain_facts(700, true),
         );
         assert!(view.verdict_problem);
         assert_eq!(view.verdict_details, [expected, recovery, NO_CONVERSION]);
-        if reference_grain == GrainPolicy::Apply && !signals {
-            compare.set_grain(GrainPolicy::Apply);
-            let accepted = super::view(&compare);
-            assert!(!accepted.verdict_problem);
-            assert!(
-                accepted
-                    .summary
-                    .contains("Side B film grain: apply when signaled")
-            );
-        }
     }
 }
 

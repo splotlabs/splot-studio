@@ -143,6 +143,8 @@ struct Reading {
     /// The bytes read of each stream and its size, as the engine last sent them.
     progress: [Option<(u64, u64)>; 2],
     codec_revision: Option<String>,
+    /// The user started a new import of an independent reference.
+    reference_import: bool,
     /// Facts to match when Studio reads the replacement reference again.
     reference_before_check: Option<SideFacts>,
     /// The one side that a change of its operating point reads again.
@@ -411,6 +413,7 @@ impl Compare {
                 facts: [None, None],
                 progress: [None, None],
                 codec_revision: None,
+                reference_import: false,
                 reference_before_check: None,
                 again: None,
             }),
@@ -433,10 +436,10 @@ impl Compare {
         self.dirty = true;
     }
 
-    /// Whether Studio checks a new reference while the previous pair stays visible.
+    /// Whether Studio reads the inputs of a new reference import.
     #[must_use]
-    pub const fn importing_reference(&self) -> bool {
-        self.replacement.is_some()
+    pub fn importing_reference(&self) -> bool {
+        matches!(&self.pair, Some(Pair::Reading(reading)) if reading.reference_import)
     }
 
     pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
@@ -498,7 +501,8 @@ impl Compare {
             return self.pick_reference(reference);
         };
         if checking {
-            self.notice = None;
+            self.notice =
+                Some("Studio stopped the recheck of the files to import the reference.".into());
             self.notice_is_check = false;
             self.changed_during_check = false;
         }
@@ -512,7 +516,7 @@ impl Compare {
         }
         self.reference_error = None;
         self.replacement = Some(previous);
-        self.read(setup)
+        self.read(setup, true)
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
@@ -569,13 +573,14 @@ impl Compare {
         self.notice = None;
         self.notice_is_check = false;
         self.expected = None;
-        self.read(setup)
+        let reference_import = matches!(setup.a, Reference::External(_));
+        self.read(setup, reference_import)
     }
 
     /// Reads a restored pair, once Compare is shown.
     pub(crate) fn read_saved(&mut self) -> Vec<Effect> {
         match self.pair.take() {
-            Some(Pair::Saved(setup)) => self.read(setup),
+            Some(Pair::Saved(setup)) => self.read(setup, false),
             pair => {
                 self.pair = pair;
                 Vec::new()
@@ -589,7 +594,7 @@ impl Compare {
         requests
     }
 
-    fn read(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
+    fn read(&mut self, setup: ComparisonSetup, reference_import: bool) -> Vec<Effect> {
         self.dirty = true;
         let inputs = setup
             .describe(Side::A)
@@ -603,21 +608,13 @@ impl Compare {
                     facts: [None, None],
                     progress: [None, None],
                     codec_revision: None,
+                    reference_import,
                     reference_before_check: None,
                     again: None,
                 })));
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
             }
-            Err(refusal) => {
-                if self.importing_reference() {
-                    return self.fail(refusal.to_string());
-                }
-                self.pair = Some(Pair::Failed {
-                    setup,
-                    message: refusal.to_string(),
-                });
-                vec![Effect::Stop]
-            }
+            Err(refusal) => self.reject_read(Some(setup), refusal.to_string()),
         }
     }
 
@@ -657,6 +654,7 @@ impl Compare {
             facts,
             progress: [None, None],
             codec_revision,
+            reference_import: false,
             reference_before_check: None,
             again: Some(side),
         };
@@ -695,22 +693,24 @@ impl Compare {
     }
 
     fn fail(&mut self, message: String) -> Vec<Effect> {
-        if let Some(previous) = self.replacement.take() {
-            self.pair = Some(Pair::Ready(previous));
-            self.reference_error = Some(message);
-            self.dirty = true;
-            return vec![Effect::Stop];
-        }
-        if let Some(pair) = self.pair.take() {
+        let setup = self.pair.take().map(|pair| {
             if matches!(pair, Pair::Checking { .. }) {
                 // The failure replaces the progress of the check.
                 self.notice = None;
                 self.notice_is_check = false;
             }
-            self.pair = Some(Pair::Failed {
-                setup: pair.setup().clone(),
-                message,
-            });
+            pair.setup().clone()
+        });
+        self.reject_read(setup, message)
+    }
+
+    fn reject_read(&mut self, setup: Option<ComparisonSetup>, message: String) -> Vec<Effect> {
+        if let Some(previous) = self.replacement.take() {
+            self.pair = Some(Pair::Ready(previous));
+            self.reference_error = Some(message);
+            self.dirty = true;
+        } else if let Some(setup) = setup {
+            self.pair = Some(Pair::Failed { setup, message });
             self.dirty = true;
         }
         vec![Effect::Stop]
@@ -721,11 +721,19 @@ impl Compare {
         self.changed_during_check |= self.checking();
     }
 
-    /// Stops the check of the shown session. The session, its position and
-    /// its measurement stay as they were read.
+    /// Stops a recheck or reference import. Any verified pair stays visible.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
-        if self.importing_reference() {
+        if self.replacement.is_some() {
             return self.fail("You stopped the reference import.".into());
+        }
+        if let Some(Pair::Reading(reading)) = self
+            .pair
+            .take_if(|pair| matches!(pair, Pair::Reading(reading) if reading.reference_import))
+        {
+            self.picked = (Some(reading.setup.a), Some(reading.setup.b));
+            self.notice = Some("You stopped the reference import.".into());
+            self.dirty = true;
+            return vec![Effect::Stop];
         }
         if self.unchecked("You stopped the check.") {
             vec![Effect::Stop]
@@ -818,7 +826,7 @@ impl Compare {
     fn confirm_reference(&mut self, mut reading: Box<Reading>) -> Vec<Effect> {
         let describe = match reading.setup.describe(Side::A) {
             Ok(describe) => describe,
-            Err(refusal) => return self.fail(refusal.to_string()),
+            Err(refusal) => return self.reject_read(Some(reading.setup), refusal.to_string()),
         };
         reading.reference_before_check = reading.facts[0].take();
         reading.requests = self.request_ids();
@@ -838,8 +846,7 @@ impl Compare {
                 return Vec::new();
             }
         };
-        let replacing = self.importing_reference();
-        if replacing
+        if reading.reference_import
             && reading.reference_before_check.is_none()
             && matches!(reading.facts, [Some(_), Some(_)])
         {
@@ -857,7 +864,10 @@ impl Compare {
             return Vec::new();
         };
         if reference_before_check.is_some_and(|previous| previous != a) {
-            return self.fail("The reference changed during import. Select it again.".into());
+            return self.reject_read(
+                Some(setup),
+                "The reference changed during import. Select it again.".into(),
+            );
         }
         self.accept_read(setup, codec_revision, a, b)
     }
@@ -869,11 +879,8 @@ impl Compare {
         a: SideFacts,
         b: SideFacts,
     ) -> Vec<Effect> {
-        let replacing = self.importing_reference();
-        if replacing {
-            self.notice = None;
-            self.notice_is_check = false;
-        }
+        let replacing = self.replacement.is_some();
+        let mut job_notice = None;
         // The app attached the job of a picked file by its path. A file that
         // the job did not publish, or that Studio cannot check against the
         // job, is an independent stream and keeps no settings.
@@ -915,7 +922,7 @@ impl Compare {
                 ));
             }
             if !notice.is_empty() {
-                self.notice = Some(notice.join(" "));
+                job_notice = Some(notice.join(" "));
             }
             if setup.basis == AlignmentBasis::Provenance && setup.common_source().is_none() {
                 setup.basis = AlignmentBasis::Timestamps;
@@ -924,6 +931,10 @@ impl Compare {
         match ComparisonSession::resolve(setup.clone(), codec_revision, a, b) {
             Ok(session) => {
                 let identity = session.identity();
+                if replacing || job_notice.is_some() {
+                    self.notice = job_notice;
+                    self.notice_is_check = false;
+                }
                 if replacing {
                     self.replacement = None;
                     self.set_reference_draft(None);
@@ -943,15 +954,7 @@ impl Compare {
                 self.expected = identity;
                 self.pair = Some(Pair::Ready(Box::new(session)));
             }
-            Err(refusal) => {
-                if replacing {
-                    return self.fail(refusal.to_string());
-                }
-                self.pair = Some(Pair::Failed {
-                    setup,
-                    message: refusal.to_string(),
-                });
-            }
+            Err(refusal) => return self.reject_read(Some(setup), refusal.to_string()),
         }
         vec![Effect::Stop]
     }

@@ -606,17 +606,13 @@ impl ComparisonSession {
             return Compatibility::Refused { reasons };
         };
         let grain_a = self.includes_grain(Side::A);
-        // Applying signaled grain is a no-op on an output without grain.
-        let same_post_grain_policy = matches!(
-            (&self.setup.a, self.setup.grain),
-            (Reference::External(reference), GrainPolicy::Apply) if reference.grain == GrainPolicy::Apply
-        );
-        sample_compatibility(
-            a,
-            b,
-            grain_a,
-            self.includes_grain(Side::B) || same_post_grain_policy,
-        )
+        let grain_b = if matches!(self.setup.a, Reference::External(_)) && !b.film_grain {
+            // Neither grain policy changes the decoded samples of this stream.
+            grain_a
+        } else {
+            self.includes_grain(Side::B)
+        };
+        sample_compatibility(a, b, grain_a, grain_b)
     }
 
     fn track(&self, side: Side) -> Track<'_> {
