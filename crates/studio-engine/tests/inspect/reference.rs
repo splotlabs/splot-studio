@@ -721,7 +721,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
     *reference = external(&path, ReferenceFormat::Raw(transposed));
     request.validate()?;
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [MetricRow; 0]);
     assert_eq!(
         end,
         MetricEnd::Failed {
@@ -735,7 +735,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
     };
     reference.format = ReferenceFormat::Raw(layout);
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [MetricRow; 0]);
     assert!(matches!(
         end,
         MetricEnd::Failed {
