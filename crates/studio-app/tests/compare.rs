@@ -441,6 +441,11 @@ impl Rig {
             scale_factor: scale,
         });
         native.set_size(slint::LogicalSize::new(800.0, 900.0));
+        // The labels change on the first frame. The control backgrounds animate.
+        slint::platform::update_timers_and_animations();
+        self.frame();
+        std::thread::sleep(Duration::from_millis(220));
+        slint::platform::update_timers_and_animations();
         native.request_redraw();
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
