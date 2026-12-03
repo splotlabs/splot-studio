@@ -546,8 +546,9 @@ export component ExperimentPanel inherits Rectangle {
 
                     if Experiment.policy.length > 0: HorizontalLayout {
                         alignment: start;
-                        LinkButton {
-                            text: root.policy-shown ? "Hide measurement policy" : "Show measurement policy";
+                        ActionButton {
+                            compact: true;
+                            text: root.policy-shown ? "Hide Measurement Policy" : "Show Measurement Policy";
                             accessible-expanded: root.policy-shown;
                             clicked => { root.policy-shown = !root.policy-shown; }
                         }
