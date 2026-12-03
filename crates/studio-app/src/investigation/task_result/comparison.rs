@@ -16,7 +16,11 @@ use studio_domain::preview::GrainPolicy;
 use studio_domain::task::TaskReport;
 
 use super::{Evidence, FileError, Imported, Source};
+use crate::present::compare::sample_mismatch_text;
 use crate::present::metrics::psnr_text;
+
+#[cfg(test)]
+mod tests;
 
 pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileError> {
     let codec = report.codec_revision.clone();
@@ -36,6 +40,7 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
             if compatibility != compare_sample_domains(a_domain, b_domain, identity.grain) {
                 return Err(FileError::Result("inconsistent sample domains"));
             }
+            let grain = identity.grain;
             let (mut text, sources) = describe(identity, &codec)?;
             let domain = |domain: Option<SampleDomain>| {
                 domain.map_or_else(
@@ -46,16 +51,24 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
                     },
                 )
             };
-            let compatible = match compatibility {
-                Compatibility::Exact { .. } => "The sample domains are compatible.",
-                Compatibility::Refused { .. } => "The sample domains are incomparable.",
-            };
-            let _ = write!(
-                text,
-                "\nA: {}. B: {}.\n{compatible}",
-                domain(a_domain),
-                domain(b_domain)
-            );
+            let _ = write!(text, "\nA: {}. B: {}.", domain(a_domain), domain(b_domain));
+            match compatibility {
+                Compatibility::Exact { .. } => {
+                    text.push_str("\nThe sample domains are compatible.");
+                }
+                Compatibility::Refused { reasons } => {
+                    text.push_str("\nThe sample domains are incomparable.");
+                    for reason in reasons {
+                        let reason = sample_mismatch_text(
+                            reason,
+                            a_domain.as_ref(),
+                            b_domain.as_ref(),
+                            grain,
+                        );
+                        let _ = write!(text, "\n{reason}");
+                    }
+                }
+            }
             if let Some(coverage) = coverage {
                 if coverage.outside != 0
                     || coverage

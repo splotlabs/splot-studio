@@ -482,6 +482,32 @@ fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainP
     }
 }
 
+pub(crate) fn sample_mismatch_text(
+    reason: DomainMismatch,
+    a: Option<&SampleDomain>,
+    b: Option<&SampleDomain>,
+    grain: GrainPolicy,
+) -> String {
+    match reason {
+        DomainMismatch::FormatVaries(side) => {
+            format!("The sample format changes inside the stream of side {side}.")
+        }
+        DomainMismatch::Differs(property) => {
+            let value = |domain: Option<&SampleDomain>| {
+                domain.map_or_else(String::new, |domain| {
+                    property_value(property, domain, grain)
+                })
+            };
+            format!(
+                "The {} differs: side A has {}, side B has {}.",
+                property_name(property),
+                value(a),
+                value(b)
+            )
+        }
+    }
+}
+
 fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
     match session.compatibility() {
         Compatibility::Exact { undeclared } => {
@@ -503,23 +529,13 @@ fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
         Compatibility::Refused { reasons } => {
             let mut details: Vec<String> = reasons
                 .iter()
-                .map(|reason| match *reason {
-                    DomainMismatch::FormatVaries(side) => {
-                        format!("The sample format changes inside the stream of side {side}.")
-                    }
-                    DomainMismatch::Differs(property) => {
-                        let value = |facts: &SideFacts| {
-                            facts.domain.as_ref().map_or_else(String::new, |domain| {
-                                property_value(property, domain, session.setup.grain)
-                            })
-                        };
-                        format!(
-                            "The {} differs: side A has {}, side B has {}.",
-                            property_name(property),
-                            value(&session.a),
-                            value(&session.b)
-                        )
-                    }
+                .map(|&reason| {
+                    sample_mismatch_text(
+                        reason,
+                        session.a.domain.as_ref(),
+                        session.b.domain.as_ref(),
+                        session.setup.grain,
+                    )
                 })
                 .collect();
             if reasons.contains(&DomainMismatch::Differs(DomainProperty::Grain)) {
