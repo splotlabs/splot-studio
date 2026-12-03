@@ -478,7 +478,7 @@ impl Reader {
             HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
         let mut buffer = BufReader::new(&mut hashed);
         let mut row = Vec::new();
-        let parsed = (|| {
+        let parsed: Result<_, Error> = (|| {
             let (domain, geometry, rate) = match raw_layout {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
                 None => y4m(&mut buffer, reference.grain)?,
