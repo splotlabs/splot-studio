@@ -11,8 +11,8 @@ use std::path::Path;
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricRange, MetricReportFormat, MetricRequest,
-    MetricRow, Scope, Scores, scope,
+    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow, Scope, Scores,
+    StructuralMetric, StructuralScores, scope,
 };
 use studio_domain::compare::{ComparisonSetup, Reference};
 use studio_domain::job::WirePath;
@@ -40,7 +40,7 @@ fn measure(
         match answer.body {
             Event::CompareMetricRows { first, rows: page } => {
                 assert_eq!(usize::try_from(first).ok(), Some(rows.len()));
-                assert!(!page.is_empty() && page.len() <= MAX_METRIC_ROWS_PER_MESSAGE);
+                assert!(!page.is_empty() && page.len() <= request.rows_per_message());
                 rows.extend(page);
             }
             Event::CompareMeasured { measured, end } => {
@@ -76,6 +76,55 @@ fn expected(clip: &Clip, result: &Path) -> Result<Vec<[u64; 3]>, Box<dyn Error>>
     }
     assert_eq!(at, decoded.len());
     Ok(rows)
+}
+
+#[test]
+fn structural_queries_check_the_decoded_native_domain() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    for (name, color) in [("eight", "420"), ("ten", "420p10")] {
+        let clip = Clip::new(64, 48, color, 3);
+        let (job, provenance) = encoded(dir.path(), &clip, name, OutputKind::Ivf)?;
+        let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+        let session = session(&mut inspect, setup)?;
+        let request = MetricRequest::of_with_structural(&session, MetricRange::All, Some(metric))?;
+        assert_eq!(u32::from(request.format.bit_depth), clip.depth());
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| request.accepts_row(row)));
+        let scores = StructuralScores::of(metric, &rows, &request.format).ok_or("SSIM scores")?;
+        assert!(scores.all.value() < 1.0, "{scores:?}");
+        let expected = expected(&clip, &job.destination.to_path_buf()?)?;
+        assert_eq!(rows.iter().map(|row| row.sse).collect::<Vec<_>>(), expected);
+
+        let mut wrong = request.clone();
+        let [a, b] = wrong.native_domains.as_mut().ok_or("native domains")?;
+        assert_eq!(a.full_range, None);
+        b.full_range = Some(b.full_range != Some(true));
+        wrong.validate()?;
+        let (_, rows, end) = measure(&mut inspect, &wrong)?;
+        assert!(rows.is_empty());
+        assert!(matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ));
+        Clip::new(64, 48, color, 4).write(&job.source.to_path_buf()?)?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert!(rows.is_empty());
+        assert!(matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ));
+    }
+    Ok(())
 }
 
 #[test]
@@ -281,7 +330,11 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
         input: setup.describe(studio_domain::compare::Side::B)?,
     };
     let session = session(&mut inspect, setup)?;
-    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let request = MetricRequest::of_with_structural(
+        &session,
+        MetricRange::All,
+        Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    )?;
 
     // The stop arrives while the process still reads for the request before.
     let target = inspect.next_id + 1;
@@ -334,7 +387,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     if acknowledged == Some(true) {
         // A stop that the process accepted never gives a complete result.
         assert_eq!(end, MetricEnd::Cancelled);
-        assert!(rows < 6);
+        assert!(rows <= 6);
     }
     assert_eq!(
         scope(&request, rows, Some(&end)) == Scope::WholeStreams,

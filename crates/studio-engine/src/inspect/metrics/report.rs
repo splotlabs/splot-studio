@@ -20,11 +20,11 @@ use serde::Serialize;
 use serde_json::Value;
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    Coverage, METRICS_IMPLEMENTATION, METRICS_SCHEMA, MetricEnd, MetricPolicy, MetricRange,
-    MetricReportFormat, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores,
-    plane_names, policy, scope,
+    Coverage, METRICS_IMPLEMENTATION, MetricEnd, MetricPolicy, MetricRange, MetricReportFormat,
+    MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores, StructuralPolicy,
+    StructuralScore, StructuralScores, plane_names, policy, scope,
 };
-use studio_domain::compare::{AlignmentBasis, DescribeInput, InputIdentity};
+use studio_domain::compare::{AlignmentBasis, DescribeInput, InputIdentity, SampleDomain};
 use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
@@ -35,6 +35,7 @@ use crate::output;
 
 /// The version of the report layout.
 pub(super) const REPORT_SCHEMA: u16 = 1;
+const STRUCTURAL_REPORT_SCHEMA: u16 = 2;
 const REPORT_NAME: &str = "splot-studio-quality-metrics";
 const NONFINITE: &str = "psnr_db is null when it has no finite value. With identical true, the samples are equal and PSNR is infinite. With mse null, no sample was measured. CSV writes inf for an infinite PSNR.";
 
@@ -64,6 +65,8 @@ struct Metric {
     schema: u32,
     policy: MetricPolicy,
     nonfinite: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structural: Option<StructuralPolicy>,
 }
 
 #[derive(Serialize)]
@@ -74,6 +77,8 @@ struct Comparison<'a> {
     alignment: AlignmentBasis,
     side_a: Input<'a>,
     side_b: Input<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_domains: Option<[SampleDomain; 2]>,
 }
 
 /// One input without its directory.
@@ -183,6 +188,8 @@ struct Values {
     pairs: u64,
     #[serde(flatten)]
     planes: Planes<Value4>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structural: Option<Planes<Option<StructuralScore>>>,
 }
 
 impl Values {
@@ -196,6 +203,7 @@ impl Values {
                 scores.planes.each_ref().map(value),
                 value(&scores.all),
             ),
+            structural: None,
         }
     }
 }
@@ -206,6 +214,18 @@ struct Frame {
     b: u64,
     #[serde(flatten)]
     planes: Planes<Value4>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structural: Option<Planes<Option<StructuralScore>>>,
+}
+
+fn structural(
+    scores: Option<StructuralScores>,
+    format: &PictureFormat,
+) -> Planes<Option<StructuralScore>> {
+    let (planes, all) = scores.map_or(([None; 3], None), |scores| {
+        (scores.planes, Some(scores.all))
+    });
+    Planes::new(format, planes, all)
 }
 
 fn name(path: &WirePath) -> String {
@@ -270,13 +290,18 @@ impl<'a> Metadata<'a> {
         };
         Self {
             report: REPORT_NAME,
-            schema: REPORT_SCHEMA,
+            schema: if request.structural.is_some() {
+                STRUCTURAL_REPORT_SCHEMA
+            } else {
+                REPORT_SCHEMA
+            },
             engine_version: env!("CARGO_PKG_VERSION"),
             metric: Metric {
                 implementation: METRICS_IMPLEMENTATION,
-                schema: METRICS_SCHEMA,
+                schema: request.schema,
                 policy: policy(format),
                 nonfinite: NONFINITE,
+                structural: request.structural.map(|metric| metric.policy(format)),
             },
             comparison: Comparison {
                 schema: identity.schema,
@@ -285,6 +310,7 @@ impl<'a> Metadata<'a> {
                 alignment: identity.basis,
                 side_a: input(&identity.a),
                 side_b: input(&identity.b),
+                native_domains: request.native_domains,
             },
             format: Format {
                 width: format.width,
@@ -309,7 +335,12 @@ impl<'a> Metadata<'a> {
                 inputs_verified: matches!(report.end, MetricEnd::Complete | MetricEnd::Cancelled),
                 scope: scope(request, measured, Some(report.end)),
             },
-            aggregate: Values::of(report.rows, format),
+            aggregate: Values {
+                structural: request.structural.map(|metric| {
+                    structural(StructuralScores::of(metric, report.rows, format), format)
+                }),
+                ..Values::of(report.rows, format)
+            },
         }
     }
 }
@@ -376,6 +407,9 @@ fn frame(row: &MetricRow, format: &PictureFormat) -> Frame {
         a: row.a,
         b: row.b,
         planes: Values::of(std::slice::from_ref(row), format).planes,
+        structural: row
+            .structural
+            .map(|scores| structural(Some(scores), format)),
     }
 }
 
@@ -468,6 +502,11 @@ fn csv(
             let _ = write!(header, ",{measure}_{plane}");
         }
     }
+    if report.request.structural.is_some() {
+        for plane in planes {
+            let _ = write!(header, ",structural_{plane}");
+        }
+    }
     writeln!(writer, "{header}").map_err(write_failed)?;
     for row in report.rows {
         check_cancelled(cancelled)?;
@@ -489,6 +528,17 @@ fn csv(
                 other => number(other.decibels()),
             };
             let _ = write!(line, ",{psnr}");
+        }
+        if report.request.structural.is_some() {
+            let scores = structural(row.structural, format);
+            let values = [scores.y]
+                .into_iter()
+                .chain(scores.u)
+                .chain(scores.v)
+                .chain([scores.all]);
+            for value in values {
+                let _ = write!(line, ",{}", number(value.map(StructuralScore::value)));
+            }
         }
         writeln!(writer, "{line}").map_err(write_failed)?;
     }
