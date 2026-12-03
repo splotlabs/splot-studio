@@ -1,5 +1,10 @@
 # Publish a stable Studio release
 
+Review the draft release PR that release-plz prepares. The release owner
+squash-merges the approved PR. The tag workflow creates one product tag at the
+squash commit and dispatches the stable release workflow for that tag.
+The stable release workflow owns GitHub Releases and their assets.
+
 The stable release workflow builds the tagged commit on Windows x64, macOS
 arm64 and Linux x64. It runs the full CI gate and the package checks for all
 three targets. It runs the installed upgrade tests on each native runner.
@@ -7,6 +12,7 @@ It produces Windows Setup without Authenticode and the macOS installer without
 Developer ID or notarization. The macOS app has an ad-hoc signature. This policy
 applies to 0.1.0 and every later stable release. Each target still requires an
 Ed25519 signature on its update manifest.
+Native publisher certificates remain optional. [Certificate tracking #22](https://github.com/splotlabs/splot-studio/issues/22)
 
 The publisher checks the native files, authenticated manifests and source
 archives before it uploads them. It compares all GitHub draft asset digests
@@ -17,52 +23,120 @@ latest in one request. The same workflow then checks public downloads.
 
 1. Set the repository variable `STUDIO_RELEASE_OWNER` to the release owner's
    GitHub login.
-2. Protect `main`. Restrict creation of `v*` tags to the release owner. Block
-   changes to and deletion of those tags.
-3. Enable immutable releases in the repository settings.
-4. Create the `studio-sign-windows-x86_64`, `studio-sign-macos-arm64`,
+2. Install a release GitHub App on the Studio repository only. Give it
+   repository Contents and Pull requests write permissions. Set repository
+   variables `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_SLUG`.
+   Use the App slug without the `[bot]` suffix.
+3. Create the `studio-release-automation` environment. Permit the `main`
+   branch only. Store `RELEASE_PLZ_APP_PRIVATE_KEY` as a secret in that
+   environment. Use the environment for the proposal and tag jobs.
+4. Protect `main` and keep the required PR checks. Restrict creation of
+   `v*` tags to the release App and release owner. Block updates and
+   deletion of those tags, including for the App.
+5. Enable immutable releases in the repository settings.
+6. Create the `studio-sign-windows-x86_64`, `studio-sign-macos-arm64`,
    `studio-sign-linux-x86_64`, `studio-sign-update`, and
    `studio-publish-stable` environments. Permit protected `v*` tags only. Keep
    existing protection rules. Do not configure other jobs to use these
    environments.
-5. Set the repository variable `SPLOT_STUDIO_UPDATE_KEYS` to the public
+7. Set the repository variable `SPLOT_STUDIO_UPDATE_KEYS` to the public
    verification key lines. Use the same key IDs for the signing secrets in
    `studio-sign-update`. Keep private keys in the protected environment.
    Follow the [update manifest signing procedure](SIGNING.md#update-manifest-and-key-rotation).
-6. Complete the prepublication gates in [issue #30](https://github.com/splotlabs/splot-studio/issues/30).
+8. Complete the prepublication gates in [issue #30](https://github.com/splotlabs/splot-studio/issues/30).
    Record the evidence there, including native upgrade tests and the legal
    review. Close each required issue and check its item. For #107, check its
    prepublication item and keep the issue open until public delivery succeeds.
 
+The App creates or refreshes the draft PR and creates the protected tag.
+Only the dispatch job needs Actions write permission. It uses its workflow
+token to start the stable release workflow.
 The workflow refuses a tag without protection or a commit outside `main`.
 The GitHub workflow token can write releases only in the publisher job.
 The public delivery job checks that the published release is immutable.
 
-## First release and later releases
+## Normal release
 
-1. Check that the release commit is on `main`. Use a workspace version greater
-   than every public stable release.
-2. Run `cargo xtask release-contract --all-targets --tag vX.Y.Z` from that
-   commit. Use the exact version in place of `X.Y.Z`.
-3. As the release owner, push the intentional `vX.Y.Z` tag.
-4. Check the stable release workflow summary for all three targets and
-   public delivery. Keep its link with the release evidence.
-5. For the first release, coordinate website activation after public
-   verification. Later releases use the same installer aliases.
+1. Use Conventional Commit subjects for product changes. In the 0.x series,
+   fixes increase the patch version. Features and breaking changes increase
+   the minor version. When a shipped input changes outside the Cargo
+   packages, run `cargo xtask release-inputs` and commit the updated manifest
+   in the same PR.
+2. Open the App's draft release PR after the change merges to `main`.
+   The workflow updates that draft as more changes merge. To request a check
+   on demand, run `gh workflow run release-plz.yml --ref main`.
+3. Check the proposed version, `Cargo.lock` and the matching
+   `CHANGELOG.md` section. Check that the pinned Splot revision and external
+   dependency versions match `main`. Mark the PR ready for review to stop
+   automatic updates to the proposal.
+4. Wait for the required PR checks. As the release owner, squash-merge the
+   approved PR into `main`.
+5. Check all three targets and public delivery in the stable release
+   workflow summary. Keep links to the tag workflow and the stable release
+   workflow with the release evidence.
 
-To retry an unpublished tag, run `gh workflow run release.yml --ref vX.Y.Z`.
-To preserve successful builds, rerun the failed jobs in the original run
-while its artifacts are available.
+The workflow prepares a new release PR only after the current workspace
+version is public and immutable. The app, engine and domain use the same
+version. The publisher uses the changelog section from the tagged
+commit. Installer aliases remain the same for later releases.
+
+### Override the version or release notes
+
+Mark the App's release PR ready for review. Make the changes on its existing
+branch. Use the pinned release-plz tool if the workspace version must change.
+Use the version in the [workflow installer script](../../.github/scripts/install-release-plz.sh).
+The script installs the Linux x64 binary.
+Replace `X.Y.Z` with the approved version.
+
+```sh
+release-plz --version
+release-plz set-version X.Y.Z
+cargo update --workspace
+cargo xtask release-inputs --check
+cargo xtask release-contract --all-targets --tag vX.Y.Z
+```
+
+Keep one nonempty changelog section for the approved version. Review the
+rendered notes and the lockfile diff. Commit the changes to the release PR.
+Wait for the required checks again.
+
+### First public release
+
+Studio uses the existing public `v0.1.0` release as the automation baseline.
+Before a repository has a public baseline, the proposal job waits. To
+bootstrap, review the first version and changelog for the exact commit on
+`main`. Run the release contract checks above. Complete the prepublication
+gates and obtain release authorization. The release owner creates the
+protected version tag at that commit. Dispatch the stable workflow for that
+tag as described under [Recovery](#recovery). Activate the website downloads
+after public verification.
+
+See the [delivery epic #102](https://github.com/splotlabs/splot-studio/issues/102),
+[release identity #28](https://github.com/splotlabs/splot-studio/issues/28),
+[authenticated updates #103](https://github.com/splotlabs/splot-studio/issues/103),
+[publication #107](https://github.com/splotlabs/splot-studio/issues/107),
+and [website activation #6](https://github.com/splotlabs/website/issues/6).
 
 ## Recovery
 
+- **Tag creation failed.** Check the App token permissions and the protected
+  tag creation rule. If the approved tag is absent, fix the cause. Rerun the
+  failed tag job in the original run.
+- **Tag exists and dispatch failed.** Check that the tag resolves to the
+  approved squash commit. As the configured release owner, run
+  `gh workflow run release.yml --ref vX.Y.Z`. Leave producer inputs blank.
+  Reuse the same tag and version.
+- **Delivery failed after dispatch.** Rerun the failed jobs in the original
+  stable release run while its artifacts are available. If a new run is
+  necessary for an unpublished tag, the release owner dispatches it again
+  with the same command.
 - **Incomplete draft.** Fix the failed check and rerun the failed jobs.
   The publisher reuses matching assets in its draft. It replaces stale
   assets only while the matching release is still a draft. Do not edit the
   draft or upload assets during the workflow.
 - **Update signature failure.** Check the configured update key and key ID in
   the protected environment. Check that the build trusts that key. Rerun the
-  failed job after you correct the configuration.
+  failed job after you fix the configuration.
 - **GitHub unavailable.** Wait for service to resume. Rerun the failed job.
   Preserve the existing tag and candidate details.
 - **Failed public check.** Check the release URL and the reported target.
@@ -82,9 +156,12 @@ while its artifacts are available.
 
 ## Local checks
 
-Run the publication logic tests without GitHub writes.
+Run the proposal, tag, publication and download tests without GitHub writes.
 
 ```sh
+python3 -B .github/scripts/test_release_pr.py
+python3 -B .github/scripts/test_release_trigger.py
 python3 -B .github/scripts/test_stable_release.py
 python3 -B .github/scripts/test_verify_stable_downloads.py
+cargo xtask release-inputs --check
 ```
