@@ -6,16 +6,6 @@ name: installed updates
 on:
   workflow_call:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "global.json"
-      - "native/ffmpeg/**"
-      - "packaging/**"
-      - "xtask/**"
-      - ".github/workflows/installed-updates.yml"
 
 permissions:
   contents: read

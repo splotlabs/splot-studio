@@ -36,18 +36,6 @@ on:
         description: Previous stable tag. Specify none for the first stable release.
         type: string
         required: false
-  pull_request:
-    paths:
-      - "Cargo.lock"
-      - "global.json"
-      - "**/Cargo.toml"
-      - ".cargo/config.toml"
-      - "crates/studio-app/build.rs"
-      - "crates/studio-app/src/update_trust.rs"
-      - "native/ffmpeg/**"
-      - "packaging/**"
-      - "xtask/**"
-      - ".github/workflows/package.yml"
 
 permissions:
   contents: read

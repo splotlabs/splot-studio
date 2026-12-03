@@ -143,6 +143,12 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
+Every pull request runs the Studio gate on Linux, Windows, and macOS.
+When Cargo dependencies change, CI also builds and tests the Linux archive.
+Changes to packaging, the installer, the updater, or the release process run
+the full package and installed-update tests on all three systems.
+Each release also runs those full checks before publication.
+
 Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
 
 > **System and CPU requirements.** The engine needs an **x86-64-v3** processor with AVX2 on 64-bit Linux and Windows 10 or 11. The macOS package needs macOS 15 or later and Apple silicon. See [system requirements](./docs/release/RELEASE-NOTES-0.1.0.md#system-requirements) for details.
