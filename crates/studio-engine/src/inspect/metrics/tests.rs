@@ -7,7 +7,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
-use studio_domain::compare::metrics::{MetricRange, Psnr, Scope, Scores, scope};
+use studio_domain::compare::metrics::{
+    MAX_METRIC_ROWS_PER_MESSAGE, MetricRange, Psnr, Scope, Scores, scope,
+};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, Reference, SideFacts, StreamInput,
 };
@@ -636,11 +638,13 @@ fn reported(name_a: &str, name_b: &str) -> Result<(MetricRequest, Vec<MetricRow>
             a: 0,
             b: 0,
             sse: [4096, 2048, 0],
+            structural: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [0, 0, 0],
+            structural: None,
         },
     ];
     Ok((request, rows))

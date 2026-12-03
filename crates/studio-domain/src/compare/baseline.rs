@@ -304,7 +304,9 @@ fn row_scores(
         .plane_samples()
         .map(|samples| samples * u64::from(format.peak()).pow(2));
     if rows.iter().zip(pairs_from(runs, 0)).any(|(row, pair)| {
-        (row.a, row.b) != pair || row.sse.iter().zip(maxima).any(|(&sse, max)| sse > max)
+        (row.a, row.b) != pair
+            || row.structural.is_some()
+            || row.sse.iter().zip(maxima).any(|(&sse, max)| sse > max)
     }) {
         return Err(BaselineError::Scores);
     }
