@@ -44,10 +44,10 @@ avmenc --codec=av2 --good --cpu-used=6 --threads=1 --passes=1 \
   --fps=24/1 --timebase=1/24 --limit=4 --bit-depth="$depth" \
   --input-bit-depth="$depth" --color-primaries=bt709 \
   --transfer-characteristics=bt709 --matrix-coefficients=bt709 \
-  --chroma-sample-position=center -o "$output" "$input"
+  --chroma-sample-position=center -o "$output" "$input" &&
 avmdec --codec=av2 --i420 --threads=1 --skip-film-grain \
-  --output-bit-depth="$depth" --summary -o decoded.yuv "$output"
-cmp "$input" decoded.yuv
+  --output-bit-depth="$depth" --summary -o decoded.yuv "$output" &&
+cmp "$input" decoded.yuv &&
 shasum -a 256 "$output" decoded.yuv
 ```
 

@@ -125,12 +125,12 @@ impl Geometry {
         self.header_bytes + ordinal * self.record_bytes()
     }
 
-    fn skip_record(&self, reader: &mut impl Read, row: &mut Vec<u8>) -> Result<(), Error> {
-        read_frame_header(reader, row)?;
+    fn skip_record(&self, reader: &mut impl Read, row: &mut Vec<u8>) -> Result<u64, Error> {
+        let header_bytes = read_frame_header(reader, row)?;
         if io::copy(&mut reader.take(self.frame_bytes), &mut io::sink())? != self.frame_bytes {
             return Err(INCOMPLETE_FRAME);
         }
-        Ok(())
+        Ok(header_bytes + self.frame_bytes)
     }
 
     fn read_record(
@@ -538,7 +538,7 @@ enum RecordIndex {
 }
 
 #[derive(Clone, Copy)]
-struct SelectedRecord {
+pub(crate) struct SelectedRecord {
     ordinal: u64,
     offset: u64,
     bytes: u64,
@@ -743,7 +743,7 @@ impl Reader {
         })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return Err(Error::FileType);
+            return Err(expected.map_or(Error::FileType, |_| Error::Changed));
         }
         let fingerprint = SourceFingerprint::of(&metadata);
         if expected.is_some_and(|(expected, _)| fingerprint != expected) {
@@ -854,6 +854,11 @@ impl Reader {
         self.file = None;
     }
 
+    #[cfg(test)]
+    pub(crate) const fn has_open_file(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// Reopens the file for a request. Each used record still needs authentication.
     pub(crate) fn resume(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         if cancelled() {
@@ -912,7 +917,8 @@ impl Reader {
         ordinal: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
-        self.read_group(ordinal, None, cancelled)
+        self.read_group(ordinal, None, false, cancelled)?;
+        Ok(())
     }
 
     fn groups(&self) -> Result<&RecordDigests, Error> {
@@ -942,8 +948,9 @@ impl Reader {
         &mut self,
         ordinal: u64,
         output: Option<&mut [Vec<u16>; 3]>,
+        keep_record: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Error> {
+    ) -> Result<Option<SelectedRecord>, Error> {
         if ordinal >= self.frames {
             return Err(Error::Ordinal(ordinal));
         }
@@ -960,26 +967,45 @@ impl Reader {
         let mut hashed =
             HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
         let parsed = if let Some(output) = output {
-            (|| -> Result<(), Error> {
+            (|| -> Result<Option<SelectedRecord>, Error> {
+                let mut offset = span.start;
                 if tagged {
                     for _ in range.start..ordinal {
-                        self.geometry.skip_record(&mut hashed, &mut self.row)?;
+                        offset += self.geometry.skip_record(&mut hashed, &mut self.row)?;
                     }
                 } else {
                     let prefix = self.geometry.record_bytes() * (ordinal - range.start);
-                    io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())?;
+                    offset += io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())?;
                 }
-                self.geometry.read_record(
-                    &mut hashed,
-                    ordinal,
-                    &mut self.row,
-                    Some(output),
-                    cancelled,
-                )?;
-                Ok(())
+                if keep_record {
+                    // The record digest and group digest see the same bytes.
+                    let mut record = HashReader::new(&mut hashed);
+                    let bytes = self.geometry.read_record(
+                        &mut record,
+                        ordinal,
+                        &mut self.row,
+                        Some(output),
+                        cancelled,
+                    )?;
+                    Ok(Some(SelectedRecord {
+                        ordinal,
+                        offset,
+                        bytes,
+                        digest: record.finish_bytes().0,
+                    }))
+                } else {
+                    self.geometry.read_record(
+                        &mut hashed,
+                        ordinal,
+                        &mut self.row,
+                        Some(output),
+                        cancelled,
+                    )?;
+                    Ok(None)
+                }
             })()
         } else {
-            Ok(())
+            Ok(None)
         };
         let rest = io::copy(&mut hashed, &mut io::sink());
         if cancelled() {
@@ -1013,8 +1039,46 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<[Vec<u16>; 3], Error> {
         let mut planes = std::array::from_fn(|_| Vec::new());
-        self.read_group(ordinal, Some(&mut planes), cancelled)?;
+        self.read_group(ordinal, Some(&mut planes), false, cancelled)?;
         Ok(planes)
+    }
+
+    /// Reads a picture and keeps the authenticated record for sample queries.
+    pub(crate) fn read_pair_at(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<([Vec<u16>; 3], SelectedRecord), Error> {
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        let record = self
+            .read_group(ordinal, Some(&mut planes), true, cancelled)?
+            .ok_or(Error::Changed)?;
+        Ok((planes, record))
+    }
+
+    /// Authenticates the held picture's frame record at its verified offset.
+    /// The frame is at most 64 MiB with at most 4097 more bytes for its Y4M marker.
+    pub(crate) fn verify_pair_record(
+        &mut self,
+        record: SelectedRecord,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        self.unchanged()?;
+        self.verify_header(cancelled)?;
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(record.offset))?;
+        let mut hashed = HashReader::new(Checked::new(file.take(record.bytes), cancelled));
+        let read = io::copy(&mut hashed, &mut io::sink());
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let found = hashed.finish_bytes();
+        self.unchanged()?;
+        read?;
+        if found != (record.digest, record.bytes) {
+            return Err(Error::Changed);
+        }
+        Ok(())
     }
 
     /// Reads a selected record and verifies the exact bytes used for samples.
@@ -1281,6 +1345,7 @@ mod tests {
         assert_eq!(reader.groups()?.records_per_group, 2);
         assert!(reader.groups()?.hashes.len() as u64 <= MAX_RECORD_GROUPS);
         assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
+        let (_, held) = reader.read_pair_at(0, &|| false)?;
 
         replace_bytes(&mut reader, 16, &[1])?;
         reader.resume(&|| false)?;
@@ -1300,6 +1365,70 @@ mod tests {
             Err(Error::Changed)
         ));
         assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
+        reader.verify_pair_record(held, &|| false)?;
+
+        // The last two bytes of this frame are raw row padding.
+        replace_bytes(&mut reader, 7, &[1])?;
+        reader.resume(&|| false)?;
+        assert!(matches!(
+            reader.verify_pair_record(held, &|| false),
+            Err(Error::Changed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn warm_pair_authenticates_only_its_exact_tagged_frame()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("grouped.y4m");
+        let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
+        let first = b"FRAME XNOTE=first\n\x00\x00\x00\x00";
+        let second = b"FRAME XNOTE=second\n\x01\x02\x03\x04";
+        let mut bytes = header.to_vec();
+        bytes.extend(first);
+        let offset = bytes.len() as u64;
+        bytes.extend(second);
+        for _ in 1..MAX_RECORD_GROUPS {
+            bytes.extend(b"FRAME\n\x00\x00\x00\x00");
+        }
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let (planes, record) = reader.read_pair_at(1, &|| false)?;
+        assert_eq!(planes[0], [1, 2, 3, 4]);
+        assert_eq!((record.offset, record.bytes), (offset, second.len() as u64));
+
+        replace_bytes(&mut reader, offset - 1, &[1])?;
+        reader.resume(&|| false)?;
+        reader.verify_pair_record(record, &|| false)?;
+        assert!(matches!(
+            reader.verify_record(1, &|| false),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(
+            reader.verify_pair_record(record, &|| true),
+            Err(Error::Cancelled)
+        ));
+
+        // A same-size edit in the selected marker changes no sample values.
+        replace_bytes(&mut reader, offset + 12, b"S")?;
+        reader.resume(&|| false)?;
+        assert!(matches!(
+            reader.verify_pair_record(record, &|| false),
+            Err(Error::Changed)
+        ));
+        replace_bytes(&mut reader, offset + 12, b"s")?;
+        replace_bytes(&mut reader, offset + record.bytes - 1, &[5])?;
+        reader.resume(&|| false)?;
+        assert!(matches!(
+            reader.verify_pair_record(record, &|| false),
+            Err(Error::Changed)
+        ));
         Ok(())
     }
 
@@ -1608,7 +1737,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expected_reference_distinguishes_unreadable_from_missing()
+    fn an_expected_reference_distinguishes_unreadable_from_missing_or_replaced()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("reference.y4m");
@@ -1638,6 +1767,23 @@ mod tests {
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)
         ));
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&path)?;
+            assert!(matches!(
+                Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+                Err(Error::FileType)
+            ));
+            assert!(matches!(
+                Reader::open_for_measurement(
+                    &reference,
+                    (facts.fingerprint, digest),
+                    &|| false,
+                    &mut std::iter::once(0),
+                ),
+                Err(Error::Changed)
+            ));
+        }
         Ok(())
     }
 

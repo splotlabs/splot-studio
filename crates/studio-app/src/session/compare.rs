@@ -45,7 +45,7 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
-        if self.compare.importing_reference()
+        if (self.compare.importing_reference() || self.compare.selecting_reference_point())
             && matches!(
                 input,
                 Input::Pick(_)
