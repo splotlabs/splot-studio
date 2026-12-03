@@ -87,13 +87,7 @@ def prepare(folder):
         signtool = os.environ.get("SPLOT_SIGNTOOL") or "signtool.exe"
         # Sign the controlled copies after checking the raw build hashes. Keep
         # these signed bytes as the reference for the final payload comparison.
-        ffmpeg = folder / "ffmpeg"
-        tools = [ffmpeg / name for name in ("ffmpeg.exe", "ffprobe.exe")]
-        records = json.loads((ffmpeg / "MANIFEST.json").read_bytes())["executables"]
-        for tool in tools:
-            staged = asset(tool)
-            if (staged["sha256"], staged["size"]) != (records[tool.name]["sha256"], records[tool.name]["bytes"]):
-                raise ValueError(f"{tool.name} differs from the controlled FFmpeg build manifest.")
+        tools = check_windows_ffmpeg(folder)
         run("Sign the bundled FFmpeg tools", signtool, "sign", *params, *tools)
         args = ["--signParams", " ".join(params), "--signExclude",
                 r"(?i)[/\\]ffmpeg[/\\]ff(?:mpeg|probe)\.exe$"]
@@ -149,6 +143,17 @@ def expand_full_package(archive, app):
         marker.unlink()
 
 
+def check_windows_ffmpeg(folder):
+    ffmpeg = folder / "ffmpeg"
+    tools = [ffmpeg / name for name in ("ffmpeg.exe", "ffprobe.exe")]
+    records = json.loads((ffmpeg / "MANIFEST.json").read_bytes())["executables"]
+    for tool in tools:
+        staged = asset(tool)
+        if (staged["sha256"], staged["size"]) != (records[tool.name]["sha256"], records[tool.name]["bytes"]):
+            raise ValueError(f"{tool.name} differs from the controlled FFmpeg build manifest.")
+    return tools
+
+
 def verify_mac_app(app, identity):
     macos = app / "Contents" / "MacOS"
     binaries = {*APPLE_BINARIES, "UpdateMac"}
@@ -161,17 +166,22 @@ def verify_mac_app(app, identity):
             _, details = run(f"Read the signature of {name}", "codesign", "-dv",
                              "--verbose=4", "--arch", arch, target)
             flags = re.search(rb"^CodeDirectory .* flags=0x[0-9a-f]+\(([^)]*)\)", details, re.M)
-            if (f"Authority={identity}".encode() not in details.splitlines() or
-                    not flags or b"runtime" not in flags[1].split(b",") or
-                    not re.search(rb"^Timestamp=\S", details, re.M)):
-                raise ValueError(f"Check the Developer ID, hardened runtime and timestamp for {name}.")
+            if not flags or b"runtime" not in flags[1].split(b","):
+                raise ValueError(f"Require hardened runtime for {name}.")
+            if identity is None:
+                if b"Signature=adhoc" not in details.splitlines():
+                    raise ValueError(f"Require an ad hoc signature for {name}.")
+            elif (f"Authority={identity}".encode() not in details.splitlines() or
+                  not re.search(rb"^Timestamp=\S", details, re.M)):
+                raise ValueError(f"Check the Developer ID and timestamp for {name}.")
             entitlements, _ = run(f"Read entitlements for {name}", "codesign", "-d",
-                                  "--arch", arch, "--entitlements", "-", target)
+                                  "--arch", arch, "--entitlements", "-", "--xml", target)
             if entitlements and plistlib.loads(entitlements):
                 raise ValueError(f"Remove unexpected entitlements from {name}.")
     run("Check the bundle signature", "codesign", "--verify", "--deep", "--strict", app)
-    run("Check the bundle ticket", "xcrun", "stapler", "validate", app)
-    run("Assess the bundle with Gatekeeper", "spctl", "--assess", "--type", "execute", app)
+    if identity is not None:
+        run("Check the bundle ticket", "xcrun", "stapler", "validate", app)
+        run("Assess the bundle with Gatekeeper", "spctl", "--assess", "--type", "execute", app)
 
 
 def verify_windows_tree(folder, required, thumbprint):
@@ -184,7 +194,23 @@ def verify_windows_tree(folder, required, thumbprint):
                 files.add(path)
     if not required <= {path.name for path in files}:
         raise ValueError("Require the Studio and Velopack executable files.")
-    verify_windows_files(files, thumbprint)
+    if thumbprint is None:
+        for path in sorted(files):
+            verify_pe(path)
+    else:
+        verify_windows_files(files, thumbprint)
+
+
+def verify_pe(path):
+    with path.open("rb") as file:
+        header = file.read(64)
+        if len(header) == 64 and header.startswith(b"MZ"):
+            offset, = struct.unpack_from("<I", header, 60)
+            if offset >= len(header):
+                file.seek(offset)
+                if file.read(4) == b"PE\0\0":
+                    return
+    raise ValueError(f"Require a PE executable for {path.name}.")
 
 
 def verify_windows_files(files, thumbprint):
@@ -299,40 +325,51 @@ def check_notary_log(log, installer):
             print("Review the notarization warning in the protected Apple account.")
 
 
-def verify(folder, log):
+def verify(folder, log=None):
     if sys.platform == "linux":
         return
     package = exactly_one(folder, "*-full.nupkg")
     with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
         temp = Path(temp)
         if sys.platform == "darwin":
-            app_id, installer_id = apple_identities()
             installer = exactly_one(folder, "*-Setup.pkg")
-            certificate, _ = run("Check the installer signature", "pkgutil", "--check-signature", installer)
-            leaf = re.search(rb"^\s*1\. (.+)$", certificate, re.M)
-            if not leaf or leaf[1].decode().strip() != installer_id:
-                raise ValueError("Check the Developer ID Installer identity.")
-            run("Check the installer ticket", "xcrun", "stapler", "validate", installer)
-            run("Assess the installer with Gatekeeper", "spctl", "--assess", "--type", "install", installer)
+            app_id = None
+            if log is not None:
+                app_id, installer_id = apple_identities()
+                verify_mac_installer_signature(installer, installer_id)
             run("Expand the final installer", "pkgutil", "--expand-full", installer, temp / "installer")
             update = temp / "update" / APP_NAME
             expand_full_package(package, update)
-            for bundle in (
-                exactly_one_bundle(temp / "installer"),
-                update,
-            ):
+            for bundle in (exactly_one_bundle(temp / "installer"), update):
                 verify_mac_app(bundle, app_id)
-            check_notary_log(log, installer)
+            if log is not None:
+                check_notary_log(log, installer)
         elif sys.platform == "win32":
-            thumbprint = windows_certificate()
             setup = exactly_one(folder, "*-Setup.exe")
-            verify_windows_files([setup], thumbprint)
+            thumbprint = windows_certificate() if log is not None else None
+            if thumbprint is None:
+                verify_pe(setup)
+            else:
+                verify_windows_files([setup], thumbprint)
             verify_embedded_package(setup, package)
-            expand_full_package(package, temp / "update")
-            required = {"splot-studio.exe", "splot-studio-engine.exe", "ffmpeg.exe", "ffprobe.exe"}
-            verify_windows_tree(temp / "update", required | {"Squirrel.exe", "Splot Studio_ExecutionStub.exe"}, thumbprint)
+            update = temp / "update"
+            expand_full_package(package, update)
+            required = {"splot-studio.exe", "splot-studio-engine.exe", "ffmpeg.exe", "ffprobe.exe",
+                        "Squirrel.exe", "Splot Studio_ExecutionStub.exe"}
+            verify_windows_tree(update, required, thumbprint)
+            if thumbprint is None:
+                check_windows_ffmpeg(update)
         else:
             raise ValueError("Use a supported native release runner.")
+
+
+def verify_mac_installer_signature(installer, installer_id):
+    certificate, _ = run("Check the installer signature", "pkgutil", "--check-signature", installer)
+    leaf = re.search(rb"^\s*1\. (.+)$", certificate, re.M)
+    if not leaf or leaf[1].decode().strip() != installer_id:
+        raise ValueError("Check the Developer ID Installer identity.")
+    run("Check the installer ticket", "xcrun", "stapler", "validate", installer)
+    run("Assess the installer with Gatekeeper", "spctl", "--assess", "--type", "install", installer)
 
 
 def exactly_one_bundle(folder):
@@ -522,7 +559,7 @@ def main():
     finalizer.add_argument("unsigned", type=Path)
     finalizer.add_argument("signed", type=Path)
     finalizer.add_argument("log", type=Path)
-    for name in ("prepare", "verify", "manifest", "verify-manifest"):
+    for name in ("prepare", "verify", "verify-unsigned", "manifest", "verify-manifest"):
         cmd = commands.add_parser(name)
         cmd.add_argument("folder", type=Path)
         if name == "verify":
@@ -535,8 +572,8 @@ def main():
     args = vars(parser.parse_args())
     action = args.pop("action")
     try:
-        {"check-keys": update_crypto, "prepare": prepare, "verify": verify, "manifest": manifest,
-         "verify-manifest": verify_manifest, "mac-ci": mac_ci,
+        {"check-keys": update_crypto, "prepare": prepare, "verify": verify, "verify-unsigned": verify,
+         "manifest": manifest, "verify-manifest": verify_manifest, "mac-ci": mac_ci,
          "finalize-mac-installer": finalize_mac_installer}[action](**args)
     except ValueError as error:
         parser.exit(1, f"{error}\n")

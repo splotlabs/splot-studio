@@ -5,6 +5,7 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -12,6 +13,7 @@ import struct
 import tempfile
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 import sign
 
@@ -157,6 +159,44 @@ class SigningTest(unittest.TestCase):
                 with patch.object(sign, "run", side_effect=notary_logs(sign.asset(signed)["sha256"])):
                     with self.assertRaisesRegex(ValueError, "receipt digest"):
                         sign.check_notary_log(log, signed)
+
+    def test_unsigned_windows_release_checks_the_setup_and_full_package(self):
+        pe = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
+        marker = bytes.fromhex("94f0b17b6893e02937eb34ef53aae7d42b54f5707ef5d6f57854983e5e94ed7d")
+        files = {f"lib/app/{name}": pe for name in (
+            "splot-studio.exe", "splot-studio-engine.exe", "Squirrel.exe", "Splot Studio_ExecutionStub.exe",
+        )}
+        executables = {}
+        for name in ("ffmpeg.exe", "ffprobe.exe"):
+            files[f"lib/app/ffmpeg/{name}"] = pe
+            executables[name] = {"sha256": sha256(pe).hexdigest(), "bytes": len(pe)}
+        files["lib/app/ffmpeg/MANIFEST.json"] = json.dumps({"executables": executables}).encode()
+        with tempfile.TemporaryDirectory() as work, patch.object(sign.sys, "platform", "win32"):
+            folder = Path(work)
+            setup = folder / "release-Setup.exe"
+            package = folder / "release-full.nupkg"
+
+            def pack():
+                with ZipFile(package, "w") as archive:
+                    for name, data in files.items():
+                        archive.writestr(name, data)
+                update = package.read_bytes()
+                start = len(pe) + 16 + len(marker)
+                setup.write_bytes(pe + struct.pack("<QQ", start, len(update)) + marker + update)
+
+            pack()
+            sign.verify(folder)
+            setup.write_bytes(setup.read_bytes()[:-1] + b"X")
+            with self.assertRaisesRegex(ValueError, "embeds the finalized"):
+                sign.verify(folder)
+            files["lib/app/ffmpeg/ffprobe.exe"] = pe + b"changed"
+            pack()
+            with self.assertRaisesRegex(ValueError, "differs from the controlled FFmpeg build manifest"):
+                sign.verify(folder)
+            files["lib/app/Squirrel.exe"] = b"MZ"
+            pack()
+            with self.assertRaisesRegex(ValueError, "Require a PE executable for Squirrel.exe"):
+                sign.verify(folder)
 
     def test_setup_contains_exact_package(self):
         with tempfile.TemporaryDirectory() as work:

@@ -19,16 +19,36 @@ use crate::{sha256, smoke};
 const VPK_VERSION: &str = "1.2.161";
 const VPK_SHA256: &str = "ac9be73846d9a7a76483f8684abd1503cd50703b992727429dcdc045589c5e08";
 
-pub fn run(args: &[&str]) -> Result<(), String> {
-    let (source, signed) = match args {
-        [] => (None, false),
-        ["--signed"] => (None, true),
-        ["--stage", source] => (Some(Path::new(source)), false),
-        ["--stage", source, "--signed"] | ["--signed", "--stage", source] => {
-            (Some(Path::new(source)), true)
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Mode {
+    Test,
+    Release,
+    Signed,
+}
+
+fn parse_args<'a>(args: &[&'a str]) -> Result<(Option<&'a Path>, Mode), String> {
+    let (source, mode) = match args {
+        [] => (None, Mode::Test),
+        ["--signed"] => (None, Mode::Signed),
+        ["--stage", source] => (Some(*source), Mode::Test),
+        ["--stage", source, "--release"] | ["--release", "--stage", source] => {
+            (Some(*source), Mode::Release)
         }
-        _ => return Err("Use managed-package [--stage DIR] [--signed].".into()),
+        ["--stage", source, "--signed"] | ["--signed", "--stage", source] => {
+            (Some(*source), Mode::Signed)
+        }
+        _ => {
+            return Err(
+                "Use managed-package [--stage DIR] [--signed] or --stage DIR --release.".into(),
+            );
+        }
     };
+    Ok((source.map(Path::new), mode))
+}
+
+pub fn run(args: &[&str]) -> Result<(), String> {
+    let (source, mode) = parse_args(args)?;
+    let signed = mode == Mode::Signed;
     let target = package::host()?;
     let base = root().join("target/managed-package");
     fs::create_dir_all(&base).map_err(|error| error.to_string())?;
@@ -42,24 +62,8 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     } else {
         package::stage_build(target, &input, None)?.1
     };
-    if signed && build["dirty"] != false {
-        return Err("Use a clean checkout for signed release packaging.".into());
-    }
-    build["label"] = json!(if signed {
-        "managed release build"
-    } else {
-        "unsigned managed test build"
-    });
-    build["package_id"] = json!(PACKAGE_ID);
-    build["velopack_version"] = json!(VPK_VERSION);
-    build["signing"] = json!(match target.os {
-        Os::Macos => "ad-hoc app signature; unsigned installer",
-        Os::Linux | Os::Windows => "unsigned",
-    });
     let layout = Layout::of(target, &input);
-    if signed {
-        require_production_app(target, &layout, &work)?;
-    }
+    set_build_identity(&mut build, mode, target, &layout, &work)?;
     let managed_files = root().join("packaging/velopack");
     stage_licences(target.os, &managed_files, &layout.resources)?;
     fs::copy(
@@ -100,20 +104,10 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     }
     fs::remove_file(pending.join(format!("RELEASES-{}", target.channel)))
         .map_err(|error| error.to_string())?;
-    let payload = verify(target, &work, &pending, &layout, &build)?;
-    if signed {
-        capture(
-            python(target.os),
-            &[
-                "packaging/velopack/sign.py",
-                "verify",
-                path_text(&pending)?,
-                path_text(&signing_log)?,
-            ],
-        )?;
-    }
+    let payload = verify(target, &work, &pending, &layout, &build, mode)?;
+    verify_native_release(target.os, mode, &pending, &signing_log)?;
 
-    // In-bundle BUILD.json records identity. Hashes of the final signed bytes
+    // In-bundle BUILD.json records identity. Hashes of the final bytes
     // belong outside the artifacts so they do not depend on their own contents.
     build["payload_files"] = json!(package::hashes(&payload)?);
     build["artifacts"] = json!(package::hashes(&pending)?);
@@ -125,14 +119,70 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
+fn set_build_identity(
+    build: &mut Value,
+    mode: Mode,
+    target: &Target,
+    layout: &Layout,
+    work: &Path,
+) -> Result<(), String> {
+    let release = mode != Mode::Test;
+    if release {
+        if build["dirty"] != false {
+            return Err("Use a clean checkout for release packaging.".into());
+        }
+        if build["profile"] != "release" {
+            return Err("Use the release build profile for release packaging.".into());
+        }
+        require_production_app(target, layout, work)?;
+    }
+    build["label"] = json!(if release {
+        "managed release build"
+    } else {
+        "unsigned managed test build"
+    });
+    build["package_id"] = json!(PACKAGE_ID);
+    build["velopack_version"] = json!(VPK_VERSION);
+    build["signing"] = json!(match target.os {
+        Os::Macos => "ad-hoc app signature; unsigned installer",
+        Os::Linux if release => "platform signing not available",
+        Os::Linux | Os::Windows => "unsigned",
+    });
+    Ok(())
+}
+
+fn verify_native_release(os: Os, mode: Mode, pending: &Path, log: &Path) -> Result<(), String> {
+    let command = "packaging/velopack/sign.py";
+    match mode {
+        Mode::Signed => {
+            capture(
+                python(os),
+                &[command, "verify", path_text(pending)?, path_text(log)?],
+            )?;
+        }
+        Mode::Release if os != Os::Linux => {
+            capture(
+                python(os),
+                &[command, "verify-unsigned", path_text(pending)?],
+            )?;
+        }
+        Mode::Test | Mode::Release => {}
+    }
+    Ok(())
+}
+
 fn require_production_app(target: &Target, layout: &Layout, work: &Path) -> Result<(), String> {
     let home = work.join("production-check-home");
     fs::create_dir_all(home.join("tmp")).map_err(|error| error.to_string())?;
     let env = smoke::CleanEnv::new(target.os, &home);
     let app = layout.bin.join(target.exe("splot-studio"));
     let identity = env.run(&app, &["--version"], work)?;
+    require_configured_identity(&identity)
+}
+
+fn require_configured_identity(identity: &str) -> Result<(), String> {
     let configured = std::env::var("SPLOT_STUDIO_UPDATE_KEYS").ok();
-    require_production_identity(&identity, configured.as_deref())
+    require_production_identity(identity, configured.as_deref())
 }
 
 fn require_production_identity(identity: &str, configured: Option<&str>) -> Result<(), String> {
@@ -143,11 +193,11 @@ fn require_production_identity(identity: &str, configured: Option<&str>) -> Resu
         .next()
         .and_then(|line| line.strip_prefix("production sha256 "));
     let Some(reported) = reported.filter(|_| status.next().is_none()) else {
-        return Err("Use a production Studio build for signed packaging.".into());
+        return Err("Use a production Studio build for release packaging.".into());
     };
     let configured = configured
         .filter(|keys| !keys.trim().is_empty())
-        .ok_or("Configure the public verification keys before signed packaging.")?;
+        .ok_or("Configure the public verification keys before release packaging.")?;
     if sha256::hex(configured.as_bytes()) != reported {
         return Err("The Studio build uses different update verification keys.".into());
     }
@@ -305,7 +355,7 @@ fn pack(
 ) -> Result<(), String> {
     let mut pack = Command::new(vpk);
     // Velopack also reads options from environment variables, including
-    // signing options. This command builds only unsigned test artifacts.
+    // signing options. Accept signing options only from explicit configuration.
     for (name, _) in std::env::vars_os() {
         if name
             .to_string_lossy()
@@ -489,6 +539,7 @@ fn verify(
     output: &Path,
     input: &Layout,
     build: &Value,
+    mode: Mode,
 ) -> Result<PathBuf, String> {
     let channel = target.channel;
     let filename = format!("{PACKAGE_ID}-{VERSION}-{channel}-full.nupkg");
@@ -551,7 +602,7 @@ fn verify(
     };
     let layout = Layout::of(target, &payload);
     verify_metadata(target, &layout.bin.join("sq.version"))?;
-    verify_payload(target, &layout, input, build, &env, work)?;
+    verify_payload(target, &layout, input, build, &env, work, mode)?;
     Ok(payload)
 }
 
@@ -652,13 +703,16 @@ fn verify_payload(
     build: &Value,
     env: &smoke::CleanEnv,
     work: &Path,
+    mode: Mode,
 ) -> Result<(), String> {
     let protocol = format!("protocol version: {}", build["protocol_version"]);
     let commit = build["commit"].as_str().ok_or("Missing Studio commit.")?;
     let dirty = if build["dirty"] == true { "-dirty" } else { "" };
     let expected_commit = format!("commit: {commit}{dirty}");
     for name in ["splot-studio", "splot-studio-engine"] {
-        let version = env.run(&payload.bin.join(target.exe(name)), &["--version"], work)?;
+        let executable = target.exe(name);
+        let packed = payload.bin.join(&executable);
+        let version = env.run(&packed, &["--version"], work)?;
         if version.lines().next() != Some(&format!("{name} {VERSION}")) {
             return Err(format!("The packed {name} has a different Studio version."));
         }
@@ -667,8 +721,19 @@ fn verify_payload(
                 "The packed {name} has a different protocol version."
             ));
         }
-        if name == "splot-studio" && !version.lines().any(|line| line == expected_commit) {
-            return Err("The packed app has a different Studio commit.".into());
+        if name == "splot-studio" {
+            if !version.lines().any(|line| line == expected_commit) {
+                return Err("The packed app has a different Studio commit.".into());
+            }
+            if mode != Mode::Test {
+                require_configured_identity(&version)?;
+            }
+        }
+        if mode == Mode::Release
+            && target.os == Os::Windows
+            && sha256::file(&packed)? != sha256::file(&input.bin.join(&executable))?
+        {
+            return Err(format!("The packed {executable} differs from its input."));
         }
     }
     let ffmpeg = build["ffmpeg"]["version"]
@@ -741,7 +806,22 @@ mod tests {
     }
 
     #[test]
-    fn signed_pack_requires_the_exact_provisioned_production_build() {
+    fn release_pack_requires_a_stage_and_excludes_explicit_signing() -> Result<(), String> {
+        for args in [
+            ["--stage", "raw", "--release"],
+            ["--release", "--stage", "raw"],
+        ] {
+            assert_eq!(parse_args(&args)?, (Some(Path::new("raw")), Mode::Release));
+        }
+        assert_eq!(parse_args(&[])?, (None, Mode::Test));
+        assert_eq!(parse_args(&["--signed"])?, (None, Mode::Signed));
+        assert!(parse_args(&["--release"]).is_err());
+        assert!(parse_args(&["--stage", "raw", "--release", "--signed"]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn release_pack_requires_the_exact_provisioned_production_build() {
         let keys = "release 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n";
         let status = format!(
             "update trust: production sha256 {}\n",
