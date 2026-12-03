@@ -1,15 +1,13 @@
-# Splot Studio 0.1.0 — unsigned test build (draft)
+# Splot Studio 0.1.0
 
-**Status: draft for a test build, not a release.** Nothing has been published.
-The packages are not code-signed or notarized and have not been installed on a
-clean machine. What remains before a real release is tracked in
-[#30](https://github.com/splotlabs/splot-studio/issues/30).
+Splot Studio 0.1.0 is pre-alpha. The stable channel distributes complete, verified
+installers and updates. Studio on this channel remains pre-alpha.
 
 ## What it does
 
 Splot Studio converts local video files to **AV2**, the successor of AV1, with the
 [Splot](https://github.com/splotlabs/splot) encoder. Media processing is local and needs no network connection.
-Unsigned test archives and development builds do not contact the update server.
+The managed updater uses the network as described below.
 
 - **Output is video only:** AV2 in an IVF file or an Annex B length-delimited `.obu`
   stream. Audio, subtitles, attachments, chapters and extra video tracks of a source
@@ -55,51 +53,37 @@ itself is compiled for plain x86-64.
 A 64-bit Intel Mac (x86_64 macOS), 32-bit systems, Windows on Arm and Linux on Arm
 have no package.
 
-## Unsigned: what the OS will say
-
-- **macOS:** the app has only an ad-hoc signature (needed for Apple silicon to run it
-  at all), no Developer ID and no notarization. After downloading, macOS says it
-  cannot verify the app. To open it anyway: try to open it once, then System Settings
-  → Privacy & Security → "Open Anyway". Only do this for a package whose SHA-256 you
-  have checked.
-- **Windows:** SmartScreen shows "Windows protected your PC" for an unknown publisher.
-  "More info" → "Run anyway". Some antivirus products may flag unsigned executables.
-- **Linux:** no warning; mark the files executable if your unpacker did not
-  (`tar` keeps the modes).
-
-Check the download first: each archive has a `.sha256` file
-(`sha256sum -c <file>.sha256` on Linux, `shasum -a 256` on macOS,
-`Get-FileHash -Algorithm SHA256` on Windows).
-
-## Install, update and remove a test archive
-
-- **Install:** unpack the archive anywhere you can write to. Linux and Windows: keep
-  the folder together and start `splot-studio` (`splot-studio.exe`). macOS: move
-  `Splot Studio.app` where you like, for example Applications.
-- **Update:** quit the app and replace the folder (or the `.app`) with the new one.
-  Your list of files and settings stay where they are.
-- **Uninstall:** quit the app and delete the folder or the `.app`. The list of files
-  and settings are kept in a per-user folder; delete it too to remove everything:
-  Linux `~/.local/share/SplotStudio`, macOS `~/Library/Application Support/SplotStudio`,
-  Windows `%LOCALAPPDATA%\SplotStudio`. Your videos and converted files are never
-  touched.
-
 ## Managed installation
 
-No stable installer is available yet. Managed updates require production verification keys.
-The first release must verify migration, updates and removal on each target. See [#106](https://github.com/splotlabs/splot-studio/issues/106)
-and [#23](https://github.com/splotlabs/splot-studio/issues/23).
+Find the `v0.1.0` entry on [GitHub Releases](https://github.com/splotlabs/splot-studio/releases).
+Use the installer for your operating system and processor.
 
-- **Verify the installer.** Compare its SHA-256 with the published `SHA256SUMS.txt`
-  before you open it. Windows Setup has no Authenticode signature. The macOS package
-  has no Developer ID signature or notarization. The installed Mac app has an ad-hoc
-  signature. Windows and macOS can show a security warning.
-- **Install on macOS.** Open the verified package in Installer. It offers installation
-  for your account only. Open Studio from `~/Applications` for in-app updates.
-- **Migrate from an archive.** Finish active work. Quit Studio. Install the first verified
-  managed version when it becomes available. Keep the existing per-user `SplotStudio` folder
-  for your queue and settings. If you use `SPLOT_STUDIO_DATA_DIR`, use the same folder with
-  the new installation.
+| Target | Installer filename |
+| --- | --- |
+| Windows x86_64 | `splot-studio-windows-x86_64-setup.exe` |
+| macOS Apple silicon | `splot-studio-macos-arm64.pkg` |
+| Linux x86_64 | `splot-studio-linux-x86_64.AppImage` |
+
+Compare the installer's SHA-256 with the value in the release's `SHA256SUMS.txt`
+before you open it.
+
+- **Windows:** Run the verified Setup file. It has no Authenticode signature.
+  SmartScreen can warn or block installation.
+- **macOS:** Open the verified package in Installer. The package has no Developer ID
+  signature or notarization. The installed app has an ad-hoc signature. Gatekeeper can
+  warn or block installation. If it blocks the package, select **Open Anyway** for
+  that package in **System Settings → Privacy & Security**. Open Studio from
+  `~/Applications` for in-app updates.
+- **Linux:** Give the verified AppImage execute permission and run it from a writable
+  directory. If Studio cannot identify the AppImage in FUSE mode, run it with
+  `APPIMAGE_EXTRACT_AND_RUN=1 ./splot-studio-linux-x86_64.AppImage`.
+
+## Migration, updates and removal
+
+- **Migrate from an old test archive.** Finish active work. Quit Studio. Install the
+  managed version. Keep the existing per-user `SplotStudio` folder for the queue
+  and settings. If you use `SPLOT_STUDIO_DATA_DIR`, use the same folder with the new
+  installation. Old test archives do not use managed updates.
 - **Update or defer.** Use [Software Updates](../../README.md#software-updates) in a managed
   installation. Studio uses the stable channel for the current target. The updater prepares
   full packages and does not downgrade or switch channels.
@@ -117,8 +101,10 @@ and [#23](https://github.com/splotlabs/splot-studio/issues/23).
   again for your account. Keep the per-user data folder, source media and previous output.
 - **Remove a managed installation.** Quit Studio. Use Windows' installed-app removal for
   Setup, remove `Splot Studio.app` on macOS, or remove the AppImage on Linux. Keep the
-  separate per-user data folder to retain the queue and settings. Keep media and results
-  in their own locations.
+  separate per-user data folder to retain the queue and settings. The default folders are
+  `%LOCALAPPDATA%\SplotStudio` on Windows, `~/Library/Application Support/SplotStudio`
+  on macOS, and `~/.local/share/SplotStudio` on Linux. Keep media and results in their
+  own locations.
 
 Automatic updates check GitHub for Studio releases over HTTPS. Studio authenticates the
 release manifest with Ed25519. It checks the feed and full package against the manifest
@@ -133,26 +119,17 @@ The Velopack package ID is `SplotLabs.SplotStudio`. The macOS bundle ID is
 `io.github.splotlabs.studio`. The display name is Splot Studio. The executable
 is `splot-studio.exe` on Windows and `splot-studio` on macOS and Linux.
 
-The Cargo workspace supplies the Studio version. The first version is `0.1.0`.
-A stable tag has the form
-`vX.Y.Z` and must exceed the previous stable version. Stable downloads use the
-same installer names on each complete release. The package workflow checks the
-native target and executable versions before staging.
+The release tag is `v0.1.0`. The update channel depends on the installation target.
 
-| Target | Stable channel | Installer alias |
-| --- | --- | --- |
-| Windows x86_64 | `win-x64-stable` | `splot-studio-windows-x86_64-setup.exe` |
-| macOS arm64 | `osx-arm64-stable` | `splot-studio-macos-arm64.pkg` |
-| Linux x86_64 | `linux-x64-stable` | `splot-studio-linux-x86_64.AppImage` |
+| Target | Stable update channel |
+| --- | --- |
+| Windows x86_64 | `win-x64-stable` |
+| macOS arm64 | `osx-arm64-stable` |
+| Linux x86_64 | `linux-x64-stable` |
 
-Read the IDs, version, channel and installer alias for a target with
-`cargo xtask release-contract --target <rust-target-triple>`.
-Use `--tag <tag> --previous-stable <tag>` to check a proposed release.
-For a tagged package workflow run, enter the previous stable tag. Enter
-`none` only for the first stable release.
-Drafts and prereleases do not supply stable downloads. The
-[stable release workflow](PUBLISHING.md) publishes managed installers after
-the required checks. Managed builds can contact GitHub for updates.
+The [stable release procedure](PUBLISHING.md) documents publication and verification.
+Issue [#30](https://github.com/splotlabs/splot-studio/issues/30) records the release
+checks and their evidence.
 
 ## Known limitations
 
@@ -164,9 +141,10 @@ the required checks. Managed builds can contact GitHub for updates.
 - Closing the window stops the current file; nothing runs in the background and
   nothing resumes by itself after a restart (Continue runs the rest).
 - No drag and drop from the file manager; no audio, subtitles, resize or target size.
-- Windows and macOS have been built and tested only on CI runners; crash recovery is
-  unproven on Windows. Screen readers, keyboard-only use of the list, disk-full and
-  removable-drive loss are untested by hand.
+- The release checks cover specific system configurations. See the
+  [installer verification record](https://github.com/splotlabs/splot-studio/issues/23).
+  Windows crash recovery, screen readers, keyboard-only use of the list, disk-full
+  behavior and removable-drive loss have limited coverage.
 - The preview is an SDR approximation, not a reference display.
 
 ## Licences and source
@@ -191,15 +169,9 @@ the required checks. Managed builds can contact GitHub for updates.
 
 ## Build identity
 
-Each archive's `BUILD.json` records the version, the Git commit and whether the tree
-had uncommitted changes, the target, the `rustc` version, the CPU baseline of each
-executable, the control-protocol version, the FFmpeg version, configuration and
-manifest digest, the signing status and the SHA-256 of every file. The archive name
-says `unsigned-test`; a package made with a placeholder FFmpeg additionally says
-`placeholder-ffmpeg` and must never be distributed.
-
-| Package | Archive | SHA-256 |
-|---|---|---|
-| linux-x86_64 | `splot-studio-0.1.0-unsigned-test-linux-x86_64.tar.gz` | to be filled from the CI artifact |
-| windows-x86_64 | `splot-studio-0.1.0-unsigned-test-windows-x86_64.zip` | to be filled from the CI artifact |
-| macos-arm64 | `splot-studio-0.1.0-unsigned-test-macos-arm64.zip` | to be filled from the CI artifact |
+The `BUILD.json` included in the application records the Studio version, source commit,
+target, toolchain, CPU baseline, control protocol and FFmpeg build. The release includes
+a separate `BUILD.<target>.json` record with the platform signing status and SHA-256
+digests of the finalized assets and native payload. Use the published `SHA256SUMS.txt`
+to verify a downloaded installer. The release also carries the source archives for
+the FFmpeg and dav1d versions in the shipped build.
