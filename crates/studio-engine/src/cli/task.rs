@@ -414,7 +414,7 @@ mod tests {
                 &mut report,
                 Some(&mut bytes),
                 published,
-                |_| panic!("The JSON result must use the JSON writer."),
+                |_| Err(io::Error::other("Expected the JSON writer.")),
                 &|| true,
             );
             let decoded: TaskReport<String> = serde_json::from_slice(&stdout)?;
