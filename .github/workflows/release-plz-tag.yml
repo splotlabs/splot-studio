@@ -1,0 +1,105 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+name: Studio release tag
+
+on:
+  push:
+    branches: [main]
+
+permissions: {}
+
+env:
+  RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
+  RELEASE_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
+
+jobs:
+  candidate:
+    if: github.repository == 'splotlabs/splot-studio'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      commit: ${{ steps.candidate.outputs.commit }}
+      tag: ${{ steps.candidate.outputs.tag }}
+      release-pr: ${{ steps.candidate.outputs.release-pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check the release PR
+        id: candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B .github/scripts/release_trigger.py candidate
+
+  tag:
+    needs: candidate
+    if: needs.candidate.outputs.tag != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    environment: studio-release-automation
+    concurrency:
+      group: studio-release-plz-${{ needs.candidate.outputs.tag }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install pinned Rust toolchain
+        run: rustup toolchain install
+      - name: Check the release contract
+        env:
+          RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
+        run: cargo xtask release-contract --tag "$RELEASE_TAG"
+      - name: Install release-plz
+        run: bash .github/scripts/install-release-plz.sh "$RUNNER_TEMP/release-plz"
+      - name: Create the release App token
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PLZ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: read
+      - name: Create the protected product tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GIT_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          RELEASE_PLZ: ${{ runner.temp }}/release-plz/release-plz
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
+          RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
+          RELEASE_PR_NUMBER: ${{ needs.candidate.outputs.release-pr }}
+        run: python3 -B .github/scripts/release_trigger.py tag
+
+  dispatch:
+    name: Dispatch stable release
+    needs: [candidate, tag]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.candidate.outputs.commit }}
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Dispatch the verified tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ needs.candidate.outputs.commit }}
+          RELEASE_TAG: ${{ needs.candidate.outputs.tag }}
+          RELEASE_PR_NUMBER: ${{ needs.candidate.outputs.release-pr }}
+        run: python3 -B .github/scripts/release_trigger.py dispatch

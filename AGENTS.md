@@ -72,8 +72,8 @@ Preserve user changes. Confirm this is splot-studio, not the codec checkout. Use
 phase/issue ID for nontrivial changes and Conventional Commit subjects. Do not
 change visibility, publish a release, or change organization settings without
 explicit permission. Never expose credentials or signing material.
-Use the [stable release workflow](docs/release/PUBLISHING.md) for publication
-after the owner initiates an authorized release tag.
+Follow the [stable release procedure](docs/release/PUBLISHING.md). The release
+owner starts normal delivery by squash-merging the reviewed release PR.
 
 ## Autonomous work
 

@@ -20,6 +20,7 @@ from verify_stable_downloads import fingerprint, verify
 
 REPOSITORY = "splotlabs/splot-studio"
 API = f"repos/{REPOSITORY}"
+ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path("target")
 RAW = TARGET / "release-raw"
 FINALIZED = TARGET / "release-finalized"
@@ -27,6 +28,10 @@ INPUTS = TARGET / "release-inputs"
 SOURCES = TARGET / "release-sources"
 CANDIDATE = TARGET / "release-candidate"
 TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+COMMIT_PATTERN = re.compile(r"[a-f0-9]{40}")
+GITHUB_ID_PATTERN = re.compile(r"[1-9][0-9]*")
+RELEASE_PRODUCER = ".github/workflows/release-plz-tag.yml"
+DISPATCH_JOB = "Dispatch stable release"
 ASSET_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 INSTALLER_SUFFIXES = {
     "linux-x86_64": ".AppImage",
@@ -103,12 +108,96 @@ def release_ref():
 
 def check_operator():
     owner = os.environ["RELEASE_OWNER"]
-    require(owner and owner == os.environ["RELEASE_ACTOR"] == os.environ["RELEASE_TRIGGERING_ACTOR"],
-            "The configured release owner must start this run.")
+    actor = os.environ["RELEASE_ACTOR"]
+    triggering_actor = os.environ["RELEASE_TRIGGERING_ACTOR"]
+    producer = os.environ.get("RELEASE_PRODUCER_RUN_ID", "")
+    attempt = os.environ.get("RELEASE_PRODUCER_RUN_ATTEMPT", "")
+    pull_request = os.environ.get("RELEASE_PR_NUMBER", "")
+    require(owner, "Set the release owner.")
+    if owner == actor == triggering_actor and not any((producer, attempt, pull_request)):
+        return
+    require(
+        actor == "github-actions[bot]" and triggering_actor in (actor, owner)
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
+        "Use the release producer or start the workflow as the release owner.",
+    )
+    check_producer(producer, attempt, pull_request, head())
+
+
+def release_pr_matches(pull_request, commit):
+    app = os.environ.get("RELEASE_APP_SLUG", "")
+    return (
+        bool(app)
+        and pull_request["user"]["login"] == f"{app}[bot]"
+        and pull_request["user"]["type"] == "Bot"
+        and (pull_request["head"]["repo"] or {}).get("full_name") == REPOSITORY
+        and pull_request["head"]["ref"].startswith("release-plz-")
+        and pull_request["base"]["repo"]["full_name"] == REPOSITORY
+        and pull_request["base"]["ref"] == "main"
+        and pull_request["merge_commit_sha"] == commit
+        and bool(pull_request["merged_at"])
+    )
+
+
+def check_release_pr(number, commit):
+    require(GITHUB_ID_PATTERN.fullmatch(number), "Use a merged release PR number.")
+    require(COMMIT_PATTERN.fullmatch(commit), "Use the full release commit SHA.")
+    pull_request = api(f"{API}/pulls/{number}")
+    require(
+        pull_request["number"] == int(number)
+        and release_pr_matches(pull_request, commit)
+        and pull_request["merged"]
+        and (pull_request["merged_by"] or {}).get("login") == os.environ["RELEASE_OWNER"],
+        "Use a release PR from the configured App that the release owner squash-merged into main.",
+    )
+    reviewed_head = pull_request["head"]["sha"]
+    require(COMMIT_PATTERN.fullmatch(reviewed_head), "Use the full reviewed release PR head SHA.")
+    parents = command("git", "show", "-s", "--format=%P", commit, timeout=20).split()
+    require(len(parents) == 1 and commit != reviewed_head,
+            "Use the squash commit from the merged release PR.")
+    parent = parents[0]
+    comparison = api(f"{API}/compare/{parent}...{reviewed_head}")
+    require(comparison["status"] in ("identical", "ahead")
+            and comparison["merge_base_commit"]["sha"] == parent,
+            "The reviewed release PR must include the main commit that preceded the squash.")
+    return parent
+
+
+def check_producer(run_id, attempt, pull_request, commit):
+    require(GITHUB_ID_PATTERN.fullmatch(run_id), "Supply the release producer run ID.")
+    require(GITHUB_ID_PATTERN.fullmatch(attempt), "Supply the release producer run attempt.")
+    endpoint = f"{API}/actions/runs/{run_id}/attempts/{attempt}"
+    run = api(endpoint)
+    require(
+        run["id"] == int(run_id) and run["run_attempt"] == int(attempt)
+        and run["path"] == RELEASE_PRODUCER
+        and run["event"] == "push" and run["head_branch"] == "main"
+        and run["head_sha"] == commit
+        and (run["head_repository"] or {}).get("full_name") == REPOSITORY
+        and (run["status"] == "in_progress" or run["conclusion"] == "success"),
+        "Select the release producer run for this commit on main.",
+    )
+    job = api(f"{endpoint}/jobs")["jobs"]
+    require(
+        any(record["name"] == DISPATCH_JOB
+            and record["run_id"] == int(run_id) and record["run_attempt"] == int(attempt)
+            and record["head_sha"] == commit
+            and (record["status"] == "in_progress" or record["conclusion"] == "success")
+            for record in job),
+        "Wait for the release producer to dispatch this commit.",
+    )
+    check_release_pr(pull_request, commit)
 
 
 def head():
     return command("git", "rev-parse", "HEAD", timeout=20)
+
+
+def check_main_commit(commit):
+    main = api(f"{API}/commits/main")["sha"]
+    relation = api(f"{API}/compare/{commit}...{main}")["status"]
+    require(relation in ("identical", "ahead"), "The release commit must be on main.")
+    require(not command("git", "status", "--porcelain", timeout=30), "Use a clean Studio checkout.")
 
 
 def check_commit(tag):
@@ -120,18 +209,14 @@ def check_commit(tag):
         tagged = api(f"{API}/git/tags/{tagged['sha']}")["object"]
     require(tagged["type"] == "commit" and commit == tagged["sha"],
             "The remote tag does not point to this commit.")
-    main = api(f"{API}/commits/main")["sha"]
-    relation = api(f"{API}/compare/{commit}...{main}")["status"]
-    require(relation in ("identical", "ahead"), "The release commit must be on main.")
-    require(not command("git", "status", "--porcelain", timeout=30), "Use a clean Studio checkout.")
+    check_main_commit(commit)
     return commit
 
 
 def identity():
-    check_operator()
-    require(os.environ["RELEASE_TAG_DELETED"] != "true", "The tag was deleted.")
     tag = release_ref()
     commit = check_commit(tag)
+    check_operator()
     release, previous = releases_for_tag(pages(f"{API}/releases"), tag)
     if release is not None:
         require(release["draft"] is True, "The tag already has a public release.")
@@ -341,12 +426,43 @@ def check_gates():
     require(set(ISSUES) | {107} <= checked, "Mark all prepublication gates complete in issue #30.")
 
 
+def changelog_section(tag, commit):
+    stable(tag)
+    try:
+        changelog = command("git", "-C", str(ROOT), "show", f"{commit}:CHANGELOG.md", timeout=20)
+    except subprocess.CalledProcessError:
+        raise ValueError(f"Cannot read CHANGELOG.md at {commit}.") from None
+
+    heading = re.compile(rf"^##[ \t]+\[{re.escape(tag[1:])}\](?:[ \t(]|$)")
+    # A fenced example can contain text that looks like a release heading.
+    starts = []
+    fence = ""
+    for line in changelog.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if marker:
+            run, info = marker.groups()
+            if fence and run.startswith(fence) and not info.strip():
+                fence = ""
+            elif not fence and (run[0] == "~" or "`" not in info):
+                fence = run
+        if not fence and re.match(r"^##[ \t]+", line):
+            starts.append([])
+        if starts:
+            starts[-1].append(line)
+    matches = [lines for lines in starts if heading.match(lines[0].rstrip("\r\n"))]
+    require(len(matches) == 1, f"Use one CHANGELOG.md section for {tag} at {commit}.")
+    section = "".join(matches[0]).rstrip()
+    require(section.partition("\n")[2].strip(), f"Add changelog notes for {tag} at {commit}.")
+    return section
+
+
 def release_notes(tag, commit):
     name = f"Splot Studio {tag}"
     body = (
         f"<!-- studio-stable {tag} {commit} -->\n\n"
         f"Built from commit [`{commit}`](https://github.com/{REPOSITORY}/commit/{commit}).\n\n"
-        f"{SIGNING_NOTICE}"
+        f"{SIGNING_NOTICE}\n\n"
+        f"{changelog_section(tag, commit)}"
     )
     return name, body
 
@@ -405,10 +521,10 @@ def publish():
     check_operator()
     tag = release_ref()
     commit = check_commit(tag)
+    name, body = release_notes(tag, commit)
     check_gates()
     files = check_candidate(CANDIDATE, tag, commit, contracts(tag))
     release, _ = releases_for_tag(pages(f"{API}/releases"), tag)
-    name, body = release_notes(tag, commit)
     notes = ("-f", f"name={name}", "-f", f"body={body}")
     if release is None:
         release = api(f"{API}/releases", "--method", "POST",

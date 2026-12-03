@@ -18,6 +18,7 @@ mod package;
 mod release;
 #[path = "../../packaging/release_contract.rs"]
 mod release_contract;
+mod release_inputs;
 mod run;
 mod sha256;
 mod smoke;
@@ -49,6 +50,8 @@ usage:
                               check the stable version and print the release contract
                               --lane checks this host. --target selects any supported target.
                               --all-targets prints a JSON array of release lanes.
+    cargo xtask release-inputs [--check]
+                              update or check the committed product input manifest
     cargo xtask smoke [ARCHIVE] unpack a package and run it with a clean environment
     cargo xtask installed-smoke BIN_DIR BUILD_JSON SCRATCH HASHES_JSON
                                test an installed app and engine against BUILD.json
@@ -84,6 +87,10 @@ fn main() -> ExitCode {
         }
         ["managed-package", rest @ ..] => managed_package::run(rest),
         ["release-contract", rest @ ..] => release::run(rest),
+        ["release-inputs"] => release_inputs::generate(),
+        ["release-inputs", "--check"] => {
+            run::cargo_metadata().and_then(|metadata| release_inputs::check(&metadata))
+        }
         ["smoke"] => smoke::run(None),
         ["smoke", archive] => smoke::run(Some(PathBuf::from(archive))),
         ["installed-smoke", bin, manifest, scratch, hashes] => smoke::installed(
@@ -126,7 +133,9 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
 fn ci(fast: bool) -> Result<(), String> {
     run::cargo(&["fmt", "--all", "--", "--check"])?;
     checks::headers()?;
-    checks::dependency_direction()?;
+    let metadata = run::cargo_metadata()?;
+    checks::dependency_direction(&metadata)?;
+    release_inputs::check(&metadata)?;
     run::cargo(&[
         "clippy",
         "--workspace",
