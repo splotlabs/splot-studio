@@ -39,7 +39,8 @@
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
 //! Version 21 removes retired third-party decode checks from completed job
-//! reports. Version 22 adds external reference inputs to Compare.
+//! reports. Version 22 adds external reference inputs to Compare. Studio
+//! writes version 21 when the journal has no external references.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -62,6 +63,7 @@
 //! the window. Report writers on other threads record their temporary files
 //! through [`Staging`]; the writer adds them to every journal it writes.
 
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -71,6 +73,7 @@ use std::thread::{self, JoinHandle};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
+use studio_domain::compare::{DescribeInput, EvidenceIdentity, Reference};
 
 mod compat;
 use studio_domain::job::{
@@ -93,8 +96,11 @@ use crate::queue::{
 };
 use crate::workspace::Workspace;
 
-/// The journal format this build writes.
-pub const VERSION: u32 = 22;
+const PRE_REFERENCE_VERSION: u32 = 21;
+const EXTERNAL_REFERENCE_VERSION: u32 = 22;
+
+/// The newest journal format this build reads.
+pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -105,7 +111,7 @@ pub const FILE_NAME: &str = "queue.json";
 /// The whole journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
-    /// [`VERSION`] when written by this build.
+    /// The stored format version. [`encode`] selects the version for each write.
     pub version: u32,
     /// The next item id; ids are never reused.
     pub next_id: ItemId,
@@ -135,6 +141,16 @@ pub struct Journal {
     /// version 20 or when matching defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<WorkbenchPrefs>,
+}
+
+impl Journal {
+    fn write_version(&self) -> u32 {
+        if self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics) {
+            EXTERNAL_REFERENCE_VERSION
+        } else {
+            PRE_REFERENCE_VERSION
+        }
+    }
 }
 
 /// Persisted Analyze workbench layout preferences (top-level journal only,
@@ -261,6 +277,32 @@ pub struct JournalView {
     /// The experiment and its results, absent before version 16.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<crate::experiment::Experiment>,
+}
+
+impl JournalView {
+    pub(crate) fn has_external_reference(&self) -> bool {
+        self.comparison.as_ref().is_some_and(|saved| {
+            matches!(saved.setup.a, Reference::External(_))
+                || saved.identity.as_ref().is_some_and(external_identity)
+        }) || self.metrics.as_ref().is_some_and(external_metrics)
+            || self.experiment.as_ref().is_some_and(|experiment| {
+                experiment
+                    .trials
+                    .iter()
+                    .filter_map(|trial| trial.metrics.as_ref())
+                    .any(external_metrics)
+            })
+    }
+}
+
+fn external_identity(identity: &EvidenceIdentity) -> bool {
+    [&identity.a, &identity.b]
+        .into_iter()
+        .any(|side| matches!(side.input, DescribeInput::Reference { .. }))
+}
+
+fn external_metrics(metrics: &SavedMetrics) -> bool {
+    external_identity(&metrics.request.identity)
 }
 
 /// A [`Workspace`] that has a flow.
@@ -522,8 +564,8 @@ pub fn snapshot(
     items: &[Item],
     view: JournalView,
 ) -> Journal {
-    Journal {
-        version: VERSION,
+    let mut snapshot = Journal {
+        version: PRE_REFERENCE_VERSION,
         next_id,
         settings,
         items: items.iter().map(item).collect(),
@@ -532,7 +574,9 @@ pub fn snapshot(
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
         workbench: None,
-    }
+    };
+    snapshot.version = snapshot.write_version();
+    snapshot
 }
 
 /// The view record of `workspace` and the Analyze documents `saved`, with
@@ -822,7 +866,16 @@ pub fn interruption(
 /// # Errors
 /// Only if serialization fails, which these DTOs never do.
 pub fn encode(journal: &Journal) -> serde_json::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(journal)?;
+    let version = journal.write_version();
+    let journal = if journal.version == version {
+        Cow::Borrowed(journal)
+    } else {
+        Cow::Owned(Journal {
+            version,
+            ..journal.clone()
+        })
+    };
+    let mut bytes = serde_json::to_vec_pretty(journal.as_ref())?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -1568,10 +1621,44 @@ mod tests {
         // The format is readable and names the version first.
         let text = String::from_utf8(bytes).unwrap_or_default();
         assert!(
-            text.starts_with(&format!("{{\n  \"version\": {VERSION},")),
+            text.starts_with(&format!("{{\n  \"version\": {PRE_REFERENCE_VERSION},")),
             "{text}"
         );
         assert!(text.contains("\"kind\": \"running\""), "{text}");
+    }
+
+    #[test]
+    fn only_a_journal_with_external_reference_data_requires_version_22() -> serde_json::Result<()> {
+        use studio_domain::compare::{ExternalReference, ReferenceFormat};
+
+        let dir = Scratch::new("reference-version");
+        let path = dir.path(FILE_NAME);
+        let reference = ExternalReference {
+            path: WirePath::from_path(&dir.path("reference.y4m")),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let original = journal();
+        let mut comparison = original.clone();
+        let saved_comparison = comparison
+            .view
+            .comparison
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("the fixture needs a comparison"));
+        saved_comparison.setup.a = Reference::External(reference.clone());
+
+        // Closing the comparison leaves its saved measurement in history.
+        let mut history = original.clone();
+        history.earlier_metrics[0].request.identity.a.input =
+            DescribeInput::Reference { reference };
+
+        for (saved, version) in [(comparison, 22), (history, 22), (original, 21)] {
+            let bytes = encode(&saved)?;
+            assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, version);
+            assert!(write_atomically(&path, &bytes).is_ok());
+            assert_eq!(load(&path), Loaded::Found(saved));
+        }
+        Ok(())
     }
 
     /// A journal as a version 1 build wrote it: a completed conversion with
@@ -1670,7 +1757,7 @@ mod tests {
             assert_eq!(fs::read(&path).ok(), Some(original));
 
             let mut expected = legacy.clone();
-            expected["version"] = json!(VERSION);
+            expected["version"] = json!(PRE_REFERENCE_VERSION);
             expected["view"] = json!(view);
             expected["settings"] = json!({"base": legacy["settings"], "values": {}});
             for i in 0..migrated.items.len() {
