@@ -6,7 +6,7 @@ members = ["crates/studio-domain", "crates/studio-engine", "crates/studio-app", 
 resolver = "3"
 
 [workspace.package]
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.100.0"
 authors = ["Bartosz Tomczyk <bartekplus@gmail.com>"]

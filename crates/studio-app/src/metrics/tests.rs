@@ -69,7 +69,12 @@ pub(crate) fn session(compare: &Compare) -> &ComparisonSession {
 
 /// The row of pair `n` of a comparison with no offset.
 pub(crate) fn row(n: u64, sse: [u64; 3]) -> MetricRow {
-    MetricRow { a: n, b: n, sse }
+    MetricRow {
+        a: n,
+        b: n,
+        sse,
+        structural: None,
+    }
 }
 
 /// A measurement of `compare` that received `rows` and then `end`.
@@ -465,6 +470,8 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
                 bit_depth: 10,
                 chroma: ChromaLayout::Yuv420,
             },
+            structural: None,
+            native_domains: None,
             range: MetricRange::All,
             runs: vec![PairRun {
                 a: 2,
@@ -535,6 +542,7 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
                     a: 0,
                     b: 1,
                     sse: [9, 0, 0],
+                    structural: None,
                 }],
             },
         );

@@ -11,7 +11,7 @@ use studio_domain::compare::baseline::{
     Baseline, BaselineError, ComparisonIdentity, Measurement, MeasurementEnd, PsnrValue,
 };
 use studio_domain::compare::metrics::{
-    Coverage, MAX_METRIC_ROWS_PER_MESSAGE, MetricRange, MetricRefusal, MetricRequest, MetricRow,
+    Coverage, MetricRange, MetricRefusal, MetricRequest, MetricRow,
 };
 use studio_domain::compare::task::{ComparisonSummary, MetricDiagnostic, MetricResult};
 use studio_domain::compare::{
@@ -303,8 +303,9 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
             Event::CompareMetricRows { first, rows: page }
                 if first == rows.len() as u64
                     && !page.is_empty()
-                    && page.len() <= MAX_METRIC_ROWS_PER_MESSAGE
-                    && first + page.len() as u64 <= request.coverage.pairs =>
+                    && page.len() <= request.rows_per_message()
+                    && first + page.len() as u64 <= request.coverage.pairs
+                    && page.iter().all(|row| request.accepts_row(row)) =>
             {
                 rows.extend(page);
             }
