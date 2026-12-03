@@ -1481,6 +1481,18 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         2.0,
         "compare-reference-setup-dark-2x.ppm",
     );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        1.0,
+        460.0,
+        "compare-reference-setup-light-min-window.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        460.0,
+        "compare-reference-setup-dark-min-window.ppm",
+    );
 
     // Capture a valid raw layout at normal and minimum Compare widths.
     rig.press(Key::DownArrow);
@@ -1532,6 +1544,18 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         2.0,
         716.0,
         "compare-reference-raw-layout-dark-min-width-2x.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        1.0,
+        460.0,
+        "compare-reference-raw-layout-light-min-window.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        460.0,
+        "compare-reference-raw-layout-dark-min-window.ppm",
     );
     // Keep the initial Format focus before the import starts.
     rig.press(Key::Backtab);
