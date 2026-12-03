@@ -302,8 +302,8 @@ impl Session {
         self.perform_compare(effects)
     }
 
-    /// Cancel of the check in Jobs: stops the check only. The pair, its
-    /// position and its measurement stay.
+    /// Stops a recheck or reference import from Jobs. Any verified pair,
+    /// its position and its measurement stay.
     pub(super) fn stop_compare_check(&mut self) -> Outcome {
         let effects = self.compare.stop_check();
         self.perform_compare(effects)

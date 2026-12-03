@@ -580,7 +580,10 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
     assert!(!compare.reading());
     assert_eq!(ready(&compare), &verified);
     assert_eq!(compare.saved(), saved);
-    assert_eq!(compare.notice(), None);
+    assert_eq!(
+        compare.notice(),
+        Some("Studio stopped the recheck of the files to import the reference.")
+    );
     assert_eq!(
         compare.reference_draft().map(|(_, error)| error),
         Some("Studio cannot read side A. The reference is truncated.")
@@ -591,7 +594,7 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
 fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() {
     let mut compare = Compare::default();
     let result = stream("clip.ivf", Some(job(5, 700)));
-    let [a, b] = requests(&compare.pair_encode(result));
+    let [a, b] = requests(&compare.pair_encode(result.clone()));
     compare.event(a, facts(9_000, 5, "aa"));
     compare.event(b, facts(700, 5, "bb"));
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
@@ -599,6 +602,8 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
 
     for confirm in [false, true] {
         for cancel in [false, true] {
+            let _ = requests(&compare.pair_encode(result.clone()));
+            assert!(compare.checking());
             compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
             let request = compare.import_reference(false, GrainPolicy::Skip, "");
             let [a, b] = requests(&request);
@@ -634,10 +639,44 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
                 Some(error)
             );
             assert!(!compare.reading() && !compare.importing_reference());
+            assert_eq!(
+                compare.notice(),
+                Some("Studio stopped the recheck of the files to import the reference.")
+            );
             assert_eq!(compare.event(last_request, facts(500, 5, "cc")), []);
             assert_eq!(compare.saved(), accepted);
         }
     }
+}
+
+#[test]
+fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
+    let mut compare = Compare::default();
+    let result = stream("clip.ivf", None);
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    compare.import_reference(false, GrainPolicy::Skip, "");
+    assert!(!compare.importing_reference());
+    let [a, b] = requests(&compare.pick(Side::B, result.clone()));
+    assert!(matches!(compare.status(), Status::Reading(_)));
+    assert!(compare.importing_reference());
+    assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
+
+    assert_eq!(compare.cancel_reference(), [Effect::Stop]);
+    assert!(!compare.importing_reference());
+    assert!(matches!(
+        compare.status(),
+        Status::Empty((Some(Reference::External(_)), Some(input))) if *input == result
+    ));
+    assert_eq!(compare.saved(), None);
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), []);
+    assert_eq!(compare.notice(), Some("You stopped the reference import."));
+
+    let [a, b] = requests(&compare.pick(Side::B, result));
+    assert!(compare.importing_reference());
+    assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
+    assert_eq!(compare.event(b, facts(700, 5, "bb")), [Effect::Stop]);
+    assert_eq!(compare.notice(), None);
+    assert!(ready(&compare).identity().is_some());
 }
 
 /// The facts of a stream that declares `points`.

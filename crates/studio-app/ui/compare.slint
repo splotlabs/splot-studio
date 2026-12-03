@@ -399,6 +399,7 @@ component ReferenceSetup inherits Section {
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
     property <bool> busy: Comparison.state == CompareState.reading || Comparison.reference-importing;
+    private property <bool> initial-reference-read: Comparison.state == CompareState.reading && Comparison.reference-importing;
     property <bool> focus-active: ComparePictures.focus-viewer && Comparison.state == CompareState.ready && ComparePictures.available;
 
     // The window copies `text` to the clipboard.
@@ -627,10 +628,14 @@ export component CompareView inherits ScrollView {
             }
 
             ActionButton {
-                text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
-                description: "Close this comparison. The files and jobs stay as they are.";
+                text: root.initial-reference-read ? "Stop Import" : Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
+                description: root.initial-reference-read ? "Stop reading the reference and the AV2 file." : "Close this comparison. The files and jobs stay as they are.";
                 clicked => {
-                    Comparison.close();
+                    if root.initial-reference-read {
+                        Comparison.cancel-reference();
+                    } else {
+                        Comparison.close();
+                    }
                 }
             }
         }
