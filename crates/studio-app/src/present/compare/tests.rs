@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use studio_domain::analysis::SourceDigest;
-use studio_domain::compare::ClockBuilder;
+use studio_domain::compare::{ClockBuilder, DescribeInput};
 use studio_domain::job::{ChromaLayout, SourceFingerprint};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::options::{EffectiveOption, OptionRequest, OptionValue};
@@ -120,8 +120,14 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
     let Some(Effect::Read(requests)) = effects.last() else {
         unreachable!("{effects:?}")
     };
-    compare.event(requests[0].0, a);
-    compare.event(requests[1].0, b);
+    compare.event(requests[0].0, a.clone());
+    let after_b = compare.event(requests[1].0, b);
+    if let [Effect::Read(confirm)] = after_b.as_slice() {
+        let [(request, DescribeInput::Reference { .. })] = confirm.as_slice() else {
+            unreachable!("{confirm:?}");
+        };
+        assert_eq!(compare.event(*request, a), [Effect::Stop]);
+    }
     view(compare)
 }
 
