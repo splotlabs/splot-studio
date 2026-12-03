@@ -914,7 +914,9 @@ pub fn view(compare: &Compare) -> View {
                 _ => picked(None),
             };
             view.b = picked(b);
-            if a.is_some() {
+            if a.is_some() && b.is_some() {
+                "Choose an AV2 file for side B to try the import again."
+            } else if a.is_some() {
                 "Choose an AV2 file for side B."
             } else if b.is_some() {
                 "Choose an AV2 file or import a reference for side A."

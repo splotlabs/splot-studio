@@ -51,7 +51,7 @@ impl Pair {
         }
     }
 
-    fn check_reference_domains(&self, grain: GrainPolicy) -> Outcome<()> {
+    fn check_reference_domains(&self) -> Outcome<()> {
         let [Some(a), Some(b)] = &self.0 else {
             return Ok(());
         };
@@ -64,7 +64,7 @@ impl Pair {
                 Decoded::Document(document) => &document.picture,
                 Decoded::Planes { .. } => return Err(invalid("Side B must be an AV2 stream.")),
             };
-            crate::reference::check_pair(domain, picture, grain).map_err(incomparable)?;
+            crate::reference::check_pair(domain, picture).map_err(incomparable)?;
         }
         Ok(())
     }
@@ -310,7 +310,7 @@ impl Previews {
                 let grain = display.options.grain;
                 of_side(Side::A, self.hold(context, Side::A, a, grain))?;
                 of_side(Side::B, self.hold(context, Side::B, b, grain))?;
-                self.pair.check_reference_domains(grain)?;
+                self.pair.check_reference_domains()?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
                 let (minuend, subtrahend) = planes(&first, &second, plane)?;
@@ -380,7 +380,7 @@ impl Previews {
         };
         let (a, b) = (value(Side::A)?, value(Side::B)?);
         let difference = if difference {
-            self.pair.check_reference_domains(grain)?;
+            self.pair.check_reference_domains()?;
             let first = self.pair.frame(Side::A)?;
             let second = self.pair.frame(Side::B)?;
             let (minuend, subtrahend) = planes(&first, &second, point.plane)?;

@@ -1471,6 +1471,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     rig.settle("reference awaiting side B", ANSWER_TIMEOUT, |_| true);
     assert!(!rig.global().get_reference_setup());
     assert_eq!(rig.global().get_a().name, "reference.yuv");
+    stop_initial_reference(rig, &stream);
     rig.picks.push_back(stream);
     rig.global().invoke_pick(1);
     rig.compared("external reference");
@@ -1595,6 +1596,43 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Stops the first import through its compiled control before delivering worker answers.
+fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
+    rig.global().invoke_pick(1);
+    let inputs: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert_eq!(inputs, [Input::Pick(Side::B)]);
+    let outcome = rig
+        .session
+        .compare_input(Input::Pick(Side::B), Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
+    rig.session.compare_picked(Some(stream.to_path_buf()));
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.session.comparing());
+    assert_eq!(rig.global().get_state(), CompareState::Reading);
+    assert!(rig.global().get_reference_importing() && !rig.global().get_reference_setup());
+
+    rig.press(Key::Return);
+    let inputs: Vec<_> = rig.inputs.borrow().iter().cloned().collect();
+    assert_eq!(
+        inputs,
+        [Input::CancelReference],
+        "Stop Import has initial focus"
+    );
+    rig.settle("the stopped initial import", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert_eq!(rig.global().get_state(), CompareState::Empty);
+    assert!(!rig.global().get_reference_importing());
+    assert_eq!(
+        rig.global().get_notice(),
+        "You stopped the reference import."
+    );
+    assert_eq!(rig.global().get_a().name, "reference.yuv");
+    assert_eq!(rig.global().get_b().name, "first.ivf");
+    assert!(!rig.area().get_available());
 }
 
 /// Changes the candidate after its first describe, before the app receives side B.
