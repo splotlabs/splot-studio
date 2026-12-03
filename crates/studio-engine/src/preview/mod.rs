@@ -867,6 +867,19 @@ enum Decoded {
 }
 
 impl Decoded {
+    fn reference(
+        planes: [Vec<u16>; 3],
+        format: studio_domain::compare::metrics::PictureFormat,
+    ) -> Self {
+        Self::Planes {
+            planes,
+            sizes: format
+                .plane_sizes()
+                .map(|(width, height)| (width as usize, height as usize)),
+            bit_depth: format.bit_depth,
+        }
+    }
+
     fn frame(&self) -> Option<Frame<'_>> {
         match self {
             Self::Planes {
@@ -1096,16 +1109,9 @@ impl Target {
                     .read_at(ordinal, &|| context.superseded())
                     .map_err(|error| Stopped::from_reference(&error))?;
                 r.next += 1;
-                let format = r.reader.format();
                 Ok(Some((
                     ordinal,
-                    Decoded::Planes {
-                        planes,
-                        sizes: format
-                            .plane_sizes()
-                            .map(|(width, height)| (width as usize, height as usize)),
-                        bit_depth: format.bit_depth,
-                    },
+                    Decoded::reference(planes, r.reader.format()),
                 )))
             }
             Self::Result(r) => r.next(context),
@@ -1332,13 +1338,24 @@ impl Previews {
     ) -> Outcome<()> {
         let mut last = None;
         let played = self.playback(context, target, from, display, &mut last, show);
+        self.finish_playback(context, target, last, played)
+    }
+
+    fn finish_playback(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        last: Option<u64>,
+        played: Outcome<()>,
+    ) -> Outcome<()> {
         self.release_references();
         match played {
-            Err(error @ Stopped::Unavailable(code, _))
+            Err(error @ Stopped::Unavailable(..))
                 if last.is_none()
-                    || matches!(target, PictureTarget::Document { .. })
-                    || (code == PictureFailure::SourceChanged
-                        && matches!(target, PictureTarget::Reference { .. })) =>
+                    || matches!(
+                        target,
+                        PictureTarget::Document { .. } | PictureTarget::Reference { .. }
+                    ) =>
             {
                 Err(error)
             }
@@ -1649,30 +1666,114 @@ mod tests {
         ));
     }
 
-    #[cfg(unix)]
-    #[test]
-    fn playback_reports_a_reference_change_after_the_first_picture()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn timed_reference_target(
+        path: &std::path::Path,
+    ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
         use studio_domain::compare::{ExternalReference, ReferenceFormat};
         use studio_domain::job::WirePath;
 
-        let directory = tempfile::tempdir()?;
-        let path = directory.path().join("reference.y4m");
-        let replacement = directory.path().join("replacement.y4m");
         let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip C420 XCOLORRANGE=LIMITED\nFRAME\n\x10\x10\x10\x10\x80\x80FRAME\n\x11\x11\x11\x11\x80\x80";
-        std::fs::write(&path, bytes)?;
-        std::fs::write(&replacement, bytes)?;
+        std::fs::write(path, bytes)?;
         let reference = ExternalReference {
-            path: WirePath::from_path(&path),
+            path: WirePath::from_path(path),
             grain: GrainPolicy::Skip,
             format: ReferenceFormat::Y4m,
         };
         let facts = reference::Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
-        let target = PictureTarget::Reference {
+        Ok(PictureTarget::Reference {
             reference: Box::new(reference),
             fingerprint: facts.fingerprint,
             digest: Box::new(facts.digest.ok_or("Read the reference digest.")?),
+        })
+    }
+
+    #[test]
+    fn playback_releases_the_retained_reference_handle_at_end()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target = timed_reference_target(&directory.path().join("reference.y4m"))?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
         };
+        let mut previews = Previews::default();
+        let mut frames = Vec::new();
+        let outcome = previews.play_with(
+            &context,
+            &target,
+            0,
+            Display {
+                view: PictureView::Fit,
+                size: PictureBox::clamped(2, 2),
+                options: PictureOptions::default(),
+            },
+            &mut |header, _| frames.push(header.frame),
+        );
+        assert!(outcome.is_ok(), "{outcome:?}");
+        assert_eq!(frames, [0, 1]);
+        assert!(matches!(
+            shared.lock().queue.back(),
+            Some(Item::Event(Envelope {
+                body: Event::PlaybackEnded { frame: Some(1), .. },
+                ..
+            }))
+        ));
+        let [
+            Entry {
+                target: Target::Reference(reference),
+                ..
+            },
+        ] = previews.targets.as_slice()
+        else {
+            return Err("The reference reader was not retained.".into());
+        };
+        assert!(!reference.reader.has_open_file());
+        Ok(())
+    }
+
+    #[test]
+    fn playback_reports_a_reference_read_error_after_the_first_picture()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target = timed_reference_target(&directory.path().join("reference.y4m"))?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        let interrupted =
+            reference::Error::Read(std::io::Error::other("The reference read failed."));
+        let outcome = previews.finish_playback(
+            &context,
+            &target,
+            Some(0),
+            Err(Stopped::from_reference(&interrupted)),
+        );
+        assert!(matches!(
+            outcome,
+            Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+        ));
+        assert!(shared.lock().queue.is_empty());
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn playback_reports_a_reference_change_after_the_first_picture()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let replacement = directory.path().join("replacement.y4m");
+        let target = timed_reference_target(&path)?;
+        std::fs::copy(&path, &replacement)?;
         let shared = Shared::default();
         let context = Context {
             shared: &shared,

@@ -1045,7 +1045,9 @@ impl Session {
             Some(Work::Validate(file)) => self.cancel_batch_file(file.id, now),
             Some(Work::Export(job)) => self.cancel_export_file(job.id, now),
             Some(Work::Compare(_))
-                if self.compare.checking() || self.compare.importing_reference() =>
+                if self.compare.checking()
+                    || self.compare.importing_reference()
+                    || self.compare.selecting_reference_point() =>
             {
                 self.stop_compare_check()
             }

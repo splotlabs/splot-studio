@@ -83,6 +83,7 @@ export global Comparison {
 
     in property <bool> reference-setup;
     in property <bool> reference-importing;
+    in property <bool> reference-selecting-point;
     in property <string> reference-name;
     in property <string> reference-error;
     in property <string> reference-example;
@@ -438,7 +439,8 @@ component ReferenceSetup inherits Section {
         ActionButton {
             text: "Import";
             primary: true;
-            enabled: !Comparison.reference-importing && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
+            enabled: !Comparison.reference-importing && !Comparison.reference-selecting-point
+                && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
             description: "Read the reference with the selected format and film grain variant.";
             clicked => {
                 Comparison.import-reference(root.format-index == 2, root.grain-index, root.layout);
@@ -449,7 +451,8 @@ component ReferenceSetup inherits Section {
 
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
-    property <bool> busy: Comparison.state == CompareState.reading || Comparison.reference-importing;
+    property <bool> busy: Comparison.state == CompareState.reading
+        || Comparison.reference-importing || Comparison.reference-selecting-point;
     private property <bool> initial-reference-read: Comparison.state == CompareState.reading && Comparison.reference-importing;
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
     property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
@@ -591,7 +594,7 @@ export component CompareView inherits ScrollView {
                 text: "Apply film grain";
                 accessible-description: "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
                 checked <=> Comparison.grain;
-                enabled: !Comparison.reference-importing;
+                enabled: !root.busy;
                 toggled => {
                     Comparison.set-grain(self.checked);
                 }
@@ -612,7 +615,7 @@ export component CompareView inherits ScrollView {
                     model: Comparison.basis-labels;
                     current-index <=> Comparison.basis-index;
                     accessible-label: "Alignment basis";
-                    enabled: !Comparison.reference-importing;
+                    enabled: !root.busy;
                     selected => {
                         Comparison.choose-basis(self.current-index);
                     }
@@ -624,7 +627,7 @@ export component CompareView inherits ScrollView {
                     maximum: Comparison.offset-limit;
                     value <=> Comparison.offset;
                     accessible-label: "Index offset from side A to side B";
-                    enabled: !Comparison.reference-importing;
+                    enabled: !root.busy;
                     edited(value) => {
                         Comparison.edit-offset(value);
                     }

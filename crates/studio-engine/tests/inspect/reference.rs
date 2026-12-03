@@ -540,7 +540,7 @@ fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
     for (declaration, marker, payload) in [
         ("", "FRAME\n", 4608),
         (" C420 XYSCSS=444", "FRAME\n", 4608),
-        (" C420", "FRAME TAG\n", 4604),
+        (" C420", "FRAME TAG\n", 4608),
         (" C420", "FRAME\n", 4607),
     ] {
         let mut bytes = header.to_vec();

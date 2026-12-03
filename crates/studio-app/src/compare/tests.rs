@@ -847,6 +847,71 @@ fn another_operating_point_reads_its_side_again() {
     );
 }
 
+#[test]
+fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
+    let points = fixture_points();
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("clip.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.yuv".into())));
+    let [a, b] = requests(&compare.import_reference(
+        true,
+        GrainPolicy::Skip,
+        include_str!("../../../../tests/fixtures/c01-reference-layout/layout-8bit.json"),
+    ));
+    assert_eq!(compare.saved(), None);
+    compare.event(a, facts(18_432, 4, "aa"));
+    let confirm = compare.event(b, layered(600, 4, "bb", &points));
+    let [Effect::Read(sent)] = confirm.as_slice() else {
+        unreachable!("{confirm:?}");
+    };
+    assert_eq!(compare.saved(), None);
+    compare.event(sent[0].0, facts(18_432, 4, "aa"));
+    compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    compare.set_grain(GrainPolicy::Skip);
+    let accepted = ready(&compare).clone();
+    let saved = compare.saved();
+    assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
+
+    for stop in [Compare::stop_check, |compare: &mut Compare| {
+        compare.interrupted("The worker exited.")
+    }] {
+        let effects = compare.select(Side::B, points[1]);
+        let [Effect::Read(sent)] = effects.as_slice() else {
+            unreachable!("{effects:?}");
+        };
+        assert_eq!(compare.reading_again(), Some(Side::B));
+        assert_eq!(ready(&compare), &accepted);
+        assert_eq!(compare.saved(), saved);
+        let mut recovered = Compare::restored(compare.saved());
+        let [a, b] = requests(&recovered.read_saved());
+        recovered.event(a, facts(18_432, 4, "aa"));
+        recovered.event(b, layered(600, 4, "bb", &points));
+        assert_eq!(ready(&recovered), &accepted);
+
+        assert_eq!(stop(&mut compare), [Effect::Stop]);
+        assert!(compare.notice_is_problem());
+        assert_eq!(compare.event(sent[0].0, layered(600, 3, "bb", &points)), []);
+        assert_eq!(ready(&compare), &accepted);
+        assert_eq!(compare.saved(), saved);
+    }
+
+    let effects = compare.select(Side::B, points[1]);
+    let [Effect::Read(sent)] = effects.as_slice() else {
+        unreachable!("{effects:?}");
+    };
+    assert_eq!(
+        compare.event(sent[0].0, layered(600, 3, "bb", &points)),
+        [Effect::Stop]
+    );
+    let updated = ready(&compare);
+    assert_eq!(updated.setup.b.selection, points[1]);
+    assert_eq!(updated.setup.a, accepted.setup.a);
+    assert_eq!(updated.setup.basis, accepted.setup.basis);
+    assert_eq!(updated.setup.grain, accepted.setup.grain);
+    assert_eq!(compare.notice(), None);
+    assert_ne!(compare.saved(), saved);
+}
+
 /// The declared operating points and output counts of the AV2 conformance fixture
 /// `syn-msdo-ops-random-access.obu` (`studio-engine/tests/preview/fixtures`):
 /// 12 pictures at the stream default, 6 at global set 0, point 1. No Studio
