@@ -46,10 +46,9 @@ use studio_app::{
 };
 use studio_app::{journal, present};
 use studio_domain::compare::metrics::{MetricRange, MetricRequest};
-use studio_domain::compare::reference::{RawReferenceLayout, ReferenceEndianness, ReferencePlane};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
-    DomainProperty, Position, Side,
+    DomainProperty, Position, RawReferenceLayout, ReferenceEndianness, ReferencePlane, Side,
 };
 use studio_domain::export::ExportSampleFormat;
 use studio_domain::preview::{GrainPolicy, SamplePlane};
@@ -2099,7 +2098,7 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(pending.first_difference, old.first_difference);
     assert_eq!(pending.view.metrics, old.view.metrics);
     assert_eq!(
-        pictures::view(rig.session.compare_pictures()).sample_copy,
+        pictures::view(rig.session.compare_pictures()).sample_lines,
         old_sample
     );
     let compare_job = rig
