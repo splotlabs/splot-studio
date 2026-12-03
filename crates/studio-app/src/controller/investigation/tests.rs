@@ -155,7 +155,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     };
     assert_ne!(first, second);
     assert!(!tasks.relink_running());
-    tasks.cancel_relink();
+    assert!(!tasks.cancel_relink());
     assert!(!newer.load(Ordering::Relaxed));
 
     // The superseded Open stops and its completion changes nothing.
@@ -186,6 +186,59 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     tasks.cancel();
     assert!(tasks.start(record(), None).is_none());
     assert!(!tasks.busy());
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_relink_discards_its_queued_completion() -> TestResult {
+    let dir = Scratch::new("cancelled-relink");
+    let mut tasks = FileTasks::default();
+    let task = Task::Relink(0);
+    for (bytes, verification) in [(b"abc", Ok(())), (b"abd", Err(RelinkError::Changed))] {
+        let path = dir.path("source.ivf");
+        fs::write(&path, bytes)?;
+        let digest = SourceDigest {
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            bytes: 3,
+        };
+        let flag = Arc::default();
+        tasks.choose(task)?;
+        let (id, false) = tasks
+            .start(record(), Some(Arc::clone(&flag)))
+            .ok_or("Expected a Relink task.")?
+        else {
+            return Err("Relink replaced an active task.".into());
+        };
+        let job = Job::Relink(0, path, digest, Arc::clone(&flag));
+        let (send, results) = mpsc::channel();
+        let (queued, ready) = mpsc::channel();
+        spawn(
+            move || work(job),
+            move |done| {
+                if send.send(done).is_ok() {
+                    let _ = queued.send(());
+                }
+            },
+        )?;
+        ready.recv_timeout(Duration::from_secs(10))?;
+        assert!(tasks.cancel_relink());
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(!tasks.busy());
+        assert!(!tasks.relink_running());
+
+        tasks.choose(task)?;
+        let (next, false) = tasks
+            .start(record(), Some(Arc::default()))
+            .ok_or("Expected a new Relink task.")?
+        else {
+            return Err("The cancelled Relink stayed active.".into());
+        };
+        let done = results.recv_timeout(Duration::from_secs(10))?;
+        assert!(matches!(done, Done::Relinked(0, outcome) if outcome == verification));
+        assert!(tasks.finish(id).is_none());
+        assert!(tasks.relink_running());
+        assert!(tasks.finish(next).is_some());
+    }
     Ok(())
 }
 

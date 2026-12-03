@@ -20,7 +20,9 @@ use studio_domain::validation::{
     ValidationCompletion, ValidationSummary,
 };
 
-use super::file::{check_cancelled, open_regular, plain_local, read_open_bytes, valid_digest};
+use super::file::{
+    READ_CHUNK_BYTES, check_cancelled, open_regular, plain_local, read_open_bytes, valid_digest,
+};
 use super::{FileError, Loaded, MAX_LABEL, MAX_NOTES, clean};
 
 mod comparison;
@@ -70,8 +72,7 @@ pub(crate) fn read_open_with_cancel(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<OpenFile, FileError> {
     let bytes = read_open_bytes(path, cancelled)?;
-    let header: Header = serde_json::from_slice(&bytes)?;
-    check_cancelled(cancelled)?;
+    let header = read_header(&bytes, cancelled)?;
     let Some(schema) = header.schema else {
         let path = std::path::absolute(path)?;
         let root = path.parent().unwrap_or(Path::new(""));
@@ -89,6 +90,29 @@ pub(crate) fn read_open_with_cancel(
         _ => return Err(FileError::Result("an unknown command")),
     };
     Ok(OpenFile::Result(Box::new(imported)))
+}
+
+fn read_header(bytes: &[u8], cancelled: &dyn Fn() -> bool) -> Result<Header, FileError> {
+    struct HeaderBytes<'a> {
+        bytes: &'a [u8],
+        cancelled: &'a dyn Fn() -> bool,
+    }
+
+    impl io::Read for HeaderBytes<'_> {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            if (self.cancelled)() {
+                // Serde's byte iterator retries Interrupted. Return EOF to stop it.
+                return Ok(0);
+            }
+            self.bytes.read(output)
+        }
+    }
+
+    // Schema and command can follow a large result. Poll while Serde skips its fields.
+    let reader = io::BufReader::with_capacity(READ_CHUNK_BYTES, HeaderBytes { bytes, cancelled });
+    let parsed = serde_json::from_reader(reader);
+    check_cancelled(cancelled)?;
+    Ok(parsed?)
 }
 
 fn decode<T: serde::de::DeserializeOwned>(

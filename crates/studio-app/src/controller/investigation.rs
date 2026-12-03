@@ -5,8 +5,8 @@
 //! dialogs and file tasks of Save, Open and Report. The Slint thread reads
 //! and writes no file. Each file task runs on its own thread.
 //!
-//! One file task runs at a time, with one exception: Open only reads, so a
-//! new Open cancels the earlier read. Studio discards its result.
+//! One file task controls the panel at a time. A new Open or Cancel Relink
+//! stops waiting for a read and removes its authority to change the panel.
 //! Save and Report write a file, so they always end before the next task.
 
 use std::path::PathBuf;
@@ -136,13 +136,17 @@ impl FileTasks {
             .is_some_and(|r| matches!(r.task, Task::Relink(_)))
     }
 
-    fn cancel_relink(&self) {
-        if let Some(running) = &self.running
-            && matches!(running.task, Task::Relink(_))
-            && let Some(flag) = &running.cancelled
-        {
+    fn cancel_relink(&mut self) -> bool {
+        let Some(running) = self
+            .running
+            .take_if(|running| matches!(running.task, Task::Relink(_)))
+        else {
+            return false;
+        };
+        if let Some(flag) = running.cancelled {
             flag.store(true, Ordering::Relaxed);
         }
+        true
     }
 
     /// The user asked for `task`. `Err` says why it must wait.
@@ -262,7 +266,14 @@ impl Controller {
         });
         global.on_cancel_result_relink({
             let ctl = Rc::downgrade(self);
-            move || with(&ctl, |ctl| ctl.investigation_task.borrow().cancel_relink())
+            move || {
+                with(&ctl, |ctl| {
+                    let stopped = ctl.investigation_task.borrow_mut().cancel_relink();
+                    if stopped {
+                        ctl.investigate(|_| Outcome::nothing());
+                    }
+                });
+            }
         });
         global.on_open({
             let ctl = Rc::downgrade(self);
@@ -407,7 +418,7 @@ impl Controller {
     }
 
     fn finish_investigation_file(self: &Rc<Self>, id: u64, done: Done) {
-        // A task that a new Open left changes nothing.
+        // A task that lost control of the panel changes nothing.
         let Some(started) = self.investigation_task.borrow_mut().finish(id) else {
             return;
         };

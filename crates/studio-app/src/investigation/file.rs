@@ -73,7 +73,7 @@ pub const FILE_NAME: &str = "Investigation.splot-investigation.json";
 /// The largest investigation file this build writes or reads.
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 
-const READ_CHUNK_BYTES: usize = 16 << 10;
+pub(super) const READ_CHUNK_BYTES: usize = 16 << 10;
 
 /// The most documents a file can list. The workspace restores four.
 const MAX_DOCUMENTS: usize = 16;

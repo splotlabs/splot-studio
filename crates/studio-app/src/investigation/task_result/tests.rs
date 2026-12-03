@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+use std::cell::Cell;
 use std::fs;
 
 use serde_json::{Value, json};
@@ -60,6 +61,31 @@ fn report() -> Value {
             }],
         }
     })
+}
+
+#[test]
+fn header_scan_checks_cancellation_before_late_identity_fields() -> TestResult {
+    let mut bytes = br#"{"result":{"message":""#.to_vec();
+    bytes.resize(
+        usize::try_from(crate::investigation::MAX_FILE_BYTES)? + READ_CHUNK_BYTES,
+        b'a',
+    );
+    bytes.extend_from_slice(br#""},"schema":1,"command":"analyze"}"#);
+    let header = read_header(&bytes, &|| false)?;
+    assert_eq!(header.schema, Some(u32::from(TASK_REPORT_SCHEMA)));
+    assert_eq!(header.command.as_deref(), Some("analyze"));
+
+    let reads = Cell::new(0);
+    let cancelled = || {
+        let prior = reads.get();
+        reads.set(prior + 1);
+        prior >= 2
+    };
+    assert!(matches!(
+        read_header(&bytes, &cancelled),
+        Err(FileError::File(error)) if error.kind() == io::ErrorKind::Interrupted
+    ));
+    Ok(())
 }
 
 #[test]
