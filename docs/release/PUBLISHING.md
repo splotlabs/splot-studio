@@ -65,13 +65,24 @@ The public delivery job checks that the published release is immutable.
 2. Open the App's draft release PR after the change merges to `main`.
    The workflow updates that draft as more changes merge. To request a check
    on demand, run `gh workflow run release-plz.yml --ref main`.
-3. Check the proposed version, `Cargo.lock` and the matching
-   `CHANGELOG.md` section. Check that the pinned Splot revision and external
-   dependency versions match `main`. Mark the PR ready for review to stop
-   automatic updates to the proposal.
-4. Wait for the required PR checks. As the release owner, squash-merge the
-   approved PR into `main`.
-5. Check all three targets and public delivery in the stable release
+3. Record the full head SHA of the draft with
+   `gh pr view PR --json headRefOid --jq .headRefOid`. Review that commit's
+   version, lockfile and changelog. Check that the Splot revision and external
+   dependencies match `main`. In these commands, replace `PR` with the PR
+   number and `SHA` with the commit you reviewed.
+4. As the release owner, run
+   `gh workflow run release-plz.yml --ref main -f reviewed-head=SHA`.
+   Wait for the run to succeed. This marks that proposal ready for review
+   in the same queue that refreshes drafts. If the proposal changed,
+   review the new commit before retrying.
+5. Check that the proposal includes current `main`. Wait for the required
+   checks on the reviewed commit. Squash-merge with
+   `gh pr merge PR --squash --match-head-commit SHA`. GitHub refuses this
+   command if the head changed. If newer changes reached `main`, return the
+   PR to draft and run the proposal workflow again. For a manually edited
+   proposal, close the stale PR, generate the new draft, and review the
+   changes before applying any overrides.
+6. Check all three targets and public delivery in the stable release
    workflow summary. Keep links to the tag workflow and the stable release
    workflow with the release evidence.
 
@@ -82,8 +93,9 @@ commit. Installer aliases remain the same for later releases.
 
 ### Override the version or release notes
 
-Wait for the current Release PR job to finish. Mark the App's release PR ready for review. Make the changes on its existing
-branch. Use the pinned release-plz tool if the workspace version must change.
+Use the release workflow's `reviewed-head` input to mark the proposal
+ready for review. Edit its existing branch. Use the pinned release-plz
+tool if the workspace version must change.
 Use the version in the [workflow installer script](../../.github/scripts/install-release-plz.sh).
 The script installs the Linux x64 binary.
 Replace `X.Y.Z` with the approved version.
@@ -98,7 +110,8 @@ cargo xtask release-contract --all-targets --tag vX.Y.Z
 
 Keep one nonempty changelog section for the approved version. Review the
 rendered notes and the lockfile diff. Commit the changes to the release PR.
-Wait for the required checks again.
+Review the new head SHA. Wait for the checks on that SHA. Use that SHA
+for the final merge command.
 
 ### First public release
 
@@ -119,12 +132,19 @@ and [website activation #6](https://github.com/splotlabs/website/issues/6).
 
 ## Recovery
 
+- **The approved proposal was stale at merge.** The tag workflow stops if
+  the PR head did not include the final base commit. If the stale version
+  change reached `main`, revert it in a reviewed PR. Start a fresh proposal
+  against the restored public version.
 - **Tag creation failed.** Check the App token permissions and the protected
   tag creation rule. If the approved tag is absent, fix the cause. Rerun the
   failed tag job in the original run.
 - **Tag exists and dispatch failed.** Check that the tag resolves to the
-  approved squash commit. Check the stable workflow runs for that commit. If
-  a delivery already started, use that run. Otherwise, as the release owner, run
+  approved squash commit. Check the stable workflow runs for that commit.
+  Reuse a delivery only if its producer’s dispatch job is still running or
+  succeeded in the recorded attempt. If dispatch failed, wait for the
+  status of any delivery it started. If the release is still unpublished, run
+  this command as the release owner.
   `gh workflow run release.yml --ref vX.Y.Z`. Leave producer inputs blank.
   Reuse the same tag and version.
 - **Delivery failed after dispatch.** Rerun the failed jobs in the original
