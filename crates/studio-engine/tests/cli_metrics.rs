@@ -197,7 +197,16 @@ fn baseline_policy_and_no_clobber_publication() -> TestResult {
         ];
         run(path, &define, 0)?;
         let contents = fs::read(path.join(baseline))?;
-        run(path, &define, 1)?;
+        let out = run(path, &define, 1)?;
+        let MetricResult::Measurement { measurement, rows } =
+            report(&out, TaskStatus::InfrastructureFailure)?
+        else {
+            return Err("Baseline publication failed without measurement evidence.".into());
+        };
+        assert_eq!(measurement.scope, Scope::WholeStreams);
+        assert_eq!(measurement.scores.all.sse, 1);
+        assert_eq!(rows.len(), 2);
+        assert_ne!(out.stderr.as_slice(), b"");
         assert_eq!(fs::read(path.join(baseline))?, contents);
         let out = run(
             path,

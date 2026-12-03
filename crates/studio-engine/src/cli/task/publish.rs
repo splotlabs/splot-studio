@@ -93,7 +93,7 @@ pub fn serve_publisher(
     };
     report::check_name(destination)?;
     check_inputs()?;
-    let mut temp = output::prepare_new(destination)?;
+    let mut temp = output::prepare_private(destination)?;
     let writer = temp.as_file_mut();
     let copied = io::copy(&mut (&mut *input).take(u64::from(len)), writer).map_err(write_failed)?;
     if copied != u64::from(len) {
@@ -136,6 +136,54 @@ fn write_failed(error: io::Error) -> Stop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn publisher_creates_private_staging_and_keeps_the_installed_report_private()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+
+        struct Ready<'a>(&'a Path);
+
+        impl Write for Ready<'_> {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                assert_eq!(bytes, [READY]);
+                let entries = fs::read_dir(self.0)?.collect::<Result<Vec<_>, _>>()?;
+                assert_eq!(entries.len(), 1);
+                assert!(
+                    entries[0]
+                        .file_name()
+                        .as_encoded_bytes()
+                        .ends_with(b".partial")
+                );
+                assert_eq!(entries[0].metadata()?.permissions().mode() & 0o077, 0);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let directory = tempfile::tempdir()?;
+        let report = directory.path().join("report.json");
+        let body = b"{}\n";
+        let mut request = body.len().try_into().map(u32::to_le_bytes)?.to_vec();
+        request.extend_from_slice(body);
+        request.push(COMMIT);
+
+        serve_publisher(
+            &report,
+            &[],
+            &mut request.as_slice(),
+            &mut Ready(directory.path()),
+        )?;
+        assert_eq!(fs::read(&report)?, body);
+        assert_eq!(fs::metadata(report)?.permissions().mode() & 0o077, 0);
+        assert_eq!(directory.path().read_dir()?.count(), 1);
+        Ok(())
+    }
 
     #[test]
     fn publisher_discards_a_synced_report_if_the_parent_disconnects()
