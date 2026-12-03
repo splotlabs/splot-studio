@@ -4,6 +4,7 @@
 //! Structural quality measures and their versioned policies.
 
 use serde::{Deserialize, Serialize};
+use thiserror::Error;
 
 use super::{MetricRow, PictureFormat};
 
@@ -192,14 +193,19 @@ impl StructuralScore {
     }
 }
 
+/// The value is not a finite structural score in the interval [-1, 1].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("A structural score must be finite and between -1 and 1.")]
+pub struct StructuralScoreError;
+
 impl TryFrom<f64> for StructuralScore {
-    type Error = &'static str;
+    type Error = StructuralScoreError;
 
     fn try_from(value: f64) -> Result<Self, Self::Error> {
         if (-1.0..=1.0).contains(&value) {
             Ok(Self(value))
         } else {
-            Err("A structural score must be finite and between -1 and 1.")
+            Err(StructuralScoreError)
         }
     }
 }
@@ -322,7 +328,7 @@ mod tests {
     }
 
     #[test]
-    fn ms_ssim_rejects_negative_results_and_ssim_rows() -> Result<(), &'static str> {
+    fn ms_ssim_rejects_negative_results_and_ssim_rows() -> Result<(), Box<dyn std::error::Error>> {
         let ms_ssim = StructuralMetric::MsSsimWang2003Gaussian11V1;
         let ssim = StructuralMetric::SsimWang2004Gaussian11V1;
         let format = PictureFormat {
