@@ -23,6 +23,7 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
     MetricEnd, MetricRange, MetricRefusal, MetricReportFormat, MetricRequest, MetricRow,
     SampleError, Scores, StructuralMetric, StructuralScores,
@@ -224,6 +225,16 @@ impl SavedMetrics {
         let (format, pairs) = (&self.request.format, self.request.coverage.pairs);
         if self.measured > pairs || (self.end == MetricEnd::Complete && self.measured != pairs) {
             return Err("The measured pair count does not fit the request.");
+        }
+        if matches!(
+            self.end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ) && self.measured != 0
+        {
+            return Err("A source changed. Its measurement must contain no scores.");
         }
         // 2^20 pairs of 2^32 samples of at most 2^20 each fit 128 bits.
         let peak = u128::from(format.peak());

@@ -219,6 +219,23 @@ fn verify_reopen(rig: &mut Rig, scratch: &Scratch) {
     let saved = rig.session.metrics().saved().cloned();
     let loaded = load();
     assert_eq!(loaded.view.metrics, saved);
+
+    let data = fs::read(&path).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut invalid: Value = serde_json::from_slice(&data).unwrap_or_else(|e| unreachable!("{e}"));
+    invalid["view"]["metrics"]["end"] = serde_json::json!({
+        "kind": "failed",
+        "code": "source_changed",
+        "message": "A source changed during measurement."
+    });
+    let inconsistent = scratch.report("source-changed.splot-investigation.json");
+    fs::write(&inconsistent, invalid.to_string()).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(matches!(
+        investigation::load(&inconsistent),
+        Err(investigation::FileError::Limit(
+            "a quality measurement that is not valid"
+        ))
+    ));
+
     rig.session.investigation_opened(loaded, Instant::now());
     rig.compared("the reopened structural metric");
     assert_eq!(
