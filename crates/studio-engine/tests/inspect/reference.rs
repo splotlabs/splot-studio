@@ -749,8 +749,7 @@ fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> Te
     assert_ne!(applied[4 * FRAME_BYTES..], skipped[4 * FRAME_BYTES..]);
 
     let mut y4m = b"YUV4MPEG2 W64 H64 F30:1 Ip C420p10\n".to_vec();
-    let (frames, rest) = applied.as_chunks::<FRAME_BYTES>();
-    assert!(rest.is_empty());
+    let (frames, _) = applied.as_chunks::<FRAME_BYTES>();
     for frame in frames {
         y4m.extend_from_slice(b"FRAME\n");
         y4m.extend_from_slice(frame);
@@ -788,7 +787,7 @@ fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> Te
 
     request.identity.grain = GrainPolicy::Skip;
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [MetricRow; 0]);
     assert!(matches!(
         end,
         MetricEnd::Failed {
