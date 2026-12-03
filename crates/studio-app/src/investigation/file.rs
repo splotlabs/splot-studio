@@ -120,8 +120,7 @@ impl fmt::Display for FileError {
             ),
             Self::ResultSize => write!(
                 f,
-                "Use a CLI result of at most {} bytes.",
-                MAX_TASK_REPORT_BYTES
+                "Use a CLI result of at most {MAX_TASK_REPORT_BYTES} bytes."
             ),
             Self::ResultSchema(version) => {
                 write!(f, "Studio cannot open CLI result schema {version}.")
@@ -959,22 +958,23 @@ mod io_tests {
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[test]
-    fn oversized_native_open_stops_at_its_bound() {
+    fn oversized_native_open_stops_at_its_bound() -> TestResult {
         let start = br#"{ "version": 8, "view": "#;
         let mut bytes = start.to_vec();
-        bytes.resize(2 * (MAX_FILE_BYTES as usize), b' ');
+        bytes.resize(2 * usize::try_from(MAX_FILE_BYTES)?, b' ');
         let mut reader = Cursor::new(bytes);
         assert!(matches!(
             read_open_contents(&mut reader, &|| false),
             Err(FileError::Size)
         ));
         assert_eq!(reader.position(), MAX_FILE_BYTES + 1);
+        Ok(())
     }
 
     #[test]
     fn the_cli_budget_accepts_a_later_schema_field() -> TestResult {
         let mut bytes = br#"{"command":"analyze","#.to_vec();
-        bytes.resize((MAX_FILE_BYTES as usize) + 32, b' ');
+        bytes.resize(usize::try_from(MAX_FILE_BYTES)? + 32, b' ');
         bytes.extend_from_slice(
             br#""schema":1,"engine_version":"0.2.0",
                 "codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
