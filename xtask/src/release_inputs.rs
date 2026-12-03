@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::run::{capture_cargo, cargo_metadata, root};
+use crate::run::{capture, capture_cargo, cargo_metadata, python, root};
 use crate::{package, sha256};
 
 const MANIFEST: &str = "crates/studio-app/release-inputs.json";
@@ -100,7 +100,11 @@ fn manifest(root: &Path, metadata: &Value) -> Result<String, String> {
             files.insert(format!("{dir}/{file}"), hash);
         }
     }
-    let manifest = json!({"files": files, "splot_revision": splot});
+    let profiles = capture(python(), &["-B", ".github/scripts/release_profiles.py"])?;
+    let profiles: Value = serde_json::from_str(&profiles)
+        .map_err(|error| format!("Cannot read Cargo profiles. {error}"))?;
+    let manifest =
+        json!({"cargo_release_profiles": profiles, "files": files, "splot_revision": splot});
     let mut text = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
     text.push('\n');
     Ok(text)
