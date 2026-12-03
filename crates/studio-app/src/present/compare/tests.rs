@@ -212,6 +212,65 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
 }
 
 #[test]
+fn an_external_reference_reports_applicable_chroma_siting_in_its_card_and_summary() {
+    for (chroma, declared, expected) in [
+        (
+            ChromaLayout::Yuv420,
+            None,
+            Some("Chroma sample position: not declared"),
+        ),
+        (
+            ChromaLayout::Yuv422,
+            None,
+            Some("Chroma sample position: not declared"),
+        ),
+        (
+            ChromaLayout::Yuv420,
+            Some((2, 2)),
+            Some("Chroma sample position 2"),
+        ),
+        (ChromaLayout::Yuv444, None, None),
+        (ChromaLayout::Monochrome, None, None),
+    ] {
+        let mut reference = facts(9000, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut reference
+            && let Some(domain) = &mut facts.domain
+        {
+            domain.bit_depth = 8;
+            domain.chroma = chroma;
+            domain.chroma_position = declared;
+        }
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, GrainPolicy::Skip, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        let view = read(
+            &mut compare,
+            &effects,
+            reference,
+            facts(700, 5, ticks(25, 5)),
+        );
+        assert!(view.verdict_problem, "the depth differs");
+        assert_eq!(
+            view.a
+                .lines
+                .iter()
+                .map(String::as_str)
+                .find(|line| line.starts_with("Chroma sample position")),
+            expected
+        );
+        assert_eq!(
+            view.summary
+                .lines()
+                .take_while(|line| !line.starts_with("Side B:"))
+                .map(str::trim_start)
+                .find(|line| line.starts_with("Chroma sample position")),
+            expected
+        );
+    }
+}
+
+#[test]
 fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
     for (reference_grain, decoded_grain, expected, recovery) in [
         (

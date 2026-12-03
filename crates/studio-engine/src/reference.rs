@@ -8,7 +8,7 @@ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mReader};
+use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mHeader, Y4mReader};
 use splot_encode::{ChromaSamplePosition, MAX_FRAME_DIMENSION};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::PictureFormat;
@@ -290,6 +290,30 @@ fn raw(
     Ok((domain, geometry, layout.frame_rate, size))
 }
 
+fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
+    // Y4mReader prefers C. Omit C from this parse to read the XYSCSS declaration.
+    let mut extension = line
+        .strip_suffix(b"\n")
+        .unwrap_or(line)
+        .split(|&byte| byte == b' ')
+        .filter(|tag| !tag.starts_with(b"C"))
+        .collect::<Vec<_>>()
+        .join(&b' ');
+    extension.push(b'\n');
+    let parsed = Y4mReader::new(extension.as_slice())?;
+    let alternative = parsed.header();
+    if (header.format, header.bit_depth, header.chroma_siting)
+        != (
+            alternative.format,
+            alternative.bit_depth,
+            alternative.chroma_siting,
+        )
+    {
+        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+    }
+    Ok(())
+}
+
 fn y4m(
     reader: &mut impl BufRead,
     grain: GrainPolicy,
@@ -332,7 +356,7 @@ fn y4m(
         .zip(extended)
         .is_some_and(|(c, x)| !c.eq_ignore_ascii_case(x))
     {
-        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+        check_y4m_extension(&line, header)?;
     }
     if header.interlace != 'p' {
         return Err(Error::Layout(
@@ -342,6 +366,9 @@ fn y4m(
     let (aspect_num, aspect_den) = header.aspect;
     if (aspect_num == 0) != (aspect_den == 0) {
         return Err(Error::Layout("The Y4M pixel aspect ratio is invalid."));
+    }
+    if aspect_num != aspect_den {
+        return Err(Error::Layout("Use a Y4M reference with square pixels."));
     }
     if range.is_some() && header.color_range.is_none() {
         return Err(Error::Layout(
@@ -451,7 +478,7 @@ impl Reader {
             ReferenceFormat::Y4m => None,
         };
         let mut file = source::open_verified(&path).map_err(|error| {
-            if expected.is_some() {
+            if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
                 Error::Changed
             } else {
                 Error::Read(error)
@@ -674,6 +701,11 @@ mod tests {
             "W2 H2 F24:1 It C420",
             "W2 H2 F24:1 Ip C420 C444",
             "W2 H2 F24:1 Ip C420 XYSCSS=420P10",
+            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420P8",
+            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420MPEG2",
+            "W2 H2 F24:1 Ip C420 XYSCSS=422P8",
+            "W2 H2 F24:1 Ip A8:9 C420",
+            "W2 H2 F24:1 Ip A0:1 C420",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=FULL XCOLORRANGE=LIMITED",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=UNKNOWN",
             "W2 H2 F24:1 Ip C420paldv",
@@ -691,6 +723,9 @@ mod tests {
             ("XYSCSS=420JPEG", Some((1, 1))),
             ("C420mpeg2", Some((0, 0))),
             ("C420", None),
+            ("A0:0 C420 XYSCSS=420P8", None),
+            ("A2:2 XYSCSS=420P8 C420", None),
+            ("Cmono XYSCSS=MONO8", None),
             ("C420p10", None),
         ] {
             let header = format!("YUV4MPEG2 W2 H2 F30000:1001 Ip {tags}\n");
@@ -847,6 +882,40 @@ mod tests {
             SourceFingerprint::of(&std::fs::metadata(&path)?),
             facts.fingerprint
         );
+        assert!(matches!(
+            Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
+            Err(Error::Changed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_expected_reference_distinguishes_unreadable_from_missing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let expected = Some((facts.fingerprint, digest));
+        #[cfg(windows)]
+        {
+            let producer = File::options().write(true).open(&path)?;
+            let refused = Reader::open(&reference, expected, &|| false, &mut |_, _| {});
+            assert!(matches!(refused, Err(Error::Read(_))));
+            drop(producer);
+            let actual = Reader::open(&reference, expected, &|| false, &mut |_, _| {})?.facts();
+            assert_eq!(actual, facts);
+        }
+        std::fs::remove_file(&path)?;
         assert!(matches!(
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)

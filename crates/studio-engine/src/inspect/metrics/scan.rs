@@ -137,7 +137,7 @@ fn scan(
             }
             Ok(first.is_none())
         },
-    )?;
+    )??;
     let outcome = match first {
         Some(sample) => ScanOutcome::FirstMismatch { sample },
         None if metrics.coverage.only_a != 0 || metrics.coverage.only_b != 0 => {

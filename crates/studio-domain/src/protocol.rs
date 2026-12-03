@@ -53,7 +53,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 44;
+pub const PROTOCOL_VERSION: u32 = 45;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -689,8 +689,8 @@ pub enum Command {
         /// The request ID of [`Command::CompareScan`].
         scan: u64,
     },
-    /// Inspect process only. Measures the sample error of the matched
-    /// pictures of a comparison. The request ID identifies the measurement.
+    /// Inspect process only. Measures the sample error and optional
+    /// structural quality of matched pictures. The request ID identifies the measurement.
     /// [`Event::CompareMetricRows`] carries the rows as they are measured.
     /// [`Event::CompareMeasured`] ends the measurement. The process keeps the
     /// rows of its newest measurement for [`Command::CompareMetricsExport`].

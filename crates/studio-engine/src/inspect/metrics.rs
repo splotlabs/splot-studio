@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The sample error of the matched pictures of a comparison.
+//! The quality metrics of the matched pictures of a comparison.
 //!
 //! Both sides are read once, in display order, each through the reader that
 //! made its facts: a source through the reader of an encode job, a stream
@@ -20,6 +20,7 @@
 
 mod report;
 mod scan;
+mod structural;
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Seek, Write};
@@ -29,25 +30,25 @@ use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
 use splot_core::stream_reader::TemporalUnitReader;
-use splot_decode::{DataProps, Decoder, Picture, SendStatus};
+use splot_decode::{DataProps, Decoder, FilmGrainState, Picture, SendStatus};
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::{
-    MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricReportFormat, MetricRequest, MetricRow,
-    PictureFormat,
+    MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
+    StructuralScore, StructuralScores,
 };
 use studio_domain::compare::scan::ScanRequest;
-use studio_domain::compare::{DescribeInput, InputIdentity, Side};
+use studio_domain::compare::{DescribeInput, InputIdentity, SampleDomain, Side};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 
-use super::compare::reference_refusal;
+use super::compare::{picture_domain, reference_refusal, source_domain};
 use super::document::{Checked, HashReader, Refusal};
 use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
 use crate::job::Stop;
 use crate::output::FileId;
-use crate::picture::Frame;
+use crate::picture::{Frame, Plane};
 use crate::reference;
 use crate::source::{self, FileChangeStamp, Selection, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
@@ -128,6 +129,7 @@ struct Measured {
     request: MetricRequest,
     rows: Vec<MetricRow>,
     end: MetricEnd,
+    inputs_verified: bool,
 }
 
 impl Archive {
@@ -153,11 +155,17 @@ impl Archive {
                         );
                     },
                 );
-                let Some((rows, end)) = measured else {
+                let Some((rows, mut end, inputs_verified)) = measured else {
                     // The process ends. The inputs were not checked, so no end is sent.
                     shared.ledger().settle(operation);
                     return;
                 };
+                // A cancellation that precedes the terminal answer prevents a complete result.
+                let mut ledger = shared.ledger();
+                if end == MetricEnd::Complete && ledger.is_cancelled(operation) {
+                    end = MetricEnd::Cancelled;
+                }
+                ledger.settle(operation);
                 let measured = rows.len() as u64;
                 // A report is made from a request that passed the checks only.
                 if request.validate().is_ok() {
@@ -167,12 +175,10 @@ impl Archive {
                             request: *request,
                             rows,
                             end: end.clone(),
+                            inputs_verified,
                         },
                     ));
                 }
-                // Serialize the terminal answer with a late cancel.
-                let mut ledger = shared.ledger();
-                ledger.settle(operation);
                 shared.send(id, Event::CompareMeasured { measured, end });
                 drop(ledger);
             }
@@ -206,6 +212,7 @@ impl Archive {
             request: &measured.request,
             rows: &measured.rows,
             end: &measured.end,
+            inputs_verified: measured.inputs_verified,
         };
         let prepared = |partial: &std::path::Path| {
             let event = Event::CompareMetricsExportPrepared {
@@ -224,9 +231,9 @@ impl Archive {
 }
 
 /// Measures the pairs of `request` in order. `emit` receives the index of
-/// the first row and at most [`MAX_METRIC_ROWS_PER_MESSAGE`] rows.
+/// the first row and at most [`MetricRequest::rows_per_message`] rows.
 ///
-/// The rows that stay valid are returned with the end: all of them for a
+/// The verified rows are returned with the end and input verification status: all of them for a
 /// complete measurement, those before the stop or the failure otherwise,
 /// and none when an input changed. `cancelled` is a stop of this
 /// measurement or the end of the process. `ended` is the end of the process
@@ -238,16 +245,15 @@ pub(super) fn measure(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     emit: &mut dyn FnMut(u64, &[MetricRow]),
-) -> Option<(Vec<MetricRow>, MetricEnd)> {
+) -> Option<(Vec<MetricRow>, MetricEnd, bool)> {
     let mut rows: Vec<MetricRow> = Vec::new();
     let mut sent = 0;
+    let rows_per_message = request.rows_per_message();
     let mut reported = Instant::now();
     let outcome = run(request, cancelled, ended, stop, &mut |row| {
         rows.push(row);
         let waiting = rows.len() - sent;
-        if waiting >= MAX_METRIC_ROWS_PER_MESSAGE
-            || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL)
-        {
+        if waiting >= rows_per_message || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL) {
             emit(sent as u64, &rows[sent..]);
             sent = rows.len();
             reported = Instant::now();
@@ -257,12 +263,12 @@ pub(super) fn measure(
     if ended() {
         return None;
     }
-    let end = match outcome {
+    let inputs_verified = outcome.is_ok();
+    if !inputs_verified {
+        rows.clear();
+    }
+    let end = match outcome.and_then(std::convert::identity) {
         Ok(()) => MetricEnd::Complete,
-        Err(Refusal { code, message, .. }) if code == AnalysisFailure::SourceChanged => {
-            rows.clear();
-            MetricEnd::Failed { code, message }
-        }
         // A stop during reference preflight has no rows. Later stops retain only verified rows.
         Err(Refusal {
             code: AnalysisFailure::Cancelled,
@@ -273,21 +279,22 @@ pub(super) fn measure(
     for page in rows
         .get(sent..)
         .unwrap_or_default()
-        .chunks(MAX_METRIC_ROWS_PER_MESSAGE)
+        .chunks(rows_per_message)
     {
         emit(sent as u64, page);
         sent += page.len();
     }
-    Some((rows, end))
+    Some((rows, end, inputs_verified))
 }
 
+/// Returns the measurement outcome only after both inputs pass verification.
 fn run(
     request: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_row: &mut dyn FnMut(MetricRow),
-) -> Result<(), Refusal> {
+) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
     read_pairs(
@@ -297,7 +304,16 @@ fn run(
         stop,
         &mut |(a, b), frame_a, frame_b| {
             let sse = pair_error(frame_a, frame_b)?;
-            on_row(MetricRow { a, b, sse });
+            let structural = request
+                .structural
+                .map(|metric| pair_structural(metric, &request.format, frame_a, frame_b, cancelled))
+                .transpose()?;
+            on_row(MetricRow {
+                a,
+                b,
+                sse,
+                structural,
+            });
             Ok(true)
         },
     )
@@ -313,7 +329,7 @@ fn read_pairs(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_pair: &mut ReadPair<'_>,
-) -> Result<(), Refusal> {
+) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
     if identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
@@ -332,7 +348,13 @@ fn read_pairs(
                 return Err(cancelled_read());
             }
             let verified = file_a.as_ref().map(|file| &file.file);
-            Some(SourceSide::open(source, &request.format, stop, verified)?)
+            Some(SourceSide::open(
+                source,
+                &request.format,
+                request.native_domains.map(|[a, _]| a),
+                stop,
+                verified,
+            )?)
         }
         _ => None,
     };
@@ -351,7 +373,7 @@ fn read_pairs(
         cancelled,
         source_a,
         on_pair,
-    );
+    )?;
     // The bytes after the last measured picture are part of the identity.
     // Before publication, verify the bytes after the last compared picture.
     let digests = if ended() {
@@ -369,9 +391,6 @@ fn read_pairs(
         Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
-    if matches!(&outcome, Err(refusal) if refusal.code == AnalysisFailure::SourceChanged) {
-        return outcome;
-    }
     if let Some(file) = &file_a {
         file.unchanged()?;
     }
@@ -389,11 +408,12 @@ fn read_pairs(
             .map_err(|error| reference_refusal(&error))?;
     }
     verified?;
-    match outcome {
-        // A stop can end a read or a decode with another code.
-        Err(_) if cancelled() => Err(cancelled_read()),
-        outcome => outcome,
-    }
+    // A stop can end a read or a decode with another code.
+    Ok(if outcome.is_err() && cancelled() {
+        Err(cancelled_read())
+    } else {
+        outcome
+    })
 }
 
 /// Verifies the reference before reading the first pair. Keep the reader
@@ -419,7 +439,11 @@ fn open_reference(
         &mut |_, _| {},
     )
     .map_err(|error| reference_refusal(&error))?;
-    if reader.format() != request.format {
+    if reader.format() != request.format
+        || request
+            .native_domains
+            .is_some_and(|[expected, _]| reader.domain() != expected)
+    {
         return Err(Refusal::new(
             AnalysisFailure::InvalidRequest,
             "The reference layout changed. Read the comparison again.",
@@ -437,9 +461,12 @@ fn pairs(
     cancelled: &dyn Fn() -> bool,
     source_a: Option<SourceSide>,
     on_pair: &mut ReadPair<'_>,
-) -> Result<(), Refusal> {
+) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
+    let [domain_a, domain_b] = request
+        .native_domains
+        .map_or([None; 2], |domains| domains.map(Some));
     let mut a = match (stream_a, &identity.a.input) {
         (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
             StreamSide::new(hashed, identity.grain, *selection)?,
@@ -468,10 +495,26 @@ fn pairs(
                 reference::check_pair(reader.domain(), picture)
                     .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
             }
+            if request.structural.is_some()
+                && identity.grain == GrainPolicy::Apply
+                && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
+            {
+                let states = (a.film_grain_state(), b.film_grain_state());
+                if !matches!(
+                    states,
+                    (FilmGrainState::None, FilmGrainState::None)
+                        | (FilmGrainState::Applied, FilmGrainState::Applied)
+                ) {
+                    return Err(Refusal::new(
+                        AnalysisFailure::Unsupported,
+                        "Film grain must be applied on both outputs or signaled on neither.",
+                    ));
+                }
+            }
             if !on_pair(
                 (ordinal_a, ordinal_b),
-                &held_a.frame(Side::A, &request.format)?,
-                &held_b.frame(Side::B, &request.format)?,
+                &held_a.frame(Side::A, &request.format, domain_a)?,
+                &held_b.frame(Side::B, &request.format, domain_b)?,
             )? {
                 break;
             }
@@ -480,7 +523,10 @@ fn pairs(
     })();
     // Check an input that uses its own reader after a stop or failure too.
     a.unchanged()?;
-    measured
+    match measured {
+        Err(error) if error.code == AnalysisFailure::SourceChanged => Err(error),
+        outcome => Ok(outcome),
+    }
 }
 
 fn cancelled_read() -> Refusal {
@@ -651,13 +697,38 @@ impl<R: Read> Pictures<'_, R> {
 
 impl Held {
     /// The planes, when the picture has the format of the comparison.
-    fn frame(&self, side: Side, format: &PictureFormat) -> Result<Frame<'_>, Refusal> {
+    fn frame(
+        &self,
+        side: Side,
+        format: &PictureFormat,
+        domain: Option<SampleDomain>,
+    ) -> Result<Frame<'_>, Refusal> {
         let sizes = format
             .plane_sizes()
             .map(|(width, height)| (width as usize, height as usize));
         let frame = match self {
             Self::Planes(planes) => Frame::packed(planes, sizes, format.bit_depth),
-            Self::Picture(picture) => stream::frame(picture),
+            Self::Picture(picture) => {
+                if let Some(expected) = domain {
+                    let matches = picture_domain(picture).is_some_and(|actual| {
+                        // The comparison records whether any output signals film grain.
+                        SampleDomain {
+                            film_grain: expected.film_grain,
+                            ..actual
+                        } == expected
+                            && (!actual.film_grain || expected.film_grain)
+                    });
+                    if !matches {
+                        return Err(Refusal::new(
+                            AnalysisFailure::Unsupported,
+                            format!(
+                                "A picture of side {side} has a different native sample domain."
+                            ),
+                        ));
+                    }
+                }
+                stream::frame(picture)
+            }
         };
         frame
             .filter(|frame| {
@@ -698,6 +769,39 @@ fn pair_error(a: &Frame<'_>, b: &Frame<'_>) -> Result<[u64; 3], Refusal> {
     Ok(sse)
 }
 
+fn pair_structural(
+    metric: StructuralMetric,
+    format: &PictureFormat,
+    a: &Frame<'_>,
+    b: &Frame<'_>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<StructuralScores, Refusal> {
+    let score = |a: &Plane<'_>, b: &Plane<'_>| {
+        let value = match metric {
+            StructuralMetric::SsimWang2004Gaussian11V1 => {
+                structural::ssim(a, b, format.bit_depth, cancelled)?
+            }
+        };
+        StructuralScore::try_from(value)
+            .map(Some)
+            .map_err(|error| Refusal::new(AnalysisFailure::Unsupported, error.to_string()))
+    };
+    let planes = match (&a.chroma, &b.chroma) {
+        (Some(a_uv), Some(b_uv)) => [
+            score(&a.luma, &b.luma)?,
+            score(&a_uv[0], &b_uv[0])?,
+            score(&a_uv[1], &b_uv[1])?,
+        ],
+        _ => [score(&a.luma, &b.luma)?, None, None],
+    };
+    StructuralScores::from_planes(metric, planes, format).ok_or_else(|| {
+        Refusal::new(
+            AnalysisFailure::Unsupported,
+            "The structural scores do not fit the picture format.",
+        )
+    })
+}
+
 fn stopped(stop: Stop) -> Refusal {
     match stop {
         Stop::Cancelled => cancelled_read(),
@@ -721,6 +825,7 @@ impl SourceSide {
     fn open(
         reference: &SourceRef,
         format: &PictureFormat,
+        domain: Option<SampleDomain>,
         stop: &AtomicBool,
         verified: Option<&File>,
     ) -> Result<Self, Refusal> {
@@ -744,6 +849,12 @@ impl SourceSide {
             return Err(Refusal::new(
                 AnalysisFailure::Unsupported,
                 "The source does not have the sample format of the comparison.",
+            ));
+        }
+        if domain.is_some_and(|expected| source_domain(facts) != expected) {
+            return Err(Refusal::new(
+                AnalysisFailure::Unsupported,
+                "The source has a different native sample domain.",
             ));
         }
         source.start(stop).map_err(stopped)?;

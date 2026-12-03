@@ -92,6 +92,27 @@ pub(super) fn session(
     ComparisonSession::resolve(setup, revision, a, b).map_err(|e| e.to_string())
 }
 
+fn assert_source_ssim(
+    inspect: &mut Inspect,
+    session: &ComparisonSession,
+    outputs: usize,
+) -> TestResult {
+    use studio_domain::compare::metrics::{
+        MetricEnd, MetricRange, MetricRequest, StructuralMetric,
+    };
+
+    let request = MetricRequest::of_with_structural(
+        session,
+        MetricRange::All,
+        Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    )?;
+    let (_, rows, end) = super::metrics::measure(inspect, &request)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), outputs);
+    assert!(rows.iter().all(|row| row.structural.is_some()));
+    Ok(())
+}
+
 #[test]
 fn container_encode_source_keeps_measurement_without_a_verified_scan() -> TestResult {
     use studio_domain::analysis::SourceDigest;
@@ -122,6 +143,7 @@ fn container_encode_source_keeps_measurement_without_a_verified_scan() -> TestRe
     let (_, rows, end) = super::metrics::measure(&mut inspect, &request)?;
     assert_eq!(end, MetricEnd::Complete);
     assert_eq!(rows.len(), 3);
+    assert_source_ssim(&mut inspect, &pair, 3)?;
 
     request.identity.a.digest = Some(SourceDigest {
         sha256: "00".repeat(32),
@@ -202,6 +224,7 @@ fn an_encode_pairs_with_its_verified_source_in_both_framings() -> TestResult {
             ConfigComparison::Unknown { a: false, b: true }
         );
         assert!(session.identity().is_some());
+        assert_source_ssim(&mut inspect, &session, 5)?;
     }
     Ok(())
 }
