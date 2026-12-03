@@ -13,6 +13,9 @@ on:
       producer-run-id:
         description: Run ID of the Studio release tag workflow.
         type: string
+      producer-run-attempt:
+        description: Run attempt of the Studio release tag workflow.
+        type: string
       release-pr-number:
         description: Pull request number from the Studio release tag workflow.
         type: string
@@ -53,6 +56,7 @@ jobs:
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
           RELEASE_PRODUCER_RUN_ID: ${{ inputs.producer-run-id }}
+          RELEASE_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer-run-attempt }}
           RELEASE_PR_NUMBER: ${{ inputs.release-pr-number }}
           SPLOT_STUDIO_UPDATE_KEYS: ${{ vars.SPLOT_STUDIO_UPDATE_KEYS }}
         run: python3 -B .github/scripts/stable_release.py identity
@@ -223,6 +227,7 @@ jobs:
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
           RELEASE_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
           RELEASE_PRODUCER_RUN_ID: ${{ inputs.producer-run-id }}
+          RELEASE_PRODUCER_RUN_ATTEMPT: ${{ inputs.producer-run-attempt }}
           RELEASE_PR_NUMBER: ${{ inputs.release-pr-number }}
           SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
         run: python3 -B .github/scripts/stable_release.py publish

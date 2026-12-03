@@ -19,6 +19,7 @@ OWNER = "release-owner"
 APP = "studio-release-app"
 TAG = "v0.1.1"
 RUN = "4321"
+ATTEMPT = "2"
 PR = "123"
 REPO = {"full_name": release.REPOSITORY}
 PULL_REQUEST = {
@@ -31,13 +32,17 @@ BOT = "github-actions[bot]"
 BOT_ENV = {
     "GITHUB_EVENT_NAME": "workflow_dispatch", "RELEASE_OWNER": OWNER, "RELEASE_APP_SLUG": APP,
     "RELEASE_ACTOR": BOT, "RELEASE_TRIGGERING_ACTOR": BOT, "RELEASE_PRODUCER_RUN_ID": RUN,
-    "RELEASE_PR_NUMBER": PR,
+    "RELEASE_PRODUCER_RUN_ATTEMPT": ATTEMPT, "RELEASE_PR_NUMBER": PR,
 }
 PRODUCER = {
-    "id": int(RUN), "path": release.RELEASE_PRODUCER, "event": "push", "head_branch": "main",
+    "id": int(RUN), "run_attempt": int(ATTEMPT), "path": release.RELEASE_PRODUCER,
+    "event": "push", "head_branch": "main",
     "head_sha": COMMIT, "head_repository": REPO, "status": "in_progress", "conclusion": None,
 }
-JOB = {"name": release.DISPATCH_JOB, "status": "in_progress", "conclusion": None}
+JOB = {
+    "name": release.DISPATCH_JOB, "run_id": int(RUN), "run_attempt": int(ATTEMPT),
+    "head_sha": COMMIT, "status": "in_progress", "conclusion": None,
+}
 
 
 class ReleaseTriggerTests(unittest.TestCase):
@@ -130,14 +135,15 @@ class ReleaseTriggerTests(unittest.TestCase):
                 check_remote.assert_not_called()
 
     def test_dispatch_uses_the_verified_tag_and_handles_permission_errors(self):
-        with patch.dict(os.environ, {"GITHUB_RUN_ID": RUN}), \
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": ATTEMPT}), \
              patch.object(trigger, "check_commit", return_value=COMMIT) as check, \
              patch.object(trigger, "api") as api:
             trigger.dispatch(TAG, COMMIT, PR)
             check.assert_called_once_with(TAG)
             api.assert_called_once_with(
                 f"{release.API}/actions/workflows/release.yml/dispatches", "--method", "POST",
-                "-f", f"ref={TAG}", "-f", f"inputs[producer-run-id]={RUN}", "-f", f"inputs[release-pr-number]={PR}",
+                "-f", f"ref={TAG}", "-f", f"inputs[producer-run-id]={RUN}",
+                "-f", f"inputs[producer-run-attempt]={ATTEMPT}", "-f", f"inputs[release-pr-number]={PR}",
             )
             api.side_effect = subprocess.CalledProcessError(1, ["gh"])
             with self.assertRaisesRegex(ValueError, "existing tag"):
@@ -165,8 +171,8 @@ class ReleaseTriggerTests(unittest.TestCase):
             os.environ["RELEASE_TRIGGERING_ACTOR"] = OWNER
             release.check_operator()
         self.assertEqual([call.args[0] for call in api.call_args_list[:3]], [
-            f"{release.API}/actions/runs/{RUN}",
-            f"{release.API}/actions/runs/{RUN}/jobs?filter=latest",
+            f"{release.API}/actions/runs/{RUN}/attempts/{ATTEMPT}",
+            f"{release.API}/actions/runs/{RUN}/attempts/{ATTEMPT}/jobs",
             f"{release.API}/pulls/{PR}",
         ])
 
@@ -175,10 +181,12 @@ class ReleaseTriggerTests(unittest.TestCase):
              patch.object(release, "api") as api, patch.object(release, "command", return_value=PARENT):
             for run, job, pull_request in (
                 ({**PRODUCER, "path": ".github/workflows/other.yml"}, JOB, PULL_REQUEST),
+                ({**PRODUCER, "run_attempt": 3}, JOB, PULL_REQUEST),
                 ({**PRODUCER, "head_sha": PARENT}, JOB, PULL_REQUEST),
                 ({**PRODUCER, "head_repository": {"full_name": "user/fork"}}, JOB, PULL_REQUEST),
                 ({**PRODUCER, "status": "completed", "conclusion": "failure"}, JOB, PULL_REQUEST),
                 (PRODUCER, {**JOB, "status": "queued"}, PULL_REQUEST),
+                (PRODUCER, {**JOB, "run_attempt": 3}, PULL_REQUEST),
                 (PRODUCER, JOB, {**PULL_REQUEST, "merged_by": {"login": "unapproved-user"}}),
                 (PRODUCER, JOB, {**PULL_REQUEST, "merge_commit_sha": PARENT}),
             ):

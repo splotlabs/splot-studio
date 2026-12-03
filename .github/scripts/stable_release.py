@@ -111,16 +111,17 @@ def check_operator():
     actor = os.environ["RELEASE_ACTOR"]
     triggering_actor = os.environ["RELEASE_TRIGGERING_ACTOR"]
     producer = os.environ.get("RELEASE_PRODUCER_RUN_ID", "")
+    attempt = os.environ.get("RELEASE_PRODUCER_RUN_ATTEMPT", "")
     pull_request = os.environ.get("RELEASE_PR_NUMBER", "")
     require(owner, "Set the release owner.")
-    if owner == actor == triggering_actor and not producer and not pull_request:
+    if owner == actor == triggering_actor and not any((producer, attempt, pull_request)):
         return
     require(
         actor == "github-actions[bot]" and triggering_actor in (actor, owner)
         and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
         "Use the release producer or start the workflow as the release owner.",
     )
-    check_producer(producer, pull_request, head())
+    check_producer(producer, attempt, pull_request, head())
 
 
 def release_pr_matches(pull_request, commit):
@@ -155,20 +156,25 @@ def check_release_pr(number, commit):
     return parents[0]
 
 
-def check_producer(run_id, pull_request, commit):
+def check_producer(run_id, attempt, pull_request, commit):
     require(GITHUB_ID_PATTERN.fullmatch(run_id), "Supply the release producer run ID.")
-    run = api(f"{API}/actions/runs/{run_id}")
+    require(GITHUB_ID_PATTERN.fullmatch(attempt), "Supply the release producer run attempt.")
+    endpoint = f"{API}/actions/runs/{run_id}/attempts/{attempt}"
+    run = api(endpoint)
     require(
-        run["id"] == int(run_id) and run["path"] == RELEASE_PRODUCER
+        run["id"] == int(run_id) and run["run_attempt"] == int(attempt)
+        and run["path"] == RELEASE_PRODUCER
         and run["event"] == "push" and run["head_branch"] == "main"
         and run["head_sha"] == commit
         and (run["head_repository"] or {}).get("full_name") == REPOSITORY
         and (run["status"] == "in_progress" or run["conclusion"] == "success"),
         "Select the release producer run for this commit on main.",
     )
-    job = api(f"{API}/actions/runs/{run_id}/jobs?filter=latest")["jobs"]
+    job = api(f"{endpoint}/jobs")["jobs"]
     require(
         any(record["name"] == DISPATCH_JOB
+            and record["run_id"] == int(run_id) and record["run_attempt"] == int(attempt)
+            and record["head_sha"] == commit
             and (record["status"] == "in_progress" or record["conclusion"] == "success")
             for record in job),
         "Wait for the release producer to dispatch this commit.",

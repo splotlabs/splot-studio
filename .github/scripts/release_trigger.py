@@ -134,10 +134,13 @@ def create_tag(tag, commit):
 def dispatch(tag, commit, pull_request):
     require(check_commit(tag) == commit, "Keep the tag at the approved release commit.")
     run_id = os.environ["GITHUB_RUN_ID"]
+    attempt = os.environ["GITHUB_RUN_ATTEMPT"]
     require(GITHUB_ID_PATTERN.fullmatch(run_id), "Use the GitHub run ID for the dispatch.")
+    require(GITHUB_ID_PATTERN.fullmatch(attempt), "Use the GitHub run attempt for the dispatch.")
     try:
         api(f"{API}/actions/workflows/release.yml/dispatches", "--method", "POST",
             "-f", f"ref={tag}", "-f", f"inputs[producer-run-id]={run_id}",
+            "-f", f"inputs[producer-run-attempt]={attempt}",
             "-f", f"inputs[release-pr-number]={pull_request}")
     except subprocess.SubprocessError as error:
         raise ValueError(f"Dispatch the stable workflow at existing tag {tag} as the release owner.") from error
