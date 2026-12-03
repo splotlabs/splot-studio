@@ -45,10 +45,12 @@ impl Session {
     /// Returns the verified scan result for the current comparison.
     #[must_use]
     pub fn first_difference(&self) -> Option<&ScanResult> {
-        self.difference
-            .result
-            .as_deref()
-            .filter(|result| self.first_difference_applies(result))
+        let result = self.difference.result.as_deref()?;
+        let Status::Ready(compared) = self.compare.status() else {
+            return None;
+        };
+        (!self.compare_pictures.changed() && compared.identity().as_ref() == Some(&result.identity))
+            .then_some(result)
     }
 
     pub(crate) fn first_difference_applies(&self, result: &ScanResult) -> bool {
@@ -104,7 +106,12 @@ impl Session {
     fn start_difference(&mut self, request: ScanRequest) -> Outcome {
         self.difference.result = None;
         self.difference.identity = Some(request.metrics.identity.clone());
-        self.set_difference_state(State::Running, "Studio scans the matched outputs.".into());
+        let message = if self.difference.rechecking.is_some() {
+            "Studio checks the saved result."
+        } else {
+            "Studio scans the matched outputs."
+        };
+        self.set_difference_state(State::Running, message.into());
         let spawn = self.difference_workers_started;
         self.difference_workers_started += 1;
         let worker = self

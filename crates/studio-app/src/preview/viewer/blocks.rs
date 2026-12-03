@@ -251,6 +251,35 @@ mod tests {
     }
 
     #[test]
+    fn native_chroma_sample_projects_inside_odd_visible_crop() {
+        let viewport = BlockViewport {
+            plane: SamplePlane::U,
+            visible_plane: rect(2, 3, 32, 24),
+            visible_luma: rect(5, 7, 63, 47),
+            crop: rect(2, 3, 32, 24),
+            scale: (2, 2),
+        };
+        let edge = SamplePoint {
+            plane: SamplePlane::U,
+            x: 0,
+            y: 0,
+        };
+        assert_eq!(viewport.native_point(edge), Some((5, 7)));
+        assert_eq!(
+            viewport.native_point(SamplePoint { x: 5, y: 4, ..edge }),
+            Some((14, 14))
+        );
+        assert_eq!(viewport.native_point(SamplePoint { x: 32, ..edge }), None);
+        assert_eq!(
+            viewport.native_point(SamplePoint {
+                plane: SamplePlane::Y,
+                ..edge
+            }),
+            None
+        );
+    }
+
+    #[test]
     fn padded_chroma_pan_preserves_odd_luma_edge() {
         let viewport = BlockViewport {
             plane: SamplePlane::U,
