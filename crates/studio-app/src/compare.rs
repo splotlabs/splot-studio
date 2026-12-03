@@ -614,16 +614,7 @@ impl Compare {
                 })));
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
             }
-            Err(refusal) => {
-                if self.replacement.is_some() {
-                    return self.fail(refusal.to_string());
-                }
-                self.pair = Some(Pair::Failed {
-                    setup,
-                    message: refusal.to_string(),
-                });
-                vec![Effect::Stop]
-            }
+            Err(refusal) => self.reject_read(Some(setup), refusal.to_string()),
         }
     }
 
@@ -702,22 +693,24 @@ impl Compare {
     }
 
     fn fail(&mut self, message: String) -> Vec<Effect> {
-        if let Some(previous) = self.replacement.take() {
-            self.pair = Some(Pair::Ready(previous));
-            self.reference_error = Some(message);
-            self.dirty = true;
-            return vec![Effect::Stop];
-        }
-        if let Some(pair) = self.pair.take() {
+        let setup = self.pair.take().map(|pair| {
             if matches!(pair, Pair::Checking { .. }) {
                 // The failure replaces the progress of the check.
                 self.notice = None;
                 self.notice_is_check = false;
             }
-            self.pair = Some(Pair::Failed {
-                setup: pair.setup().clone(),
-                message,
-            });
+            pair.setup().clone()
+        });
+        self.reject_read(setup, message)
+    }
+
+    fn reject_read(&mut self, setup: Option<ComparisonSetup>, message: String) -> Vec<Effect> {
+        if let Some(previous) = self.replacement.take() {
+            self.pair = Some(Pair::Ready(previous));
+            self.reference_error = Some(message);
+            self.dirty = true;
+        } else if let Some(setup) = setup {
+            self.pair = Some(Pair::Failed { setup, message });
             self.dirty = true;
         }
         vec![Effect::Stop]
@@ -833,7 +826,7 @@ impl Compare {
     fn confirm_reference(&mut self, mut reading: Box<Reading>) -> Vec<Effect> {
         let describe = match reading.setup.describe(Side::A) {
             Ok(describe) => describe,
-            Err(refusal) => return self.fail(refusal.to_string()),
+            Err(refusal) => return self.reject_read(Some(reading.setup), refusal.to_string()),
         };
         reading.reference_before_check = reading.facts[0].take();
         reading.requests = self.request_ids();
@@ -853,8 +846,7 @@ impl Compare {
                 return Vec::new();
             }
         };
-        let replacing = self.replacement.is_some();
-        if replacing
+        if reading.reference_import
             && reading.reference_before_check.is_none()
             && matches!(reading.facts, [Some(_), Some(_)])
         {
@@ -872,7 +864,10 @@ impl Compare {
             return Vec::new();
         };
         if reference_before_check.is_some_and(|previous| previous != a) {
-            return self.fail("The reference changed during import. Select it again.".into());
+            return self.reject_read(
+                Some(setup),
+                "The reference changed during import. Select it again.".into(),
+            );
         }
         self.accept_read(setup, codec_revision, a, b)
     }
@@ -959,15 +954,7 @@ impl Compare {
                 self.expected = identity;
                 self.pair = Some(Pair::Ready(Box::new(session)));
             }
-            Err(refusal) => {
-                if replacing {
-                    return self.fail(refusal.to_string());
-                }
-                self.pair = Some(Pair::Failed {
-                    setup,
-                    message: refusal.to_string(),
-                });
-            }
+            Err(refusal) => return self.reject_read(Some(setup), refusal.to_string()),
         }
         vec![Effect::Stop]
     }

@@ -1614,16 +1614,13 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     assert_eq!(rig.global().get_state(), CompareState::Reading);
     assert!(rig.global().get_reference_importing() && !rig.global().get_reference_setup());
 
-    let stop = (0..35).find_map(|_| {
-        rig.press(Key::Tab);
-        rig.press(" ");
-        rig.inputs
-            .borrow_mut()
-            .drain(..)
-            .find(|input| *input == Input::CancelReference)
-    });
-    let stop = stop.unwrap_or_else(|| unreachable!("Stop Import must be available by keyboard"));
-    rig.inputs.borrow_mut().push(stop);
+    rig.press(Key::Return);
+    let inputs: Vec<_> = rig.inputs.borrow().iter().cloned().collect();
+    assert_eq!(
+        inputs,
+        [Input::CancelReference],
+        "Stop Import has initial focus"
+    );
     rig.settle("the stopped initial import", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });

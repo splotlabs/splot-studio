@@ -627,15 +627,20 @@ export component CompareView inherits ScrollView {
                 }
             }
 
-            ActionButton {
-                text: root.initial-reference-read ? "Stop Import" : Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
-                description: root.initial-reference-read ? "Stop reading the reference and the AV2 file." : "Close this comparison. The files and jobs stay as they are.";
+            if root.initial-reference-read: ActionButton {
+                text: "Stop Import";
+                description: "Stop reading the reference and the AV2 file.";
+                init => { self.focus(); }
                 clicked => {
-                    if root.initial-reference-read {
-                        Comparison.cancel-reference();
-                    } else {
-                        Comparison.close();
-                    }
+                    Comparison.cancel-reference();
+                }
+            }
+
+            if !root.initial-reference-read: ActionButton {
+                text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
+                description: "Close this comparison. The files and jobs stay as they are.";
+                clicked => {
+                    Comparison.close();
                 }
             }
         }
