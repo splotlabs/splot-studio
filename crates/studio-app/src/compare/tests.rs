@@ -658,6 +658,7 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
     assert!(!compare.importing_reference());
     let [a, b] = requests(&compare.pick(Side::B, result.clone()));
     assert!(matches!(compare.status(), Status::Reading(_)));
+    assert_eq!(compare.saved(), None);
     assert!(compare.importing_reference());
     assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
 
@@ -683,6 +684,7 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
             unreachable!("{next:?}");
         };
         assert!(compare.importing_reference());
+        assert_eq!(compare.saved(), None);
         let hash = if changed { "cc" } else { "aa" };
         assert_eq!(compare.event(*request, facts(500, 5, hash)), [Effect::Stop]);
         if changed {
@@ -690,14 +692,29 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
                 failure(&compare),
                 "The reference changed during import. Select it again."
             );
-            assert!(
-                compare
-                    .saved()
-                    .is_some_and(|saved| saved.identity.is_none())
-            );
+            assert_eq!(compare.saved(), None);
         } else {
             assert_eq!(compare.notice(), None);
-            assert!(ready(&compare).identity().is_some());
+            let saved = compare.saved();
+            assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
+
+            // Keep the accepted reference while Studio reads it again, including
+            // when the reference no longer opens.
+            let mut restored = Compare::restored(saved.clone());
+            assert_eq!(restored.saved(), saved);
+            let [a, _] = requests(&restored.read_saved());
+            assert_eq!(restored.saved(), saved);
+            assert_eq!(
+                restored.event(
+                    a,
+                    Event::CompareFailed {
+                        code: AnalysisFailure::Unsupported,
+                        message: "The reference is truncated.".into(),
+                    },
+                ),
+                [Effect::Stop]
+            );
+            assert_eq!(restored.saved(), saved);
         }
     }
 }
