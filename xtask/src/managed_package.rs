@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use crate::package::{self, Layout, MAC_APP, Os, Target};
 use crate::release::{MACOS_BUNDLE_ID, PACKAGE_ID, VERSION};
-use crate::run::{capture, root};
+use crate::run::{capture, python, root};
 use crate::{sha256, smoke};
 
 // The official, repository-signed NuGet tool package, identical on all lanes.
@@ -81,7 +81,7 @@ pub fn run(args: &[&str]) -> Result<(), String> {
     let pending = work.join("pending");
     let signing_log = work.join("signing.log");
     let signing = if signed {
-        let options = prepare_signing(target, &pack_dir)?;
+        let options = prepare_signing(&pack_dir)?;
         build["signing"] = options["identity"].clone();
         Some(options)
     } else {
@@ -156,15 +156,12 @@ fn verify_native_release(os: Os, mode: Mode, pending: &Path, log: &Path) -> Resu
     match mode {
         Mode::Signed => {
             capture(
-                python(os),
+                python(),
                 &[command, "verify", path_text(pending)?, path_text(log)?],
             )?;
         }
         Mode::Release if os != Os::Linux => {
-            capture(
-                python(os),
-                &[command, "verify-unsigned", path_text(pending)?],
-            )?;
+            capture(python(), &[command, "verify-unsigned", path_text(pending)?])?;
         }
         Mode::Test | Mode::Release => {}
     }
@@ -256,17 +253,9 @@ fn use_stage(target: &Target, source: &Path, input: &Path) -> Result<Value, Stri
     Ok(build)
 }
 
-fn python(os: Os) -> &'static str {
-    if os == Os::Windows {
-        "python"
-    } else {
-        "python3"
-    }
-}
-
-fn prepare_signing(target: &Target, pack_dir: &Path) -> Result<Value, String> {
+fn prepare_signing(pack_dir: &Path) -> Result<Value, String> {
     let response = capture(
-        python(target.os),
+        python(),
         &[
             "packaging/velopack/sign.py",
             "prepare",
