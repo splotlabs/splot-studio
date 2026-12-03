@@ -1805,7 +1805,7 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     assert!(!rig.area().get_available());
 }
 
-/// Changes the candidate after its first describe, before the app receives side B.
+/// Changes the candidate after the first read and before the confirmation read.
 fn changed_reference_during_import(
     rig: &mut Rig,
     scratch: &Scratch,
@@ -1829,7 +1829,7 @@ fn changed_reference_during_import(
     }
 
     let deadline = Instant::now() + ANSWER_TIMEOUT;
-    loop {
+    let (route, delivery) = loop {
         let (route, delivery) = rig
             .rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
@@ -1840,14 +1840,16 @@ fn changed_reference_during_import(
                 Event::CompareDescribed { facts, .. }
                     if facts.fingerprint.len == bytes.len() as u64
             ));
-        rig.session.deliver(route, delivery, Instant::now());
         if read_candidate {
-            break;
+            break (route, delivery);
         }
-    }
+        rig.session.deliver(route, delivery, Instant::now());
+    };
     assert!(rig.session.compare().importing_reference());
     assert_eq!(rig.session.compare().saved(), accepted);
 
+    // The worker has closed the file. Hold its result until the mutation is
+    // complete because delivery can start the confirmation read immediately.
     bytes[0] ^= 1;
     fs::write(&path, &*bytes).unwrap_or_else(|e| unreachable!("{e}"));
     fs::File::options()
@@ -1855,6 +1857,7 @@ fn changed_reference_during_import(
         .open(&path)
         .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)))
         .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.deliver(route, delivery, Instant::now());
     rig.settle("the candidate changed before commit", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
