@@ -55,6 +55,25 @@ The workflow refuses a tag without protection or a commit outside `main`.
 The GitHub workflow token can write releases only in the publisher job.
 The public delivery job checks that the published release is immutable.
 
+### Provision or replace the release App key
+
+Use the RSA private key that GitHub generated for the release App. Studio
+uses this key in GitHub Actions to create proposals and tags. Installed
+copies of Studio use the separate Ed25519 public key to verify updates.
+
+To provision the App key from its downloaded PEM file, run this command.
+Replace `PATH_TO_APP_PEM` with the local path of that file.
+
+```sh
+gh secret set RELEASE_PLZ_APP_PRIVATE_KEY --repo splotlabs/splot-studio \
+  --env studio-release-automation < PATH_TO_APP_PEM
+```
+
+If **Create the release App token** reports `Invalid key type`, replace
+the environment secret with the complete App PEM. Rerun the failed
+**Release PR** job. A successful token step confirms that GitHub accepted
+the credential. [GitHub App key management](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
+
 ## Normal release
 
 1. Use Conventional Commit subjects for product changes. In the 0.x series,
