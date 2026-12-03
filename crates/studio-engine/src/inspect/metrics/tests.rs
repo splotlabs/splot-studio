@@ -1279,6 +1279,58 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
     Ok(())
 }
 
+/// A scan still verifies the reference after an early mismatch.
+#[cfg(unix)]
+#[test]
+fn an_early_hit_refuses_a_replaced_reference_after_the_pair_read() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    let session = reference_session(&a, &b.path)?;
+    let request = ScanRequest::of(&session)?;
+    let mut bytes = fs::read(&a)?;
+    let tail = bytes.last_mut().ok_or("Read the last reference sample.")?;
+    *tail ^= 1;
+    fs::write(&replacement, bytes)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&a)?.modified()?)?;
+    let compared = Cell::new(false);
+    let tail_checks = Cell::new(0);
+    let ended = || {
+        if compared.get() {
+            tail_checks.set(tail_checks.get() + 1);
+            // The first stream-tail read is after the sample pass has stopped.
+            if tail_checks.get() == 2 {
+                assert!(fs::rename(&replacement, &a).is_ok());
+            }
+        }
+        false
+    };
+    let outcome = read_pairs(
+        &request.metrics,
+        &|| false,
+        &ended,
+        &AtomicBool::new(false),
+        &mut |_, _, _| {
+            assert!(!compared.replace(true));
+            Ok(false)
+        },
+    );
+    assert!(compared.get());
+    assert!(!replacement.exists());
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&a)?),
+        request.metrics.identity.a.fingerprint
+    );
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
 /// Replace a path when an early scan hit stops sample reads. The original
 /// handle still reads the expected bytes, but the result must be refused.
 #[cfg(unix)]

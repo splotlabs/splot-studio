@@ -67,12 +67,16 @@ fn extended_setup(dir: &Path, frames: u32) -> Result<ComparisonSetup, Box<dyn Er
     };
 
     let raw = fs::read(reference.path.to_path_buf()?)?;
-    let frame_bytes = raw.len() / layout.frames as usize;
-    let mut repeated_raw = Vec::with_capacity(frame_bytes * frames as usize);
-    for frame in 0..frames as usize {
-        let source = frame % layout.frames as usize;
-        let start = source * frame_bytes;
-        repeated_raw.extend_from_slice(&raw[start..start + frame_bytes]);
+    let source_frames = usize::try_from(layout.frames)?;
+    let frame_bytes = usize::try_from(layout.frame_bytes)?;
+    let checked = raw.chunks_exact(frame_bytes);
+    if checked.len() != source_frames || !checked.remainder().is_empty() {
+        return Err("The reference fixture does not match its layout.".into());
+    }
+    let frames_usize = usize::try_from(frames)?;
+    let mut repeated_raw = Vec::with_capacity(frame_bytes * frames_usize);
+    for frame in checked.cycle().take(frames_usize) {
+        repeated_raw.extend_from_slice(frame);
     }
     let raw_path = dir.join("extended.yuv");
     fs::write(&raw_path, repeated_raw)?;
@@ -84,23 +88,20 @@ fn extended_setup(dir: &Path, frames: u32) -> Result<ComparisonSetup, Box<dyn Er
     let mut packets = Vec::new();
     let mut offset = 32;
     while offset < source.len() {
-        let size = u32::from_le_bytes(source[offset..offset + 4].try_into()?) as usize;
+        let size = usize::try_from(u32::from_le_bytes(source[offset..offset + 4].try_into()?))?;
         let record_len = 12 + size;
         packets.push(source[offset..offset + record_len].to_vec());
         offset += record_len;
     }
-    if packets.len() != 4 || frames % packets.len() as u32 != 0 {
+    if packets.len() != 4 || !frames.is_multiple_of(4) {
         return Err("Expected a frame count that repeats the four-frame fixture.".into());
     }
     let mut ivf = source[..32].to_vec();
     ivf[24..28].copy_from_slice(&frames.to_le_bytes());
-    for repetition in 0..frames / packets.len() as u32 {
-        for (index, packet) in packets.iter().enumerate() {
-            let mut record = packet.clone();
-            let timestamp = u64::from(repetition * packets.len() as u32 + index as u32);
-            record[4..12].copy_from_slice(&timestamp.to_le_bytes());
-            ivf.extend_from_slice(&record);
-        }
+    for (timestamp, packet) in (0..u64::from(frames)).zip(packets.iter().cycle()) {
+        let mut record = packet.clone();
+        record[4..12].copy_from_slice(&timestamp.to_le_bytes());
+        ivf.extend_from_slice(&record);
     }
     let stream_path = dir.join("extended.ivf");
     fs::write(&stream_path, ivf)?;
