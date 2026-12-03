@@ -106,9 +106,6 @@ fn decode<T: serde::de::DeserializeOwned>(
         result,
         notes,
     } = serde_json::from_slice(bytes)?;
-    if publication_failure.is_some() && status != TaskStatus::InfrastructureFailure {
-        return Err(FileError::Result("an inconsistent publication failure"));
-    }
     if !valid_revision(&codec_revision)
         || studio_build_commit
             .as_deref()
@@ -335,10 +332,9 @@ impl Source {
         bytes: Option<u64>,
         digest: Option<SourceDigest>,
     ) -> Result<Self, FileError> {
-        if label.chars().count() > MAX_LABEL
-            || matches!(label, "." | "..")
-            || label.contains(['/', '\\'])
-        {
+        // A Unix basename can contain a backslash. Keep it as display text
+        // on all platforms.
+        if label.chars().count() > MAX_LABEL || matches!(label, "." | "..") || label.contains('/') {
             return Err(FileError::Result("an invalid source name"));
         }
         if digest.as_ref().is_some_and(|digest| {
@@ -467,7 +463,25 @@ pub fn verify_source(
     }
 }
 
-fn check_status(found: TaskStatus, expected: TaskStatus) -> Result<(), FileError> {
+fn check_status<T>(
+    report: &TaskReport<T>,
+    expected: TaskStatus,
+    result_encoding_failed: bool,
+) -> Result<(), FileError> {
+    let found = report.status;
+    if let Some(marker) = report.publication_failure {
+        let publishable = !matches!(
+            expected,
+            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
+        );
+        // The metric CLI can replace an oversized result with a small encoding
+        // failure report if an output file had been requested.
+        let encoding_fallback =
+            result_encoding_failed && marker == PublicationFailure::InstallationUnconfirmed;
+        if found != TaskStatus::InfrastructureFailure || (!publishable && !encoding_fallback) {
+            return Err(FileError::Result("an inconsistent publication failure"));
+        }
+    }
     // Delivery can fail or stop after the worker returns its evidence.
     if found != expected
         && !matches!(
@@ -481,7 +495,7 @@ fn check_status(found: TaskStatus, expected: TaskStatus) -> Result<(), FileError
 }
 
 fn analyze(report: TaskReport<AnalyzeResult>) -> Result<Imported, FileError> {
-    check_status(report.status, report.result.status())?;
+    check_status(&report, report.result.status(), false)?;
     Imported::new(report, |result| match (result.analysis, result.failure) {
         (Some(summary), None) => {
             let coverage = match summary.outcome {
@@ -519,7 +533,7 @@ fn analyze(report: TaskReport<AnalyzeResult>) -> Result<Imported, FileError> {
 }
 
 fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
-    check_status(report.status, report.result.status())?;
+    check_status(&report, report.result.status(), false)?;
     let engine = report.engine_version.clone();
     let codec = report.codec_revision.clone();
     Imported::new(report, |result| {
@@ -624,6 +638,7 @@ fn valid_findings(findings: &[Finding], summary: &ValidationSummary, bytes: u64)
     if summary.finding_limit > 4_096
         || retained > u64::from(summary.finding_limit)
         || total.is_none_or(|total| total.checked_sub(retained) != Some(summary.omitted))
+        || summary.last_checked_obu_end.is_some() != (summary.checked_obus > 0)
         || summary.last_checked_obu_end.is_some_and(|end| end > bytes)
     {
         return false;
@@ -669,6 +684,9 @@ fn show_finding(finding: &Finding) -> String {
     }
     if let Some(byte) = finding.stream_offset {
         let _ = write!(text, " Stream byte {byte}.");
+    }
+    if let Some(layer) = finding.extended_layer_id {
+        let _ = write!(text, "\nExtended layer ID {layer}.");
     }
     if let Some(section) = &finding.spec_section {
         let _ = write!(text, "\n{}", clean(section, MAX_LABEL, false));

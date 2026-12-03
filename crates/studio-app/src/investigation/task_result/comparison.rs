@@ -26,7 +26,13 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
     let codec = report.codec_revision.clone();
     let command = report.command.clone();
     let worker_status = report.result.status();
-    super::check_status(report.status, worker_status)?;
+    let result_encoding_failed = matches!(
+        report.result,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::ResultEncoding,
+        }
+    );
+    super::check_status(&report, worker_status, result_encoding_failed)?;
     let delivery_override = report.status != worker_status;
     Imported::new(report, |result| match result {
         MetricResult::Comparison { comparison } if command == "compare" => {

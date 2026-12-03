@@ -98,11 +98,11 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
     if let Some(result) = session.investigation().result() {
         let matches = session.investigation_build_matches();
         let trust = if matches && result.sources_match() {
-            "The saved build and the SHA-256 values match. The checks apply at relink time."
+            "The report lists this Studio build. The SHA-256 values matched at relink. The report's origin is unverified."
         } else if matches {
-            "Studio shows recorded facts. Relink the sources to check their identities."
+            "The report lists this Studio build. Its origin is unverified. Relink the sources to check their SHA-256 values."
         } else {
-            "Studio cannot verify the saved build. Studio shows recorded facts."
+            "Studio could not match the build listed in the report. The report's origin is unverified."
         };
         global.set_result_summary(result.summary().into());
         global.set_result_trust(trust.into());

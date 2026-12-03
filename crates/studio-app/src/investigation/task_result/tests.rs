@@ -73,9 +73,13 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
         ("/schema", 9.into()),
         ("/status", "complete".into()),
         ("/result/source", "../outside.ivf".into()),
-        ("/result/source", "C:\\outside.ivf".into()),
         ("/result/outcome/digest/bytes", 4.into()),
         ("/result/outcome/retained", 2.into()),
+        ("/result/outcome/validation/checked_obus", 0.into()),
+        (
+            "/result/outcome/validation/last_checked_obu_end",
+            Value::Null,
+        ),
         (
             "/result/outcome/validation/codec_revision",
             "b".repeat(40).into(),
@@ -92,6 +96,59 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
     extra["result"]["outcome"]["path"] = "https://example.test/stream.ivf".into();
     fs::write(&path, serde_json::to_vec(&extra)?)?;
     assert!(read_open(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_backslash_in_a_source_label_stays_display_only() -> TestResult {
+    let scratch = Scratch::new("task-source-label");
+    let path = scratch.path("report.json");
+    let label = r"a\b.ivf";
+    let mut json = report();
+    json["command"] = "analyze".into();
+    json["status"] = "unsupported".into();
+    json["notes"] = "Review the scan.".into();
+    json["result"] = json!({
+        "source": label,
+        "analysis": null,
+        "failure": {"code": "unsupported", "reason": "Unsupported input."},
+    });
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+    let OpenFile::Result(mut imported) = read_open(&path)? else {
+        return Err("not a task result".into());
+    };
+    assert_eq!(imported.sources()[0].label, label);
+    assert!(imported.reference(0).is_none());
+    assert_eq!(imported.take_notes().as_deref(), Some("Review the scan."));
+    Ok(())
+}
+
+#[test]
+fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
+    let scratch = Scratch::new("task-finding");
+    let path = scratch.path("report.json");
+    let mut json = report();
+    let validation = &mut json["result"]["outcome"]["validation"];
+    validation["checked_obus"] = 0.into();
+    validation["last_checked_obu_end"] = Value::Null;
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+    let OpenFile::Result(imported) = read_open(&path)? else {
+        return Err("not a task result".into());
+    };
+    assert!(imported.detail().ends_with("File byte 3."));
+
+    json["result"]["outcome"]["validation"]["checked_obus"] = 1.into();
+    json["result"]["outcome"]["validation"]["last_checked_obu_end"] = 3.into();
+    json["result"]["findings"][0]["extended_layer_id"] = 5.into();
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+    let OpenFile::Result(imported) = read_open(&path)? else {
+        return Err("not a task result".into());
+    };
+    assert!(
+        imported
+            .detail()
+            .ends_with("File byte 3.\nExtended layer ID 5.")
+    );
     Ok(())
 }
 
@@ -238,6 +295,28 @@ fn publication_failure_keeps_historical_evidence_and_explains_installation() -> 
         json["status"] = "partial".into();
         fs::write(&path, serde_json::to_vec(&json)?)?;
         assert!(read_open(&path).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn a_publication_failure_requires_publishable_evidence_or_the_encoding_fallback() -> TestResult {
+    let scratch = Scratch::new("task-publication-eligibility");
+    let path = scratch.path("stdout.json");
+    let mut json = report();
+    json["command"] = "measure".into();
+    json["status"] = "infrastructure_failure".into();
+    for (diagnostic, marker, accepted) in [
+        ("baseline_expectation", "directory_sync_failed", false),
+        ("cancelled", "installation_unconfirmed", false),
+        ("worker", "installation_unconfirmed", false),
+        ("result_encoding", "directory_sync_failed", false),
+        ("result_encoding", "installation_unconfirmed", true),
+    ] {
+        json["publication_failure"] = marker.into();
+        json["result"] = json!({"kind": "failure", "diagnostic": {"kind": diagnostic}});
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        assert_eq!(read_open(&path).is_ok(), accepted, "{diagnostic}, {marker}");
     }
     Ok(())
 }

@@ -222,11 +222,9 @@ fn validation_panel(
     assert_eq!(panel.get_notes(), NOTE);
 
     check_relink(session, window, input);
-    assert!(
-        panel
-            .get_result_trust()
-            .contains("cannot verify the saved build")
-    );
+    let trust = panel.get_result_trust();
+    assert!(trust.contains("could not match the build listed in the report"));
+    assert!(trust.contains("The report's origin is unverified."));
     assert_eq!(panel.get_notes(), NOTE);
 
     let invalid = work.join("invalid.json");
