@@ -888,6 +888,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::PickReference]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
     assert_eq!(rig.sent(), [] as [PictureInput; 0]);
     // Focus Viewer toggles on and Escape restores the surrounding compare chrome.
