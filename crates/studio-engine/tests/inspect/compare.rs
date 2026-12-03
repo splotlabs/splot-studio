@@ -6,6 +6,9 @@
 //! of other sources pair explicitly, a replaced source is refused, and the
 //! read of a long stream reports progress and stops when the input closes.
 
+#[path = "reference.rs"]
+mod reference;
+
 use std::error::Error;
 use std::fs;
 use std::path::Path;
@@ -297,14 +300,19 @@ fn closing_the_input_stops_the_read_of_a_long_stream() -> TestResult {
     )?;
     let size = fs::metadata(&long)?.len();
 
-    let mut inspect = Inspect::spawn()?;
-    let [id] = inspect.send(vec![Command::CompareDescribe {
-        input: DescribeInput::Stream {
+    assert_stops_after_progress(
+        DescribeInput::Stream {
             path: WirePath::from_path(&long),
             selection: LayerDecodeSelection::Default,
         },
-    }])?[..] else {
-        return Err("one id".into());
+        size,
+    )
+}
+
+fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let [id] = inspect.send(vec![Command::CompareDescribe { input }])?[..] else {
+        return Err("Send one request.".into());
     };
     let mut progress = || -> Result<u64, Box<dyn std::error::Error>> {
         let event = inspect.next()?;

@@ -24,7 +24,7 @@ use super::compare::{encoded, session, stream};
 use super::{Clip, Inspect, TestResult};
 
 /// Runs one measurement to its end. Returns the rows and how it ended.
-fn measure(
+pub(super) fn measure(
     inspect: &mut Inspect,
     request: &MetricRequest,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {

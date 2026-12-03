@@ -1,0 +1,639 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! An independent raw or Y4M reference paired with a real AV2 output.
+
+use std::error::Error;
+use std::fs::{self, File, FileTimes};
+use std::path::{Path, PathBuf};
+
+use studio_domain::analysis::AnalysisFailure;
+use studio_domain::compare::metrics::{
+    MetricEnd, MetricRange, MetricRefusal, MetricRequest, Scope, scope,
+};
+use studio_domain::compare::{
+    AlignmentBasis, AlignmentRefusal, Clock, ComparisonSession, ComparisonSetup, Compatibility,
+    DescribeInput, DifferenceDisplay, DomainMismatch, DomainProperty, ExternalReference,
+    PairContent, PairedOutput, RawReferenceLayout, Reference, ReferenceEndianness, ReferenceFormat,
+    Side, StreamInput,
+};
+use studio_domain::job::{ChromaLayout, Rational, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{
+    GrainPolicy, PictureBox, PictureFailure, PictureSurface, PictureTarget, PictureView,
+    SamplePlane, SamplePoint,
+};
+use studio_domain::protocol::{Command, Event, read_event};
+
+use super::super::{Inspect, TestResult, metrics::measure};
+use super::session;
+
+const RATE: Rational = Rational { num: 24, den: 1 };
+const SIZE: PictureBox = PictureBox {
+    width: 64,
+    height: 48,
+};
+const GRAIN: GrainPolicy = GrainPolicy::Skip;
+const LUMA: SamplePoint = SamplePoint {
+    plane: SamplePlane::Y,
+    x: 17,
+    y: 9,
+};
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/c01-reference-layout")
+        .join(name)
+}
+
+fn raw_layout(depth: u8) -> Result<RawReferenceLayout, Box<dyn Error>> {
+    let file = File::open(fixture(&format!("layout-{depth}bit.json")))?;
+    Ok(serde_json::from_reader(file)?)
+}
+
+fn external(path: &Path, format: ReferenceFormat) -> ExternalReference {
+    ExternalReference {
+        path: WirePath::from_path(path),
+        format,
+        grain: GRAIN,
+    }
+}
+
+fn setup(reference: ExternalReference, depth: u8) -> ComparisonSetup {
+    let mut setup = ComparisonSetup::new(
+        Reference::External(reference),
+        StreamInput {
+            path: WirePath::from_path(&fixture(&format!("c01-reference-layout-{depth}bit.ivf"))),
+            selection: LayerDecodeSelection::Default,
+            encode: None,
+        },
+    );
+    setup.grain = GRAIN;
+    setup
+}
+
+fn outputs(pair: &ComparisonSession, ordinal: u64) -> Result<[PairedOutput; 2], Box<dyn Error>> {
+    let Reference::External(reference) = &pair.setup.a else {
+        return Err("Select an external reference.".into());
+    };
+    let partner = pair
+        .alignment()?
+        .partner(Side::A, ordinal)
+        .ok_or("Align the output.")?;
+    Ok([
+        PairedOutput {
+            target: PictureTarget::Reference {
+                reference: Box::new(reference.clone()),
+                fingerprint: pair.a.fingerprint,
+                digest: Box::new(pair.a.digest.clone().ok_or("Read the reference digest.")?),
+            },
+            ordinal,
+        },
+        PairedOutput {
+            target: PictureTarget::Document {
+                document: 2,
+                path: pair.setup.b.path.clone(),
+                fingerprint: pair.b.fingerprint,
+                digest: Box::new(pair.b.digest.clone().ok_or("Read the stream digest.")?),
+                selection: pair.setup.b.selection,
+            },
+            ordinal: partner,
+        },
+    ])
+}
+
+fn preview_request(
+    preview: &mut Inspect,
+    command: impl FnOnce(u64) -> Command,
+) -> Result<(Event, Option<Vec<u8>>), Box<dyn Error>> {
+    let generation = preview.next_id;
+    preview.send(vec![command(generation)])?;
+    loop {
+        let (answer, pixels) = read_event(&mut preview.stdout)?.ok_or("Read the preview reply.")?;
+        assert_eq!(answer.request_id, generation);
+        if let Event::PictureProgress {
+            generation: progress,
+            ..
+        } = answer.body
+        {
+            assert_eq!(progress, generation);
+            assert!(pixels.is_none());
+        } else {
+            return Ok((answer.body, pixels));
+        }
+    }
+}
+
+fn sample(
+    preview: &mut Inspect,
+    sides: &[PairedOutput; 2],
+    point: SamplePoint,
+) -> Result<Event, Box<dyn Error>> {
+    let [a, b] = sides;
+    let (event, pixels) = preview_request(preview, |generation| Command::CompareSample {
+        generation,
+        a: Some(a.clone()),
+        b: Some(b.clone()),
+        grain: GRAIN,
+        point,
+        difference: true,
+    })?;
+    assert!(pixels.is_none());
+    Ok(event)
+}
+
+fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
+    let [a, b] = sides;
+    let (event, pixels) = preview_request(preview, |generation| Command::ComparePictures {
+        generation,
+        a: Some(a.clone()),
+        b: Some(b.clone()),
+        grain: GRAIN,
+        surface: PictureSurface::Y,
+        content: PairContent::Difference {
+            display: DifferenceDisplay {
+                signed: false,
+                gain: 1,
+            },
+        },
+        view: PictureView::Native { x: 0, y: 0 },
+        size: SIZE,
+    })?;
+    let Event::ComparePictures { pictures } = event else {
+        return Err(format!("Expected a difference picture. Received {event:?}.").into());
+    };
+    assert!(pictures.a.is_none() && pictures.b.is_none());
+    let header = pictures.difference.ok_or("Read the difference header.")?;
+    assert_eq!((header.plane, header.bit_depth), (SamplePlane::Y, depth));
+    assert_eq!((header.width, header.height), (64, 48));
+    assert_eq!(
+        pixels.ok_or("Read the difference pixels.")?,
+        vec![0; 64 * 48 * 3]
+    );
+    Ok(())
+}
+
+fn assert_sample(event: Event, point: SamplePoint, expected: u16) {
+    assert!(
+        matches!(
+            event,
+            Event::CompareSample { point: answered, a: Some(a), b: Some(b), difference: Some(0), .. }
+                if answered == point && a == expected && b == expected
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    for (depth, file, digest, expected) in [
+        (
+            8,
+            "layout-8bit-a.yuv",
+            "c83b5869659a1379a9482cd32aea2bb645bfc69773102d7b0be844f0a8111bb2",
+            [16, 74, 41, 128],
+        ),
+        (
+            10,
+            "layout-10bit-le-a.yuv",
+            "022a9a58be1ce1c5fc13b6ff301237b1b274f4362491f6435d584fa2254fdb42",
+            [64, 296, 164, 512],
+        ),
+    ] {
+        let reference = external(&fixture(file), ReferenceFormat::Raw(raw_layout(depth)?));
+        let pair = session(&mut inspect, setup(reference, depth))?;
+        assert_eq!(pair.setup.basis, AlignmentBasis::Timestamps);
+        assert!(pair.setup.common_source().is_none());
+        assert_eq!(pair.a.clock, Clock::constant(RATE));
+        assert_eq!(pair.timestamps_agree(), Some(true));
+        assert_eq!(
+            pair.compatibility(),
+            Compatibility::Exact { undeclared: vec![] }
+        );
+        assert_eq!(
+            pair.a.digest.as_ref().map(|hash| hash.sha256.as_str()),
+            Some(digest)
+        );
+        assert_eq!((pair.outputs(Side::A), pair.outputs(Side::B)), (4, 4));
+        let mapping = pair.alignment()?;
+        assert_eq!(mapping.matched(), 4);
+        for ordinal in 0..4 {
+            assert_eq!(mapping.partner(Side::A, ordinal), Some(ordinal));
+        }
+
+        let request = MetricRequest::of(&pair, MetricRange::All)?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(
+            scope(&request, u64::try_from(rows.len())?, Some(&end)),
+            Scope::WholeStreams
+        );
+        for (row, ordinal) in rows.iter().zip(0..) {
+            assert_eq!((row.a, row.b, row.sse), (ordinal, ordinal, [0; 3]));
+        }
+
+        let middle = outputs(&pair, 2)?;
+        difference_picture(&mut preview, &middle, depth)?;
+        assert_sample(sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
+        for (ordinal, point, expected) in [
+            (
+                3,
+                SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 63,
+                    y: 47,
+                },
+                expected[2],
+            ),
+            (
+                0,
+                SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 0,
+                    y: 0,
+                },
+                expected[0],
+            ),
+            (
+                1,
+                SamplePoint {
+                    plane: SamplePlane::U,
+                    x: 31,
+                    y: 23,
+                },
+                expected[3],
+            ),
+            (
+                3,
+                SamplePoint {
+                    plane: SamplePlane::V,
+                    x: 0,
+                    y: 0,
+                },
+                expected[3],
+            ),
+        ] {
+            let sides = outputs(&pair, ordinal)?;
+            assert_sample(sample(&mut preview, &sides, point)?, point, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    for (depth, colorspace, file, expected) in [
+        (8, "420jpeg", "layout-8bit-a.yuv", 74),
+        (10, "420p10", "layout-10bit-le-a.yuv", 296),
+    ] {
+        let raw = fs::read(fixture(file))?;
+        let frame_bytes = usize::try_from(raw_layout(depth)?.frame_bytes)?;
+        let mut y4m = format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace}\n").into_bytes();
+        for frame in raw.chunks_exact(frame_bytes) {
+            y4m.extend_from_slice(b"FRAME\n");
+            y4m.extend_from_slice(frame);
+        }
+        let path = dir.path().join(format!("reference-{depth}.y4m"));
+        fs::write(&path, y4m)?;
+        let pair = session(
+            &mut inspect,
+            setup(external(&path, ReferenceFormat::Y4m), depth),
+        )?;
+        let domain = pair.a.domain.ok_or("Read the sample domain.")?;
+        assert_eq!(
+            (domain.width, domain.height, domain.bit_depth, domain.chroma),
+            (64, 48, depth, ChromaLayout::Yuv420)
+        );
+        assert_eq!(
+            (
+                domain.primaries,
+                domain.transfer,
+                domain.matrix,
+                domain.full_range,
+                domain.chroma_position
+            ),
+            (None, None, None, None, None)
+        );
+        assert_eq!(pair.a.clock, Clock::constant(RATE));
+        assert_eq!(pair.alignment()?.matched(), 4);
+        let sides = outputs(&pair, 2)?;
+        difference_picture(&mut preview, &sides, depth)?;
+        assert_sample(sample(&mut preview, &sides, LUMA)?, LUMA, expected);
+    }
+    Ok(())
+}
+
+fn assert_describe_refused(inspect: &mut Inspect, reference: ExternalReference) -> TestResult {
+    let event = inspect.ask(Command::CompareDescribe {
+        input: DescribeInput::Reference { reference },
+    })?;
+    assert!(
+        matches!(
+            event,
+            Event::CompareFailed { code: AnalysisFailure::InvalidRequest | AnalysisFailure::Unsupported, ref message }
+                if !message.is_empty()
+        ),
+        "{event:?}"
+    );
+    Ok(())
+}
+
+#[test]
+fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let good = fixture("layout-10bit-le-a.yuv");
+    let layout = raw_layout(10)?;
+    for invalid in [
+        RawReferenceLayout {
+            endianness: ReferenceEndianness::Big,
+            ..layout.clone()
+        },
+        RawReferenceLayout {
+            width: u32::MAX,
+            ..layout.clone()
+        },
+        RawReferenceLayout {
+            frames: u64::MAX,
+            ..layout.clone()
+        },
+        RawReferenceLayout {
+            chroma_position: Some((u32::MAX, u32::MAX)),
+            ..layout.clone()
+        },
+    ] {
+        assert_describe_refused(&mut inspect, external(&good, ReferenceFormat::Raw(invalid)))?;
+    }
+    for stride in [127, u64::MAX] {
+        let mut invalid = layout.clone();
+        invalid.planes[0].row_bytes = stride;
+        assert_describe_refused(&mut inspect, external(&good, ReferenceFormat::Raw(invalid)))?;
+    }
+    let mut invalid = layout.clone();
+    invalid.planes.swap(1, 2);
+    assert_describe_refused(&mut inspect, external(&good, ReferenceFormat::Raw(invalid)))?;
+
+    let malformed = dir.path().join("malformed.yuv");
+    let mut bytes = fs::read(&good)?;
+    fs::write(&malformed, &bytes[..bytes.len() - 1])?;
+    let reference = external(&malformed, ReferenceFormat::Raw(layout));
+    assert_describe_refused(&mut inspect, reference.clone())?;
+    for word in bytes.chunks_exact_mut(2) {
+        word.swap(0, 1);
+    }
+    fs::write(&malformed, bytes)?;
+    assert_describe_refused(&mut inspect, reference)?;
+
+    let malformed = dir.path().join("malformed.y4m");
+    let header = b"YUV4MPEG2 W64 H48 F24:1 Ip";
+    for (declaration, marker, payload) in [
+        ("", "FRAME\n", 4608),
+        (" C420 XYSCSS=444", "FRAME\n", 4608),
+        (" C420", "FRAME TAG\n", 4604),
+        (" C420", "FRAME\n", 4607),
+    ] {
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(format!("{declaration}\n{marker}").as_bytes());
+        bytes.resize(bytes.len() + payload, 0);
+        fs::write(&malformed, bytes)?;
+        assert_describe_refused(&mut inspect, external(&malformed, ReferenceFormat::Y4m))?;
+    }
+    let mut oversized = header.to_vec();
+    oversized.extend_from_slice(b" C420 ");
+    oversized.resize(16_384, b' ');
+    oversized.extend_from_slice(b"\nFRAME\n");
+    oversized.resize(oversized.len() + 4608, 0);
+    fs::write(&malformed, oversized)?;
+    assert_describe_refused(&mut inspect, external(&malformed, ReferenceFormat::Y4m))?;
+    Ok(())
+}
+
+#[test]
+fn explicit_offset_maps_untimed_references_without_claiming_provenance() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let file = fixture("layout-8bit-a.yuv");
+    let layout = raw_layout(8)?;
+    let timed = session(
+        &mut inspect,
+        setup(external(&file, ReferenceFormat::Raw(layout.clone())), 8),
+    )?;
+    let unknown = RawReferenceLayout {
+        frame_rate: None,
+        ..layout
+    };
+    let reference = external(&file, ReferenceFormat::Raw(unknown));
+    let mut untimed = session(&mut inspect, setup(reference, 8))?;
+    assert_eq!(timed.a.digest, untimed.a.digest);
+    assert_ne!(
+        timed.identity().ok_or("Read the timed identity.")?.a,
+        untimed.identity().ok_or("Read the untimed identity.")?.a
+    );
+    assert_eq!(untimed.a.clock, Clock::Absent);
+    assert_eq!(
+        untimed.alignment(),
+        Err(AlignmentRefusal::NoTimestamps(Side::A))
+    );
+    assert_eq!(
+        MetricRequest::of(&untimed, MetricRange::All),
+        Err(MetricRefusal::Unaligned(AlignmentRefusal::NoTimestamps(
+            Side::A
+        )))
+    );
+    untimed.setup.basis = AlignmentBasis::Provenance;
+    assert_eq!(untimed.alignment(), Err(AlignmentRefusal::NoProvenance));
+
+    untimed.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+    let mapping = untimed.alignment()?;
+    assert_eq!(mapping.matched(), 3);
+    assert_eq!(
+        (mapping.unmatched(Side::A), mapping.unmatched(Side::B)),
+        (1, 1)
+    );
+    assert_eq!(untimed.timestamps_agree(), None);
+    let event = sample(&mut preview, &outputs(&untimed, 1)?, LUMA)?;
+    assert!(
+        matches!(
+            event,
+            Event::CompareSample {
+                a: Some(67),
+                b: Some(74),
+                difference: Some(-7),
+                ..
+            }
+        ),
+        "{event:?}"
+    );
+    Ok(())
+}
+
+fn assert_sample_refused(event: Event, expected: PictureFailure) {
+    assert!(
+        matches!(
+            event,
+            Event::PictureUnavailable { code, ref message, .. } if code == expected && !message.is_empty()
+        ),
+        "{event:?}"
+    );
+}
+
+#[test]
+fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domains() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let file = fixture("layout-8bit-a.yuv");
+    let layout = raw_layout(8)?;
+    let pair = session(
+        &mut inspect,
+        setup(external(&file, ReferenceFormat::Raw(layout.clone())), 8),
+    )?;
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let sides = outputs(&pair, 2)?;
+    assert_sample_refused(
+        sample(
+            &mut preview,
+            &sides,
+            SamplePoint {
+                x: u32::MAX,
+                y: u32::MAX,
+                ..LUMA
+            },
+        )?,
+        PictureFailure::OutOfRange,
+    );
+    let [mut a, b] = sides;
+    a.ordinal = u64::MAX;
+    assert_sample_refused(
+        sample(&mut preview, &[a, b], LUMA)?,
+        PictureFailure::OutOfRange,
+    );
+
+    let different_range = RawReferenceLayout {
+        full_range: Some(true),
+        ..layout.clone()
+    };
+    let mut with_grain = external(&file, ReferenceFormat::Raw(layout));
+    with_grain.grain = GrainPolicy::Apply;
+    for (reference, property) in [
+        (
+            external(&file, ReferenceFormat::Raw(different_range)),
+            DomainProperty::Range,
+        ),
+        (with_grain, DomainProperty::Grain),
+    ] {
+        let pair = session(&mut inspect, setup(reference, 8))?;
+        assert_eq!(
+            pair.compatibility(),
+            Compatibility::Refused {
+                reasons: vec![DomainMismatch::Differs(property)]
+            }
+        );
+        assert_eq!(
+            MetricRequest::of(&pair, MetricRange::All),
+            Err(MetricRefusal::Incompatible)
+        );
+        assert_sample_refused(
+            sample(&mut preview, &outputs(&pair, 2)?, LUMA)?,
+            PictureFailure::Unsupported,
+        );
+
+        // The worker must also refuse a request sent without the session check.
+        request.identity = pair.identity().ok_or("Read the refused pair identity.")?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert!(rows.is_empty());
+        assert!(
+            matches!(
+                end,
+                MetricEnd::Failed {
+                    code: AnalysisFailure::Unsupported,
+                    ..
+                }
+            ),
+            "{end:?}"
+        );
+        assert_eq!(scope(&request, 0, Some(&end)), Scope::Partial);
+    }
+    Ok(())
+}
+
+#[test]
+fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let path = dir.path().join("reference.yuv");
+    let mut bytes = fs::read(fixture("layout-8bit-a.yuv"))?;
+    fs::write(&path, &bytes)?;
+    let setup = setup(external(&path, ReferenceFormat::Raw(raw_layout(8)?)), 8);
+    let old = session(&mut inspect, setup.clone())?;
+    let old_row = outputs(&old, 0)?;
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 0,
+        y: 0,
+    };
+    let mut warm = Inspect::spawn_mode("preview")?;
+    assert_sample(sample(&mut warm, &old_row, point)?, point, 16);
+
+    // A verified handle prevents writes while it is open on Windows.
+    #[cfg(windows)]
+    drop(warm);
+
+    bytes[0] = 17;
+    let modified = fs::metadata(&path)?.modified()?;
+    fs::write(&path, bytes)?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_times(FileTimes::new().set_modified(modified))?;
+    let new = session(&mut inspect, setup)?;
+    assert_eq!(old.a.fingerprint, new.a.fingerprint);
+    assert_ne!(old.a.digest, new.a.digest);
+    assert_ne!(old.identity(), new.identity());
+
+    let mut cold = Inspect::spawn_mode("preview")?;
+    #[cfg(unix)]
+    let previews = [&mut cold, &mut warm];
+    #[cfg(not(unix))]
+    let previews = [&mut cold];
+    for preview in previews {
+        assert_sample_refused(
+            sample(preview, &old_row, point)?,
+            PictureFailure::SourceChanged,
+        );
+        let event = sample(preview, &outputs(&new, 0)?, point)?;
+        assert!(
+            matches!(
+                event,
+                Event::CompareSample {
+                    a: Some(17),
+                    b: Some(16),
+                    difference: Some(1),
+                    ..
+                }
+            ),
+            "{event:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("long.yuv");
+    // Use sparse zero-filled planes so the reader has work without storing a large fixture.
+    let mut layout = raw_layout(10)?;
+    layout.frames = (4 * 1024 * 1024 * 1024_u64) / layout.frame_bytes;
+    let size = layout.frame_bytes * layout.frames;
+    File::create_new(&path)?.set_len(size)?;
+    let input = DescribeInput::Reference {
+        reference: external(&path, ReferenceFormat::Raw(layout)),
+    };
+    super::assert_stops_after_progress(input, size)
+}
