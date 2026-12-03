@@ -77,7 +77,7 @@ fn ms_ssim_measures_native_planes_in_the_inspect_process() -> TestResult {
 
         Clip::new(176, 176, colorspace, 2).write(&job.source.to_path_buf()?)?;
         let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert!(rows.is_empty());
+        assert_eq!(rows, []);
         assert!(matches!(
             end,
             MetricEnd::Failed {
@@ -116,7 +116,7 @@ fn ms_ssim_refuses_small_chroma_in_the_request_and_in_the_worker() -> TestResult
 
     request.structural = Some(METRIC);
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, []);
     assert!(matches!(
         end,
         MetricEnd::Failed {
