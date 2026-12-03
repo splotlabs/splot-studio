@@ -65,6 +65,7 @@ use self::document::{DocumentPicture, Recent};
 use crate::job::{JOB_STACK_BYTES, Stop};
 use crate::media::process::Killer;
 use crate::picture::{self, Frame};
+use crate::reference;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
 
@@ -592,6 +593,20 @@ impl Stopped {
         Self::Unavailable(code, message.into())
     }
 
+    fn from_reference(error: reference::Error) -> Self {
+        let code = match error {
+            reference::Error::Cancelled => return Self::Superseded,
+            reference::Error::Changed => PictureFailure::SourceChanged,
+            reference::Error::Ordinal(_) => PictureFailure::OutOfRange,
+            reference::Error::Path => PictureFailure::InvalidRequest,
+            reference::Error::Layout(_)
+            | reference::Error::Y4m(_)
+            | reference::Error::Sample(_) => PictureFailure::Unsupported,
+            reference::Error::Read(_) | reference::Error::FileType => PictureFailure::Unreadable,
+        };
+        Self::unavailable(code, error.to_string())
+    }
+
     /// A source failure, as the picture failure it means.
     fn from_stop(stop: Stop) -> Self {
         use studio_domain::job::FailureCode;
@@ -854,7 +869,13 @@ impl Decoded {
 /// An open file pictures are taken from.
 enum Target {
     Source(Box<source::SourcePictures>),
+    Reference(Box<ReferencePictures>),
     Result(Box<result::ResultPictures>),
+}
+
+struct ReferencePictures {
+    reader: reference::Reader,
+    next: u64,
 }
 
 impl Target {
@@ -862,6 +883,23 @@ impl Target {
         match target {
             PictureTarget::Source { source } => {
                 source::SourcePictures::open(source).map(|s| Self::Source(Box::new(s)))
+            }
+            PictureTarget::Reference {
+                reference,
+                fingerprint,
+                digest,
+            } => {
+                let reader = reference::Reader::open(
+                    reference,
+                    Some((*fingerprint, digest)),
+                    &|| context.superseded(),
+                    &mut |read, total| context.progress(PictureStage::Scan, read, Some(total)),
+                )
+                .map_err(Stopped::from_reference)?;
+                Ok(Self::Reference(Box::new(ReferencePictures {
+                    reader,
+                    next: 0,
+                })))
             }
             PictureTarget::Result { path, source } => {
                 result::ResultPictures::open(path, source.as_ref(), None, context)
@@ -882,6 +920,7 @@ impl Target {
     fn rest(&mut self) {
         match self {
             Self::Source(s) => s.rest(),
+            Self::Reference(_) => {}
             Self::Result(r) => r.rest(),
         }
     }
@@ -890,13 +929,14 @@ impl Target {
     fn check(&self) -> Outcome<()> {
         match self {
             Self::Source(s) => s.check(),
+            Self::Reference(r) => r.reader.unchanged().map_err(Stopped::from_reference),
             Self::Result(r) => r.check(),
         }
     }
 
     const fn origin(&self) -> PictureOrigin {
         match self {
-            Self::Source(_) => PictureOrigin::Source,
+            Self::Source(_) | Self::Reference(_) => PictureOrigin::Source,
             Self::Result(r) if r.is_document() => PictureOrigin::Document,
             Self::Result(_) => PictureOrigin::Result,
         }
@@ -904,6 +944,7 @@ impl Target {
 
     fn check_document(&self) -> Outcome<()> {
         match self {
+            Self::Reference(_) => self.check(),
             Self::Result(r) if r.is_document() => r.check(),
             _ => Ok(()),
         }
@@ -912,6 +953,7 @@ impl Target {
     fn frame_count(&self) -> Option<u64> {
         match self {
             Self::Source(s) => s.frame_count(),
+            Self::Reference(r) => Some(r.reader.frames()),
             Self::Result(r) => r.frame_count(),
         }
     }
@@ -919,6 +961,7 @@ impl Target {
     fn time(&self, index: u64) -> Option<MediaTime> {
         match self {
             Self::Source(s) => s.time(index),
+            Self::Reference(r) => r.reader.time(index),
             Self::Result(r) => r.time(index),
         }
     }
@@ -928,6 +971,15 @@ impl Target {
         let matrix = match (self, decoded) {
             (_, Decoded::Document(picture)) => picture.matrix()?,
             (Self::Source(s), _) => s.matrix(),
+            (Self::Reference(r), _) => {
+                let domain = r.reader.domain();
+                document::display_matrix(
+                    domain.full_range == Some(true),
+                    domain.transfer.unwrap_or(2),
+                    domain.matrix.unwrap_or(2),
+                    frame.chroma.is_none(),
+                )?
+            }
             (Self::Result(r), _) => r.matrix(),
         };
         Ok(picture::basis(
@@ -942,6 +994,7 @@ impl Target {
     fn second(&self) -> u64 {
         match self {
             Self::Source(s) => s.second(),
+            Self::Reference(r) => r.reader.second(),
             Self::Result(r) => r.second(),
         }
     }
@@ -956,6 +1009,13 @@ impl Target {
     fn seek(&mut self, context: &Context<'_>, index: u64, grain: GrainPolicy) -> Outcome<()> {
         match self {
             Self::Source(s) => s.seek(context, index),
+            Self::Reference(r) => {
+                if index >= r.reader.frames() {
+                    return Err(out_of_range(index, Some(r.reader.frames())));
+                }
+                r.next = index;
+                Ok(())
+            }
             Self::Result(r) => r.seek(context, index, grain),
         }
     }
@@ -981,6 +1041,28 @@ impl Target {
     fn next(&mut self, context: &Context<'_>) -> Outcome<Option<(u64, Decoded)>> {
         match self {
             Self::Source(s) => s.next(context),
+            Self::Reference(r) => {
+                let ordinal = r.next;
+                if ordinal >= r.reader.frames() {
+                    return Ok(None);
+                }
+                let planes = r
+                    .reader
+                    .read_at(ordinal, &|| context.superseded())
+                    .map_err(Stopped::from_reference)?;
+                r.next += 1;
+                let format = r.reader.format();
+                Ok(Some((
+                    ordinal,
+                    Decoded::Planes {
+                        planes,
+                        sizes: format
+                            .plane_sizes()
+                            .map(|(width, height)| (width as usize, height as usize)),
+                        bit_depth: format.bit_depth,
+                    },
+                )))
+            }
             Self::Result(r) => r.next(context),
         }
     }

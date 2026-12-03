@@ -7,6 +7,7 @@ use serde::Serialize;
 use splot_core::headers::metadata::MetadataPayload;
 use splot_decode::{Picture, PictureFrame};
 use splot_recon::{BitDepth, DecodedFrame, DecodedFrameHashInput, PixelFormat, ReconSample};
+use studio_domain::compare::{ReferenceEndianness, ReferencePlane};
 use studio_domain::export::{ExportLayer, ExportSampleFormat};
 use studio_domain::job::{ChromaLayout, FailureCode, Rational};
 use studio_domain::preview::{PictureChromaPosition, PictureColor, SamplePlane};
@@ -18,18 +19,10 @@ pub(super) struct Layout {
     pub width: u32,
     pub height: u32,
     storage_bits: u8,
-    endianness: &'static str,
+    endianness: ReferenceEndianness,
     padding: &'static str,
-    planes: Vec<PlaneLayout>,
+    planes: Vec<ReferencePlane>,
     pub frame_bytes: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct PlaneLayout {
-    name: SamplePlane,
-    width: u32,
-    height: u32,
-    row_bytes: u64,
 }
 
 impl Layout {
@@ -51,7 +44,7 @@ impl Layout {
                 let visible = plane.visible_size();
                 let width = dimension(visible.width())?;
                 let height = dimension(visible.height())?;
-                layout.push(PlaneLayout {
+                layout.push(ReferencePlane {
                     name,
                     width,
                     height,
@@ -67,9 +60,9 @@ impl Layout {
             height: dimension(y.height())?,
             storage_bits: bytes_per_sample * 8,
             endianness: if bytes_per_sample == 1 {
-                "none"
+                ReferenceEndianness::None
             } else {
-                "little"
+                ReferenceEndianness::Little
             },
             padding: "none",
             planes: layout,

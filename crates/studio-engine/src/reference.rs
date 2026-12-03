@@ -1,0 +1,548 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Reads native reference samples from one verified, read-only file.
+
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mReader};
+use splot_encode::{ChromaSamplePosition, MAX_FRAME_DIMENSION};
+use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::metrics::PictureFormat;
+use studio_domain::compare::{
+    Clock, ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat,
+    SampleDomain, SideFacts,
+};
+use studio_domain::job::{ChromaLayout, Rational, SourceFingerprint};
+use studio_domain::preview::{GrainPolicy, MediaTime, SamplePlane};
+
+use crate::inspect::document::{Checked, HashReader};
+use crate::output::FileId;
+use crate::source::{self, FileChangeStamp};
+
+const MAX_HEADER_BYTES: u64 = 4097;
+const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
+const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum Error {
+    #[error("The reference path is not a local file path.")]
+    Path,
+    #[error("Select a regular reference file.")]
+    FileType,
+    #[error("Cannot read the reference file. {0}")]
+    Read(#[from] io::Error),
+    #[error("Cannot read the Y4M header. {0}")]
+    Y4m(#[from] splot_encode::y4m::Y4mError),
+    #[error("{0}")]
+    Layout(&'static str),
+    #[error("The reference file changed. Read the comparison again.")]
+    Changed,
+    #[error("Studio stopped the reference read.")]
+    Cancelled,
+    #[error("Reference output {0} is outside the file.")]
+    Ordinal(u64),
+    #[error(
+        "Reference output {0} has a sample above the declared bit depth. Check the sample layout."
+    )]
+    Sample(u64),
+}
+
+struct Geometry {
+    format: PictureFormat,
+    row_bytes: [u64; 3],
+    frame_bytes: u64,
+    header_bytes: u64,
+    marker: bool,
+}
+
+impl Geometry {
+    fn new(
+        domain: &SampleDomain,
+        header_bytes: u64,
+        marker: bool,
+        rows: Option<[u64; 3]>,
+    ) -> Result<Self, Error> {
+        let format = PictureFormat::of(domain);
+        if !matches!(format.bit_depth, 8 | 10) {
+            return Err(Error::Layout("Select 8-bit or 10-bit reference samples."));
+        }
+        let dimensions = 1..=MAX_FRAME_DIMENSION;
+        if !dimensions.contains(&format.width) || !dimensions.contains(&format.height) {
+            return Err(Error::Layout(
+                "The reference dimensions are outside the supported range.",
+            ));
+        }
+        let bytes = u64::from(format.bit_depth.div_ceil(8));
+        let sizes = format.plane_sizes();
+        let visible = sizes.map(|(w, _)| u64::from(w) * bytes);
+        let row_bytes = rows.unwrap_or(visible);
+        let mut frame_bytes = 0_u64;
+        for ((row, visible), (_, h)) in row_bytes.into_iter().zip(visible).zip(sizes) {
+            if row < visible || row % bytes != 0 {
+                return Err(Error::Layout(
+                    "Set each reference stride to a whole number of samples that holds the visible row.",
+                ));
+            }
+            frame_bytes = row
+                .checked_mul(u64::from(h))
+                .and_then(|plane_bytes| frame_bytes.checked_add(plane_bytes))
+                .filter(|&frame_bytes| frame_bytes <= MAX_FRAME_BYTES)
+                .ok_or(Error::Layout("A reference frame exceeds the 64 MiB limit."))?;
+        }
+        Ok(Self {
+            format,
+            row_bytes,
+            frame_bytes,
+            header_bytes,
+            marker,
+        })
+    }
+
+    fn record_bytes(&self) -> u64 {
+        self.frame_bytes
+            + if self.marker {
+                FRAME_MARKER.len() as u64
+            } else {
+                0
+            }
+    }
+
+    fn offset(&self, ordinal: u64) -> u64 {
+        // A validated file fits in u64, and the caller bounds the ordinal.
+        self.header_bytes + ordinal * self.record_bytes()
+    }
+
+    fn read_record(
+        &self,
+        reader: &mut impl Read,
+        ordinal: u64,
+        row: &mut Vec<u8>,
+        mut output: Option<&mut [Vec<u16>; 3]>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        if self.marker {
+            let mut marker = [0; FRAME_MARKER.len()];
+            reader.read_exact(&mut marker)?;
+            if &marker != FRAME_MARKER {
+                return Err(Error::Layout(
+                    "Each Y4M frame must start with an untagged FRAME line.",
+                ));
+            }
+        }
+        let bytes = usize::from(self.format.bit_depth.div_ceil(8));
+        let peak = self.format.peak();
+        for (i, ((w, h), stride)) in self
+            .format
+            .plane_sizes()
+            .into_iter()
+            .zip(self.row_bytes)
+            .enumerate()
+        {
+            let row_len = w as usize * bytes;
+            row.resize(row_len, 0);
+            let pad = stride - row_len as u64;
+            let mut out = output.as_mut().map(|planes| &mut planes[i]);
+            if let Some(plane) = &mut out {
+                plane.reserve(w as usize * h as usize);
+            }
+            for _ in 0..h {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                reader.read_exact(row)?;
+                if bytes == 2 {
+                    let samples = row
+                        .chunks_exact(2)
+                        .map(|p| u16::from_le_bytes([p[0], p[1]]));
+                    if samples.clone().any(|sample| u32::from(sample) > peak) {
+                        return Err(Error::Sample(ordinal));
+                    }
+                    if let Some(plane) = &mut out {
+                        plane.extend(samples);
+                    }
+                } else if let Some(plane) = &mut out {
+                    plane.extend(row.iter().copied().map(u16::from));
+                }
+                if pad != 0 && io::copy(&mut reader.take(pad), &mut io::sink())? != pad {
+                    return Err(Error::Layout("The reference file ends inside a plane."));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn raw(
+    layout: &RawReferenceLayout,
+    grain: GrainPolicy,
+) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
+    let domain = SampleDomain {
+        width: layout.width,
+        height: layout.height,
+        bit_depth: layout.sample_format.bit_depth,
+        chroma: layout.sample_format.chroma,
+        primaries: layout.primaries.filter(|&value| value != 2),
+        transfer: layout.transfer.filter(|&value| value != 2),
+        matrix: layout.matrix.filter(|&value| value != 2),
+        full_range: layout.full_range,
+        chroma_position: layout.chroma_position,
+        film_grain: grain == GrainPolicy::Apply,
+    };
+    if !matches!(
+        (domain.bit_depth, layout.storage_bits, layout.endianness),
+        (8, 8, ReferenceEndianness::None) | (10, 16, ReferenceEndianness::Little)
+    ) {
+        return Err(Error::Layout(
+            "Use 8-bit bytes or 10-bit samples in 16-bit little-endian words.",
+        ));
+    }
+    let format = PictureFormat::of(&domain);
+    if layout.planes.len() != format.planes() {
+        return Err(Error::Layout(
+            "The plane count does not match the reference chroma layout.",
+        ));
+    }
+    let mut rows = [0; 3];
+    for (i, plane) in layout.planes.iter().enumerate() {
+        if plane.name != PLANES[i] || (plane.width, plane.height) != format.plane_sizes()[i] {
+            return Err(Error::Layout(
+                "List Y, U and V in order with the dimensions for the declared chroma layout.",
+            ));
+        }
+        rows[i] = plane.row_bytes;
+    }
+    let geometry = Geometry::new(&domain, 0, false, Some(rows))?;
+    if layout.frame_bytes != geometry.frame_bytes {
+        return Err(Error::Layout(
+            "Set frame_bytes to the sum of the stored plane sizes.",
+        ));
+    }
+    if layout
+        .frame_rate
+        .is_some_and(|rate| rate.num == 0 || rate.den == 0)
+    {
+        return Err(Error::Layout(
+            "Use a positive reference frame rate or declare the rate unknown.",
+        ));
+    }
+    if let Some((top, bottom)) = domain.chroma_position {
+        let max = match domain.chroma {
+            ChromaLayout::Yuv420 => ChromaSamplePosition::Bottom as u32,
+            ChromaLayout::Yuv422 => ChromaSamplePosition::Center as u32,
+            _ => {
+                return Err(Error::Layout(
+                    "This reference layout has no subsampled chroma position.",
+                ));
+            }
+        };
+        if top != bottom || top > max {
+            return Err(Error::Layout(
+                "Set a valid progressive chroma position for the reference layout.",
+            ));
+        }
+    }
+    Ok((domain, geometry, layout.frame_rate))
+}
+
+fn y4m(
+    reader: &mut impl BufRead,
+    grain: GrainPolicy,
+) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
+    let mut line = Vec::new();
+    reader.take(MAX_HEADER_BYTES).read_until(b'\n', &mut line)?;
+    let parsed = Y4mReader::new(line.as_slice())?;
+    let header = parsed.header();
+    let (mut color, mut extended, mut range) = (None, None, None);
+    let mut keys = 0_u8;
+    for (tag, value) in parsed.tags() {
+        let duplicate = match (tag, value) {
+            ('C', value) => color.replace(value).is_some(),
+            ('X', value) if value.starts_with("YSCSS=") => extended.replace(&value[6..]).is_some(),
+            ('X', value) if value.starts_with("COLORRANGE=") => range.replace(value).is_some(),
+            ('W' | 'H' | 'F' | 'A' | 'I', _) => {
+                let key = match tag {
+                    'W' => 1,
+                    'H' => 2,
+                    'F' => 4,
+                    'A' => 8,
+                    _ => 16,
+                };
+                let duplicate = keys & key != 0;
+                keys |= key;
+                duplicate
+            }
+            _ => return Err(Error::Layout("The Y4M header contains an unsupported tag.")),
+        };
+        if duplicate {
+            return Err(Error::Layout("Remove duplicate tags from the Y4M header."));
+        }
+    }
+    if color.or(extended).is_none() {
+        return Err(Error::Layout(
+            "Declare the chroma layout and bit depth in the Y4M header.",
+        ));
+    }
+    if color
+        .zip(extended)
+        .is_some_and(|(c, x)| !c.eq_ignore_ascii_case(x))
+    {
+        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+    }
+    if header.interlace != 'p' {
+        return Err(Error::Layout(
+            "Declare progressive scan with Ip in the Y4M header.",
+        ));
+    }
+    let (aspect_num, aspect_den) = header.aspect;
+    if (aspect_num == 0) != (aspect_den == 0) {
+        return Err(Error::Layout("The Y4M pixel aspect ratio is invalid."));
+    }
+    if range.is_some() && header.color_range.is_none() {
+        return Err(Error::Layout(
+            "Use FULL or LIMITED in the Y4M XCOLORRANGE tag.",
+        ));
+    }
+    let chroma_position = match header.chroma_siting {
+        Some(Y4mChromaSiting::Mpeg2) => Some(ChromaSamplePosition::Left as u32),
+        // Splot's Y4M writer also uses 420jpeg when the input siting is unknown.
+        Some(Y4mChromaSiting::Jpeg) | None => None,
+        Some(Y4mChromaSiting::PalDv) => {
+            return Err(Error::Layout(
+                "Y4M PAL-DV chroma siting cannot share one position for both chroma planes.",
+            ));
+        }
+    };
+    let domain = SampleDomain {
+        width: header.width,
+        height: header.height,
+        bit_depth: header.bit_depth,
+        chroma: source::chroma(header.format),
+        primaries: None,
+        transfer: None,
+        matrix: None,
+        full_range: header.color_range.map(|range| range == Y4mColorRange::Full),
+        chroma_position: chroma_position.map(|position| (position, position)),
+        film_grain: grain == GrainPolicy::Apply,
+    };
+    let (num, den) = header.frame_rate;
+    Ok((
+        domain,
+        Geometry::new(&domain, line.len() as u64, true, None)?,
+        Some(Rational { num, den }),
+    ))
+}
+
+/// Verifies declared numerical domains before comparing a decoded output with
+/// a reference. A post-grain stream can contain outputs with no grain.
+pub(crate) fn check_pair(
+    reference: SampleDomain,
+    picture: &splot_decode::Picture,
+    grain: GrainPolicy,
+) -> Result<(), &'static str> {
+    use studio_domain::compare::{Compatibility, sample_compatibility};
+
+    let decoded = crate::inspect::compare::picture_domain(picture)
+        .ok_or("Studio cannot read the sample domain of side B.")?;
+    let applies_grain = grain == GrainPolicy::Apply;
+    let decoded_grain = applies_grain && (decoded.film_grain || reference.film_grain);
+    match sample_compatibility(reference, decoded, reference.film_grain, decoded_grain) {
+        Compatibility::Exact { .. } => Ok(()),
+        Compatibility::Refused { .. } => {
+            Err("The reference and the AV2 output have incompatible sample domains.")
+        }
+    }
+}
+
+pub(crate) struct Reader {
+    file: File,
+    path: PathBuf,
+    id: FileId,
+    stamp: FileChangeStamp,
+    fingerprint: SourceFingerprint,
+    digest: SourceDigest,
+    domain: SampleDomain,
+    geometry: Geometry,
+    rate: Option<Rational>,
+    frames: u64,
+    row: Vec<u8>,
+}
+
+impl Reader {
+    pub(crate) fn open(
+        reference: &ExternalReference,
+        expected: Option<(SourceFingerprint, &SourceDigest)>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let path = reference.path.to_path_buf().map_err(|_| Error::Path)?;
+        let mut file = source::open_verified(&path).map_err(|error| {
+            if expected.is_some() {
+                Error::Changed
+            } else {
+                Error::Read(error)
+            }
+        })?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(Error::FileType);
+        }
+        let fingerprint = SourceFingerprint::of(&metadata);
+        if expected.is_some_and(|(expected, _)| fingerprint != expected) {
+            return Err(Error::Changed);
+        }
+        let stamp = FileChangeStamp::of(&metadata);
+        let id = FileId::of_file(&file, &path)?;
+        let mut hashed =
+            HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
+        let mut buffer = BufReader::new(&mut hashed);
+        let mut row = Vec::new();
+        let parsed = (|| {
+            let (domain, geometry, rate) = match &reference.format {
+                ReferenceFormat::Raw(layout) => raw(layout, reference.grain)?,
+                ReferenceFormat::Y4m => y4m(&mut buffer, reference.grain)?,
+            };
+            let payload = fingerprint
+                .len
+                .checked_sub(geometry.header_bytes)
+                .ok_or(Error::Changed)?;
+            let record = geometry.record_bytes();
+            let frames = payload / record;
+            if !payload.is_multiple_of(record)
+                || matches!(&reference.format, ReferenceFormat::Raw(layout) if frames != layout.frames)
+            {
+                return Err(Error::Layout(
+                    "The file length does not match the reference layout. Check the frame count and strides.",
+                ));
+            }
+            if frames == 0 {
+                return Err(Error::Layout(
+                    "Select a reference file with at least one complete frame.",
+                ));
+            }
+            let mut sent = Instant::now();
+            for ordinal in 0..frames {
+                geometry.read_record(&mut buffer, ordinal, &mut row, None, cancelled)?;
+                if sent.elapsed() >= Duration::from_millis(200) {
+                    progress(geometry.offset(ordinal + 1), fingerprint.len);
+                    sent = Instant::now();
+                }
+            }
+            Ok((domain, geometry, rate, frames))
+        })();
+        let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
+            // A changed file can fail layout validation before its digest is complete.
+            io::copy(&mut buffer, &mut io::sink()).map(|_| ())
+        } else {
+            Ok(())
+        };
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        source::still_verified(&path, &id, fingerprint, &file, stamp)
+            .map_err(|_| Error::Changed)?;
+        rest?;
+        let digest = hashed.finish();
+        if expected.is_some_and(|(_, want)| *want != digest) {
+            return Err(Error::Changed);
+        }
+        let (domain, geometry, rate, frames) = parsed?;
+        if digest.bytes != fingerprint.len {
+            return Err(Error::Changed);
+        }
+        Ok(Self {
+            file,
+            path,
+            id,
+            stamp,
+            fingerprint,
+            digest,
+            domain,
+            geometry,
+            rate,
+            frames,
+            row,
+        })
+    }
+
+    pub(crate) fn facts(&self) -> SideFacts {
+        SideFacts {
+            fingerprint: self.fingerprint,
+            digest: Some(self.digest.clone()),
+            outputs: Some(self.frames),
+            domain: Some(self.domain),
+            clock: self.rate.map_or(Clock::Absent, Clock::constant),
+            operating_points: Vec::new(),
+        }
+    }
+
+    pub(crate) const fn domain(&self) -> SampleDomain {
+        self.domain
+    }
+
+    pub(crate) const fn format(&self) -> PictureFormat {
+        self.geometry.format
+    }
+
+    pub(crate) const fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    pub(crate) fn time(&self, ordinal: u64) -> Option<MediaTime> {
+        let rate = self.rate?;
+        Some(MediaTime {
+            num: ordinal.checked_mul(u64::from(rate.den))?,
+            den: u64::from(rate.num),
+        })
+    }
+
+    pub(crate) fn second(&self) -> u64 {
+        self.rate.map_or(0, |rate| u64::from(rate.num / rate.den))
+    }
+
+    pub(crate) fn unchanged(&self) -> Result<(), Error> {
+        source::still_verified(
+            &self.path,
+            &self.id,
+            self.fingerprint,
+            &self.file,
+            self.stamp,
+        )
+        .map_err(|_| Error::Changed)
+    }
+
+    pub(crate) fn read_at(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<[Vec<u16>; 3], Error> {
+        if ordinal >= self.frames {
+            return Err(Error::Ordinal(ordinal));
+        }
+        self.unchanged()?;
+        self.file
+            .seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
+        let mut reader = BufReader::new(Checked::new(&mut self.file, cancelled));
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        let outcome = self.geometry.read_record(
+            &mut reader,
+            ordinal,
+            &mut self.row,
+            Some(&mut planes),
+            cancelled,
+        );
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.unchanged()?;
+        outcome?;
+        Ok(planes)
+    }
+}

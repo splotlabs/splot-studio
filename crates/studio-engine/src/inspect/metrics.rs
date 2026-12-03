@@ -40,10 +40,12 @@ use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 
+use super::compare::reference_refusal;
 use super::document::{Checked, HashReader, Refusal};
 use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
 use crate::job::Stop;
 use crate::picture::Frame;
+use crate::reference;
 use crate::source::{self, Selection, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
@@ -347,6 +349,26 @@ fn pairs(
         (_, DescribeInput::Source { source }) => {
             Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
         }
+        (_, DescribeInput::Reference { reference }) => {
+            let digest = identity
+                .a
+                .digest
+                .as_ref()
+                .ok_or_else(|| invalid("The comparison has no reference digest."))?;
+            let reader = reference::Reader::open(
+                reference,
+                Some((identity.a.fingerprint, digest)),
+                cancelled,
+                &mut |_, _| {},
+            )
+            .map_err(reference_refusal)?;
+            if reader.format() != request.format {
+                return Err(invalid(
+                    "The reference layout changed. Read the comparison again.",
+                ));
+            }
+            Pictures::Reference(Box::new(reader))
+        }
         (None, DescribeInput::Stream { .. }) => return Err(invalid("Side A has no file.")),
     };
     let DescribeInput::Stream { selection, .. } = &identity.b.input else {
@@ -360,6 +382,10 @@ fn pairs(
     let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
+        if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
+            reference::check_pair(reader.domain(), picture, identity.grain)
+                .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
+        }
         let sse = pair_error(
             &held_a.frame(Side::A, &request.format)?,
             &held_b.frame(Side::B, &request.format)?,
@@ -470,6 +496,7 @@ impl StreamFile {
 
 /// The pictures of one side in display order.
 enum Pictures<R: Read> {
+    Reference(Box<reference::Reader>),
     Source(Box<SourceSide>),
     Stream(Box<StreamSide<R>>),
 }
@@ -493,6 +520,12 @@ impl<R: Read> Pictures<R> {
                 return Err(cancelled_read());
             }
             let (at, held) = match self {
+                Self::Reference(reader) => {
+                    return reader
+                        .read_at(ordinal, cancelled)
+                        .map(Held::Planes)
+                        .map_err(reference_refusal);
+                }
                 Self::Source(source) => source.next()?,
                 Self::Stream(stream) => stream.next(cancelled)?,
             }
@@ -510,6 +543,7 @@ impl<R: Read> Pictures<R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
+            Self::Reference(reader) => reader.unchanged().map_err(reference_refusal),
             Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
             Self::Stream(_) => Ok(()),
         }

@@ -11,14 +11,16 @@
 //! outputs of the newest row stay in [`Pair`] for sample queries: at most
 //! two decoded frames, released when another kind of request arrives.
 
-use studio_domain::compare::{DifferenceHeader, PairContent, PairHeader, PairedOutput, Side};
+use studio_domain::compare::{
+    DifferenceHeader, PairContent, PairHeader, PairedOutput, SampleDomain, Side,
+};
 use studio_domain::preview::{
     GrainPolicy, PictureFailure, PictureHeader, PictureOptions, PictureTarget, SamplePlane,
     SamplePoint,
 };
 use studio_domain::protocol::{Command, Event};
 
-use super::{Context, Decoded, Display, Outcome, Previews, Request, Stopped, open, render};
+use super::{Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open, render};
 use crate::picture::{self, Frame};
 
 /// The outputs of side A and side B in one row.
@@ -30,6 +32,7 @@ struct Held {
     output: PairedOutput,
     grain: GrainPolicy,
     decoded: Decoded,
+    reference: Option<SampleDomain>,
 }
 
 /// The decoded outputs of the newest row, side A then side B.
@@ -46,6 +49,24 @@ impl Pair {
                 *held = None;
             }
         }
+    }
+
+    fn check_reference_domains(&self, grain: GrainPolicy) -> Outcome<()> {
+        let [Some(a), Some(b)] = &self.0 else {
+            return Ok(());
+        };
+        if b.reference.is_some() {
+            return Err(invalid("The external reference must be on side A."));
+        }
+        if let Some(domain) = a.reference {
+            let picture = match &b.decoded {
+                Decoded::Picture(picture) => picture,
+                Decoded::Document(document) => &document.picture,
+                Decoded::Planes { .. } => return Err(invalid("Side B must be an AV2 stream.")),
+            };
+            crate::reference::check_pair(domain, picture, grain).map_err(incomparable)?;
+        }
+        Ok(())
     }
 
     fn frame(&self, side: Side) -> Outcome<Frame<'_>> {
@@ -169,7 +190,12 @@ impl Previews {
         let decoded = entry.target.decode_at(context, output.ordinal, grain)?;
         context.check()?;
         entry.target.check_document()?;
+        let reference = match &entry.target {
+            Target::Reference(reference) => Some(reference.reader.domain()),
+            _ => None,
+        };
         self.pair.0[slot] = Some(Held {
+            reference,
             output: output.clone(),
             grain,
             decoded,
@@ -266,6 +292,7 @@ impl Previews {
                 let grain = display.options.grain;
                 of_side(Side::A, self.hold(context, Side::A, a, grain))?;
                 of_side(Side::B, self.hold(context, Side::B, b, grain))?;
+                self.pair.check_reference_domains(grain)?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
                 let (minuend, subtrahend) = planes(&first, &second, plane)?;
@@ -334,6 +361,7 @@ impl Previews {
         };
         let (a, b) = (value(Side::A)?, value(Side::B)?);
         let difference = if difference {
+            self.pair.check_reference_domains(grain)?;
             let first = self.pair.frame(Side::A)?;
             let second = self.pair.frame(Side::B)?;
             let (minuend, subtrahend) = planes(&first, &second, point.plane)?;

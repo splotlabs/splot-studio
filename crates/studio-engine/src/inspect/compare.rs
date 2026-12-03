@@ -33,6 +33,7 @@ use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
+use crate::reference::{self, Reader};
 use crate::source::{self, Selection};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
@@ -45,13 +46,7 @@ pub(super) fn describe(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
-    let facts = match input {
-        DescribeInput::Source { source } => describe_source(source),
-        DescribeInput::Stream { path, selection } => {
-            describe_stream(path, *selection, cancelled, progress)
-        }
-    };
-    match facts {
+    match read_facts(input, cancelled, progress) {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             facts: Box::new(facts),
@@ -61,6 +56,37 @@ pub(super) fn describe(
             message: refusal.message,
         },
     }
+}
+
+pub(super) fn read_facts(
+    input: &DescribeInput,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SideFacts, Refusal> {
+    match input {
+        DescribeInput::Source { source } => describe_source(source),
+        DescribeInput::Stream { path, selection } => {
+            describe_stream(path, *selection, cancelled, progress)
+        }
+        DescribeInput::Reference { reference } => {
+            Reader::open(reference, None, cancelled, progress)
+                .map(|reader| reader.facts())
+                .map_err(reference_refusal)
+        }
+    }
+}
+
+pub(super) fn reference_refusal(error: reference::Error) -> Refusal {
+    let code = match error {
+        reference::Error::Path | reference::Error::Ordinal(_) => AnalysisFailure::InvalidRequest,
+        reference::Error::Changed => AnalysisFailure::SourceChanged,
+        reference::Error::Cancelled => AnalysisFailure::Cancelled,
+        reference::Error::Read(_) | reference::Error::FileType => AnalysisFailure::Io,
+        reference::Error::Layout(_) | reference::Error::Y4m(_) | reference::Error::Sample(_) => {
+            AnalysisFailure::Unsupported
+        }
+    };
+    Refusal::new(code, error.to_string())
 }
 
 fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
@@ -321,22 +347,9 @@ impl Pass {
         if let Some(clock) = &mut self.clock {
             clock.push(picture.provenance().display.user_data);
         }
-        let Some(info) = picture_info(picture) else {
+        let Some(found) = picture_domain(picture) else {
             self.varies = true;
             return;
-        };
-        let color = info.color;
-        let found = SampleDomain {
-            width: info.y.width,
-            height: info.y.height,
-            bit_depth: info.bit_depth,
-            chroma: info.chroma,
-            primaries: color.map(|c| c.primaries),
-            transfer: color.map(|c| c.transfer),
-            matrix: color.map(|c| c.matrix),
-            full_range: color.map(|c| c.full_range),
-            chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
-            film_grain: info.film_grain,
         };
         let domain = self.domain.get_or_insert(found);
         domain.film_grain |= found.film_grain;
@@ -345,6 +358,24 @@ impl Pass {
             ..found
         } != *domain;
     }
+}
+
+/// The numerical sample domain of one decoded output.
+pub(crate) fn picture_domain(picture: &Picture) -> Option<SampleDomain> {
+    let info = picture_info(picture)?;
+    let color = info.color;
+    Some(SampleDomain {
+        width: info.y.width,
+        height: info.y.height,
+        bit_depth: info.bit_depth,
+        chroma: info.chroma,
+        primaries: color.map(|c| c.primaries).filter(|&value| value != 2),
+        transfer: color.map(|c| c.transfer).filter(|&value| value != 2),
+        matrix: color.map(|c| c.matrix).filter(|&value| value != 2),
+        full_range: color.map(|c| c.full_range),
+        chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
+        film_grain: info.film_grain,
+    })
 }
 
 #[cfg(test)]

@@ -846,7 +846,7 @@ impl Seek for Input {
 }
 
 /// Every layout the pinned encoder takes; each is tested end to end.
-fn chroma(format: PixelFormat) -> ChromaLayout {
+pub(crate) fn chroma(format: PixelFormat) -> ChromaLayout {
     match format {
         PixelFormat::Monochrome => ChromaLayout::Monochrome,
         PixelFormat::Yuv420 => ChromaLayout::Yuv420,

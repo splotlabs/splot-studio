@@ -24,7 +24,7 @@ use studio_domain::compare::metrics::{
     MetricReportFormat, MetricRequest, MetricRow, PictureFormat, Psnr, SampleError, Scope, Scores,
     plane_names, policy, scope,
 };
-use studio_domain::compare::{AlignmentBasis, DescribeInput, InputIdentity};
+use studio_domain::compare::{AlignmentBasis, DescribeInput, InputIdentity, ReferenceFormat};
 use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
@@ -85,6 +85,14 @@ enum Input<'a> {
         bytes: u64,
         modified: Option<(i64, u32)>,
         video_stream: u32,
+    },
+    Reference {
+        name: String,
+        bytes: u64,
+        modified: Option<(i64, u32)>,
+        sha256: Option<&'a str>,
+        grain: GrainPolicy,
+        layout: &'a ReferenceFormat,
     },
     Stream {
         name: String,
@@ -224,6 +232,17 @@ fn input(identity: &InputIdentity) -> Input<'_> {
             modified,
             video_stream: source.video_stream,
         },
+        DescribeInput::Reference { reference } => Input::Reference {
+            name: name(&reference.path),
+            bytes,
+            modified,
+            sha256: identity
+                .digest
+                .as_ref()
+                .map(|digest| digest.sha256.as_str()),
+            grain: reference.grain,
+            layout: &reference.format,
+        },
         DescribeInput::Stream { path, selection } => Input::Stream {
             name: name(path),
             bytes,
@@ -343,11 +362,7 @@ pub(super) fn export(
 /// A report never takes the place of an input.
 fn check_inputs(request: &MetricRequest, destination: &Path) -> Result<(), Stop> {
     for identity in [&request.identity.a, &request.identity.b] {
-        let (DescribeInput::Source {
-            source: studio_domain::preview::SourceRef { path, .. },
-        }
-        | DescribeInput::Stream { path, .. }) = &identity.input;
-        if let Ok(path) = path.to_path_buf() {
+        if let Ok(path) = identity.input.path().to_path_buf() {
             check_source_slot(&path, destination)?;
         }
     }

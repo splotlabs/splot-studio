@@ -18,7 +18,7 @@
 
 mod batch;
 pub(crate) mod blocks;
-mod compare;
+pub(crate) mod compare;
 pub mod document;
 mod identity;
 mod layers;

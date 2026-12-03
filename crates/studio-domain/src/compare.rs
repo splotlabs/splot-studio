@@ -6,8 +6,8 @@
 //!
 //! A [`ComparisonSetup`] names two immutable inputs and the policy the user
 //! chose. Side B is always an AV2 stream. Side A is another AV2 stream or the
-//! source that the encode job of side B read. No other source can be paired:
-//! a bitstream does not identify its original source.
+//! source that the encode job of side B read. It can also be an independently
+//! produced sample file with an explicit layout and alignment policy.
 //!
 //! The engine describes each side as [`SideFacts`]. [`ComparisonSession::resolve`]
 //! checks the facts against the encode provenance and refuses a pair whose
@@ -33,6 +33,7 @@ mod config;
 pub mod metrics;
 mod pictures;
 mod position;
+mod reference;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -49,6 +50,9 @@ pub use self::pictures::{
     PairHeader, PairedOutput,
 };
 pub use self::position::Position;
+pub use self::reference::{
+    ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat, ReferencePlane,
+};
 
 use crate::analysis::SourceDigest;
 use crate::job::{
@@ -178,6 +182,8 @@ pub enum Reference {
     EncodeSource,
     /// Another AV2 stream.
     Stream(StreamInput),
+    /// A local sample file supplied as the reference.
+    External(ExternalReference),
 }
 
 /// How output ordinals of side A map to those of side B.
@@ -219,6 +225,11 @@ pub enum DescribeInput {
         /// The source.
         source: SourceRef,
     },
+    /// A supplied reference, checked against its declared layout.
+    Reference {
+        /// The local sample file and layout.
+        reference: ExternalReference,
+    },
     /// An AV2 stream, decoded once from its first byte to its last.
     Stream {
         /// The local file.
@@ -226,6 +237,18 @@ pub enum DescribeInput {
         /// The decoder operating point.
         selection: LayerDecodeSelection,
     },
+}
+
+impl DescribeInput {
+    /// The local file this input names.
+    #[must_use]
+    pub const fn path(&self) -> &WirePath {
+        match self {
+            Self::Source { source } => &source.path,
+            Self::Reference { reference } => &reference.path,
+            Self::Stream { path, .. } => path,
+        }
+    }
 }
 
 impl ComparisonSetup {
@@ -258,6 +281,9 @@ impl ComparisonSetup {
         match (side, &self.a) {
             (Side::B, _) => Ok(stream(&self.b)),
             (Side::A, Reference::Stream(input)) => Ok(stream(input)),
+            (Side::A, Reference::External(reference)) => Ok(DescribeInput::Reference {
+                reference: reference.clone(),
+            }),
             (Side::A, Reference::EncodeSource) => self
                 .b
                 .encode
@@ -275,7 +301,7 @@ impl ComparisonSetup {
         match (side, &self.a) {
             (Side::B, _) => self.b.encode.as_deref(),
             (Side::A, Reference::Stream(input)) => input.encode.as_deref(),
-            (Side::A, Reference::EncodeSource) => None,
+            (Side::A, Reference::EncodeSource | Reference::External(_)) => None,
         }
     }
 
@@ -285,6 +311,7 @@ impl ComparisonSetup {
         let b = &self.b.encode.as_ref()?.source;
         match &self.a {
             Reference::EncodeSource => Some(b),
+            Reference::External(_) => None,
             Reference::Stream(input) => {
                 let a = &input.encode.as_ref()?.source;
                 (a == b).then_some(b)
@@ -362,6 +389,9 @@ pub enum PairingRefusal {
     /// The engine did not count the outputs of a stream.
     #[error("The output count of side {0} is unknown.")]
     Uncounted(Side),
+    /// The engine did not verify the reference identity and layout.
+    #[error("Read the complete reference file and its layout again.")]
+    UnverifiedReference,
 }
 
 /// The inputs that evidence was computed from, and the policy it used.
@@ -486,6 +516,11 @@ impl ComparisonSession {
         published(Side::B, &setup.b, &b)?;
         match &setup.a {
             Reference::Stream(input) => published(Side::A, input, &a)?,
+            Reference::External(_) => {
+                if a.digest.is_none() || a.outputs.is_none() || a.domain.is_none() {
+                    return Err(PairingRefusal::UnverifiedReference);
+                }
+            }
             Reference::EncodeSource => {
                 let encode = setup.b.encode.as_ref().ok_or(PairingRefusal::NoEncode)?;
                 // A source that counts its frames must still hold the frames the job read.
@@ -556,43 +591,13 @@ impl ComparisonSession {
                 .collect();
             return Compatibility::Refused { reasons };
         };
-        let grain =
+        let decoded_grain =
             |domain: SampleDomain| domain.film_grain && self.setup.grain == GrainPolicy::Apply;
-        let fixed = [
-            (DomainProperty::Width, a.width == b.width),
-            (DomainProperty::Height, a.height == b.height),
-            (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
-            (DomainProperty::Chroma, a.chroma == b.chroma),
-            (DomainProperty::Grain, grain(a) == grain(b)),
-        ];
-        let declared = [
-            (DomainProperty::Primaries, same(a.primaries, b.primaries)),
-            (DomainProperty::Transfer, same(a.transfer, b.transfer)),
-            (DomainProperty::Matrix, same(a.matrix, b.matrix)),
-            (DomainProperty::Range, same(a.full_range, b.full_range)),
-            (
-                DomainProperty::ChromaPosition,
-                same(a.chroma_position, b.chroma_position),
-            ),
-        ];
-        let reasons: Vec<_> = fixed
-            .into_iter()
-            .map(|(property, equal)| (property, Some(equal)))
-            .chain(declared)
-            .filter(|(_, equal)| *equal == Some(false))
-            .map(|(property, _)| DomainMismatch::Differs(property))
-            .collect();
-        if reasons.is_empty() {
-            Compatibility::Exact {
-                undeclared: declared
-                    .into_iter()
-                    .filter(|(_, equal)| equal.is_none())
-                    .map(|(property, _)| property)
-                    .collect(),
-            }
-        } else {
-            Compatibility::Refused { reasons }
-        }
+        let reference_grain = match &self.setup.a {
+            Reference::External(reference) => reference.grain == GrainPolicy::Apply,
+            _ => decoded_grain(a),
+        };
+        sample_compatibility(a, b, reference_grain, decoded_grain(b))
     }
 
     fn track(&self, side: Side) -> Track<'_> {
@@ -652,6 +657,51 @@ impl ComparisonSession {
                 b: b.is_some(),
             },
         }
+    }
+}
+
+/// Compares two observed sample domains under their selected grain variants.
+#[must_use]
+pub fn sample_compatibility(
+    a: SampleDomain,
+    b: SampleDomain,
+    grain_a: bool,
+    grain_b: bool,
+) -> Compatibility {
+    let fixed = [
+        (DomainProperty::Width, a.width == b.width),
+        (DomainProperty::Height, a.height == b.height),
+        (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
+        (DomainProperty::Chroma, a.chroma == b.chroma),
+        (DomainProperty::Grain, grain_a == grain_b),
+    ];
+    let declared = [
+        (DomainProperty::Primaries, same(a.primaries, b.primaries)),
+        (DomainProperty::Transfer, same(a.transfer, b.transfer)),
+        (DomainProperty::Matrix, same(a.matrix, b.matrix)),
+        (DomainProperty::Range, same(a.full_range, b.full_range)),
+        (
+            DomainProperty::ChromaPosition,
+            same(a.chroma_position, b.chroma_position),
+        ),
+    ];
+    let reasons: Vec<_> = fixed
+        .into_iter()
+        .map(|(property, equal)| (property, Some(equal)))
+        .chain(declared)
+        .filter(|(_, equal)| *equal == Some(false))
+        .map(|(property, _)| DomainMismatch::Differs(property))
+        .collect();
+    if reasons.is_empty() {
+        Compatibility::Exact {
+            undeclared: declared
+                .into_iter()
+                .filter(|(_, equal)| equal.is_none())
+                .map(|(property, _)| property)
+                .collect(),
+        }
+    } else {
+        Compatibility::Refused { reasons }
     }
 }
 
