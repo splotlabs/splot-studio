@@ -407,7 +407,7 @@ impl Session {
         self.sync_metrics();
         self.persist_view();
         outcome.compare |= self.compare.take_dirty() | self.metrics.take_dirty();
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         outcome
     }
 

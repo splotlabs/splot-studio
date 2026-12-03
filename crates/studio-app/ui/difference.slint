@@ -1,0 +1,90 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+import { ActionButton, Caption, PanelCard } from "controls.slint";
+import { Tokens } from "tokens.slint";
+
+export global FirstDifference {
+    in property <bool> can-start;
+    in property <bool> can-stop;
+    in property <bool> can-jump;
+    in property <bool> can-analyze-a;
+    in property <bool> can-analyze-b;
+    in property <bool> return-available;
+    in property <string> message;
+    in property <string> unavailable;
+    callback start();
+    callback stop();
+    callback jump();
+    callback analyze(int);
+    callback return-to-compare();
+}
+
+export component FirstDifferencePanel inherits PanelCard {
+    VerticalLayout {
+        padding: Tokens.space-3;
+        spacing: Tokens.space-2;
+
+        HorizontalLayout {
+            alignment: start;
+            spacing: Tokens.space-2;
+
+            ActionButton {
+                text: "Find First Difference";
+                enabled: FirstDifference.can-start;
+                description: "Scan the aligned outputs in native sample order.";
+                clicked => { FirstDifference.start(); }
+            }
+
+            ActionButton {
+                text: "Stop Scan";
+                enabled: FirstDifference.can-stop;
+                clicked => { FirstDifference.stop(); }
+            }
+        }
+
+        if FirstDifference.unavailable != "": Caption {
+            text: FirstDifference.unavailable;
+            wrap: word-wrap;
+        }
+
+        if FirstDifference.message != "": Caption {
+            text: FirstDifference.message;
+            wrap: word-wrap;
+            accessible-role: text;
+            accessible-live-region: FirstDifference.can-stop ? off : polite;
+        }
+
+        if FirstDifference.can-jump: VerticalLayout {
+            spacing: Tokens.space-2;
+
+            HorizontalLayout {
+                alignment: start;
+                spacing: Tokens.space-2;
+
+                ActionButton {
+                    text: "Select Sample";
+                    description: "Show the aligned outputs at the differing sample.";
+                    clicked => { FirstDifference.jump(); }
+                }
+
+                if FirstDifference.can-analyze-a: ActionButton {
+                    text: "Open A in Analyze";
+                    description: "Inspect side A at this output and sample.";
+                    clicked => { FirstDifference.analyze(0); }
+                }
+
+                if FirstDifference.can-analyze-b: ActionButton {
+                    text: "Open B in Analyze";
+                    description: "Inspect side B at this output and sample.";
+                    clicked => { FirstDifference.analyze(1); }
+                }
+            }
+
+            Caption {
+                text: "The first differing output sample is not necessarily the first causal decoder error.";
+                wrap: word-wrap;
+            }
+        }
+    }
+}

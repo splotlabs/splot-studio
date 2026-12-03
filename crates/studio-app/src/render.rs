@@ -47,7 +47,7 @@ use crate::ui::{
 use crate::workspace::Workspace;
 
 pub use analysis::render_analysis;
-pub use compare::{render_compare, render_compare_actions};
+pub use compare::{render_compare, render_compare_actions, render_first_difference};
 pub use compare_pictures::render_compare_pictures;
 pub use decisions::render_decisions;
 pub use experiment::render_experiment;

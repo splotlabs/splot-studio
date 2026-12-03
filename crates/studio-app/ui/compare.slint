@@ -8,6 +8,7 @@
 
 import { CheckBox, ComboBox, ScrollView, SpinBox, TextEdit } from "std-widgets.slint";
 import { ActionButton, Caption, Label, PanelCard, SectionTitle, StatusBadge, Tone } from "controls.slint";
+import { FirstDifferencePanel } from "difference.slint";
 import { MetricsSection } from "metrics.slint";
 import { ComparePictures, ComparePicturesPanel } from "compare-pictures.slint";
 import { Tokens } from "tokens.slint";
@@ -499,6 +500,8 @@ export component CompareView inherits ScrollView {
             wrap: word-wrap;
             accessible-role: text;
         }
+
+        if !root.focus-active && Comparison.state == CompareState.ready: FirstDifferencePanel { }
 
         if Comparison.state == CompareState.ready && ComparePictures.available: PanelCard {
             VerticalLayout {

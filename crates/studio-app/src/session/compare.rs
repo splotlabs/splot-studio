@@ -11,7 +11,7 @@ use std::time::Instant;
 use studio_domain::compare::{AlignmentBasis, ComparisonSetup, Reference, Side, StreamInput};
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::preview::GrainPolicy;
+use studio_domain::preview::{GrainPolicy, SamplePoint};
 use studio_domain::protocol::Command;
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, UiEffect, Workspace, ending_text};
@@ -42,7 +42,7 @@ impl Session {
     /// queue changes.
     pub fn compare_input(&mut self, input: Input, now: Instant) -> Outcome {
         let mut outcome = self.compare_edit(input, now);
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         outcome
     }
 
@@ -202,12 +202,29 @@ impl Session {
     /// and selects its output of the selected row. A document of that file
     /// is used again. Nothing of the comparison changes.
     fn analyze_compared(&mut self, side: Side, now: Instant) -> Outcome {
-        let (Ok(output), Status::Ready(session)) =
-            (self.compare_actions(side).analyze, self.compare.status())
-        else {
+        let Ok(output) = self.compare_actions(side).analyze else {
             return Outcome::nothing();
         };
-        let Some(input) = stream_of(&session.setup, side) else {
+        self.analyze_compared_at(side, output, None, now)
+    }
+
+    pub(super) fn compared_stream(&self, side: Side) -> Option<&StreamInput> {
+        let Status::Ready(compared) = self.compare.status() else {
+            return None;
+        };
+        stream_of(&compared.setup, side)
+    }
+
+    pub(super) fn analyze_compared_at(
+        &mut self,
+        side: Side,
+        output: u64,
+        sample: Option<(SamplePoint, GrainPolicy)>,
+        now: Instant,
+    ) -> Outcome {
+        let (Some(input), Status::Ready(session)) =
+            (self.compared_stream(side), self.compare.status())
+        else {
             return Outcome::nothing();
         };
         let Ok(path) = input.path.to_path_buf() else {
@@ -217,18 +234,31 @@ impl Session {
             Side::A => &session.a,
             Side::B => &session.b,
         };
-        let target = OutputTarget::new(
-            output,
-            input.selection,
-            facts.fingerprint,
-            facts.digest.clone(),
-        );
+        let selection = input.selection;
+        let digest = facts.digest.clone();
+        let mut target = OutputTarget::new(output, selection, facts.fingerprint, digest.clone());
         let origin = self
             .state
             .publisher(input)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
+        if let Some((point, grain)) = sample {
+            target.set_sample_view(grain, super::difference::plane_surface(point.plane));
+        }
         let effects = self.analysis.open_output(&path, origin, target);
+        if let Some((point, grain)) = sample
+            && let Some(digest) = digest
+            && let Some(doc) = self.analysis.shown().filter(|doc| doc.path() == path)
+        {
+            self.set_mismatch_analysis_sample(super::difference::AnalyzeSample {
+                document: doc.id(),
+                digest,
+                selection,
+                output,
+                point,
+                grain,
+            });
+        }
         self.send_inspect(effects);
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
         self.persist_view();
@@ -285,7 +315,7 @@ impl Session {
         });
         let effects = self.compare.pick(side, input);
         let mut outcome = self.perform_compare(effects);
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         outcome
     }
 
@@ -314,7 +344,7 @@ impl Session {
             _ => return Outcome::nothing(),
         };
         let mut outcome = self.perform_compare(effects);
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         outcome
     }
 
@@ -323,7 +353,7 @@ impl Session {
     pub(super) fn stop_compare_check(&mut self) -> Outcome {
         let effects = self.compare.stop_check();
         let mut outcome = self.perform_compare(effects);
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         outcome
     }
 

@@ -12,9 +12,10 @@
 
 use std::path::Path;
 
-use studio_domain::analysis::{DocumentSummary, Row, SourceDigest};
+use studio_domain::analysis::{DocumentSummary, Row, ScanOutcome, SourceDigest};
 use studio_domain::job::SourceFingerprint;
 use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineTarget;
 
 use super::document::{same_file, whole_digest};
@@ -112,6 +113,7 @@ pub struct OutputTarget {
     pub digest: Option<SourceDigest>,
     /// Studio started the timeline build for this target.
     pub(super) building: bool,
+    sample_view: Option<(GrainPolicy, PictureSurface)>,
 }
 
 impl OutputTarget {
@@ -120,6 +122,7 @@ impl OutputTarget {
     fn read_in(&self, summary: &DocumentSummary) -> bool {
         match (&self.digest, whole_digest(summary)) {
             (Some(then), Some(now)) => then == now,
+            _ if self.sample_view.is_some() => false,
             _ => same_file(self.fingerprint, summary.fingerprint),
         }
     }
@@ -139,7 +142,12 @@ impl OutputTarget {
             fingerprint,
             digest,
             building: false,
+            sample_view: None,
         }
+    }
+
+    pub(crate) fn set_sample_view(&mut self, grain: GrainPolicy, surface: PictureSurface) {
+        self.sample_view = Some((grain, surface));
     }
 }
 
@@ -165,7 +173,10 @@ impl Analysis {
         // `open` refuses a document over the limit and says so.
         if let Some(at) = self.document_of(path) {
             let doc = &mut self.documents[at];
-            let older = matches!(&doc.phase, Phase::Open(summary) if !target.read_in(summary));
+            let older = matches!(&doc.phase, Phase::Open(summary)
+                if !target.read_in(summary)
+                    && (summary.outcome != ScanOutcome::Scanning
+                        || !same_file(target.fingerprint, summary.fingerprint)));
             doc.output_target = Some(target);
             if older {
                 doc.notice = None;
@@ -197,7 +208,18 @@ impl Analysis {
                 return;
             }
         };
-        let problem = if !target.read_in(summary) {
+        let matches = target.read_in(summary);
+        if target.sample_view.is_some() && !matches && summary.outcome == ScanOutcome::Scanning {
+            return;
+        }
+        if matches && let Some((grain, surface)) = target.sample_view {
+            (doc.grain, doc.surface, doc.zoom) = (grain, surface, 0);
+            if doc.layers.select(target.selection) {
+                self.invalidate_timeline_policy(at, out);
+            }
+        }
+        let doc = &mut self.documents[at];
+        let problem = if !matches {
             Some(format!(
                 "The file changed after Compare read it. Studio did not select output {output}."
             ))

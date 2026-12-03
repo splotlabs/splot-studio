@@ -7,11 +7,12 @@ use std::rc::Rc;
 use std::time::Instant;
 
 use slint::{ComponentHandle, TimerMode};
+use studio_domain::compare::Side;
 
 use super::{Controller, RESIZE_SETTLE, with};
 use crate::compare::pictures::Input;
 use crate::session::{Outcome, Session};
-use crate::ui::AppWindow;
+use crate::ui::{AppWindow, FirstDifference};
 
 impl Controller {
     fn compare(self: &Rc<Self>, act: impl FnOnce(&mut Session) -> Outcome) {
@@ -26,6 +27,8 @@ impl Controller {
         if pair {
             crate::render_compare(window, session.compare());
             crate::render_metrics(window, session.compare(), session.metrics());
+            crate::render_first_difference(window, session);
+            crate::render_investigation(window, session);
         }
         if pictures {
             crate::render_compare_pictures(window, session.compare_pictures());
@@ -41,6 +44,7 @@ impl Controller {
                 ctl.compare(|session| session.compare_input(input, Instant::now()));
             });
         });
+        self.wire_first_difference(window);
         let weak = Rc::downgrade(self);
         crate::bind_compare_pictures(window, move |input| {
             with(&weak, |ctl| {
@@ -62,6 +66,33 @@ impl Controller {
                     return;
                 }
                 ctl.compare(|session| session.compare_pictures_input(input));
+            });
+        });
+    }
+
+    fn wire_first_difference(self: &Rc<Self>, window: &AppWindow) {
+        let controls = window.global::<FirstDifference>();
+        let weak = Rc::downgrade(self);
+        controls.on_start(move || with(&weak, |ctl| ctl.compare(Session::find_first_difference)));
+        let weak = Rc::downgrade(self);
+        controls.on_stop(move || with(&weak, |ctl| ctl.compare(Session::stop_first_difference)));
+        let weak = Rc::downgrade(self);
+        controls.on_jump(move || with(&weak, |ctl| ctl.compare(Session::jump_to_first_difference)));
+        let weak = Rc::downgrade(self);
+        controls.on_analyze(move |side| {
+            let side = match side {
+                0 => Side::A,
+                1 => Side::B,
+                _ => return,
+            };
+            with(&weak, |ctl| {
+                ctl.compare(|session| session.analyze_mismatch(side, Instant::now()))
+            });
+        });
+        let weak = Rc::downgrade(self);
+        controls.on_return_to_compare(move || {
+            with(&weak, |ctl| {
+                ctl.compare(|session| session.return_to_mismatch_comparison(Instant::now()))
             });
         });
     }

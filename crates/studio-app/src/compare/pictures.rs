@@ -910,6 +910,35 @@ impl Pictures {
         }
     }
 
+    /// Select one row and native sample before requesting a new picture.
+    pub(crate) fn select_mismatch_sample(
+        &mut self,
+        position: Position,
+        point: SamplePoint,
+    ) -> Vec<Effect> {
+        let Some(row) = self
+            .mapping()
+            .and_then(|mapping| mapping.index_of(position))
+        else {
+            return Vec::new();
+        };
+        if !self.point_is_valid(point) {
+            return Vec::new();
+        }
+        self.row = row;
+        self.surface = match point.plane {
+            SamplePlane::Y => PictureSurface::Y,
+            SamplePlane::U => PictureSurface::U,
+            SamplePlane::V => PictureSurface::V,
+        };
+        self.sample = Some(Sample {
+            point,
+            state: SampleState::Wanted,
+        });
+        self.apply_zoom_with_anchor(self.zoom, Some((point.x, point.y)), (0.5, 0.5));
+        self.pump()
+    }
+
     fn select(&mut self, row: u64) -> Vec<Effect> {
         let row = row.min(self.rows().saturating_sub(1));
         if row != self.row {

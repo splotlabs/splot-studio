@@ -13,7 +13,7 @@ use studio_domain::blocks::{
     BlockTransformDetails, BlockTransformId, BlockTree, MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
 };
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::preview::{SamplePlane, SampleRect};
+use studio_domain::preview::{SamplePlane, SamplePoint, SampleRect};
 use studio_domain::protocol::Command;
 
 use super::block_cache::{
@@ -692,6 +692,30 @@ impl Analysis {
         out
     }
 
+    /// Selects the coding block that owns a native sample in this output.
+    pub(crate) fn select_mismatch_block(
+        &mut self,
+        picture: Option<BlockPicture>,
+        point: SamplePoint,
+        view: Option<HistoryView>,
+    ) -> Vec<Effect> {
+        // The Tools map contains coding records, so a partition cannot stand
+        // in for a missing coding block.
+        let mut out = self.change_overlay(BlockOverlayInput::Mode(5), picture, None, view);
+        let plane = match point.plane {
+            SamplePlane::Y => 1,
+            SamplePlane::U => 2,
+            SamplePlane::V => 3,
+        };
+        out.extend(self.change_overlay(BlockOverlayInput::Plane(plane), picture, None, view));
+        if let Some(coordinate) = picture.and_then(|picture| picture.viewport.native_point(point)) {
+            self.pick_overlay(picture, Some(coordinate), view, &mut out);
+        } else {
+            self.overlay.notice = Some("This output has no block evidence for the sample.".into());
+        }
+        out
+    }
+
     fn pick_overlay(
         &mut self,
         picture: Option<BlockPicture>,
@@ -1165,6 +1189,22 @@ mod tests {
 
     use super::*;
     use crate::preview::BlockViewport;
+
+    #[test]
+    fn mismatch_without_block_evidence_has_no_selection() {
+        let mut analysis = Analysis::new();
+        let point = SamplePoint {
+            plane: SamplePlane::Y,
+            x: 17,
+            y: 9,
+        };
+        assert!(analysis.select_mismatch_block(None, point, None).is_empty());
+        assert_eq!(analysis.selected_block(), None);
+        assert_eq!(
+            analysis.overlay().notice.as_deref(),
+            Some("This output has no block evidence for the sample.")
+        );
+    }
 
     fn test_viewport() -> BlockViewport {
         let header = PictureHeader {

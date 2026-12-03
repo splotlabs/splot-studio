@@ -5,7 +5,8 @@
 
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
-    OutputEvent, PictureHeader, PictureTarget, PictureView, SamplePlane, SampleRect,
+    GrainPolicy, OutputEvent, PictureHeader, PictureTarget, PictureView, SamplePlane, SamplePoint,
+    SampleRect,
 };
 
 use super::{Preview, plane, plane_rect, position_from_paint, subsampling};
@@ -32,6 +33,25 @@ impl Preview {
             selection,
             viewport: BlockViewport::from_header(header)?,
         })
+    }
+
+    /// Whether the paused view shows the requested output and native plane.
+    pub(crate) fn shows_mismatch_sample(
+        &self,
+        id: u64,
+        output: u64,
+        point: SamplePoint,
+        grain: GrainPolicy,
+    ) -> bool {
+        self.can_sample()
+            && self
+                .block_picture_header()
+                .is_some_and(|(header, document, _)| {
+                    document == id
+                        && output.checked_add(1) == Some(header.frame)
+                        && plane(header.options.surface) == point.plane
+                        && header.options.grain == grain
+                })
     }
 
     /// Convert a click into a point in the displayed frame's coded luma grid.
@@ -148,11 +168,26 @@ impl BlockViewport {
         height: i32,
     ) -> Option<(u32, u32)> {
         let (x, y) = position_from_paint(header, x, y, width, height)?;
+        self.native_point(SamplePoint {
+            plane: self.plane,
+            x,
+            y,
+        })
+    }
+
+    /// Return the coded luma point for a sample of the visible plane.
+    pub(crate) fn native_point(self, point: SamplePoint) -> Option<(u32, u32)> {
+        if point.plane != self.plane
+            || point.x >= self.visible_plane.width
+            || point.y >= self.visible_plane.height
+        {
+            return None;
+        }
         let (sx, sy) = self.scale;
-        Some((
-            self.visible_plane.x.checked_add(x)?.checked_mul(sx)?,
-            self.visible_plane.y.checked_add(y)?.checked_mul(sy)?,
-        ))
+        let x = self.visible_plane.x.checked_add(point.x)?.checked_mul(sx)?;
+        let y = self.visible_plane.y.checked_add(point.y)?.checked_mul(sy)?;
+        // An edge chroma sample can share luma positions outside the visible crop.
+        Some((x.max(self.visible_luma.x), y.max(self.visible_luma.y)))
     }
 
     /// Project geometry that intersects the crop. The stage clips the outline

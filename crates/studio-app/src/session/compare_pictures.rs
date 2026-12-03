@@ -6,6 +6,7 @@
 //! it and releases its decoders and pictures.
 
 use studio_domain::compare::Position;
+use studio_domain::preview::SamplePoint;
 use studio_domain::protocol::{Event, ProtocolError};
 
 use super::{Delivery, Outcome, Role, Route, Session, Workspace, ending_text};
@@ -43,6 +44,21 @@ impl Session {
         self.run_compare_pictures(effects)
     }
 
+    /// Selects one aligned output pair and its native sample together.
+    pub(super) fn select_mismatch_sample(
+        &mut self,
+        position: Position,
+        point: SamplePoint,
+    ) -> Outcome {
+        let effects = self
+            .compare_pictures
+            .select_mismatch_sample(position, point);
+        let mut outcome = self.run_compare_pictures(effects);
+        self.metrics.follow(self.compare_pictures.position());
+        outcome.compare |= self.metrics.take_dirty();
+        outcome
+    }
+
     /// The user did something in the picture area of Compare.
     pub fn compare_pictures_input(&mut self, input: Input) -> Outcome {
         if self.shut_down {
@@ -61,15 +77,16 @@ impl Session {
     }
 
     /// Brings the picture area up to date with the pair and the workspace.
-    /// Returns whether the area changed.
-    pub(super) fn sync_compare_pictures(&mut self) -> bool {
+    pub(super) fn sync_compare_pictures(&mut self) -> Outcome {
         let session = match self.compare.status() {
             Status::Ready(session) => Some(session),
             _ => None,
         };
         let visible = self.state.workspace() == Workspace::Compare;
         let effects = self.compare_pictures.sync(session, visible);
-        self.run_compare_pictures(effects).pictures
+        let mut outcome = self.run_compare_pictures(effects);
+        outcome.merge(self.sync_first_difference());
+        outcome
     }
 
     pub(super) fn deliver_compare_pictures(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
@@ -152,6 +169,7 @@ impl Session {
                 // A check that read the files before this change cannot clear it.
                 self.compare.change_found();
             }
+            outcome.merge(self.sync_first_difference());
             // The measurement of a changed file is not valid from now on.
             let identity = match self.compare.status() {
                 Status::Ready(session) => session.identity(),

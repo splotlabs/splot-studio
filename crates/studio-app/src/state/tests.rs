@@ -1839,7 +1839,8 @@ fn jobs_list_each_conversion_with_its_own_state() {
                 | Work::Validate(_)
                 | Work::Export(_)
                 | Work::Compare(_)
-                | Work::Measure(_) => {
+                | Work::Measure(_)
+                | Work::Difference(_) => {
                     unreachable!("only conversion jobs")
                 }
             })
