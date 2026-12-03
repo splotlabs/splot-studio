@@ -84,7 +84,7 @@ Check the download first: each archive has a `.sha256` file
   Windows `%LOCALAPPDATA%\SplotStudio`. Your videos and converted files are never
   touched.
 
-## Managed installation preview
+## Managed installation
 
 No stable installer is available yet. Managed updates require production verification keys.
 The first release must verify migration, updates and removal on each target. See [#106](https://github.com/splotlabs/splot-studio/issues/106)

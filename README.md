@@ -120,7 +120,7 @@ Media processing is local. The updater uses HTTPS to check the Studio release on
 fetch signed update information and a verified package from GitHub release assets.
 The updater sends no telemetry, media, filenames or local file paths.
 If a check fails or the network is unavailable, you can still use the installed version.
-See the [draft release notes](./docs/release/RELEASE-NOTES-0.1.0.md#managed-installation-preview)
+See the [draft release notes](./docs/release/RELEASE-NOTES-0.1.0.md#managed-installation)
 for migration, repair and removal.
 
 ## Build. From source.
