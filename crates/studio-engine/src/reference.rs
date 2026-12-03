@@ -356,20 +356,18 @@ pub(crate) fn check_pair(
 }
 
 fn local_path(path: &Path) -> bool {
-    if !path.is_absolute() {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::path::{Component, Prefix};
-        matches!(
-            path.components().next(),
-            Some(Component::Prefix(prefix))
-                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-        )
+        path.is_absolute()
+            && matches!(
+                path.components().next(),
+                Some(Component::Prefix(prefix))
+                    if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+            )
     }
     #[cfg(not(windows))]
-    true
+    path.is_absolute()
 }
 
 pub(crate) struct Reader {
