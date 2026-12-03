@@ -65,7 +65,6 @@ impl ScanRequest {
         let coverage = metrics.coverage;
         if metrics.range != MetricRange::All
             || metrics.structural.is_some()
-            || metrics.structural.is_some()
             || !valid_coverage(coverage)
             || !has_digest(&identity.a)
             || !has_digest(&identity.b)
