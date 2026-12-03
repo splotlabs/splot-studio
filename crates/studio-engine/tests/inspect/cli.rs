@@ -24,7 +24,7 @@ const OBU_SHA256: &str = "5e9110a00ed5c7cba80dc11dbc8af196ce8a0533054745e9b9e21a
 fn write_fixture(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;
-    file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(946_684_800)))
+    file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_hours(262_968)))
 }
 
 fn run(command: &str, path: &Path, flags: &[&str]) -> io::Result<Output> {
@@ -200,8 +200,8 @@ fn cli_refuses_unsupported_context_and_bad_options() -> TestResult {
         for options in [&["--unknown"][..], &["--report"], &["--json"]] {
             let output = run(command, &source, options)?;
             exit(&output, 2);
-            assert!(output.stdout.is_empty());
-            assert!(!output.stderr.is_empty());
+            assert_eq!(output.stdout.as_slice(), b"");
+            assert_ne!(output.stderr.as_slice(), b"");
         }
     }
     Ok(())
@@ -320,7 +320,7 @@ fn cli_broken_stdout_returns_failure() -> TestResult {
         .stdout(Stdio::from(writer))
         .output()?;
     exit(&output, 1);
-    assert!(!output.stderr.is_empty());
+    assert_ne!(output.stderr.as_slice(), b"");
     assert_eq!(fs::read(source)?, IVF);
     Ok(())
 }
