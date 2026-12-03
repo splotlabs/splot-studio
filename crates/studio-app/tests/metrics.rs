@@ -668,7 +668,15 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         .0
         .join("data")
         .join(format!("{}.tmp", journal::FILE_NAME));
-    fs::create_dir(&blocker).unwrap_or_else(|e| unreachable!("{e}"));
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    // The writer can still be removing the previous report's staging record.
+    while let Err(error) = fs::create_dir(&blocker) {
+        assert!(
+            error.kind() == std::io::ErrorKind::AlreadyExists && Instant::now() < deadline,
+            "cannot block the journal write: {error}",
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let unrecorded = scratch.report("unrecorded.csv");
     let notice = rig.export(MetricReportFormat::Csv, &unrecorded);
     assert!(
