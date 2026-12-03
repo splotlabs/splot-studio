@@ -17,9 +17,11 @@ use studio_domain::task::{MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport,
 use thiserror::Error;
 
 use super::TaskOutput;
-use crate::inspect::report;
 use crate::job::Stop;
-use crate::output;
+
+mod publish;
+pub(super) use publish::PUBLISH_COMMAND;
+pub use publish::{publish, serve_publisher};
 
 const CANCEL_REQUEST: u64 = 0;
 
@@ -97,18 +99,7 @@ impl Worker {
     /// # Errors
     /// Returns an error if the process, its pipes or the stdin monitor cannot start.
     pub fn spawn(cancel_stdin: bool) -> Result<Self, WorkerError> {
-        let mut process = Process::new(std::env::current_exe()?);
-        process
-            .arg("inspect")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped());
-        // The parent receives the terminal interrupt. EOF then cancels the worker
-        // through the same path as an app exit.
-        #[cfg(unix)]
-        {
-            use std::os::unix::process::CommandExt;
-            process.process_group(0);
-        }
+        let mut process = child_command("inspect")?;
         let mut child = process.spawn()?;
         let (Some(input), Some(replies)) = (child.stdin.take(), child.stdout.take()) else {
             let _ = child.kill();
@@ -200,6 +191,7 @@ impl Worker {
     }
 
     /// Closes the request pipe and waits for the worker. Returns the cancellation token.
+    /// Call this only after receiving the last request's terminal reply.
     ///
     /// # Errors
     /// Returns an error if the worker did not exit successfully.
@@ -232,6 +224,28 @@ impl Drop for Worker {
     }
 }
 
+// Keep workers alive long enough to observe EOF when the terminal stops the parent.
+fn child_command(mode: &str) -> io::Result<Process> {
+    let mut process = Process::new(std::env::current_exe()?);
+    process
+        .arg(mode)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // A new console process group disables Ctrl+C for this child.
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        process.creation_flags(CREATE_NEW_PROCESS_GROUP);
+    }
+    Ok(process)
+}
+
 /// The file name for display in a report. A report contains no local path.
 #[must_use]
 pub fn display_name(path: &Path) -> String {
@@ -254,8 +268,14 @@ pub enum OutputError {
     #[error("Report publication was cancelled.")]
     Cancelled,
     /// An error in the filesystem transaction.
-    #[error("{0:?}")]
+    #[error("Cannot publish the task report. {0}")]
     Report(Stop),
+    /// The publisher process could not start or communicate with the CLI.
+    #[error("Cannot communicate with the report publisher. {0}")]
+    PublisherIo(#[source] io::Error),
+    /// The publisher refused the request or could not save the report.
+    #[error("The report publisher failed. {0}")]
+    PublisherExit(ExitStatus),
 }
 
 struct ReportBytes(Vec<u8>);
@@ -287,10 +307,12 @@ pub fn finish<T: Serialize>(
     render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), OutputError> {
-    let save = options
-        .report
-        .as_deref()
-        .filter(|_| status != TaskStatus::Cancelled);
+    let save = options.report.as_deref().filter(|_| {
+        !matches!(
+            status,
+            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
+        )
+    });
     let mut bytes = ReportBytes(Vec::new());
     if options.json || save.is_some() {
         let report = TaskReport {
@@ -304,6 +326,9 @@ pub fn finish<T: Serialize>(
         serde_json::to_writer(&mut bytes, &report)?;
         bytes.write_all(b"\n").map_err(serde_json::Error::io)?;
     }
+    if let Some(path) = save {
+        publish(path, sources, &bytes.0, cancelled)?;
+    }
     {
         let mut stdout = io::stdout().lock();
         if options.json {
@@ -314,41 +339,5 @@ pub fn finish<T: Serialize>(
         .and_then(|()| stdout.flush())
         .map_err(OutputError::Stdout)?;
     }
-    if let Some(path) = save {
-        publish(path, sources, &bytes.0, cancelled)?;
-    }
-    Ok(())
-}
-
-fn publish(
-    path: &Path,
-    sources: &[&Path],
-    bytes: &[u8],
-    cancelled: &dyn Fn() -> bool,
-) -> Result<(), OutputError> {
-    let check = || {
-        if cancelled() {
-            return Err(OutputError::Cancelled);
-        }
-        for source in sources {
-            report::check_source_slot(source, path).map_err(OutputError::Report)?;
-        }
-        Ok(())
-    };
-    report::check_name(path).map_err(OutputError::Report)?;
-    check()?;
-    let mut temp = output::prepare_new(path).map_err(OutputError::Report)?;
-    let writer = temp.as_file_mut();
-    writer
-        .write_all(bytes)
-        .and_then(|()| writer.flush())
-        .and_then(|()| writer.sync_all())
-        .map_err(|error| {
-            OutputError::Report(output::output(format!(
-                "Cannot write the task report. {error}"
-            )))
-        })?;
-    check()?;
-    output::publish(temp, path).map_err(OutputError::Report)?;
     Ok(())
 }

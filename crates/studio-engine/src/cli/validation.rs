@@ -6,9 +6,7 @@
 use std::io::{self, Read, Write};
 use std::path::Path;
 
-use studio_domain::analysis::{
-    AnalysisFailure, DocumentSummary, MAX_PAGE_ELEMENTS, ProblemKind, ScanOutcome,
-};
+use studio_domain::analysis::{AnalysisFailure, DocumentSummary, MAX_PAGE_ELEMENTS};
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 use studio_domain::task::{
@@ -16,7 +14,7 @@ use studio_domain::task::{
 };
 use studio_domain::validation::{
     BatchOutcome, ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, MAX_VALIDATION_FINDINGS,
-    ValidationCompletion, ValidationSettings,
+    ValidationSettings,
 };
 
 use super::task::{self, Cancellation, OutputError, Worker, WorkerError};
@@ -43,25 +41,16 @@ pub fn run(
 
 fn run_analyze(source: &Path, output: &TaskOutput) -> Result<TaskStatus, OutputError> {
     let (result, cancelled) = with_worker(output, |worker| analyze(worker, source));
-    let source_name = task::display_name(source);
-    let (status, result) = match result {
-        Ok(Ok(analysis)) => (
-            analyze_status(&analysis),
-            AnalyzeResult {
-                source: source_name,
-                analysis: Some(analysis),
-                failure: None,
-            },
-        ),
-        Ok(Err(failure)) | Err(failure) => (
-            failure_status(failure.code),
-            AnalyzeResult {
-                source: source_name,
-                analysis: None,
-                failure: Some(failure),
-            },
-        ),
+    let (analysis, failure) = match result {
+        Ok(Ok(analysis)) => (Some(analysis), None),
+        Ok(Err(failure)) | Err(failure) => (None, Some(failure)),
     };
+    let result = AnalyzeResult {
+        source: task::display_name(source),
+        analysis,
+        failure,
+    };
+    let status = result.status();
     task::finish(
         "analyze",
         status,
@@ -89,7 +78,7 @@ fn run_validate(
         }
         Err(failure) => (Err(failure), Cancellation::default(), None),
     };
-    let (status, outcome, findings) = match result {
+    let (outcome, findings) = match result {
         Ok((
             BatchOutcome::Validated {
                 fingerprint,
@@ -98,38 +87,16 @@ fn run_validate(
                 total,
             },
             findings,
-        )) => {
-            let policy_failed = summary.policy_failed();
-            let status = match summary.completion {
-                ValidationCompletion::EndOfInput
-                    if summary.finalized
-                        && summary.checked_obus > 0
-                        && summary.malformed_units == 0
-                        && digest.bytes == fingerprint.len =>
-                {
-                    if policy_failed {
-                        TaskStatus::PolicyFailed
-                    } else {
-                        TaskStatus::Complete
-                    }
-                }
-                ValidationCompletion::Cancelled => TaskStatus::Cancelled,
-                ValidationCompletion::Unsupported => TaskStatus::Unsupported,
-                ValidationCompletion::Io { .. } => TaskStatus::InfrastructureFailure,
-                _ => TaskStatus::Partial,
-            };
-            (
-                status,
-                ValidateOutcome::Validated {
-                    fingerprint,
-                    digest,
-                    validation: summary,
-                    policy_failed,
-                    retained: total,
-                },
-                findings,
-            )
-        }
+        )) => (
+            ValidateOutcome::Validated {
+                fingerprint,
+                digest,
+                policy_failed: summary.policy_failed(),
+                validation: summary,
+                retained: total,
+            },
+            findings,
+        ),
         Ok((BatchOutcome::Failed { code, message }, _)) => {
             note(&message);
             declined_validation(failure(code), strict, context)
@@ -141,6 +108,7 @@ fn run_validate(
         outcome,
         findings,
     };
+    let status = result.status();
     let sources = [source, external_hls.unwrap_or(source)];
     task::finish(
         "validate",
@@ -158,9 +126,8 @@ fn declined_validation(
     failure: TaskFailure,
     strict: bool,
     context: Option<ContextIdentity>,
-) -> (TaskStatus, ValidateOutcome, Vec<Finding>) {
+) -> (ValidateOutcome, Vec<Finding>) {
     (
-        failure_status(failure.code),
         ValidateOutcome::Failed {
             code: failure.code,
             reason: failure.reason,
@@ -234,26 +201,6 @@ fn analyze(
             document: DOCUMENT, ..
         } => Ok(Err(failure(AnalysisFailure::SourceChanged))),
         _ => Err(WorkerError::Unexpected("analysis reply")),
-    }
-}
-
-fn analyze_status(summary: &DocumentSummary) -> TaskStatus {
-    match &summary.outcome {
-        ScanOutcome::Complete
-            if summary
-                .digest
-                .as_deref()
-                .is_some_and(|digest| digest.bytes == summary.fingerprint.len) =>
-        {
-            TaskStatus::Complete
-        }
-        ScanOutcome::Stopped { problem } => match problem.kind {
-            ProblemKind::Unsupported => TaskStatus::Unsupported,
-            ProblemKind::Io => TaskStatus::InfrastructureFailure,
-            ProblemKind::Cancelled => TaskStatus::Cancelled,
-            _ => TaskStatus::Partial,
-        },
-        _ => TaskStatus::Partial,
     }
 }
 
@@ -380,16 +327,6 @@ fn failure(code: AnalysisFailure) -> TaskFailure {
     TaskFailure {
         code,
         reason: report::failure_reason(code).into(),
-    }
-}
-
-fn failure_status(code: AnalysisFailure) -> TaskStatus {
-    match code {
-        AnalysisFailure::Cancelled => TaskStatus::Cancelled,
-        AnalysisFailure::Unsupported => TaskStatus::Unsupported,
-        AnalysisFailure::LimitReached => TaskStatus::Partial,
-        AnalysisFailure::InvalidRequest => TaskStatus::UsageError,
-        _ => TaskStatus::InfrastructureFailure,
     }
 }
 

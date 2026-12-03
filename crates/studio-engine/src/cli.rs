@@ -49,6 +49,14 @@ pub enum Cli {
     /// Serve read-only analysis documents over the framed protocol on
     /// stdin/stdout.
     Inspect,
+    /// The private child that publishes one report.
+    #[doc(hidden)]
+    PublishTaskReport {
+        /// Publish the report at this path.
+        destination: PathBuf,
+        /// The publication must not occupy these directory entries.
+        sources: Vec<PathBuf>,
+    },
     /// Run one framing analysis or validation task.
     Task {
         /// Source bitstream.
@@ -154,6 +162,14 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, UsageError
         Some("worker") => Cli::Worker,
         Some("preview") => Cli::Preview,
         Some("inspect") => Cli::Inspect,
+        Some(task::PUBLISH_COMMAND) => {
+            let destination = args.next().ok_or(UsageError::MissingValue("destination"))?;
+            return Ok(Cli::PublishTaskReport {
+                destination: destination.into(),
+                sources: args.map(PathBuf::from).collect(),
+            });
+        }
+
         Some("encode") => return parse_encode(args),
         Some("analyze" | "validate") => return parse_task(args, first == "validate"),
         _ => return Err(UsageError::Unknown(first)),

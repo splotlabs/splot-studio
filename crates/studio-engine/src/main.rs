@@ -43,6 +43,23 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&error, FAILURE),
         },
+        Ok(Cli::PublishTaskReport {
+            destination,
+            sources,
+        }) => {
+            match cli::task::serve_publisher(
+                &destination,
+                &sources,
+                &mut io::stdin().lock(),
+                &mut io::stdout().lock(),
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(job::Stop::Cancelled) => {
+                    ExitCode::from(studio_domain::task::TaskStatus::Cancelled.exit_code())
+                }
+                Err(error) => fail(&error, FAILURE),
+            }
+        }
         Ok(Cli::Task {
             source,
             command,

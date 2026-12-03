@@ -5,9 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::analysis::{AnalysisFailure, DocumentSummary, SourceDigest};
+use crate::analysis::{AnalysisFailure, DocumentSummary, ProblemKind, ScanOutcome, SourceDigest};
 use crate::job::SourceFingerprint;
-use crate::validation::{ContextIdentity, Finding, ValidationSummary};
+use crate::validation::{ContextIdentity, Finding, ValidationCompletion, ValidationSummary};
 
 /// Version of the task result envelope.
 pub const TASK_REPORT_SCHEMA: u16 = 1;
@@ -53,6 +53,18 @@ pub enum TaskStatus {
 }
 
 impl TaskStatus {
+    /// Maps a service refusal to its task status.
+    #[must_use]
+    pub const fn from_failure(code: AnalysisFailure) -> Self {
+        match code {
+            AnalysisFailure::Cancelled => Self::Cancelled,
+            AnalysisFailure::Unsupported => Self::Unsupported,
+            AnalysisFailure::LimitReached => Self::Partial,
+            AnalysisFailure::InvalidRequest => Self::UsageError,
+            _ => Self::InfrastructureFailure,
+        }
+    }
+
     /// Exit code for an invocation that can report its status.
     #[must_use]
     pub const fn exit_code(self) -> u8 {
@@ -86,6 +98,36 @@ pub struct AnalyzeResult {
     pub analysis: Option<DocumentSummary>,
     /// Why the worker could not return a scan summary.
     pub failure: Option<TaskFailure>,
+}
+
+impl AnalyzeResult {
+    /// Classifies the completed or interrupted framing scan.
+    #[must_use]
+    pub fn status(&self) -> TaskStatus {
+        if let Some(failure) = &self.failure {
+            return TaskStatus::from_failure(failure.code);
+        }
+        let Some(summary) = &self.analysis else {
+            return TaskStatus::InfrastructureFailure;
+        };
+        match &summary.outcome {
+            ScanOutcome::Complete
+                if summary
+                    .digest
+                    .as_deref()
+                    .is_some_and(|digest| digest.bytes == summary.fingerprint.len) =>
+            {
+                TaskStatus::Complete
+            }
+            ScanOutcome::Stopped { problem } => match problem.kind {
+                ProblemKind::Unsupported => TaskStatus::Unsupported,
+                ProblemKind::Io => TaskStatus::InfrastructureFailure,
+                ProblemKind::Cancelled => TaskStatus::Cancelled,
+                _ => TaskStatus::Partial,
+            },
+            _ => TaskStatus::Partial,
+        }
+    }
 }
 
 /// A validation result and all retained findings.
@@ -127,4 +169,38 @@ pub enum ValidateOutcome {
         /// Identity of the supplied context, if the engine accepted it.
         context: Option<ContextIdentity>,
     },
+}
+
+impl ValidateResult {
+    /// Classifies coverage first, then applies the severity policy to a complete run.
+    #[must_use]
+    pub fn status(&self) -> TaskStatus {
+        let (fingerprint, digest, validation) = match &self.outcome {
+            ValidateOutcome::Validated {
+                fingerprint,
+                digest,
+                validation,
+                ..
+            } => (fingerprint, digest, validation),
+            ValidateOutcome::Failed { code, .. } => return TaskStatus::from_failure(*code),
+        };
+        match validation.completion {
+            ValidationCompletion::EndOfInput
+                if validation.finalized
+                    && validation.checked_obus > 0
+                    && validation.malformed_units == 0
+                    && digest.bytes == fingerprint.len =>
+            {
+                if validation.policy_failed() {
+                    TaskStatus::PolicyFailed
+                } else {
+                    TaskStatus::Complete
+                }
+            }
+            ValidationCompletion::Cancelled => TaskStatus::Cancelled,
+            ValidationCompletion::Unsupported => TaskStatus::Unsupported,
+            ValidationCompletion::Io { .. } => TaskStatus::InfrastructureFailure,
+            _ => TaskStatus::Partial,
+        }
+    }
 }
