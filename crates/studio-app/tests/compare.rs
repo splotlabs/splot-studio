@@ -2017,7 +2017,9 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
 
 /// Reads the accepted selection against a raw reference with the same geometry.
 fn reference_for_operating_point(rig: &mut Rig, scratch: &Scratch) {
-    rig.session.compare_input(Input::Offset(0), Instant::now());
+    let now = Instant::now();
+    rig.session.compare_input(Input::Offset(0), now);
+    rig.session.compare_input(Input::Grain(false), now);
     let request = MetricRequest::of(rig.session(), MetricRange::All)
         .unwrap_or_else(|error| unreachable!("{error}"));
     let format = request.format;
@@ -2069,10 +2071,16 @@ fn reference_for_operating_point(rig: &mut Rig, scratch: &Scratch) {
         },
     ]);
     rig.compared("the reference for the selected operating point");
+    rig.session.compare_input(Input::Offset(0), now);
     assert!(matches!(
         rig.session().setup.a,
         studio_domain::compare::Reference::External(_)
     ));
+    assert!(
+        MetricRequest::of(rig.session(), MetricRange::All).is_ok(),
+        "{:?}",
+        MetricRequest::of(rig.session(), MetricRange::All)
+    );
 }
 
 /// Keeps accepted evidence during a pending read and ignores replies for an older selection.
@@ -2088,7 +2096,13 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     );
     let old_sample = rig.sample(0, 0);
     let old = rig.session.investigation_snapshot();
-    assert!(old.first_difference.is_some() && old.view.metrics.is_some());
+    assert!(matches!(
+        old.first_difference
+            .as_deref()
+            .map(|result| &result.outcome),
+        Some(studio_domain::compare::scan::ScanOutcome::FirstMismatch { .. })
+    ));
+    assert!(old.view.metrics.is_some());
 
     let now = Instant::now();
     let selection = Input::OperatingPoint(Side::B, 0);
