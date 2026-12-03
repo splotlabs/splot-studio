@@ -500,6 +500,33 @@ pub enum Compatibility {
     },
 }
 
+/// Compare native sample domains under the recorded film grain policy.
+#[must_use]
+pub fn compare_sample_domains(
+    a: Option<SampleDomain>,
+    b: Option<SampleDomain>,
+    grain: GrainPolicy,
+) -> Compatibility {
+    compare_with_reference_grain(a, b, grain, None)
+}
+
+fn compare_with_reference_grain(
+    a: Option<SampleDomain>,
+    b: Option<SampleDomain>,
+    grain: GrainPolicy,
+    reference_grain: Option<GrainPolicy>,
+) -> Compatibility {
+    let (Some(a), Some(b)) = (a, b) else {
+        let reasons = [(Side::A, a), (Side::B, b)]
+            .into_iter()
+            .filter(|(_, domain)| domain.is_none())
+            .map(|(side, _)| DomainMismatch::FormatVaries(side))
+            .collect();
+        return Compatibility::Refused { reasons };
+    };
+    a.compatibility(b, grain, reference_grain)
+}
+
 /// A pair of inputs with the facts the engine read from them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ComparisonSession {
@@ -622,19 +649,16 @@ impl ComparisonSession {
     /// Whether sample values of matched outputs can be compared as they are.
     #[must_use]
     pub fn compatibility(&self) -> Compatibility {
-        let (Some(a), Some(b)) = (self.a.domain, self.b.domain) else {
-            let reasons = [(Side::A, &self.a), (Side::B, &self.b)]
-                .into_iter()
-                .filter(|(_, facts)| facts.domain.is_none())
-                .map(|(side, _)| DomainMismatch::FormatVaries(side))
-                .collect();
-            return Compatibility::Refused { reasons };
-        };
         let reference_grain = match &self.setup.a {
             Reference::External(reference) => Some(reference.grain),
             _ => None,
         };
-        a.compatibility(b, self.setup.grain, reference_grain)
+        compare_with_reference_grain(
+            self.a.domain,
+            self.b.domain,
+            self.setup.grain,
+            reference_grain,
+        )
     }
 
     fn track(&self, side: Side) -> Track<'_> {

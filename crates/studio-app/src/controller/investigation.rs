@@ -5,19 +5,22 @@
 //! dialogs and file tasks of Save, Open and Report. The Slint thread reads
 //! and writes no file. Each file task runs on its own thread.
 //!
-//! One file task runs at a time, with one exception: Open only reads, so a
-//! new Open leaves a long Open. The result of the left task is not used.
+//! One file task controls the panel at a time. A new Open or Cancel Relink
+//! stops waiting for a read and removes its authority to change the panel.
 //! Save and Report write a file, so they always end before the next task.
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use slint::ComponentHandle;
+use studio_domain::analysis::SourceDigest;
 
 use super::{Controller, current, with};
 use crate::experiment::Experiment;
-use crate::investigation::{self, FILE_NAME, FileError, Loaded, Record, Snapshot};
+use crate::investigation::{self, FILE_NAME, FileError, OpenFile, Record, RelinkError, Snapshot};
 use crate::journal::Staging;
 use crate::publish::{Saved, new_file};
 use crate::session::{Outcome, Session};
@@ -27,6 +30,7 @@ use crate::ui::{AppWindow, Investigation};
 enum Task {
     Save,
     Open,
+    Relink(usize),
     Report,
 }
 
@@ -35,6 +39,7 @@ impl Task {
         match self {
             Self::Save => "saves the investigation",
             Self::Open => "reads an investigation file",
+            Self::Relink(_) => "checks a source file",
             Self::Report => "saves the report",
         }
     }
@@ -43,7 +48,8 @@ impl Task {
 /// The file work of one task, with the values taken on the Slint thread.
 enum Job {
     Save(PathBuf, Box<Snapshot>, Option<Staging>),
-    Open(PathBuf),
+    Open(PathBuf, Arc<AtomicBool>),
+    Relink(usize, PathBuf, SourceDigest, Arc<AtomicBool>),
     Report(PathBuf, String, Option<Staging>),
 }
 
@@ -51,7 +57,8 @@ enum Job {
 enum Done {
     Failed(String),
     Saved(Result<(Record, Option<Experiment>, Saved), String>),
-    Opened(Result<Box<Loaded>, String>),
+    Opened(Result<OpenFile, String>),
+    Relinked(usize, Result<(), RelinkError>),
     Reported(Result<Saved, String>),
 }
 
@@ -67,7 +74,14 @@ fn work(job: Job) -> Done {
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
             Done::Saved(saved.map(|saved| (record, experiment, saved)).map_err(text))
         }
-        Job::Open(path) => Done::Opened(investigation::load(&path).map(Box::new).map_err(text)),
+        Job::Open(path, cancelled) => Done::Opened(
+            investigation::read_open_with_cancel(&path, &|| cancelled.load(Ordering::Relaxed))
+                .map_err(text),
+        ),
+        Job::Relink(index, path, digest, cancelled) => Done::Relinked(
+            index,
+            investigation::verify_source(&path, &digest, &|| cancelled.load(Ordering::Relaxed)),
+        ),
         Job::Report(path, report, staging) => {
             let published = new_file(&path, report.as_bytes(), staging.as_ref());
             Done::Reported(published.map_err(|error| text(error.into())))
@@ -98,6 +112,7 @@ struct Running {
     task: Task,
     /// The notes and bookmarks when the task started.
     record: Record,
+    cancelled: Option<Arc<AtomicBool>>,
 }
 
 /// The file tasks of the panel.
@@ -113,6 +128,25 @@ impl FileTasks {
     /// Whether the buttons of the panel wait.
     const fn busy(&self) -> bool {
         self.choosing.is_some() || matches!(&self.running, Some(r) if !matches!(r.task, Task::Open))
+    }
+
+    fn relink_running(&self) -> bool {
+        self.running
+            .as_ref()
+            .is_some_and(|r| matches!(r.task, Task::Relink(_)))
+    }
+
+    fn cancel_relink(&mut self) -> bool {
+        let Some(running) = self
+            .running
+            .take_if(|running| matches!(running.task, Task::Relink(_)))
+        else {
+            return false;
+        };
+        if let Some(flag) = running.cancelled {
+            flag.store(true, Ordering::Relaxed);
+        }
+        true
     }
 
     /// The user asked for `task`. `Err` says why it must wait.
@@ -139,15 +173,20 @@ impl FileTasks {
 
     /// The dialog gave a file: the task starts. Returns its ID, and
     /// whether it leaves a running Open.
-    fn start(&mut self, record: Record) -> Option<(u64, bool)> {
+    fn start(&mut self, record: Record, cancelled: Option<Arc<AtomicBool>>) -> Option<(u64, bool)> {
         let task = self.choosing.take()?;
         self.last += 1;
         let left = self.running.replace(Running {
             id: self.last,
             task,
             record,
+            cancelled,
         });
-        Some((self.last, left.is_some()))
+        let replaced = left.is_some();
+        if let Some(flag) = left.and_then(|running| running.cancelled) {
+            flag.store(true, Ordering::Relaxed);
+        }
+        Some((self.last, replaced))
     }
 
     /// The task `id` ended. `None` when another task left it.
@@ -179,8 +218,10 @@ impl Controller {
         let outcome = act(&mut self.session.borrow_mut());
         self.handle(outcome);
         if let Some(window) = self.window.upgrade() {
-            let busy = self.investigation_task.borrow().busy();
-            window.global::<Investigation>().set_busy(busy);
+            let tasks = self.investigation_task.borrow();
+            let global = window.global::<Investigation>();
+            global.set_busy(tasks.busy());
+            global.set_result_relinking(tasks.relink_running());
             crate::render_investigation(&window, &self.session.borrow());
         }
     }
@@ -206,6 +247,34 @@ impl Controller {
         };
         global.on_save(choose(Task::Save));
         global.on_export_report(choose(Task::Report));
+        global.on_relink_result({
+            let ctl = Rc::downgrade(self);
+            move |index| {
+                if let Ok(index) = usize::try_from(index) {
+                    with(&ctl, |ctl| {
+                        if ctl
+                            .session
+                            .borrow()
+                            .investigation_reference(index)
+                            .is_some()
+                        {
+                            ctl.choose_investigation_file(Task::Relink(index));
+                        }
+                    });
+                }
+            }
+        });
+        global.on_cancel_result_relink({
+            let ctl = Rc::downgrade(self);
+            move || {
+                with(&ctl, |ctl| {
+                    let stopped = ctl.investigation_task.borrow_mut().cancel_relink();
+                    if stopped {
+                        ctl.investigate(|_| Outcome::nothing());
+                    }
+                });
+            }
+        });
         global.on_open({
             let ctl = Rc::downgrade(self);
             move || {
@@ -250,12 +319,13 @@ impl Controller {
         let dialog = rfd::AsyncFileDialog::new().set_parent(&window.window().window_handle());
         let weak = Rc::downgrade(self);
         let spawned = crate::file_task::spawn_local(async move {
-            let files = ("Splot investigations", ["json"]);
+            let files = ("Splot investigations and CLI results", ["json"]);
             let picked = match task {
                 Task::Open => {
-                    let dialog = dialog.set_title("Open Investigation");
+                    let dialog = dialog.set_title("Open Investigation or CLI Result");
                     dialog.add_filter(files.0, &files.1).pick_file().await
                 }
+                Task::Relink(_) => dialog.set_title("Relink Source").pick_file().await,
                 Task::Save => {
                     let dialog = dialog.set_title("Save Investigation");
                     let dialog = dialog.add_filter(files.0, &files.1);
@@ -295,11 +365,28 @@ impl Controller {
                 Box::new(session.investigation_snapshot()),
                 session.staging(),
             ),
-            Task::Open => Job::Open(path),
+            Task::Open => Job::Open(path, Arc::default()),
+            Task::Relink(index) => {
+                let Some(reference) = session.investigation_reference(index) else {
+                    drop(session);
+                    self.investigation_task.borrow_mut().cancel();
+                    self.investigate(|_| Outcome::nothing());
+                    return;
+                };
+                Job::Relink(index, path, reference, Arc::default())
+            }
             Task::Report => Job::Report(path, session.investigation_report(), session.staging()),
         };
         drop(session);
-        let Some((id, left)) = self.investigation_task.borrow_mut().start(record) else {
+        let cancelled = match &job {
+            Job::Open(_, flag) | Job::Relink(_, _, _, flag) => Some(flag.clone()),
+            Job::Save(..) | Job::Report(..) => None,
+        };
+        let Some((id, left)) = self
+            .investigation_task
+            .borrow_mut()
+            .start(record, cancelled)
+        else {
             return;
         };
         let spawned = spawn(
@@ -331,7 +418,7 @@ impl Controller {
     }
 
     fn finish_investigation_file(self: &Rc<Self>, id: u64, done: Done) {
-        // A task that a new Open left changes nothing.
+        // A task that lost control of the panel changes nothing.
         let Some(started) = self.investigation_task.borrow_mut().finish(id) else {
             return;
         };
@@ -346,8 +433,10 @@ impl Controller {
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);
                 }
-                // The user agreed to replace the record as it was then.
-                Done::Opened(Ok(_)) if started.record != *session.investigation().record() => {
+                // A native investigation replaces the record the user agreed to discard.
+                Done::Opened(Ok(OpenFile::Investigation(_)))
+                    if started.record != *session.investigation().record() =>
+                {
                     session.investigation_said(
                         "The notes or bookmarks changed while Studio read the file. Studio did \
                          not open the file. Open it again."
@@ -356,8 +445,9 @@ impl Controller {
                     );
                 }
                 Done::Opened(Ok(loaded)) => {
-                    return session.investigation_opened(*loaded, Instant::now());
+                    return session.investigation_file_opened(loaded, Instant::now());
                 }
+                Done::Relinked(index, result) => session.investigation_relinked(index, result),
                 Done::Reported(Ok(saved)) => {
                     session.investigation_said(saved.say("Studio saved the report."), false);
                 }
