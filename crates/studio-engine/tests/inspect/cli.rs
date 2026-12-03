@@ -322,16 +322,37 @@ fn cli_broken_stdout_returns_failure() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("clip.ivf");
     write_fixture(&source, IVF)?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
+    #[cfg(unix)]
+    let stdout = {
+        use std::net::Shutdown;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        // A parallel spawn can inherit the read descriptor before macOS sets
+        // close-on-exec. Shutting down writes still produces EPIPE.
+        let (reader, writer) = UnixStream::pair()?;
+        writer.shutdown(Shutdown::Write)?;
+        drop(reader);
+        Stdio::from(OwnedFd::from(writer))
+    };
+    #[cfg(not(unix))]
+    let stdout = {
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        Stdio::from(writer)
+    };
     let output = Process::new(BIN)
         .arg("analyze")
         .arg(&source)
         .arg("--json")
-        .stdout(Stdio::from(writer))
+        .stdout(stdout)
         .output()?;
     exit(&output, 1);
-    assert_ne!(output.stderr.as_slice(), b"");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.contains("Cannot write the task result."),
+        "{diagnostic}"
+    );
     assert_eq!(fs::read(source)?, IVF);
     Ok(())
 }
