@@ -341,6 +341,14 @@ fn raw(
     Ok((domain, geometry, layout.frame_rate, size))
 }
 
+/// Validates the descriptor and returns its sample domain without opening the file.
+pub(crate) fn raw_domain(
+    layout: &RawReferenceLayout,
+    grain: GrainPolicy,
+) -> Result<SampleDomain, Error> {
+    raw(layout, grain).map(|(domain, _, _, _)| domain)
+}
+
 /// Whether the layout meets the same requirements used when Studio imports it.
 pub(crate) fn supports_raw_layout(layout: &RawReferenceLayout) -> bool {
     raw(layout, GrainPolicy::Skip).is_ok()

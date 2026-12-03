@@ -35,7 +35,7 @@ use studio_domain::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
     StructuralScore, StructuralScores,
 };
-use studio_domain::compare::{DescribeInput, InputIdentity, SampleDomain, Side};
+use studio_domain::compare::{DescribeInput, InputIdentity, ReferenceFormat, SampleDomain, Side};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
@@ -361,6 +361,27 @@ fn open_reference(
             "The comparison has no reference digest.",
         )
     })?;
+    let check_layout = |domain| {
+        if PictureFormat::of(&domain) != request.format
+            || request
+                .native_domains
+                .is_some_and(|[expected, _]| domain != expected)
+        {
+            return Err(Refusal::new(
+                AnalysisFailure::InvalidRequest,
+                "The reference layout changed. Read the comparison again.",
+            ));
+        }
+        Ok(())
+    };
+    if let ReferenceFormat::Raw(layout) = &reference.format {
+        if cancelled() {
+            return Err(cancelled_read());
+        }
+        let domain = reference::raw_domain(layout, reference.grain)
+            .map_err(|error| reference_refusal(&error))?;
+        check_layout(domain)?;
+    }
     let reader = reference::Reader::open(
         reference,
         Some((input.fingerprint, digest)),
@@ -368,16 +389,7 @@ fn open_reference(
         &mut |_, _| {},
     )
     .map_err(|error| reference_refusal(&error))?;
-    if reader.format() != request.format
-        || request
-            .native_domains
-            .is_some_and(|[expected, _]| reader.domain() != expected)
-    {
-        return Err(Refusal::new(
-            AnalysisFailure::InvalidRequest,
-            "The reference layout changed. Read the comparison again.",
-        ));
-    }
+    check_layout(reader.domain())?;
     Ok(Some(reader))
 }
 
