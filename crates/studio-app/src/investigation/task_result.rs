@@ -24,6 +24,7 @@ use super::file::{
     READ_CHUNK_BYTES, check_cancelled, open_regular, plain_local, read_open_bytes, valid_digest,
 };
 use super::{FileError, Loaded, MAX_LABEL, MAX_NOTES, clean};
+use crate::present::analysis::{offset, problem_kind};
 
 mod comparison;
 #[cfg(test)]
@@ -534,16 +535,20 @@ fn check_status<T>(
 }
 
 fn analyze(report: TaskReport<AnalyzeResult>) -> Result<Imported, FileError> {
+    use std::fmt::Write as _;
+
     check_status(&report, report.result.status(), false)?;
     Imported::new(report, |result| match (result.analysis, result.failure) {
         (Some(summary), None) => {
-            let coverage = match summary.outcome {
+            let (coverage, diagnostic) = match &summary.outcome {
                 ScanOutcome::Scanning => {
                     return Err(FileError::Result("a scan without a terminal state"));
                 }
-                ScanOutcome::Complete => "Complete scan.",
-                ScanOutcome::Damaged { .. } => "Damaged input.",
-                ScanOutcome::Stopped { .. } => "Scan stopped.",
+                ScanOutcome::Complete => ("Complete scan.", None),
+                ScanOutcome::Damaged { first } => {
+                    ("Damaged input.", Some(("First problem", first)))
+                }
+                ScanOutcome::Stopped { problem } => ("Scan stopped.", Some(("Problem", problem))),
             };
             if summary.obu_types.len() > 32 || summary.layers.len() > 32 {
                 return Err(FileError::Result("too many analysis records"));
@@ -553,11 +558,20 @@ fn analyze(report: TaskReport<AnalyzeResult>) -> Result<Imported, FileError> {
                 Some(summary.fingerprint.len),
                 summary.digest.map(|d| *d),
             )?;
-            let summary = format!(
+            let mut description = format!(
                 "{coverage} {} elements, {} packets, {} OBUs, {} unparsed regions.",
                 summary.elements, summary.packets, summary.obus, summary.unparsed,
             );
-            Ok((summary, vec![source], Evidence::None))
+            if let Some((label, problem)) = diagnostic {
+                let _ = write!(
+                    description,
+                    "\n{label} · {} · file byte {}.\n{}",
+                    problem_kind(problem.kind),
+                    offset(problem.offset),
+                    clean(&problem.message, MAX_NOTES, true),
+                );
+            }
+            Ok((description, vec![source], Evidence::None))
         }
         (None, Some(failure)) => {
             let source = Source::new(&result.source, None, None)?;
@@ -694,7 +708,11 @@ fn valid_findings(
         || summary.last_checked_obu_end.is_some() != (summary.checked_obus > 0)
         || summary
             .last_checked_obu_end
-            .is_some_and(|end| end > read_bytes)
+            .is_some_and(|end| end == 0 || end > read_bytes)
+        || matches!(
+            summary.completion,
+            ValidationCompletion::UnitTooLarge { declared, cap, .. } if declared <= cap
+        )
     {
         return false;
     }

@@ -151,6 +151,63 @@ fn a_backslash_in_a_source_label_stays_display_only() -> TestResult {
 }
 
 #[test]
+fn analyze_shows_the_saved_problem_and_its_file_offset() -> TestResult {
+    let scratch = Scratch::new("task-analysis-problem");
+    let path = scratch.path("report.json");
+    let problem = |offset| {
+        json!({
+            "kind": "malformed",
+            "offset": offset,
+            "message": "Incomplete \u{202e}frame.",
+        })
+    };
+    for (outcome, coverage, diagnostic) in [
+        (
+            json!({"type": "stopped", "problem": problem(0)}),
+            "Scan stopped.",
+            "Problem · malformed · file byte 0 (0x0).",
+        ),
+        (
+            json!({"type": "damaged", "first": problem(12)}),
+            "Damaged input.",
+            "First problem · malformed · file byte 12 (0xC).",
+        ),
+    ] {
+        let mut json = report();
+        json["command"] = "analyze".into();
+        json["result"] = json!({
+            "source": "work.obu",
+            "analysis": {
+                "fingerprint": {"len": 72, "modified": null},
+                "digest": null,
+                "framing": "annex_b",
+                "ivf_header": null,
+                "elements": 1,
+                "packets": 0,
+                "obus": 0,
+                "unparsed": 1,
+                "obu_types": [],
+                "layers": [],
+                "outcome": outcome,
+            },
+            "failure": null,
+        });
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        let OpenFile::Result(imported) = read_open(&path)? else {
+            return Err("not a task result".into());
+        };
+        assert_eq!(imported.verdict(), "Analyze · Partial");
+        assert_eq!(
+            imported.summary(),
+            format!(
+                "{coverage} 1 elements, 0 packets, 0 OBUs, 1 unparsed regions.\n{diagnostic}\nIncomplete frame."
+            )
+        );
+    }
+    Ok(())
+}
+
+#[test]
 fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
     let scratch = Scratch::new("task-finding");
     let path = scratch.path("report.json");
@@ -188,6 +245,38 @@ fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
 }
 
 #[test]
+fn a_checked_obu_requires_a_positive_end_within_the_read_prefix() -> TestResult {
+    let scratch = Scratch::new("task-validation-end");
+    let path = scratch.path("report.json");
+    let mut json = report();
+    json["status"] = "complete".into();
+    json["result"]["findings"] = json!([]);
+    let outcome = &mut json["result"]["outcome"];
+    outcome["retained"] = 0.into();
+    outcome["policy_failed"] = false.into();
+    let validation = &mut outcome["validation"];
+    validation["completion"] = json!({"kind": "end_of_input"});
+    validation["finalized"] = true.into();
+    validation["malformed_units"] = 0.into();
+    validation["errors"] = 0.into();
+    for invalid_end in [0, 4] {
+        json["result"]["outcome"]["validation"]["last_checked_obu_end"] = invalid_end.into();
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        assert!(matches!(
+            read_open(&path),
+            Err(FileError::Result("inconsistent validation evidence"))
+        ));
+    }
+    json["result"]["outcome"]["validation"]["last_checked_obu_end"] = 3.into();
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+    let OpenFile::Result(imported) = read_open(&path)? else {
+        return Err("not a task result".into());
+    };
+    assert_eq!(imported.verdict(), "Validate · Complete");
+    Ok(())
+}
+
+#[test]
 fn validation_stops_show_the_recorded_limits() -> TestResult {
     let scratch = Scratch::new("task-validation-stop");
     let path = scratch.path("report.json");
@@ -204,20 +293,26 @@ fn validation_stops_show_the_recorded_limits() -> TestResult {
         (
             json!({"kind": "unit_too_large", "offset": 72, "declared": 67_108_865, "cap": 67_108_864}),
             1,
-            60,
+            Some(60),
             "Unit at file byte 72 exceeds the size limit. Declared size 67108865 bytes. Limit 67108864 bytes.",
+        ),
+        (
+            json!({"kind": "unit_too_large", "offset": 0, "declared": 3, "cap": 2}),
+            0,
+            None,
+            "Unit at file byte 0 exceeds the size limit. Declared size 3 bytes. Limit 2 bytes.",
         ),
         (
             json!({"kind": "obu_limit", "max_obus": 262_144}),
             262_144,
-            1_000_000,
+            Some(1_000_000),
             "Reached the limit of 262144 OBUs.",
         ),
     ] {
         let validation = &mut json["result"]["outcome"]["validation"];
         validation["completion"] = completion;
         validation["checked_obus"] = count.into();
-        validation["last_checked_obu_end"] = end.into();
+        validation["last_checked_obu_end"] = json!(end);
         fs::write(&path, serde_json::to_vec(&json)?)?;
         let OpenFile::Result(imported) = read_open(&path)? else {
             return Err("not a task result".into());
@@ -225,6 +320,15 @@ fn validation_stops_show_the_recorded_limits() -> TestResult {
         let summary = imported.summary();
         assert_eq!(imported.verdict(), "Validate · Partial");
         assert!(summary.contains(expected), "{summary}");
+    }
+    for declared in [1, 2] {
+        json["result"]["outcome"]["validation"]["completion"] =
+            json!({"kind": "unit_too_large", "offset": 0, "declared": declared, "cap": 2});
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        assert!(matches!(
+            read_open(&path),
+            Err(FileError::Result("inconsistent validation evidence"))
+        ));
     }
     Ok(())
 }
