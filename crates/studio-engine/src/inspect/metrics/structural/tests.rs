@@ -46,7 +46,7 @@ fn native_planes_match_the_independent_goldens() -> Result<(), String> {
         } else {
             let unpack = |data: &[u8]| {
                 let (pairs, leftover) = data.as_chunks::<2>();
-                assert_eq!(leftover, []);
+                assert_eq!(leftover, b"");
                 pairs
                     .iter()
                     .copied()
@@ -72,7 +72,7 @@ fn native_planes_match_the_independent_goldens() -> Result<(), String> {
             );
         }
     }
-    assert_eq!(remaining, []);
+    assert_eq!(remaining, b"");
     Ok(())
 }
 
