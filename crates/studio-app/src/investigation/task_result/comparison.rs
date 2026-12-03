@@ -4,10 +4,11 @@
 use std::fmt::Write as _;
 
 use studio_domain::compare::baseline::{
-    Baseline, ComparisonIdentity, CoveragePolicy, Measurement, PsnrValue, Regression, Threshold,
+    Baseline, ComparisonIdentity, CoveragePolicy, Measurement, MeasurementScores, PsnrValue,
+    Regression, Threshold,
 };
 use studio_domain::compare::metrics::{
-    Coverage, MetricRange, MetricRow, PictureFormat, Psnr, Scope,
+    Coverage, MetricRange, MetricRow, PictureFormat, Psnr, Scope, StructuralScores,
 };
 use studio_domain::compare::task::{ComparisonSummary, MetricDiagnostic, MetricResult};
 use studio_domain::compare::{AlignmentBasis, Compatibility, SampleDomain, compare_sample_domains};
@@ -16,8 +17,10 @@ use studio_domain::preview::GrainPolicy;
 use studio_domain::task::TaskReport;
 
 use super::{Evidence, FileError, Imported, Source};
-use crate::present::compare::sample_mismatch_text;
-use crate::present::metrics::psnr_text;
+use crate::present::compare::{domain_lines, sample_mismatch_text};
+use crate::present::metrics::{
+    psnr_text, structural_label, structural_policy_lines, structural_text,
+};
 
 #[cfg(test)]
 mod tests;
@@ -146,7 +149,9 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
 
 fn accepts_failure(command: Command, diagnostic: MetricDiagnostic) -> bool {
     match diagnostic {
-        MetricDiagnostic::MissingBaseline | MetricDiagnostic::InvalidBaseline => {
+        MetricDiagnostic::MissingBaseline
+        | MetricDiagnostic::InvalidBaseline
+        | MetricDiagnostic::BaselineMetric { .. } => {
             matches!(command, Command::Regress)
         }
         MetricDiagnostic::BaselineCoverage
@@ -155,6 +160,7 @@ fn accepts_failure(command: Command, diagnostic: MetricDiagnostic) -> bool {
         MetricDiagnostic::MeasurementRefused
         | MetricDiagnostic::MeasurementLimit
         | MetricDiagnostic::UnsupportedMeasurement
+        | MetricDiagnostic::StructuralSize { .. }
         | MetricDiagnostic::RangeIncomplete => {
             matches!(command, Command::Measure | Command::Regress)
         }
@@ -177,11 +183,24 @@ fn describe_failure(diagnostic: MetricDiagnostic) -> String {
         MetricDiagnostic::UnsupportedMeasurement => {
             "The measurement does not support this sample format.".into()
         }
+        MetricDiagnostic::StructuralSize { minimum } => {
+            format!("The metric needs at least {minimum} × {minimum} samples in each native plane.")
+        }
         MetricDiagnostic::RangeIncomplete => {
             "The engine could not measure the requested range.".into()
         }
         MetricDiagnostic::MissingBaseline => "The baseline file is missing.".into(),
         MetricDiagnostic::InvalidBaseline => "Studio cannot read the baseline.".into(),
+        MetricDiagnostic::BaselineMetric {
+            expected,
+            requested,
+        } => {
+            let expected = expected.map_or("no structural metric", structural_label);
+            let requested = requested.map_or("no structural metric", structural_label);
+            format!(
+                "The baseline requires {expected}. The command requested {requested}. Use the same --metric option that created the baseline."
+            )
+        }
         MetricDiagnostic::BaselineCoverage => {
             "The measurement does not meet the baseline coverage policy.".into()
         }
@@ -257,14 +276,62 @@ fn measured(
     };
     let _ = write!(
         text,
-        "\n{range}. {scope}. {} measured. {}\n{}. {} (schema {}).",
+        "\n{range}. {scope}. {} measured. {}\n{}.",
         measurement.measured,
         describe_coverage(measurement.coverage),
         describe_format(format),
-        measurement.identity.metric_implementation,
-        measurement.identity.metric_schema,
     );
-    let scores = measurement.scores;
+    let implementation = &measurement.identity.metric_implementation;
+    let schema = measurement.identity.metric_schema;
+    let policy_details = if let Some(metric) = measurement.identity.structural {
+        let _ = write!(text, "\n{} aggregate", metric.name());
+        if let Some(scores) = measurement.structural {
+            append_structural_scores(&mut text, scores);
+        } else {
+            text.push_str("\nStructural scores are unavailable.");
+        }
+        let mut details = format!("Native sample error\n{implementation} (schema {schema}).");
+        append_native_scores(&mut details, measurement.scores);
+        if let Some(domains) = measurement.identity.native_domains {
+            details.push_str("\n\nNative sample domains");
+            for (side, domain) in ["A", "B"].into_iter().zip(&domains) {
+                let _ = write!(details, "\nSide {side}");
+                for line in domain_lines(Some(domain)) {
+                    let _ = write!(details, "\n{line}");
+                }
+                if !domain.film_grain {
+                    details.push_str("\nThe stream does not signal film grain.");
+                }
+            }
+        }
+        details.push_str("\n\nStructural policy");
+        for line in structural_policy_lines(metric, &format) {
+            let _ = write!(details, "\n{line}");
+        }
+        let policy = metric.policy(&format);
+        let _ = write!(
+            details,
+            "\nMethod {}.\nReference {}.",
+            policy.method, policy.reference
+        );
+        details
+    } else {
+        let _ = write!(text, " {implementation} (schema {schema}).");
+        append_native_scores(&mut text, measurement.scores);
+        String::new()
+    };
+    Ok((
+        text,
+        sources,
+        Evidence::Metrics {
+            format,
+            rows,
+            policy_details,
+        },
+    ))
+}
+
+fn append_native_scores(text: &mut String, scores: MeasurementScores) {
     for (name, value) in [
         ("All", Some(scores.all)),
         ("Y", Some(scores.y)),
@@ -289,7 +356,6 @@ fn measured(
             );
         }
     }
-    Ok((text, sources, Evidence::Metrics { format, rows }))
 }
 
 fn describe_coverage(coverage: Coverage) -> String {
@@ -348,6 +414,9 @@ fn describe_baseline(
 
 pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> (String, String) {
     let mut text = String::new();
+    if let Some(scores) = row.structural {
+        append_structural_scores(&mut text, scores);
+    }
     for ((plane, errors), samples) in ["Y", "U", "V"]
         .into_iter()
         .zip(row.sse)
@@ -361,4 +430,19 @@ pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> (String, Stri
         }
     }
     (format!("Output A {} · Output B {}", row.a, row.b), text)
+}
+
+fn append_structural_scores(text: &mut String, scores: StructuralScores) {
+    let metric = structural_label(scores.metric);
+    for (name, value) in ["All", "Y", "U", "V"]
+        .into_iter()
+        .zip(std::iter::once(Some(scores.all)).chain(scores.planes))
+    {
+        if let Some(value) = value {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let _ = write!(text, "{name} · {metric} {}", structural_text(value.value()));
+        }
+    }
 }

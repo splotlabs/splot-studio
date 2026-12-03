@@ -18,7 +18,7 @@ use std::process::{Command, Output, Stdio};
 
 use sha2::{Digest, Sha256};
 use studio_domain::compare::baseline::{PsnrValue, Regression};
-use studio_domain::compare::metrics::{MetricRow, Scope};
+use studio_domain::compare::metrics::{MetricRow, Scope, StructuralMetric};
 use studio_domain::compare::task::{MetricDiagnostic, MetricResult};
 use studio_domain::task::{PublicationFailure, TaskReport, TaskStatus};
 
@@ -61,6 +61,11 @@ fn read_report(out: &Output, status: TaskStatus) -> TestResult<TaskReport<Metric
 fn encode(dir: &Path, depth: u8, name: &str, frames: usize, delta: bool, sha: &str) -> TestResult {
     let source = dir.join("source.y4m");
     metric_vector::write_source(&source, depth, frames, delta)?;
+    encode_source(dir, name, sha)
+}
+
+fn encode_source(dir: &Path, name: &str, sha: &str) -> TestResult {
+    let source = dir.join("source.y4m");
     let mut digest = String::new();
     for byte in Sha256::digest(fs::read(source)?) {
         write!(digest, "{byte:02x}")?;
@@ -170,7 +175,191 @@ fn native_mse_psnr_and_unmatched_coverage_at_both_depths() -> TestResult {
         assert_eq!(measurement.scope, Scope::MatchedPairs);
         assert_eq!(measurement.scores.all.samples, 6144);
         assert_eq!(measurement.scores.all.sse, 0);
+        let out = run(
+            path,
+            &[
+                "measure", REFERENCE, CHANGED, "--metric", "ms-ssim", "--json",
+            ],
+            5,
+        )?;
+        assert!(matches!(
+            report(&out, TaskStatus::Unsupported)?,
+            MetricResult::Failure {
+                diagnostic: MetricDiagnostic::StructuralSize { minimum: 176 },
+            }
+        ));
     }
+    Ok(())
+}
+
+#[test]
+fn structural_variants_match_native_flat_field_oracle_at_both_depths() -> TestResult {
+    use StructuralMetric::{MsSsimWang2003Gaussian11V1, SsimWang2004Gaussian11V1};
+
+    for (depth, reference, changed, expected_ssim, expected_ms_ssim) in [
+        (
+            8,
+            "82ce334b87b48bf4dbad0d9a2a503409e2f4d0d5fc895637593f301d4faabff0",
+            "e864393d3866d50f5f7a332aab17fccd1296c5358411401cc29508fafc19597b",
+            0.960_040_599_375_400_2,
+            0.994_578_813_361_075_7,
+        ),
+        (
+            10,
+            "5d3b00b67bff6840e74357d76bf18d61c42ccbe9addff1d87772416ede304c2c",
+            "305f0b7bd6a16bcf458e4a34e9e3a99b6e0ba377c6d76902dd2c00869f57f44e",
+            0.960_040_838_302_277_7,
+            0.994_578_846_355_816,
+        ),
+    ] {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path();
+        for (name, luma, sha) in [(REFERENCE, 64, reference), (CHANGED, 48, changed)] {
+            metric_vector::write_flat_structural_source(&path.join("source.y4m"), depth, luma)?;
+            encode_source(path, name, sha)?;
+        }
+
+        for (variant, metric, y) in [
+            ("ssim", SsimWang2004Gaussian11V1, expected_ssim),
+            ("ms-ssim", MsSsimWang2003Gaussian11V1, expected_ms_ssim),
+        ] {
+            let args = ["measure", REFERENCE, CHANGED, "--metric", variant, "--json"];
+            let out = run(path, &args, 0)?;
+            assert_eq!(out.stdout, run(path, &args, 0)?.stdout);
+            let MetricResult::Measurement { measurement, rows } =
+                report(&out, TaskStatus::Complete)?
+            else {
+                return Err("Expected a structural measurement.".into());
+            };
+            assert_eq!(measurement.identity.structural, Some(metric));
+            assert_eq!(
+                measurement.identity.structural_policy,
+                Some(serde_json::to_value(
+                    metric.policy(&measurement.identity.format)
+                )?)
+            );
+            assert!(measurement.identity.native_domains.is_some());
+            assert_eq!(measurement.identity.format.bit_depth, depth);
+            assert_eq!(measurement.scope, Scope::WholeStreams);
+            measurement.validate_rows(&rows)?;
+            let scores = measurement.structural.ok_or("Missing structural scores.")?;
+            assert_eq!(scores.metric, metric);
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].structural, Some(scores));
+            for (actual, expected) in scores.planes.into_iter().zip([y, 1.0, 1.0]) {
+                let actual = actual.ok_or("Missing plane score.")?.value();
+                assert!((actual - expected).abs() < 1e-10, "{actual} != {expected}");
+            }
+            assert!((scores.all.value() - (2.0 * y + 1.0) / 3.0).abs() < 1e-10);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_baseline_requires_the_same_metric() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    for (command, metric) in [("compare", "ssim"), ("measure", "unknown")] {
+        run(path, &[command, REFERENCE, CHANGED, "--metric", metric], 2)?;
+    }
+    vector(path, 8)?;
+
+    run(
+        path,
+        &[
+            "measure",
+            REFERENCE,
+            CHANGED,
+            "--metric",
+            "ssim",
+            "--write-baseline",
+            "ssim.json",
+            "--max-mse-increase",
+            "0",
+        ],
+        0,
+    )?;
+
+    for (flags, requested) in [
+        (&[][..], None),
+        (
+            &["--metric", "ms-ssim"][..],
+            Some(StructuralMetric::MsSsimWang2003Gaussian11V1),
+        ),
+    ] {
+        let mut args = vec![
+            "regress",
+            REFERENCE,
+            CHANGED,
+            "--baseline",
+            "ssim.json",
+            "--json",
+        ];
+        args.extend_from_slice(flags);
+        let out = run(path, &args, 5)?;
+        assert!(matches!(
+            report(&out, TaskStatus::Incomparable)?,
+            MetricResult::Failure {
+                diagnostic: MetricDiagnostic::BaselineMetric {
+                    expected: Some(StructuralMetric::SsimWang2004Gaussian11V1),
+                    requested: actual,
+                }
+            } if actual == requested
+        ));
+    }
+    let args = [
+        "regress",
+        REFERENCE,
+        CHANGED,
+        "--baseline",
+        "ssim.json",
+        "--json",
+        "--metric",
+        "ssim",
+    ];
+    let out = run(path, &args, 0)?;
+    let MetricResult::Regression {
+        regression,
+        measurement,
+        rows,
+        ..
+    } = report(&out, TaskStatus::Complete)?
+    else {
+        return Err("Expected a structural regression report.".into());
+    };
+    assert_eq!(regression, Regression::Pass);
+    assert_eq!(measurement.scores.all.sse, 1);
+    assert!(measurement.structural.is_some());
+    measurement.validate_rows(&rows)?;
+
+    let mut invalid_policy: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("ssim.json"))?)?;
+    invalid_policy["identity"]["structural_policy"]["window_side"] = serde_json::json!(9);
+    fs::write(
+        path.join("invalid.json"),
+        serde_json::to_vec(&invalid_policy)?,
+    )?;
+    let out = run(
+        path,
+        &[
+            "regress",
+            REFERENCE,
+            CHANGED,
+            "--baseline",
+            "invalid.json",
+            "--json",
+            "--metric",
+            "ssim",
+        ],
+        1,
+    )?;
+    assert!(matches!(
+        report(&out, TaskStatus::InfrastructureFailure)?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::InvalidBaseline
+        }
+    ));
     Ok(())
 }
 

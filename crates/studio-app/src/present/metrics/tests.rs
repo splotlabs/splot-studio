@@ -48,10 +48,10 @@ fn the_table_the_aggregate_and_the_selection_show_the_same_values() {
     // Row 0: Y has MSE 1, so 20 log10(255). All planes: SSE 13 over 6 samples.
     let first = &shown.frames[0];
     assert_eq!((first.a.as_str(), first.b.as_str()), ("0", "0"));
-    assert_eq!(first.psnr, ["48.13", "38.59", "∞", "44.77"]);
+    assert_eq!(first.values, ["48.13", "38.59", "∞", "44.77"]);
     assert_eq!(first.mse, "2.167");
     // The identical pair has no finite PSNR.
-    assert_eq!(shown.frames[1].psnr, ["∞", "∞", "∞", "∞"]);
+    assert_eq!(shown.frames[1].values, ["∞", "∞", "∞", "∞"]);
     assert_eq!(shown.frames[1].mse, "0.000");
     assert!(
         shown.frames[1]

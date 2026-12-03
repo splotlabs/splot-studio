@@ -454,6 +454,7 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
         }),
     };
     SavedMetrics {
+        structural: None,
         request: MetricRequest {
             schema: METRICS_SCHEMA,
             identity: EvidenceIdentity {
@@ -490,6 +491,33 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
         end: MetricEnd::Complete,
         sse: [1_685_920, 40_010, 24_422],
     }
+}
+
+/// Adds a structural score to a saved 4:2:0 measurement fixture.
+pub(crate) fn with_ssim(mut saved: SavedMetrics) -> SavedMetrics {
+    use studio_domain::compare::metrics::{STRUCTURAL_METRICS_SCHEMA, StructuralScore};
+
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    let format = saved.request.format;
+    let domain = SampleDomain {
+        width: format.width,
+        height: format.height,
+        bit_depth: format.bit_depth,
+        chroma: format.chroma,
+        primaries: None,
+        transfer: None,
+        matrix: None,
+        full_range: None,
+        chroma_position: None,
+        film_grain: false,
+    };
+    saved.request.schema = STRUCTURAL_METRICS_SCHEMA;
+    saved.request.structural = Some(metric);
+    saved.request.native_domains = Some([domain; 2]);
+    saved.structural =
+        StructuralScores::from_planes(metric, [StructuralScore::try_from(0.75).ok(); 3], &format);
+    assert_eq!(saved.validate(), Ok(()));
+    saved
 }
 
 #[test]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! C02 CLI results in the compiled Investigation panel.
+//! CLI results in the compiled Investigation panel.
 
 use std::cell::RefCell;
 use std::fs;
@@ -329,7 +329,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
     let size = PhysicalSize::new(960, 680);
     window.window().set_size(size);
     ok(window.show());
-    let mut session = session(engine);
+    let mut session = session(engine.clone());
     window.invoke_show_investigation();
     validation_panel(
         &mut session,
@@ -339,6 +339,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &truncated,
         &reports.join("validation.json"),
     );
+    structural_panels(&mut session, &window, &platform, work, &engine);
     check_publication_failures(&mut session, &window, &redirected);
     regression_panel(
         &mut session,
@@ -349,6 +350,298 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &reports.join("regression.json"),
     );
     exercise_controls(&mut session, &window, &platform);
+}
+
+fn flat_structural_pair(work: &Path, engine: &Path) -> [PathBuf; 2] {
+    [("flat-reference.ivf", 64), ("flat-candidate.ivf", 48)].map(|(name, luma)| {
+        let path = work.join(name);
+        let source = path.with_extension("y4m");
+        ok(metric_vector::write_flat_structural_source(
+            &source, 8, luma,
+        ));
+        run(
+            Command::new(engine)
+                .arg("encode")
+                .arg(source)
+                .arg(&path)
+                .args([
+                    "--preset",
+                    "10",
+                    "--option",
+                    "rate_control",
+                    r#"{"mode":"constant_qp","qp":0}"#,
+                ]),
+            0,
+        );
+        path
+    })
+}
+
+fn structural_panels(
+    session: &mut Session,
+    window: &AppWindow,
+    platform: &MinimalSoftwareWindow,
+    work: &Path,
+    engine: &Path,
+) {
+    let pair = flat_structural_pair(work, engine);
+    let baseline = work.join("ssim-baseline.json");
+    let panel = window.global::<Investigation>();
+    for (flag, label, name, y, all) in [
+        (
+            "ssim",
+            "SSIM",
+            "ssim_wang2004_gaussian11_v1",
+            "0.960041",
+            "0.973360",
+        ),
+        (
+            "ms-ssim",
+            "MS-SSIM",
+            "ms_ssim_wang2003_gaussian11_v1",
+            "0.994579",
+            "0.996386",
+        ),
+    ] {
+        let mut command = Command::new(engine);
+        command
+            .arg("measure")
+            .args(&pair)
+            .args(["--metric", flag, "--grain", "skip", "--json"]);
+        if flag == "ssim" {
+            command
+                .arg("--write-baseline")
+                .arg(&baseline)
+                .args(["--max-mse-increase", "0"]);
+        }
+        let path = work.join(format!("{flag}.json"));
+        ok(fs::write(&path, run(&mut command, 0).stdout));
+        open(session, window, &path);
+        assert!(!panel.get_status_problem());
+        let summary = panel.get_result_summary();
+        let detail = panel.get_result_detail();
+        let policy = panel.get_result_policy();
+        assert!(
+            summary.contains("aggregate") && summary.contains("Skip film grain."),
+            "{summary}"
+        );
+        assert!(
+            !summary.contains("SSE") && !summary.contains("Gaussian window:"),
+            "{summary}"
+        );
+        assert!(
+            policy.contains(name)
+                && policy.contains("schema 2")
+                && policy.contains("Gaussian window: 11 × 11"),
+            "{policy}"
+        );
+        assert!(
+            policy.contains("Native sample domains")
+                && policy.contains("Side B")
+                && policy.contains("Primaries ")
+                && policy.contains(" · transfer ")
+                && policy.contains(" · matrix ")
+                && policy.contains("The stream does not signal film grain."),
+            "{policy}"
+        );
+        assert!(
+            panel
+                .get_result_record()
+                .contains("Output A 0 · Output B 0")
+        );
+        assert!(!panel.get_result_policy_open());
+        for (plane, score) in [("Y", y), ("U", "1.000000"), ("V", "1.000000"), ("All", all)] {
+            let score = format!("{plane} · {label} {score}");
+            assert!(
+                summary.contains(&score) && detail.contains(&score),
+                "{score}"
+            );
+        }
+
+        if flag == "ms-ssim" {
+            exercise_structural_policy(session, window, platform, &path);
+        }
+
+        let mut invalid = json(&path);
+        invalid["result"]["measurement"]["identity"]["structural_policy"]["window_side"] = 9.into();
+        let invalid_path = work.join("incorrect-structural-policy.json");
+        write_json(&invalid_path, &invalid);
+        open(session, window, &invalid_path);
+        assert!(panel.get_status_problem());
+        assert_eq!(panel.get_result_detail(), detail);
+        open(session, window, &path);
+        assert!(!panel.get_status_problem());
+        assert!(!panel.get_result_policy_open());
+        assert_eq!(panel.get_result_policy(), policy);
+        assert_eq!(panel.get_result_summary(), summary);
+        assert_eq!(panel.get_result_detail(), detail);
+    }
+    structural_regression_and_refusals(session, window, work, engine, &pair, &baseline);
+}
+
+fn exercise_structural_policy(
+    session: &mut Session,
+    window: &AppWindow,
+    platform: &MinimalSoftwareWindow,
+    path: &Path,
+) {
+    let panel = window.global::<Investigation>();
+    let palette = window.global::<Palette>();
+    let native = window.window();
+
+    snapshot(window, "cli-ms-ssim-summary.ppm", &pixels(window, platform));
+    check_policy_accessibility(window, false);
+    press(window, Key::Escape);
+    window.invoke_show_investigation();
+    // Two source controls and the disclosure precede Notes.
+    for _ in 0..3 {
+        press(window, Key::Backtab);
+    }
+    press(window, Key::Space);
+    assert!(panel.get_result_policy_open());
+    snapshot(window, "cli-ms-ssim-policy.ppm", &pixels(window, platform));
+    check_policy_accessibility(window, true);
+    press(window, Key::Space);
+    assert!(!panel.get_result_policy_open());
+    let _ = pixels(window, platform);
+    check_policy_accessibility(window, false);
+
+    palette.set_color_scheme(ColorScheme::Dark);
+    native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 2.0 });
+    native.set_size(LogicalSize::new(460.0, 540.0));
+    assert_eq!(native.size(), PhysicalSize::new(920, 1080));
+    press(window, Key::Escape);
+    let closed = pixels(window, platform);
+    window.invoke_show_investigation();
+    open(session, window, path);
+    assert!(!panel.get_result_policy_open());
+    let opened = pixels(window, platform);
+    assert_ne!(opened, closed, "the compact report viewer did not open");
+    snapshot(window, "cli-ms-ssim-dark-2x.ppm", &opened);
+    native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    native.set_size(PhysicalSize::new(960, 680));
+    palette.set_color_scheme(ColorScheme::Light);
+}
+
+fn check_policy_accessibility(window: &AppWindow, expanded: bool) {
+    use slint::private_unstable_api::re_exports::{
+        AccessibleRole, AccessibleStringProperty as Property, ItemRc, WindowInner,
+    };
+
+    fn find(item: &ItemRc, label: &str) -> Option<ItemRc> {
+        if item.is_visible()
+            && item
+                .accessible_string_property(Property::Label)
+                .is_some_and(|value| value == label)
+        {
+            return Some(item.clone());
+        }
+        let mut child = item.first_child();
+        while let Some(item) = child {
+            if let Some(found) = find(&item, label) {
+                return Some(found);
+            }
+            child = item.next_sibling();
+        }
+        None
+    }
+
+    let inner = WindowInner::from_pub(window.window());
+    let popups = inner.active_popups();
+    let roots = popups
+        .iter()
+        .map(|popup| ItemRc::new_root(popup.component.clone()));
+    let find_label = |label| roots.clone().find_map(|root| find(&root, label));
+    let button = find_label(if expanded {
+        "Hide metric details"
+    } else {
+        "Show metric details"
+    })
+    .unwrap_or_else(|| unreachable!("accessible metric details button"));
+    assert_eq!(button.accessible_role(), AccessibleRole::Button);
+    assert_eq!(
+        button
+            .accessible_string_property(Property::Expandable)
+            .as_deref(),
+        Some("true")
+    );
+    let state = button.accessible_string_property(Property::Expanded);
+    assert_eq!(
+        state.as_deref(),
+        Some(if expanded { "true" } else { "false" })
+    );
+
+    let policy = window.global::<Investigation>().get_result_policy();
+    let accessible_policy = find_label(policy.as_str());
+    assert_eq!(accessible_policy.is_some(), expanded);
+    if let Some(item) = accessible_policy {
+        assert_eq!(item.accessible_role(), AccessibleRole::Text);
+    }
+}
+
+fn structural_regression_and_refusals(
+    session: &mut Session,
+    window: &AppWindow,
+    work: &Path,
+    engine: &Path,
+    pair: &[PathBuf; 2],
+    baseline: &Path,
+) {
+    let panel = window.global::<Investigation>();
+    let path = work.join("ssim-regression.json");
+    let output = run(
+        Command::new(engine)
+            .arg("regress")
+            .args(pair)
+            .args(["--metric", "ssim", "--grain", "skip", "--baseline"])
+            .arg(baseline)
+            .arg("--json"),
+        0,
+    );
+    ok(fs::write(&path, output.stdout));
+    open(session, window, &path);
+    let summary = panel.get_result_summary();
+    assert!(
+        summary.contains("Baseline: Pass.") && summary.contains("All · SSIM 0.973360"),
+        "{summary}"
+    );
+
+    let path = work.join("structural-refusal.json");
+    let output = run(
+        Command::new(engine)
+            .arg("regress")
+            .args(pair)
+            .args(["--metric", "ms-ssim", "--baseline"])
+            .arg(baseline)
+            .arg("--json"),
+        5,
+    );
+    ok(fs::write(&path, output.stdout));
+    open(session, window, &path);
+    let summary = panel.get_result_summary();
+    assert!(
+        summary.contains("The baseline requires SSIM. The command requested MS-SSIM."),
+        "{summary}"
+    );
+    assert!(panel.get_result_detail().is_empty());
+
+    let tiny = work.join("small-structural-plane.ivf");
+    ok(fs::write(&tiny, IVF));
+    let output = run(
+        Command::new(engine)
+            .arg("measure")
+            .args([&tiny, &tiny])
+            .args(["--metric", "ms-ssim", "--json"]),
+        5,
+    );
+    ok(fs::write(&path, output.stdout));
+    open(session, window, &path);
+    let summary = panel.get_result_summary();
+    assert!(
+        summary.contains("at least 176 × 176 samples in each native plane"),
+        "{summary}"
+    );
+    assert!(panel.get_result_detail().is_empty());
 }
 
 fn publication_failures(

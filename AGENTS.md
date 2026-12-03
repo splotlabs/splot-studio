@@ -36,7 +36,8 @@ with the verified source of its encode job, or two AV2 streams. It shows
 sample-domain compatibility, output alignment and recorded setting differences.
 It shows the pictures of one aligned row as A or B, side by side, wipe or exact
 sample differences, with one shared position, zoom and sample readout.
-It measures the sample error and PSNR of matched pictures and exports reports.
+It measures sample error, PSNR, SSIM and MS-SSIM on matched native planes.
+It exports the scores, policy and coverage.
 An investigation file saves notes, bookmarks and the view. It holds references
 to media and their identities, never media.
 An experiment encodes one source with a small matrix of settings as queue jobs.

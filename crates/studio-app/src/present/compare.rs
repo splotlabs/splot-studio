@@ -180,7 +180,7 @@ fn position(value: Option<(u32, u32)>) -> String {
     }
 }
 
-fn domain_lines(domain: Option<&SampleDomain>) -> Vec<String> {
+pub(crate) fn domain_lines(domain: Option<&SampleDomain>) -> Vec<String> {
     let Some(domain) = domain else {
         return vec!["The sample format changes inside the stream.".into()];
     };
