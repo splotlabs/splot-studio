@@ -123,6 +123,7 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         };
         global.set_result_verdict(result.verdict().into());
         global.set_result_summary(result.summary().into());
+        global.set_result_policy(result.policy_details().into());
         global.set_result_build(result.build_identity().into());
         global.set_result_trust(trust.into());
         global.set_result_notes(result.report_notes().into());
@@ -151,6 +152,7 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
     } else {
         global.set_result_verdict("".into());
         global.set_result_summary("".into());
+        global.set_result_policy("".into());
         global.set_result_build("".into());
         clear_record(global);
         global.set_result_trust("".into());

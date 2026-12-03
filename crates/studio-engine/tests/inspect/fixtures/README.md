@@ -113,3 +113,88 @@ with a fixed modification time and a Unicode file name.
 [c02-annex-b]: ../../preview/fixtures/syn-mlayer2-crossref-10bit.obu
 [c02-reference]: https://github.com/splotlabs/splot/blob/72e6c01b33cd52bbf6d62a3ae19a2400376faa35/docs/LOCAL-REFERENCE-EVIDENCE.toml
 [c02-golden]: c02-cli-validation.json
+
+## Structural quality metrics
+
+`c03-ui-metrics` uses synthetic, constant-plane samples. Copyright (c)
+2026 Bartosz Tomczyk. PolyForm Noncommercial 1.0.0. The recipe uses no
+random seed or external media.
+
+Generate the Y4M inputs with Python 3. Samples are unsigned native Y, U
+and V codes in planar 4:2:0 order. The 10-bit input stores each sample
+in two little-endian bytes.
+
+```python
+from pathlib import Path
+
+for suffix, depth, width in [
+    ("a", 8, 352), ("b", 8, 352),
+    ("10-a", 10, 352), ("10-b", 10, 352),
+    ("tiny", 8, 16),
+]:
+    tag = {8: "420jpeg", 10: "420p10"}[depth]
+    stem = Path("c03-ui-metrics-" + suffix)
+    sizes = [width**2, width**2 // 4, width**2 // 4]
+    baseline = [64, 128, 192]
+    altered = [128, 128, 96]
+    pictures = [baseline] if suffix == "tiny" else [baseline] * 3
+    if suffix in ("b", "10-b"):
+        pictures[1] = altered
+    header = f"YUV4MPEG2 W{width} H{width} F25:1 Ip A1:1 C{tag}\n"
+    y4m = bytearray(header.encode("ascii"))
+    raw = bytearray()
+    for codes in pictures:
+        picture = b"".join(
+            (code << (depth - 8)).to_bytes(1 if depth == 8 else 2, "little") * samples
+            for code, samples in zip(codes, sizes)
+        )
+        y4m += b"FRAME\n" + picture
+        raw += picture
+    stem.with_suffix(".y4m").write_bytes(y4m)
+    stem.with_suffix(".yuv").write_bytes(raw)
+```
+
+Build the Splot CLI at tag `v0.2.0`, commit
+`5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c`. Run these commands in the
+directory with the generated inputs. The raw comparison checks that each
+decoded fixture preserves all specified samples.
+
+```sh
+for suffix in a b 10-a 10-b tiny; do
+    stem="c03-ui-metrics-${suffix}"
+    splot encode "${stem}.y4m" -o "${stem}.ivf" --lossless --preset 10 --threads 1 --keyint 1
+    splot decode "${stem}.ivf" -o "${stem}.decoded.yuv" --output-format raw
+    cmp "${stem}.yuv" "${stem}.decoded.yuv"
+done
+```
+
+| Suffix | IVF SHA-256 | Raw samples SHA-256 |
+| --- | --- | --- |
+| `a` | `1722e1cf5c90969cb736499c55f8ba586fd1b9fbf00c83594e245d86574b044c` | `324fdbcd6fea28e13760a77f5743095d2302cfa41d1171170540cb9cb6651cc0` |
+| `b` | `cf150d65e492d8837369f1ee4e1cefe6cbf2425fddee6fe9c4577458af1e81c6` | `1bd3fd52497c08e153b1906ff9008e4a8afcf300d2b0bc495972643222beac66` |
+| `10-a` | `4af88b2e2d9872be875c5abdbadfc70f922fd5a6b8825ca8e21b467146c3fbea` | `cf2c8fd2e6df4b35ff55a897d0b51975295119becc0ab2d6cc384ab566d0d3ca` |
+| `10-b` | `fa92b3ae8e21803adfa3db8da70aea50fc6ef69e331cf48163fd8b2ff473fff1` | `c3a7c75bc4fb22faa0676dbd03f852e3c0536d02dc54a93b71906435d2c3bc33` |
+| `tiny` | `d4098cfab999ad8b56acc3998ef2b1a5ba723cc414e94d5a320d851290cad7f2` | `5e90dd27e0c848b3df5d0416bd2cbeac4018fd9348a7595694f6b20506b90cff` |
+
+The independent oracle uses the constant-field case of the
+[SSIM](https://doi.org/10.1109/TIP.2003.819861) and
+[MS-SSIM](https://doi.org/10.1109/ACSSC.2003.1292216) formulas. The contrast
+and structure terms are 1 for constant fields. For codes `a` and `b`, let
+`C1 = (0.01 × (2^depth − 1))²`. SSIM is
+`(2ab + C1) / (a² + b² + C1)`. The box downsampling preserves constant
+fields, so MS-SSIM raises the same ratio to the fifth scale's weight,
+`0.1333`. Python 3.15.2 `decimal` with precision 50 evaluated both
+formulas. Compare each score with an absolute tolerance of `1e-12`.
+
+| Depth | Metric | Output 1 Y | Output 1 U | Output 1 V | Output 1 all | Stream all |
+| --- | --- | --- | --- | --- | --- | --- |
+| 8 | SSIM | 0.800063480821 | 1 | 0.800028218674 | 0.833380356993 | 0.944460118998 |
+| 8 | MS-SSIM | 0.970703261505 | 1 | 0.970697558428 | 0.975585100741 | 0.991861700247 |
+| 10 | SSIM | 0.800063854667 | 1 | 0.800028384887 | 0.833380633926 | 0.944460211309 |
+| 10 | MS-SSIM | 0.970703321967 | 1 | 0.970697585311 | 0.975585145530 | 0.991861715177 |
+
+Output ordinals start at zero. Outputs 0 and 2 have a score of 1 in each
+plane. Output 1 has the lowest score. The combined score weights Y, U
+and V in the ratio 4:1:1. The stream score averages the three output
+scores with equal weight. Both metrics refuse the `tiny` fixture
+because its chroma planes are 8 × 8.

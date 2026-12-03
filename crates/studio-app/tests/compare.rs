@@ -35,6 +35,7 @@ use studio_app::compare::pictures::{self, Input as PictureInput};
 use studio_app::compare::{Input, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
+use studio_app::metrics::Input as MetricInput;
 use studio_app::preview::ViewerTool;
 use studio_app::queue::ItemState;
 use studio_app::session::{Route, Session, UiEffect};
@@ -45,7 +46,7 @@ use studio_app::{
     WorkspaceView,
 };
 use studio_app::{journal, present};
-use studio_domain::compare::metrics::{MetricRange, MetricRequest};
+use studio_domain::compare::metrics::{MetricRange, MetricRequest, StructuralMetric};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
     DomainProperty, Position, RawReferenceLayout, ReferenceEndianness, ReferencePlane, Side,
@@ -257,6 +258,7 @@ impl Rig {
         studio_app::render(&self.window, self.session.state(), Instant::now());
         studio_app::render_compare(&self.window, self.session.compare());
         studio_app::render_compare_pictures(&self.window, self.session.compare_pictures());
+        studio_app::render_metrics(&self.window, self.session.compare(), self.session.metrics());
     }
 
     /// Sends `inputs` of the picture area and waits until the pictures of
@@ -790,8 +792,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     let single = rig.pictured("the single view", &[mode("A or B")]);
     assert!(single.single && single.showing_b && !single.sample_copy.is_empty());
 
-    // Keyboard only, from the last control back: Close Comparison, Copy
-    // Summary, the alignment basis and the film grain policy.
+    // Check the keyboard order of the Compare controls from the last control.
+    let metric_inputs = Rc::new(RefCell::new(Vec::new()));
+    studio_app::bind_metrics(&rig.window, {
+        let inputs = metric_inputs.clone();
+        move |input| inputs.borrow_mut().push(input)
+    });
     assert_eq!(rig.back(Key::Return), [Input::Close]);
     assert_eq!(rig.back(Key::Return), []);
     assert!(
@@ -801,6 +807,16 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
                 .contains("Alignment (Frame order of the encode job): 5 pictures match."),
         "{}",
         clipboard.borrow()
+    );
+    assert_eq!(rig.back(Key::Return), []);
+    assert_eq!(*metric_inputs.borrow(), [MetricInput::Measure]);
+    metric_inputs.borrow_mut().clear();
+    assert_eq!(rig.back(Key::RightArrow), []);
+    assert_eq!(
+        *metric_inputs.borrow(),
+        [MetricInput::ChooseStructural(Some(
+            StructuralMetric::SsimWang2004Gaussian11V1
+        ))]
     );
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);

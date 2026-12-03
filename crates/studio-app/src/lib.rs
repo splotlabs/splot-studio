@@ -500,6 +500,7 @@ pub fn bind_experiment(
     send: impl Fn(session::ExperimentInput) + Clone + 'static,
 ) {
     use experiment::Sort;
+    use metrics::STRUCTURAL_CHOICES;
     use session::ExperimentInput as Input;
     let global = window.global::<Experiment>();
     let plain = |input: Input| {
@@ -521,12 +522,23 @@ pub fn bind_experiment(
         let send = send.clone();
         move |crfs, presets| send(Input::Typed(crfs.into(), presets.into()))
     });
+    global.on_choose_structural({
+        let send = send.clone();
+        move |index| {
+            if let Some(&structural) = usize::try_from(index)
+                .ok()
+                .and_then(|i| STRUCTURAL_CHOICES.get(i))
+            {
+                send(Input::ChooseStructural(structural));
+            }
+        }
+    });
     global.on_sort_by({
         let send = send.clone();
         move |column| {
             send(Input::Sort(match column {
                 1 => Sort::Size,
-                2 => Sort::Psnr,
+                2 => Sort::Quality,
                 _ => Sort::Trial,
             }));
         }
@@ -545,9 +557,20 @@ pub fn bind_experiment(
 /// Wires the callbacks of the metrics section to `send`, as the app does.
 /// UI tests use it to drive a session the way the window does.
 pub fn bind_metrics(window: &AppWindow, send: impl Fn(metrics::Input) + Clone + 'static) {
-    use metrics::{Input, Step};
+    use metrics::{Input, STRUCTURAL_CHOICES, Step};
     use studio_domain::compare::metrics::MetricReportFormat;
     let global = window.global::<QualityMetrics>();
+    global.on_choose_structural({
+        let send = send.clone();
+        move |index| {
+            if let Some(metric) = usize::try_from(index)
+                .ok()
+                .and_then(|at| STRUCTURAL_CHOICES.get(at))
+            {
+                send(Input::ChooseStructural(*metric));
+            }
+        }
+    });
     global.on_measure({
         let send = send.clone();
         move || send(Input::Measure)
@@ -567,6 +590,10 @@ pub fn bind_metrics(window: &AppWindow, send: impl Fn(metrics::Input) + Clone + 
     global.on_select_at({
         let send = send.clone();
         move |share| send(Input::SelectAt(share))
+    });
+    global.on_select_lowest({
+        let send = send.clone();
+        move || send(Input::SelectLowest)
     });
     global.on_step({
         let send = send.clone();

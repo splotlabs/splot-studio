@@ -528,7 +528,7 @@ fn a_real_encode_writes_a_trace_that_the_window_shows_and_verifies() {
     drop(rig);
     let text = fs::read_to_string(scratch.journal()).unwrap_or_else(|e| unreachable!("{e}"));
     let text: String = text.split_whitespace().collect();
-    assert!(text.starts_with(r#"{"version":21,"#));
+    assert!(text.starts_with(r#"{"version":22,"#));
     assert!(text.contains(r#""trace":{"first_frame":0,"frame_count":2,"#));
     assert!(text.contains(r#""trace":{"outcome":"written","#));
     let mut rig = Rig::open(&platform, &window, &scratch);

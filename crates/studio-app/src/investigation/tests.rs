@@ -234,7 +234,7 @@ fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
     result_only.view.metrics = None;
     result_only.first_difference = Some(Box::new(equal));
     let saved = write("result.json", result_only)?;
-    assert_eq!(saved["version"], 10);
+    assert_eq!(saved["version"], 11);
 
     let mut bookmark_only = plain.clone();
     bookmark_only.view.comparison = None;
@@ -261,9 +261,16 @@ fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
             )),
         },
     });
-    let saved = write("bookmark.json", bookmark_only.clone())?;
-    assert_eq!(saved["version"], 10);
+    let mut saved = write("bookmark.json", bookmark_only.clone())?;
+    assert_eq!(saved["version"], 11);
     assert!(saved.get("first_difference").is_none());
+    saved["version"] = 10.into();
+    assert!(matches!(
+        parse(&serde_json::to_vec(&saved)?, &dir.0),
+        Err(FileError::Limit(
+            "a first-difference result or bookmark in a format that has none"
+        ))
+    ));
 
     let mut journal = crate::journal::snapshot(
         1,
@@ -272,7 +279,7 @@ fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
         bookmark_only.view,
     );
     let saved: Value = serde_json::from_slice(&crate::journal::encode(&journal)?)?;
-    assert_eq!(saved["version"], 23);
+    assert_eq!(saved["version"], 24);
     fs::write(
         dir.path(crate::journal::FILE_NAME),
         crate::journal::encode(&journal)?,
@@ -286,9 +293,9 @@ fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
     // the versions that predate the external reference and scan features.
     journal.view.investigation = plain.view.investigation.clone();
     let saved: Value = serde_json::from_slice(&crate::journal::encode(&journal)?)?;
-    assert_eq!(saved["version"], 21);
+    assert_eq!(saved["version"], 22);
     let saved = write("plain.json", plain)?;
-    assert_eq!(saved["version"], 8);
+    assert_eq!(saved["version"], 9);
     assert!(saved.get("first_difference").is_none());
     Ok(())
 }
@@ -502,8 +509,10 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
 }
 
 #[test]
-fn an_external_reference_requires_the_new_investigation_format() -> TestResult {
-    use studio_domain::compare::{ExternalReference, ReferenceFormat};
+fn a_raw_reference_and_structural_measurement_require_format_10() -> TestResult {
+    use studio_domain::compare::{
+        DescribeInput, ExternalReference, RawReferenceLayout, ReferenceFormat,
+    };
     use studio_domain::preview::GrainPolicy;
 
     let dir = Scratch::new("external-reference-version");
@@ -513,25 +522,46 @@ fn an_external_reference_requires_the_new_investigation_format() -> TestResult {
         .comparison
         .as_mut()
         .unwrap_or_else(|| unreachable!("the fixture needs a comparison"));
-    let reference = Reference::External(ExternalReference {
-        path: WirePath::from_path(&dir.path("reference.y4m")),
+    let mut layout: RawReferenceLayout = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/c01-reference-layout/layout-10bit.json"
+    ))?;
+    layout.frames = 6;
+    let bytes = layout.frames * layout.frame_bytes;
+    let height = layout.height;
+    let reference = ExternalReference {
+        path: WirePath::from_path(&dir.path("reference.yuv")),
         grain: GrainPolicy::Skip,
-        format: ReferenceFormat::Y4m,
-    });
-    comparison.setup.a = reference.clone();
+        format: ReferenceFormat::Raw(layout),
+    };
+    comparison.setup.a = Reference::External(reference.clone());
+    let mut metrics = saved_metrics(&dir.0);
+    metrics.request.format.height = height;
+    metrics.request.identity.a.input = DescribeInput::Reference {
+        reference: reference.clone(),
+    };
+    metrics.request.identity.a.fingerprint = fingerprint(bytes);
+    metrics.request.identity.a.digest = Some(digest("cd", bytes));
+    let metrics = crate::metrics::tests::with_ssim(metrics);
+    comparison.setup.grain = metrics.request.identity.grain;
+    comparison.identity = Some(metrics.request.identity.clone());
+    snapshot.view.metrics = Some(metrics.clone());
     let path = dir.path("reference.json");
     save(&path, snapshot, None)?;
     let loaded = load(&path)?;
+    assert_eq!(loaded.refused, 0);
     assert_eq!(
         loaded.view.comparison.map(|saved| saved.setup.a),
-        Some(reference)
+        Some(Reference::External(reference))
     );
+    assert_eq!(loaded.view.metrics, Some(metrics));
     let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
-    assert_eq!(value["version"], json!(9));
-    value["version"] = json!(8);
+    assert_eq!(value["version"], json!(10));
+    value["version"] = json!(9);
     assert!(matches!(
         parse_value(&value, &dir.0),
-        Err(FileError::Limit(_))
+        Err(FileError::Limit(
+            "an external reference in a format that has none"
+        ))
     ));
     Ok(())
 }
@@ -540,7 +570,7 @@ fn an_external_reference_requires_the_new_investigation_format() -> TestResult {
 fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
     let dir = Scratch::new("investigation-older-format");
     let mut value = saved_json(&dir)?;
-    assert_eq!(value["version"], json!(8));
+    assert_eq!(value["version"], json!(9));
     if let Some(view) = value["view"].as_object_mut() {
         view.remove("metrics");
     }
@@ -1426,6 +1456,11 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     assert_eq!(opened, expected);
 
     let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut legacy = value.clone();
+    legacy["version"] = json!(8);
+    let legacy = parse_value(&legacy, &dir.0)?;
+    assert_eq!(legacy.view.experiment.as_ref(), Some(&expected));
+    assert_eq!(legacy.view.metrics, Some(saved_metrics(&media)));
     // A format without experiments cannot hold one.
     let mut old = value.clone();
     old["version"] = json!(6);
@@ -1495,6 +1530,61 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     Ok(())
 }
 
+#[test]
+fn structural_quality_metrics_need_format_9() -> TestResult {
+    let dir = Scratch::new("investigation-structural");
+    let media = dir.path("media");
+    let mut snapshot = snapshot(&media);
+    let mut experiment = crate::experiment::tests::ssim_sample(&media);
+    for trial in &mut experiment.trials {
+        trial.item = None;
+    }
+    let metrics = crate::metrics::tests::with_ssim(saved_metrics(&media));
+    snapshot.view.metrics = Some(metrics.clone());
+    snapshot.view.experiment = Some(experiment.clone());
+    let path = dir.path("work.json");
+    save(&path, snapshot, None)?;
+
+    let loaded = load(&path)?;
+    assert_eq!(loaded.view.metrics, Some(metrics));
+    assert_eq!(loaded.view.experiment, Some(experiment));
+
+    let mut old: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(old["version"], json!(9));
+    old["version"] = json!(8);
+    let refused = |file: &Value| {
+        assert!(matches!(
+            parse_value(file, &dir.0),
+            Err(FileError::Limit(
+                "a structural quality metric in a format that has none"
+            ))
+        ));
+    };
+    let mut comparison = old.clone();
+    comparison["view"]
+        .as_object_mut()
+        .ok_or("the view")?
+        .remove("experiment");
+    refused(&comparison);
+    old["view"]
+        .as_object_mut()
+        .ok_or("the view")?
+        .remove("metrics");
+    let mut policy_only = old.clone();
+    for trial in policy_only["view"]["experiment"]["trials"]
+        .as_array_mut()
+        .ok_or("the trials")?
+    {
+        trial.as_object_mut().ok_or("a trial")?.remove("metrics");
+    }
+    refused(&policy_only);
+    old["view"]["experiment"]
+        .as_object_mut()
+        .ok_or("the experiment")?
+        .remove("structural");
+    refused(&old);
+    Ok(())
+}
 #[test]
 #[allow(clippy::too_many_lines)] // One report for each state of a measurement.
 fn a_report_states_the_measurement_of_the_comparison_as_it_is() {

@@ -67,6 +67,7 @@ Pair a converted file with its verified source (**Compare with Source**), or ope
 - **Synchronized views** — step through aligned frames as A, B, side by side, interactive wipe, or amplified plane-level sample differences with shared zoom, pan and exact sample values.
 - **Verified scan in the engine** — scan two AV2 streams, an AV2 stream and an imported YUV or Y4M reference, or an encode and its native Y4M source. Compare and measure also work with container encode sources. Import a YUV or Y4M reference to use the verified scan with an encode from a container source.
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
+- **SSIM and MS-SSIM** measure structural similarity on native 8-bit or 10-bit planes. Select a metric before you measure. The graph links each point to the aligned outputs. JSON and CSV reports include the metric policy, coverage and per-plane scores. Each plane needs at least 11 × 11 samples for SSIM or 176 × 176 for five-scale MS-SSIM.
 - **First difference** — select **Find First Difference** to scan the matched outputs. Studio shows the first differing native sample and the coverage. Select **Open B in Analyze** to inspect the owning block when block evidence is available. Use **Back to Compare** to return to the same view. Save the verified result with an investigation or export it in the investigation report.
 - **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
 
@@ -74,7 +75,7 @@ For raw planes exported by Studio, copy the `compare_layout` object from the end
 
 ## Experiment. And keep notes.
 
-- **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Studio checks estimated disk use against free space, encodes one trial at a time, measures PSNR automatically, and plots comparable trials by size vs. quality without ranking noisy wall-clock times.
+- **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Choose PSNR, SSIM or MS-SSIM before you queue the trials. Studio checks free space, encodes one trial at a time, and plots size against quality for complete, comparable results.
 - **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state into a lightweight reference file that never embeds media, or export a standalone text report.
 
 ## Automate. From the terminal.
@@ -175,7 +176,7 @@ and [#33](https://github.com/splotlabs/splot-studio/issues/33) for the workbench
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
 - **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
-- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, SSIM/VMAF metrics, target file size, mid-encode pause, and background conversion after closing the window.
+- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, VMAF, target file size, mid-encode pause, and background conversion after closing the window.
 
 The [stable release procedure](./docs/release/PUBLISHING.md) covers managed
 installers and updates. Studio processes local media offline. Managed builds

@@ -5,8 +5,10 @@
 //! view record ([`JournalView`]: the documents and their views, the
 //! comparison, the notes, the bookmarks and the last quality measurement)
 //! and where it was saved. Format 3 adds the measurement. Format 7 adds
-//! the experiment. Format 8 adds the published file of an encode job. A
-//! file of an older format opens without them.
+//! the experiment. Format 8 adds the published file of an encode job.
+//! Format 9 adds structural quality policies and measurements. Format 10
+//! adds external reference inputs. Older formats open with the data their
+//! versions support.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -53,9 +55,9 @@ use crate::metrics::SavedMetrics;
 use crate::publish::new_file;
 use crate::recovery::{self, RestoredView};
 
-const PRE_REFERENCE_VERSION: u32 = 8;
-const EXTERNAL_REFERENCE_VERSION: u32 = 9;
-const FIRST_DIFFERENCE_VERSION: u32 = 10;
+const PRE_REFERENCE_VERSION: u32 = 9;
+const EXTERNAL_REFERENCE_VERSION: u32 = 10;
+const FIRST_DIFFERENCE_VERSION: u32 = 11;
 
 /// The newest investigation file format this build reads. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
@@ -66,9 +68,10 @@ const FIRST_DIFFERENCE_VERSION: u32 = 10;
 /// picture view of the comparison.
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
-/// native identity and digest. Format 9 adds external reference inputs to
-/// Compare. Format 10 adds first-difference results and bookmarks. Each save
-/// uses the oldest format that supports the saved data.
+/// native identity and digest. Format 9 adds structural quality policies
+/// and measurements to Compare and experiments. Format 10 adds external
+/// reference inputs. Format 11 adds first-difference results and bookmarks.
+/// Studio writes format 9 unless the data requires a newer format.
 pub const VERSION: u32 = FIRST_DIFFERENCE_VERSION;
 
 /// The oldest investigation file format this build reads.
@@ -608,6 +611,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     if version < 8 && encode_jobs(&file.view).any(|job| job.file.is_some()) {
         return Err(FileError::Limit(
             "a published file in a format that has none",
+        ));
+    }
+    if version < PRE_REFERENCE_VERSION && file.view.has_structural_metrics() {
+        return Err(FileError::Limit(
+            "a structural quality metric in a format that has none",
         ));
     }
     if version < EXTERNAL_REFERENCE_VERSION && file.view.has_external_reference() {

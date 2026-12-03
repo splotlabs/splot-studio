@@ -39,9 +39,13 @@ impl Session {
         // selected before and the pictures moved since.
         let picks = matches!(
             input,
-            Input::Select(_) | Input::SelectAt(_) | Input::Step(_)
+            Input::Select(_) | Input::SelectAt(_) | Input::SelectLowest | Input::Step(_)
         );
         let effects = match input {
+            Input::ChooseStructural(metric) => {
+                self.metrics.choose_structural(metric);
+                Vec::new()
+            }
             Input::Measure => {
                 let session = match self.compare.status() {
                     Status::Ready(session) => Some(session),
@@ -56,6 +60,12 @@ impl Session {
             }
             Input::SelectAt(share) => {
                 if let Some(index) = crate::present::metrics::row_at(&self.metrics, share) {
+                    self.metrics.select(index);
+                }
+                Vec::new()
+            }
+            Input::SelectLowest => {
+                if let Some(index) = crate::present::metrics::lowest_row(&self.metrics) {
                     self.metrics.select(index);
                 }
                 Vec::new()
