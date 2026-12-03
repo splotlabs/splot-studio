@@ -749,9 +749,7 @@ fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> Te
     assert_ne!(applied[4 * FRAME_BYTES..], skipped[4 * FRAME_BYTES..]);
 
     let mut y4m = b"YUV4MPEG2 W64 H64 F30:1 Ip C420p10\n".to_vec();
-    let (frames, rest) = applied.as_chunks::<FRAME_BYTES>();
-    assert_eq!(rest, []);
-    for frame in frames {
+    for frame in applied.chunks_exact(FRAME_BYTES) {
         y4m.extend_from_slice(b"FRAME\n");
         y4m.extend_from_slice(frame);
     }
