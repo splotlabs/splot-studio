@@ -182,6 +182,7 @@ impl Previews {
             .as_ref()
             .is_some_and(|held| held.output == *output && held.grain == grain)
         {
+            entry.target.verify_cached_frame(output.ordinal, context)?;
             return entry.target.check_document();
         }
         // The replaced frame goes before the next one is decoded.
@@ -242,6 +243,7 @@ impl Previews {
         let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
         if let Some((mut header, pixels)) = self.cache.get(&output.target, output.ordinal, display)
         {
+            entry.target.verify_cached_frame(output.ordinal, context)?;
             header.generation = context.generation;
             header.frame_count = entry.target.frame_count();
             entry.target.check_document()?;
