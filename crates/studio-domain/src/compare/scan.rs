@@ -40,6 +40,11 @@ impl ScanRequest {
             return Err(MetricRefusal::TooManyPairs);
         }
         let metrics = MetricRequest::of_mapping(session, MetricRange::All)?;
+        if matches!(metrics.identity.a.input, DescribeInput::Source { .. })
+            && !has_digest(&metrics.identity.a)
+        {
+            return Err(MetricRefusal::UnverifiedSource);
+        }
         if !has_digest(&metrics.identity.a) || !has_digest(&metrics.identity.b) {
             return Err(MetricRefusal::Unresolved);
         }

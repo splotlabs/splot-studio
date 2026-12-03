@@ -22,7 +22,7 @@ mod report;
 mod scan;
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -326,7 +326,22 @@ fn read_pairs(
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, cancelled)?;
-    let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
+    let source_a = match &identity.a.input {
+        DescribeInput::Source { source } => {
+            if cancelled() {
+                return Err(cancelled_read());
+            }
+            let verified = file_a.as_ref().map(|file| &file.file);
+            Some(SourceSide::open(source, &request.format, stop, verified)?)
+        }
+        _ => None,
+    };
+    let has_source = source_a.is_some();
+    let mut hashed_a = if has_source {
+        None
+    } else {
+        file_a.as_mut().map(|file| file.hashed(ended))
+    };
     let mut hashed_b = file_b.hashed(ended);
     let outcome = pairs(
         request,
@@ -334,7 +349,7 @@ fn read_pairs(
         &mut hashed_b,
         reference_a.as_mut(),
         cancelled,
-        stop,
+        source_a,
         on_pair,
     );
     // The bytes after the last measured picture are part of the identity.
@@ -343,7 +358,14 @@ fn read_pairs(
         drop((hashed_a, hashed_b));
         None
     } else {
-        let digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
+        let mut digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
+        if has_source {
+            // The native reader shared this handle's cursor. It is now closed.
+            digest_a = file_a
+                .as_mut()
+                .map(|file| file.digest_from_start(ended))
+                .transpose();
+        }
         Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
@@ -413,7 +435,7 @@ fn pairs(
     stream_b: &mut Hashed<'_>,
     reference_a: Option<&mut reference::Reader>,
     cancelled: &dyn Fn() -> bool,
-    stop: &AtomicBool,
+    source_a: Option<SourceSide>,
     on_pair: &mut ReadPair<'_>,
 ) -> Result<(), Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
@@ -422,9 +444,9 @@ fn pairs(
         (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
             StreamSide::new(hashed, identity.grain, *selection)?,
         )),
-        (_, DescribeInput::Source { source }) => {
-            Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
-        }
+        (_, DescribeInput::Source { .. }) => Pictures::Source(Box::new(
+            source_a.ok_or_else(|| invalid("Side A has no source."))?,
+        )),
         (_, DescribeInput::Reference { .. }) => {
             Pictures::Reference(reference_a.ok_or_else(|| invalid("Side A has no reference."))?)
         }
@@ -538,6 +560,16 @@ impl VerifiedFile {
     fn hashed<'a>(&'a mut self, cancelled: &'a dyn Fn() -> bool) -> Hashed<'a> {
         let len = self.fingerprint.len;
         HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
+    }
+
+    fn digest_from_start(&mut self, cancelled: &dyn Fn() -> bool) -> Result<SourceDigest, Refusal> {
+        self.file.rewind().map_err(|error| {
+            Refusal::new(
+                AnalysisFailure::Io,
+                format!("Cannot read the file. {error}"),
+            )
+        })?;
+        rest(self.hashed(cancelled), cancelled)
     }
 
     /// The current path and the open handle still identify the same file.
@@ -690,6 +722,7 @@ impl SourceSide {
         reference: &SourceRef,
         format: &PictureFormat,
         stop: &AtomicBool,
+        verified: Option<&File>,
     ) -> Result<Self, Refusal> {
         let path = reference
             .path
@@ -699,7 +732,11 @@ impl SourceSide {
             fingerprint: Some(reference.fingerprint),
             video_stream: Some(reference.video_stream),
         };
-        let mut source = source::open(&path, selection).map_err(stopped)?;
+        let mut source = match verified {
+            Some(file) => source::open_comparison(&path, selection, Some(file)),
+            None => source::open(&path, selection),
+        }
+        .map_err(stopped)?;
         let facts = &source.facts;
         if (facts.width, facts.height, facts.bit_depth, facts.chroma)
             != (format.width, format.height, format.bit_depth, format.chroma)

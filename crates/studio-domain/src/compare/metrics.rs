@@ -177,6 +177,11 @@ pub enum MetricRefusal {
     /// The session has no identity.
     #[error("The comparison is not complete.")]
     Unresolved,
+    /// The encode source has no digest from a verified native reader.
+    #[error(
+        "A verified compare scan requires a native Y4M encode source. Import a YUV or Y4M reference to scan against the AV2 stream."
+    )]
+    UnverifiedSource,
     /// The sample domains of the two sides are not compatible.
     #[error("The sample values of the two sides cannot be compared. Studio applies no conversion.")]
     Incompatible,

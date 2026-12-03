@@ -97,6 +97,72 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     (rows, end)
 }
 
+#[cfg(unix)]
+#[test]
+fn verified_source_reader_refuses_a_replacement_with_the_same_fingerprint() -> TestResult {
+    use std::fs::FileTimes;
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("original.y4m");
+    let other = dir.path().join("replacement.y4m");
+    let chosen = dir.path().join("input.y4m");
+    let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n";
+    fs::write(&original, [&header[..], &[11; 4]].concat())?;
+    fs::write(&other, [&header[..], &[22; 4]].concat())?;
+    File::options()
+        .write(true)
+        .open(&other)?
+        .set_times(FileTimes::new().set_modified(fs::metadata(&original)?.modified()?))?;
+    symlink(&original, &chosen)?;
+    let fingerprint = SourceFingerprint::of(&fs::metadata(&original)?);
+    assert_eq!(fingerprint, SourceFingerprint::of(&fs::metadata(&other)?));
+    let source = SourceRef {
+        path: WirePath::from_path(&chosen),
+        fingerprint,
+        video_stream: 0,
+    };
+    let input = DescribeInput::Source {
+        source: source.clone(),
+    };
+    let (_, facts) = described(&input)?;
+    let identity = InputIdentity {
+        input,
+        fingerprint,
+        digest: facts.digest,
+    };
+    let mut verified = VerifiedFile::open(Side::A, &identity)
+        .map_err(|error| error.message)?
+        .ok_or("Open the native source for verification.")?;
+    let format = PictureFormat::of(&facts.domain.ok_or("Read the native sample format.")?);
+    let stop = AtomicBool::new(false);
+    let mut reader = SourceSide::open(&source, &format, &stop, Some(&verified.file))
+        .map_err(|error| error.message)?;
+    let Some((0, Held::Planes([y, _, _]))) = reader.next().map_err(|error| error.message)? else {
+        return Err("Read the first native source frame.".into());
+    };
+    assert_eq!(y, [11; 4]);
+    drop(reader);
+    let digest = verified
+        .digest_from_start(&|| false)
+        .map_err(|error| error.message)?;
+    verified.verify(&digest).map_err(|error| error.message)?;
+
+    fs::remove_file(&chosen)?;
+    symlink(&other, &chosen)?;
+    let mut ordinary =
+        SourceSide::open(&source, &format, &stop, None).map_err(|error| error.message)?;
+    let Some((0, Held::Planes([y, _, _]))) = ordinary.next().map_err(|error| error.message)? else {
+        return Err("Read the replacement frame through the ordinary source reader.".into());
+    };
+    assert_eq!(y, [22; 4]);
+    let refusal = SourceSide::open(&source, &format, &stop, Some(&verified.file))
+        .err()
+        .ok_or("Refuse to pair the verified file with the replacement.")?;
+    assert_eq!(refusal.code, AnalysisFailure::SourceChanged);
+    Ok(())
+}
+
 fn decibels(error: &studio_domain::compare::metrics::SampleError, peak: u32) -> f64 {
     error.psnr(peak).decibels().unwrap_or(f64::NAN)
 }

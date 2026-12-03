@@ -87,6 +87,15 @@ fn scan(
         cancelled,
         &mut verifying,
     )?;
+    if matches!(
+        identity.a.input,
+        studio_domain::compare::DescribeInput::Source { .. }
+    ) && a.digest.is_none()
+    {
+        return Err(refused(
+            studio_domain::compare::metrics::MetricRefusal::UnverifiedSource,
+        ));
+    }
     let b = if identity.b.input == identity.a.input {
         a.clone()
     } else {

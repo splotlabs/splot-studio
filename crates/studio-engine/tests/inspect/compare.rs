@@ -93,6 +93,59 @@ pub(super) fn session(
 }
 
 #[test]
+fn container_encode_source_keeps_measurement_without_a_verified_scan() -> TestResult {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::metrics::{MetricEnd, MetricRange, MetricRefusal, MetricRequest};
+    use studio_domain::compare::scan::{ScanEnd, ScanRequest};
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.mkv");
+    let output = dir.path().join("encode.ivf");
+    let clip = Clip::new(64, 48, "420", 3);
+    super::common::make(&clip, dir.path(), &["-c:v", "ffv1"], &source)?;
+    let job = spec(&source, &output, OutputKind::Ivf);
+    let (_, end) = run_job(job.clone(), |_, _| {});
+    let Event::Completed { report } = end else {
+        return Err(format!("{end:?}").into());
+    };
+    let provenance =
+        EncodeProvenance::of(&job, &report, &[]).ok_or("Read the encode provenance.")?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let pair = session(&mut inspect, setup)?;
+    assert_eq!(pair.a.fingerprint, job.fingerprint);
+    assert_eq!(pair.a.digest, None);
+    assert_eq!(pair.alignment()?.matched(), 3);
+    assert_eq!(ScanRequest::of(&pair), Err(MetricRefusal::UnverifiedSource));
+
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let (_, rows, end) = super::metrics::measure(&mut inspect, &request)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), 3);
+
+    request.identity.a.digest = Some(SourceDigest {
+        sha256: "00".repeat(32),
+        bytes: job.fingerprint.len,
+    });
+    let event = inspect.ask(Command::CompareScan {
+        request: Box::new(ScanRequest {
+            setup: pair.setup,
+            metrics: request,
+        }),
+    })?;
+    assert!(
+        matches!(
+            event,
+            Event::CompareScanned {
+                end: ScanEnd::Failed { code: AnalysisFailure::Unsupported, ref message }
+            } if message.contains("native Y4M encode source")
+        ),
+        "{event:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn an_encode_pairs_with_its_verified_source_in_both_framings() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
