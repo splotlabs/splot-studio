@@ -427,6 +427,16 @@ impl Rig {
     }
 
     fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        self.snapshot_at_width(scheme, scale, 800.0, file_name);
+    }
+
+    fn snapshot_at_width(
+        &self,
+        scheme: slint::language::ColorScheme,
+        scale: f32,
+        width: f32,
+        file_name: &str,
+    ) {
         use std::io::Write;
         let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
         else {
@@ -440,7 +450,7 @@ impl Rig {
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
-        native.set_size(slint::LogicalSize::new(800.0, 900.0));
+        native.set_size(slint::LogicalSize::new(width, 900.0));
         // The labels change on the first frame. The control backgrounds animate.
         slint::platform::update_timers_and_animations();
         self.frame();
@@ -1452,6 +1462,21 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     assert!(rig.global().get_reference_setup());
     assert_eq!(rig.global().get_reference_name(), "reference.yuv");
     rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-reference-setup-light.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        2.0,
+        "compare-reference-setup-light-2x.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "compare-reference-setup-dark.ppm",
+    );
+    rig.snapshot(
         slint::language::ColorScheme::Dark,
         2.0,
         "compare-reference-setup-dark-2x.ppm",
@@ -1775,6 +1800,50 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        1.0,
+        "compare-reference-raw-layout-light.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Light,
+        2.0,
+        "compare-reference-raw-layout-light-2x.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        "compare-reference-raw-layout-dark.ppm",
+    );
+    rig.snapshot(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        "compare-reference-raw-layout-dark-2x.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        1.0,
+        716.0,
+        "compare-reference-raw-layout-light-min-width.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Light,
+        2.0,
+        716.0,
+        "compare-reference-raw-layout-light-min-width-2x.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        1.0,
+        716.0,
+        "compare-reference-raw-layout-dark-min-width.ppm",
+    );
+    rig.snapshot_at_width(
+        slint::language::ColorScheme::Dark,
+        2.0,
+        716.0,
+        "compare-reference-raw-layout-dark-min-width-2x.ppm",
+    );
     let expected = Input::ImportReference {
         raw: true,
         grain: GrainPolicy::Skip,
@@ -1810,9 +1879,7 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     });
     assert!(at_view, "The viewer toolbar must be available after Escape");
 
-    // Cancel and Copy Layout Example are between View and Import.
-    rig.press(Key::Backtab);
-    rig.press(Key::Backtab);
+    // Import follows View in keyboard order after the actions move right.
     let submitted = rig.back(" ");
     assert_eq!(submitted, [expected]);
     submitted
