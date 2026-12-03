@@ -57,7 +57,7 @@ fn run_analyze(source: &Path, output: &TaskOutput) -> Result<TaskStatus, OutputE
         &result,
         output,
         &[source],
-        |writer| write_analyze(writer, status, &result),
+        |writer, status| write_analyze(writer, status, &result),
         &|| cancelled.requested(),
     )?;
     Ok(status)
@@ -116,7 +116,7 @@ fn run_validate(
         &result,
         output,
         &sources,
-        |writer| write_validate(writer, status, &result),
+        |writer, status| write_validate(writer, status, &result),
         &|| cancelled.requested(),
     )?;
     Ok(status)

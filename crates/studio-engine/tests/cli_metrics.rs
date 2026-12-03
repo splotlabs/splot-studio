@@ -484,6 +484,38 @@ fn explicit_partial_policy_and_invalid_baselines_are_distinct() -> TestResult {
     Ok(())
 }
 
+#[test]
+fn explicit_ranges_distinguish_partial_coverage_from_an_incomparable_pair() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+    vector(path, 8)?;
+    for (candidate, range) in [(CHANGED, "1:2"), (CHANGED, "2:2"), (SHORT, "1:1")] {
+        let out = run(
+            path,
+            &["measure", REFERENCE, candidate, "--range", range, "--json"],
+            4,
+        )?;
+        assert!(matches!(
+            report(&out, TaskStatus::Partial)?,
+            MetricResult::Failure {
+                diagnostic: MetricDiagnostic::RangeIncomplete
+            }
+        ));
+    }
+    let no_pairs = run(
+        path,
+        &["measure", REFERENCE, CHANGED, "--offset", "2", "--json"],
+        5,
+    )?;
+    assert!(matches!(
+        report(&no_pairs, TaskStatus::Incomparable)?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::MeasurementRefused
+        }
+    ));
+    Ok(())
+}
+
 #[cfg(unix)]
 mod signals {
     use std::os::unix::process::ExitStatusExt as _;

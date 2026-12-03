@@ -46,7 +46,7 @@ pub enum MetricDiagnostic {
     MeasurementLimit,
     /// The measurement cannot use the sample format.
     UnsupportedMeasurement,
-    /// Some requested alignment rows do not exist.
+    /// The requested range extends past the alignment or contains no matched pair.
     RangeIncomplete,
     /// The file does not exist.
     MissingBaseline,
@@ -58,6 +58,8 @@ pub enum MetricDiagnostic {
     BaselineExpectation,
     /// The baseline file cannot be published.
     BaselineWrite,
+    /// The task result could not be encoded for delivery.
+    ResultEncoding,
     /// The worker stopped or sent invalid evidence.
     Worker,
     /// The operation was cancelled.
@@ -149,6 +151,7 @@ impl MetricResult {
                 MetricDiagnostic::Cancelled => TaskStatus::Cancelled,
                 MetricDiagnostic::InvalidBaseline
                 | MetricDiagnostic::BaselineWrite
+                | MetricDiagnostic::ResultEncoding
                 | MetricDiagnostic::Worker => TaskStatus::InfrastructureFailure,
             },
         }
