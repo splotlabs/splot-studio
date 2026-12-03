@@ -22,13 +22,13 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.11.1"
 thiserror = "2"
 # Engine only. Use one Splot release tag for all five dependencies.
-splot-core = { git = "https://github.com/splotlabs/splot", tag = "v0.2.0" }
-splot-decode = { git = "https://github.com/splotlabs/splot", tag = "v0.2.0" }
-splot-encode = { git = "https://github.com/splotlabs/splot", tag = "v0.2.0" }
-splot-recon = { git = "https://github.com/splotlabs/splot", tag = "v0.2.0" }
+splot-core = { git = "https://github.com/splotlabs/splot", tag = "v0.3.0" }
+splot-decode = { git = "https://github.com/splotlabs/splot", tag = "v0.3.0" }
+splot-encode = { git = "https://github.com/splotlabs/splot", tag = "v0.3.0" }
+splot-recon = { git = "https://github.com/splotlabs/splot", tag = "v0.3.0" }
 tempfile = "3.27"
 winapi-util = "0.1.11"
-splot-validate = { git = "https://github.com/splotlabs/splot", tag = "v0.2.0" }
+splot-validate = { git = "https://github.com/splotlabs/splot", tag = "v0.3.0" }
 # GUI only (studio-app). Feature choices are explained in crates/studio-app/Cargo.toml.
 slint = { version = "=1.19.0", default-features = false }
 slint-build = "=1.19.0"
