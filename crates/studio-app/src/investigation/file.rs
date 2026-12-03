@@ -90,6 +90,12 @@ pub enum FileError {
     File(io::Error),
     /// The data is larger than [`MAX_FILE_BYTES`].
     Size,
+    /// The CLI result exceeds its format's byte limit.
+    ResultSize,
+    /// The CLI result uses a schema this version of Studio cannot read.
+    ResultSchema(u32),
+    /// A field of a CLI result is malformed.
+    Result(&'static str),
     /// The data is not an investigation file.
     Format(serde_json::Error),
     /// The file has a format version that this build does not read.
@@ -109,6 +115,15 @@ impl fmt::Display for FileError {
                 f,
                 "Use an investigation file of at most {MAX_FILE_BYTES} bytes."
             ),
+            Self::ResultSize => write!(
+                f,
+                "Use a CLI result of at most {} bytes.",
+                studio_domain::task::MAX_TASK_REPORT_BYTES
+            ),
+            Self::ResultSchema(version) => {
+                write!(f, "Studio cannot open CLI result schema {version}.")
+            }
+            Self::Result(what) => write!(f, "The CLI result has {what}. Studio cannot open it."),
             // The parser message can repeat text of the file. Only the place is shown.
             Self::Format(error) => write!(
                 f,
@@ -256,6 +271,13 @@ pub fn save(
 /// When the file is not a regular file, is too large, has another format
 /// version, is malformed or is over a limit.
 pub fn load(path: &Path) -> Result<Loaded, FileError> {
+    let bytes = read_bounded(path, MAX_FILE_BYTES)?;
+    let path = std::path::absolute(path)?;
+    parse(&bytes, path.parent().unwrap_or(Path::new("")))
+}
+
+/// Open a user-selected regular file without blocking on a replacement pipe.
+pub(super) fn open_regular(path: &Path) -> Result<fs::File, FileError> {
     let regular = || FileError::File(io::Error::other("Select a regular file."));
     if !fs::symlink_metadata(path)?.is_file() {
         return Err(regular());
@@ -264,10 +286,20 @@ pub fn load(path: &Path) -> Result<Loaded, FileError> {
     if !file.metadata()?.is_file() {
         return Err(regular());
     }
+    Ok(file)
+}
+
+pub(super) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
+    let file = open_regular(path)?;
+    if file.metadata()?.len() > max {
+        return Err(FileError::Size);
+    }
     let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    let path = std::path::absolute(path)?;
-    parse(&bytes, path.parent().unwrap_or(Path::new("")))
+    file.take(max + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(FileError::Size);
+    }
+    Ok(bytes)
 }
 
 /// The investigation in `bytes`, for a file in folder `root`.
@@ -438,15 +470,17 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
         .filter_map(|stream| stream.encode.as_deref())
 }
 
+pub(super) fn valid_digest(digest: &SourceDigest) -> bool {
+    digest.sha256.len() == 64
+        && digest
+            .sha256
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 fn check(file: &InvestigationFile) -> Result<(), FileError> {
     let long = |text: &str, max: usize| text.chars().nth(max).is_some();
-    let digest = |digest: &SourceDigest| {
-        digest.sha256.len() == 64
-            && digest
-                .sha256
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    };
+    let digest = valid_digest;
     let malformed =
         || FileError::Limit("a SHA-256 value that is not 64 lowercase hexadecimal digits");
     if long(&file.app_version, MAX_REVISION)
@@ -764,7 +798,7 @@ const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
 
 /// Whether `path` is an absolute path on a local disk with no `..` part.
 /// A network share path would make an open reach another machine.
-fn plain_local(path: &Path) -> bool {
+pub(super) fn plain_local(path: &Path) -> bool {
     path.is_absolute()
         && path.components().all(|part| match part {
             Component::Normal(_) | Component::RootDir => true,

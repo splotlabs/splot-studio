@@ -55,7 +55,9 @@ Handle the process exit code in scripts.
 
 Check `schema` before you use the JSON fields. The version is currently 1.
 The envelope includes the engine version, exact codec revision, command, status,
-and result. The result uses the source base name. A digest identifies the bytes
+and result. Packaged engines also include the Studio commit in `studio_build_commit`.
+A dirty build adds `-dirty` to that commit. Development builds can omit the field.
+The result uses the source base name. A digest identifies the bytes
 the engine read. Check the digest's byte count against the source size when a
 scan or validation stopped early.
 

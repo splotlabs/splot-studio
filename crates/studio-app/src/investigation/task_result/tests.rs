@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use std::fs;
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::testing::Scratch;
+
+type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+const SHA_ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+fn report() -> Value {
+    let codec = "a".repeat(40);
+    json!({
+        "schema": 1,
+        "engine_version": "0.1.0",
+        "codec_revision": codec,
+        "command": "validate",
+        "status": "partial",
+        "result": {
+            "source": "検査.ivf",
+            "outcome": {
+                "kind": "validated",
+                "fingerprint": {"len": 3, "modified": null},
+                "digest": {"sha256": SHA_ABC, "bytes": 3},
+                "validation": {
+                    "schema": 2,
+                    "spec_revision": "AV2 v1.0.0",
+                    "codec_revision": codec,
+                    "engine_version": "0.1.0",
+                    "strict": true,
+                    "context": null,
+                    "scope": "Native validation.",
+                    "completion": {"kind": "malformed_input"},
+                    "checked_obus": 1,
+                    "last_checked_obu_end": 2,
+                    "malformed_units": 1,
+                    "finalized": false,
+                    "errors": 1,
+                    "warnings": 0,
+                    "info": 0,
+                    "finding_limit": 4096,
+                    "omitted": 0,
+                },
+                "policy_failed": true,
+                "retained": 1,
+            },
+            "findings": [{
+                "rule_id": "ivf/truncated-frame-payload",
+                "severity": "error",
+                "message": "Truncated payload.",
+                "spec_section": null,
+                "file_offset": 3,
+                "stream_offset": null,
+                "bit_offset": null,
+                "extended_layer_id": null,
+            }],
+        }
+    })
+}
+
+#[test]
+fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> TestResult {
+    let scratch = Scratch::new("task-report");
+    let path = scratch.path("report.json");
+    fs::write(&path, serde_json::to_vec(&report())?)?;
+    assert!(matches!(read_open(&path)?, OpenFile::Result(_)));
+
+    for (pointer, value) in [
+        ("/schema", 9.into()),
+        ("/status", "complete".into()),
+        ("/result/source", "../outside.ivf".into()),
+        ("/result/source", "C:\\outside.ivf".into()),
+        ("/result/outcome/digest/bytes", 4.into()),
+        ("/result/outcome/retained", 2.into()),
+        (
+            "/result/outcome/validation/codec_revision",
+            "b".repeat(40).into(),
+        ),
+        ("/result/findings/0/file_offset", 4.into()),
+        ("/result/findings/0/bit_offset", 8.into()),
+    ] {
+        let mut changed = report();
+        *changed.pointer_mut(pointer).ok_or("report field missing")? = value;
+        fs::write(&path, serde_json::to_vec(&changed)?)?;
+        assert!(read_open(&path).is_err(), "accepted {pointer}");
+    }
+    let mut extra = report();
+    extra["result"]["outcome"]["path"] = "https://example.test/stream.ivf".into();
+    fs::write(&path, serde_json::to_vec(&extra)?)?;
+    assert!(read_open(&path).is_err());
+    Ok(())
+}
+
+#[test]
+fn a_prefix_cannot_authorize_relink_and_a_copy_keeps_its_identity() -> TestResult {
+    let scratch = Scratch::new("task-relink");
+    let source = scratch.path("moved.ivf");
+    let report_path = scratch.path("report.json");
+    let mut json = report();
+    json["result"]["outcome"]["digest"]["bytes"] = 2.into();
+    fs::write(&report_path, serde_json::to_vec(&json)?)?;
+    let OpenFile::Result(imported) = read_open(&report_path)? else {
+        return Err("not a task result".into());
+    };
+    assert!(imported.reference(0).is_none());
+    assert!(imported.detail().contains("File byte 3"));
+
+    let expected = SourceDigest {
+        sha256: SHA_ABC.into(),
+        bytes: 3,
+    };
+    assert_eq!(
+        verify_source(&source, &expected, &|| false),
+        Err(RelinkError::Missing)
+    );
+    fs::write(&source, b"abc")?;
+    assert_eq!(verify_source(&source, &expected, &|| false), Ok(()));
+    assert_eq!(
+        verify_source(&source, &expected, &|| true),
+        Err(RelinkError::Cancelled)
+    );
+    // Keep the length. Verification compares content rather than metadata.
+    fs::write(&source, b"def")?;
+    assert_eq!(
+        verify_source(&source, &expected, &|| false),
+        Err(RelinkError::Changed)
+    );
+    Ok(())
+}
+
+#[test]
+fn cancelled_delivery_preserves_completed_coverage_without_a_pass() -> TestResult {
+    let scratch = Scratch::new("task-cancelled-delivery");
+    let path = scratch.path("stdout.json");
+    let mut json = report();
+    json["status"] = "cancelled".into();
+    json["result"]["findings"] = json!([]);
+    let outcome = &mut json["result"]["outcome"];
+    outcome["policy_failed"] = false.into();
+    outcome["retained"] = 0.into();
+    let validation = &mut outcome["validation"];
+    validation["completion"] = json!({ "kind": "end_of_input" });
+    validation["finalized"] = true.into();
+    validation["malformed_units"] = 0.into();
+    validation["errors"] = 0.into();
+    fs::write(&path, serde_json::to_vec(&json)?)?;
+
+    let OpenFile::Result(imported) = read_open(&path)? else {
+        return Err("not a task result".into());
+    };
+    let summary = imported.summary();
+    assert!(summary.starts_with("Validate · Cancelled"), "{summary}");
+    assert!(
+        summary.contains("Reached end of input. Checked 1 OBUs."),
+        "{summary}"
+    );
+    assert!(summary.contains("Finalized yes."), "{summary}");
+    assert_eq!(imported.reference(0).map(|digest| digest.bytes), Some(3));
+    Ok(())
+}
+
+#[test]
+fn build_identity_requires_the_same_clean_studio_commit() -> TestResult {
+    let scratch = Scratch::new("task-build");
+    let path = scratch.path("report.json");
+    let codec = "a".repeat(40);
+    let known = "b".repeat(40);
+    let other = "c".repeat(40);
+    let dirty = format!("{known}-dirty");
+    for (saved, local, matches) in [
+        (None, None, false),
+        (None, Some(known.as_str()), false),
+        (Some(known.as_str()), None, false),
+        (Some(known.as_str()), Some(other.as_str()), false),
+        (Some(dirty.as_str()), Some(dirty.as_str()), false),
+        (Some(known.as_str()), Some(known.as_str()), true),
+    ] {
+        let mut json = report();
+        if let Some(saved) = saved {
+            json["studio_build_commit"] = saved.into();
+        }
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        let OpenFile::Result(mut imported) = read_open(&path)? else {
+            return Err("not a task result".into());
+        };
+        assert_eq!(
+            imported.matches_build(Some("0.1.0"), Some(&codec), local),
+            matches,
+            "saved {saved:?}, local {local:?}"
+        );
+        imported.relinked(0, Ok(()));
+        assert_eq!(
+            imported.sources()[0].state(),
+            "Verified at relink. The SHA-256 matches."
+        );
+    }
+    Ok(())
+}

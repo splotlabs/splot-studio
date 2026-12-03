@@ -18,12 +18,19 @@ export struct BookmarkRow {
     usable: bool,
 }
 
+export struct ResultSourceRow {
+    label: string,
+    identity: string,
+    state: string,
+    can-relink: bool,
+}
+
 export global Investigation {
     // "Investigation", or "Investigation · 3" with bookmarks.
     in property <string> label: "Investigation";
     in-out property <string> notes;
     in property <[BookmarkRow]> bookmarks;
-    // The record that the rows were made for. Rust owns it.
+    // Changes when Studio opens a file. Rust owns it.
     in-out property <int> generation;
     in property <bool> can-bookmark;
     // Why the selection cannot be bookmarked now.
@@ -35,6 +42,13 @@ export global Investigation {
     in property <bool> busy;
     // Open would replace notes or bookmarks that no file holds.
     in property <bool> confirm-open;
+    in property <string> result-summary;
+    in property <string> result-trust;
+    in property <string> result-detail;
+    in property <[ResultSourceRow]> result-sources;
+    in property <bool> result-previous;
+    in property <bool> result-next;
+    in property <bool> result-relinking;
 
     callback edit-notes(string);
     callback add-bookmark();
@@ -45,6 +59,9 @@ export global Investigation {
     callback open();
     callback confirm-open-answer(bool);
     callback export-report();
+    callback relink-result(int);
+    callback cancel-result-relink();
+    callback step-result(bool);
 }
 
 export component InvestigationPanel inherits Rectangle {
@@ -52,6 +69,14 @@ export component InvestigationPanel inherits Rectangle {
 
     public function focus-notes() {
         notes.focus();
+    }
+
+    private property <int> open-generation: Investigation.generation;
+    changed open-generation => {
+        if Investigation.result-summary != "" {
+            panel-focus.focus();
+            viewport.content-y = 0px;
+        }
     }
 
     background: Tokens.raised;
@@ -65,7 +90,7 @@ export component InvestigationPanel inherits Rectangle {
     accessible-label: "Investigation";
 
     // Escape from any control closes the panel. Never a Tab stop.
-    FocusScope {
+    panel-focus := FocusScope {
         focus-on-tab-navigation: false;
         focus-on-click: false;
         key-pressed(event) => {
@@ -87,7 +112,7 @@ export component InvestigationPanel inherits Rectangle {
                 font-weight: Tokens.weight-semibold;
             }
 
-            ScrollView {
+            viewport := ScrollView {
                 min-height: 0px;
                 vertical-stretch: 1;
                 content-width: self.visible-width;
@@ -126,7 +151,7 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 primary: true;
                                 text: "Replace and Open…";
-                                description: "Choose an investigation file. It can replace the current notes, bookmarks and experiment results.";
+                                description: "Choose an investigation or a CLI result.";
                                 clicked => {
                                     Investigation.confirm-open-answer(true);
                                 }
@@ -142,6 +167,97 @@ export component InvestigationPanel inherits Rectangle {
                                 clicked => {
                                     Investigation.confirm-open-answer(false);
                                 }
+                            }
+                        }
+                    }
+
+                    if Investigation.result-summary != "": VerticalLayout {
+                        spacing: Tokens.space-2;
+                        accessible-role: groupbox;
+                        accessible-label: "Saved CLI result";
+
+                        SectionTitle { text: "Saved CLI result"; }
+
+                        Label {
+                            text: Investigation.result-summary;
+                            wrap: word-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        Caption {
+                            text: Investigation.result-trust;
+                            accessible-live-region: polite;
+                        }
+
+                        if Investigation.result-detail != "": Label {
+                            text: Investigation.result-detail;
+                            wrap: char-wrap;
+                            accessible-live-region: polite;
+                        }
+
+                        if Investigation.result-previous || Investigation.result-next: HorizontalLayout {
+                            spacing: Tokens.space-2;
+                            alignment: start;
+
+                            Button {
+                                text: "Previous";
+                                accessible-label: "Previous result record";
+                                enabled: Investigation.result-previous;
+                                clicked => { Investigation.step-result(false); }
+                            }
+
+                            Button {
+                                text: "Next";
+                                accessible-label: "Next result record";
+                                enabled: Investigation.result-next;
+                                clicked => { Investigation.step-result(true); }
+                            }
+                        }
+
+                        for source[i] in Investigation.result-sources: VerticalLayout {
+                            spacing: Tokens.space-1;
+
+                            Label {
+                                text: source.label;
+                                wrap: char-wrap;
+                            }
+
+                            Label {
+                                text: source.identity;
+                                wrap: char-wrap;
+                            }
+
+                            Caption {
+                                text: source.state;
+                                accessible-live-region: polite;
+                            }
+
+                            if source.can-relink: HorizontalLayout {
+                                alignment: start;
+
+                                Button {
+                                    text: "Relink…";
+                                    accessible-label: "Relink " + source.label;
+                                    accessible-description: "Choose a local file. Studio checks its SHA-256.";
+                                    enabled: !Investigation.busy;
+                                    clicked => { Investigation.relink-result(i); }
+                                }
+                            }
+                        }
+
+                        if Investigation.result-relinking: HorizontalLayout {
+                            alignment: start;
+                            spacing: Tokens.space-2;
+
+                            Caption {
+                                text: "Studio checks the selected file.";
+                                accessible-live-region: polite;
+                            }
+
+                            Button {
+                                text: "Cancel";
+                                accessible-label: "Cancel source check";
+                                clicked => { Investigation.cancel-result-relink(); }
                             }
                         }
                     }
@@ -256,7 +372,7 @@ export component InvestigationPanel inherits Rectangle {
                 Button {
                     text: "Open…";
                     accessible-label: "Open Investigation";
-                    accessible-description: "Open an investigation file. It replaces the documents, the comparison, the notes and the bookmarks.";
+                    accessible-description: "Open an investigation or a saved CLI result.";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.open();

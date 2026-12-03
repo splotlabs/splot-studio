@@ -37,6 +37,7 @@ use crate::analysis::{Analysis, SavedBlock};
 
 mod file;
 mod report;
+mod task_result;
 #[cfg(test)]
 mod tests;
 
@@ -44,6 +45,7 @@ pub use file::{
     FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, OLDEST_VERSION, Snapshot, VERSION, load, save,
 };
 pub use report::{Provenance, report};
+pub use task_result::{Imported, OpenFile, RelinkError, read_open, verify_source};
 
 /// The most characters the notes keep.
 pub const MAX_NOTES: usize = 32_768;
@@ -243,6 +245,8 @@ pub enum Input {
     Note(usize, String),
     /// Go to the bookmark at this index.
     Go(usize),
+    /// Select the next or previous record in a CLI result.
+    StepResult(bool),
 }
 
 /// The notes and bookmarks of the session, and what the last action said.
@@ -252,8 +256,9 @@ pub struct Investigation {
     /// The record has content that no investigation file holds for certain.
     unsaved: bool,
     status: Option<(String, bool)>,
-    /// Counts the records that replaced this one.
+    /// Counts the successful opens of investigations and CLI results.
     generation: i32,
+    result: Option<Box<Imported>>,
 }
 
 impl Investigation {
@@ -267,15 +272,51 @@ impl Investigation {
         }
     }
 
+    /// The CLI evidence in the panel, when a result is open.
+    #[must_use]
+    pub fn result(&self) -> Option<&Imported> {
+        self.result.as_deref()
+    }
+
+    pub(crate) fn result_mut(&mut self) -> Option<&mut Imported> {
+        self.result.as_deref_mut()
+    }
+
+    pub(crate) fn import(&mut self, mut result: Box<Imported>) -> bool {
+        let mut notes_changed = false;
+        if let Some(notes) = result
+            .take_notes()
+            .filter(|notes| *notes != self.record.notes)
+        {
+            let combined = if self.record.notes.is_empty() {
+                notes
+            } else {
+                format!("{}\n\n{notes}", self.record.notes)
+            };
+            if combined.chars().count() > MAX_NOTES {
+                self.say(
+                    "The imported and current notes exceed the note limit.",
+                    true,
+                );
+                return false;
+            }
+            self.set_notes(&combined);
+            notes_changed = true;
+        }
+        self.result = Some(result);
+        self.generation = self.generation.wrapping_add(1);
+        self.say("Studio opened the CLI result.", false);
+        notes_changed
+    }
+
     /// The notes and bookmarks.
     #[must_use]
     pub const fn record(&self) -> &Record {
         &self.record
     }
 
-    /// A number that changes when another record replaces this one. The
-    /// window then makes its bookmark rows again: a row that the user typed
-    /// in does not take a new note from its model.
+    /// A number that changes when Studio opens an investigation or CLI result.
+    /// The window can reset the scroll position and load the bookmark notes.
     #[must_use]
     pub const fn generation(&self) -> i32 {
         self.generation
@@ -350,6 +391,7 @@ impl Investigation {
     /// An investigation file was opened: its record replaces this one.
     pub(crate) fn opened(&mut self, record: Record, status: String) {
         self.record = record;
+        self.result = None;
         self.generation = self.generation.wrapping_add(1);
         self.unsaved = false;
         self.say(status, false);

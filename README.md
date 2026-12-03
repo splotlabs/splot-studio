@@ -84,6 +84,8 @@ splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --o
 
 For terminal workflows, see the [analysis and validation guide](docs/CLI.md)
 and the [comparison, measurement and regression guide](docs/cli-metrics.md).
+Use the [CI example](./examples/cli/README.md) to save validation and regression
+reports and open them in Studio.
 
 ## Software updates
 

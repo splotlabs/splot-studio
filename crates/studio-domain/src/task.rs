@@ -22,6 +22,9 @@ pub struct TaskReport<T> {
     pub schema: u16,
     /// Studio engine package version.
     pub engine_version: String,
+    /// The Studio commit of a packaged engine. Dirty builds append `-dirty`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio_build_commit: Option<String>,
     /// Exact Splot Git revision used by the engine.
     pub codec_revision: String,
     /// The CLI subcommand that produced the result.
@@ -87,6 +90,7 @@ impl TaskStatus {
 
 /// A task refused before it could retain evidence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct TaskFailure {
     /// Machine-readable reason.
     pub code: AnalysisFailure,
@@ -96,6 +100,7 @@ pub struct TaskFailure {
 
 /// A framing analysis result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct AnalyzeResult {
     /// The source name, for display only.
     pub source: String,
@@ -137,6 +142,7 @@ impl AnalyzeResult {
 
 /// A validation result and all retained findings.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ValidateResult {
     /// The source name, for display only.
     pub source: String,
@@ -148,7 +154,7 @@ pub struct ValidateResult {
 
 /// What a validation command returned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ValidateOutcome {
     /// Validation produced evidence, possibly with partial coverage.
     Validated {

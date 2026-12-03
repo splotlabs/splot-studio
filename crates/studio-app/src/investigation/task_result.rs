@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Read-only CLI evidence in the investigation panel. Artifact source names
+//! are labels. Only the file the user chooses for relink can be read.
+
+use std::io::{self, Read as _};
+use std::path::Path;
+
+use ring::digest;
+use serde::Deserialize;
+use studio_domain::analysis::{ScanOutcome, SourceDigest};
+use studio_domain::compare::metrics::{MetricRow, PictureFormat};
+use studio_domain::task::{
+    AnalyzeResult, MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport, TaskStatus,
+    ValidateOutcome, ValidateResult,
+};
+use studio_domain::validation::{
+    ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, Severity, VALIDATION_SCHEMA,
+    ValidationCompletion, ValidationSummary,
+};
+
+use super::file::{open_regular, plain_local, read_bounded, valid_digest};
+use super::{FileError, Loaded, MAX_LABEL, MAX_NOTES, clean};
+
+mod comparison;
+#[cfg(test)]
+mod tests;
+
+/// What the investigation file picker opened.
+#[derive(Debug)]
+pub enum OpenFile {
+    /// An investigation document.
+    Investigation(Box<Loaded>),
+    /// Read-only CLI evidence.
+    Result(Box<Imported>),
+}
+
+#[derive(Deserialize)]
+struct Header {
+    schema: Option<u32>,
+    command: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TaskFile<T> {
+    schema: u16,
+    engine_version: String,
+    studio_build_commit: Option<String>,
+    codec_revision: String,
+    command: String,
+    status: TaskStatus,
+    result: T,
+    notes: Option<String>,
+}
+
+/// Open an investigation or a CLI result. For a CLI result, only the artifact
+/// selected by the user is read.
+///
+/// # Errors
+/// Returns an error if the file is unreadable, malformed or unsupported.
+pub fn read_open(path: &Path) -> Result<OpenFile, FileError> {
+    let bytes = read_bounded(path, MAX_TASK_REPORT_BYTES as u64).map_err(|error| {
+        if matches!(error, FileError::Size) {
+            FileError::ResultSize
+        } else {
+            error
+        }
+    })?;
+    let header: Header = serde_json::from_slice(&bytes)?;
+    let Some(schema) = header.schema else {
+        let path = std::path::absolute(path)?;
+        let root = path.parent().unwrap_or(Path::new(""));
+        return super::file::parse(&bytes, root)
+            .map(Box::new)
+            .map(OpenFile::Investigation);
+    };
+    if schema != u32::from(TASK_REPORT_SCHEMA) {
+        return Err(FileError::ResultSchema(schema));
+    }
+    let imported = match header.command.as_deref() {
+        Some("analyze") => decode(&bytes, analyze)?,
+        Some("validate") => decode(&bytes, validate)?,
+        Some("compare" | "measure" | "regress") => decode(&bytes, comparison::import)?,
+        _ => return Err(FileError::Result("an unknown command")),
+    };
+    Ok(OpenFile::Result(Box::new(imported)))
+}
+
+fn decode<T: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+    import: impl FnOnce(TaskReport<T>) -> Result<Imported, FileError>,
+) -> Result<Imported, FileError> {
+    let TaskFile {
+        schema,
+        engine_version,
+        studio_build_commit,
+        codec_revision,
+        command,
+        status,
+        result,
+        notes,
+    } = serde_json::from_slice(bytes)?;
+    if !valid_revision(&codec_revision)
+        || studio_build_commit
+            .as_deref()
+            .is_some_and(|commit| !valid_revision(commit.strip_suffix("-dirty").unwrap_or(commit)))
+        || engine_version.is_empty()
+        || engine_version.len() > 64
+        || !engine_version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'+'))
+    {
+        return Err(FileError::Result("an invalid build identity"));
+    }
+    if notes
+        .as_ref()
+        .is_some_and(|notes| notes.chars().count() > MAX_NOTES)
+    {
+        return Err(FileError::Result("too many note characters"));
+    }
+    let report = TaskReport {
+        schema,
+        engine_version,
+        studio_build_commit,
+        codec_revision,
+        command,
+        status,
+        result,
+    };
+    let mut imported = import(report)?;
+    imported.notes = notes.map(|notes| clean(&notes, MAX_NOTES, true));
+    Ok(imported)
+}
+
+fn valid_revision(text: &str) -> bool {
+    text.len() == 40
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+#[derive(Debug)]
+enum Evidence {
+    None,
+    Findings(Vec<Finding>),
+    Metrics {
+        format: PictureFormat,
+        rows: Vec<MetricRow>,
+    },
+}
+
+/// A CLI result the panel can display. Source verification applies to one
+/// reading of a local file the user chose. It cannot authorize later I/O.
+#[derive(Debug)]
+pub struct Imported {
+    notes: Option<String>,
+    engine_version: String,
+    studio_build_commit: Option<String>,
+    codec_revision: String,
+    command: String,
+    status: TaskStatus,
+    summary: String,
+    sources: Vec<Source>,
+    evidence: Evidence,
+    selected: usize,
+}
+
+impl Imported {
+    fn new<T>(
+        report: TaskReport<T>,
+        result: impl FnOnce(T) -> Result<(String, Vec<Source>, Evidence), FileError>,
+    ) -> Result<Self, FileError> {
+        let (summary, sources, evidence) = result(report.result)?;
+        let selected = match &evidence {
+            Evidence::Metrics { rows, .. } if report.command == "regress" => {
+                rows.iter().position(|row| row.sse != [0; 3]).unwrap_or(0)
+            }
+            _ => 0,
+        };
+        Ok(Self {
+            notes: None,
+            engine_version: report.engine_version,
+            studio_build_commit: report.studio_build_commit,
+            codec_revision: report.codec_revision,
+            command: report.command,
+            status: report.status,
+            summary,
+            sources,
+            evidence,
+            selected,
+        })
+    }
+
+    pub(super) fn take_notes(&mut self) -> Option<String> {
+        self.notes.take().filter(|notes| !notes.is_empty())
+    }
+
+    pub(crate) fn matches_build(
+        &self,
+        engine_version: Option<&str>,
+        codec_revision: Option<&str>,
+        studio_commit: Option<&str>,
+    ) -> bool {
+        studio_commit.is_some_and(|commit| {
+            valid_revision(commit) && self.studio_build_commit.as_deref() == Some(commit)
+        }) && engine_version == Some(self.engine_version.as_str())
+            && codec_revision == Some(self.codec_revision.as_str())
+    }
+
+    pub(crate) fn summary(&self) -> String {
+        let command = match self.command.as_str() {
+            "analyze" => "Analyze",
+            "validate" => "Validate",
+            "compare" => "Compare",
+            "measure" => "Measure",
+            _ => "Regress",
+        };
+        let status = match self.status {
+            TaskStatus::Complete => "Complete",
+            TaskStatus::PolicyFailed => "Policy failed",
+            TaskStatus::Partial => "Partial",
+            TaskStatus::Unsupported => "Unsupported",
+            TaskStatus::Cancelled => "Cancelled",
+            TaskStatus::InfrastructureFailure => "Infrastructure failure",
+            TaskStatus::UsageError => "Usage error",
+            TaskStatus::Incomparable => "Incomparable",
+            TaskStatus::MissingBaseline => "Missing baseline",
+        };
+        format!(
+            "{command} · {status}\n{}\nEngine {} · Studio build {} · Codec {}",
+            self.summary,
+            self.engine_version,
+            self.studio_build_commit.as_deref().unwrap_or("unknown"),
+            self.codec_revision
+        )
+    }
+
+    pub(crate) fn detail(&self) -> String {
+        let detail = match &self.evidence {
+            Evidence::None => None,
+            Evidence::Findings(findings) => findings.get(self.selected).map(show_finding),
+            Evidence::Metrics { format, rows } => rows
+                .get(self.selected)
+                .map(|row| comparison::show_row(format, row)),
+        };
+        detail.map_or_else(String::new, |detail| {
+            format!("{} of {}\n{detail}", self.selected + 1, self.len())
+        })
+    }
+
+    fn len(&self) -> usize {
+        match &self.evidence {
+            Evidence::None => 0,
+            Evidence::Findings(findings) => findings.len(),
+            Evidence::Metrics { rows, .. } => rows.len(),
+        }
+    }
+
+    pub(crate) fn can_step(&self, forward: bool) -> bool {
+        if forward {
+            self.selected.saturating_add(1) < self.len()
+        } else {
+            self.selected > 0
+        }
+    }
+
+    pub(crate) fn step(&mut self, forward: bool) {
+        if self.can_step(forward) {
+            self.selected = if forward {
+                self.selected + 1
+            } else {
+                self.selected - 1
+            };
+        }
+    }
+
+    pub(crate) fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    pub(crate) fn sources_match(&self) -> bool {
+        !self.sources.is_empty()
+            && self
+                .sources
+                .iter()
+                .all(|source| source.check == Some(Ok(())))
+    }
+
+    pub(crate) fn reference(&self, index: usize) -> Option<&SourceDigest> {
+        self.sources.get(index)?.whole_digest()
+    }
+
+    pub(crate) fn relinked(&mut self, index: usize, verification: Result<(), RelinkError>) {
+        if let Some(source) = self.sources.get_mut(index)
+            && source.whole_digest().is_some()
+            && verification != Err(RelinkError::Cancelled)
+        {
+            source.check = Some(verification);
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Source {
+    pub(crate) label: String,
+    bytes: Option<u64>,
+    digest: Option<SourceDigest>,
+    check: Option<Result<(), RelinkError>>,
+}
+
+impl Source {
+    fn new(
+        label: &str,
+        bytes: Option<u64>,
+        digest: Option<SourceDigest>,
+    ) -> Result<Self, FileError> {
+        if label.chars().count() > MAX_LABEL
+            || matches!(label, "." | "..")
+            || label.contains(['/', '\\'])
+        {
+            return Err(FileError::Result("an invalid source name"));
+        }
+        if digest.as_ref().is_some_and(|digest| {
+            !valid_digest(digest) || bytes.is_none_or(|bytes| digest.bytes > bytes)
+        }) {
+            return Err(FileError::Result("an invalid source identity"));
+        }
+        Ok(Self {
+            label: clean(label, MAX_LABEL, false),
+            bytes,
+            digest,
+            check: None,
+        })
+    }
+
+    pub(crate) fn identity(&self) -> String {
+        self.digest.as_ref().map_or_else(
+            || "SHA-256 unavailable.".into(),
+            |digest| {
+                let scope = if self.whole_digest().is_some() {
+                    ""
+                } else {
+                    " prefix"
+                };
+                format!("{} bytes{scope} · SHA-256 {}", digest.bytes, digest.sha256)
+            },
+        )
+    }
+
+    pub(crate) fn whole_digest(&self) -> Option<&SourceDigest> {
+        self.digest
+            .as_ref()
+            .filter(|digest| self.bytes == Some(digest.bytes))
+    }
+
+    pub(crate) fn state(&self) -> String {
+        match self.check {
+            Some(Ok(())) => "Verified at relink. The SHA-256 matches.".into(),
+            Some(Err(error)) => error.to_string(),
+            None if self.whole_digest().is_none() => {
+                "The result has no complete source identity.".into()
+            }
+            None => "Choose a file to check its SHA-256.".into(),
+        }
+    }
+}
+
+/// Why an explicitly selected source could not be verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RelinkError {
+    /// The selection is missing.
+    #[error("The file is missing. Choose another file.")]
+    Missing,
+    /// The selection is not a readable, regular local file.
+    #[error("Choose a readable, regular local file.")]
+    Unreadable,
+    /// The candidate differs from the original content.
+    #[error("The file does not match the saved length and SHA-256.")]
+    Changed,
+    /// The user stopped checking the file.
+    #[error("Studio stopped the check.")]
+    Cancelled,
+}
+
+/// Check a user-selected file with a complete saved source identity.
+/// This reads at most the recorded length plus one byte. It does not decode.
+///
+/// # Errors
+/// Returns an error for a different, missing, unreadable or cancelled source.
+pub fn verify_source(
+    path: &Path,
+    expected: &SourceDigest,
+    cancel: &dyn Fn() -> bool,
+) -> Result<(), RelinkError> {
+    if cancel() {
+        return Err(RelinkError::Cancelled);
+    }
+    if !plain_local(path) || !valid_digest(expected) {
+        return Err(RelinkError::Unreadable);
+    }
+    let mut file = open_regular(path).map_err(|error| match error {
+        FileError::File(error) if error.kind() == io::ErrorKind::NotFound => RelinkError::Missing,
+        _ => RelinkError::Unreadable,
+    })?;
+    let before = file.metadata().map_err(|_| RelinkError::Unreadable)?;
+    if before.len() != expected.bytes {
+        return Err(RelinkError::Changed);
+    }
+    let mut reader = (&mut file).take(expected.bytes.saturating_add(1));
+    let mut context = digest::Context::new(&digest::SHA256);
+    let mut buffer = vec![0; 64 * 1024];
+    let mut bytes = 0;
+    loop {
+        if cancel() {
+            return Err(RelinkError::Cancelled);
+        }
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|_| RelinkError::Unreadable)?;
+        if count == 0 {
+            break;
+        }
+        context.update(&buffer[..count]);
+        bytes += count as u64;
+    }
+    let after = file.metadata().map_err(|_| RelinkError::Unreadable)?;
+    let found = context.finish();
+    let matches_digest = found
+        .as_ref()
+        .iter()
+        .zip(expected.sha256.as_bytes().as_chunks::<2>().0)
+        .all(|(&byte, hex)| {
+            *hex == [
+                b"0123456789abcdef"[usize::from(byte >> 4)],
+                b"0123456789abcdef"[usize::from(byte & 15)],
+            ]
+        });
+    if bytes == expected.bytes
+        && after.len() == before.len()
+        && after.modified().ok() == before.modified().ok()
+        && matches_digest
+    {
+        Ok(())
+    } else {
+        Err(RelinkError::Changed)
+    }
+}
+
+fn check_status(found: TaskStatus, expected: TaskStatus) -> Result<(), FileError> {
+    // The supervisor can cancel delivery after the worker returns its evidence.
+    if found != expected && found != TaskStatus::Cancelled {
+        return Err(FileError::Result("an inconsistent task status"));
+    }
+    Ok(())
+}
+
+fn analyze(report: TaskReport<AnalyzeResult>) -> Result<Imported, FileError> {
+    check_status(report.status, report.result.status())?;
+    Imported::new(report, |result| match (result.analysis, result.failure) {
+        (Some(summary), None) => {
+            let coverage = match summary.outcome {
+                ScanOutcome::Scanning => {
+                    return Err(FileError::Result("a scan without a terminal state"));
+                }
+                ScanOutcome::Complete => "Complete scan.",
+                ScanOutcome::Damaged { .. } => "Damaged input.",
+                ScanOutcome::Stopped { .. } => "Scan stopped.",
+            };
+            if summary.obu_types.len() > 32 || summary.layers.len() > 32 {
+                return Err(FileError::Result("too many analysis records"));
+            }
+            let source = Source::new(
+                &result.source,
+                Some(summary.fingerprint.len),
+                summary.digest.map(|d| *d),
+            )?;
+            let summary = format!(
+                "{coverage} {} elements, {} packets, {} OBUs, {} unparsed regions.",
+                summary.elements, summary.packets, summary.obus, summary.unparsed,
+            );
+            Ok((summary, vec![source], Evidence::None))
+        }
+        (None, Some(failure)) => {
+            let source = Source::new(&result.source, None, None)?;
+            Ok((
+                clean(&failure.reason, MAX_NOTES, true),
+                vec![source],
+                Evidence::None,
+            ))
+        }
+        _ => Err(FileError::Result("inconsistent analysis evidence")),
+    })
+}
+
+fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
+    check_status(report.status, report.result.status())?;
+    let engine = report.engine_version.clone();
+    let codec = report.codec_revision.clone();
+    Imported::new(report, |result| {
+        let findings = result.findings;
+        match result.outcome {
+            ValidateOutcome::Validated {
+                fingerprint,
+                digest,
+                validation,
+                policy_failed,
+                retained,
+            } => {
+                let source = Source::new(&result.source, Some(fingerprint.len), Some(digest))?;
+                if validation.engine_version != engine
+                    || validation.codec_revision != codec
+                    || validation.schema != VALIDATION_SCHEMA
+                    || retained != findings.len() as u64
+                    || policy_failed != validation.policy_failed()
+                    || !valid_findings(&findings, &validation, fingerprint.len)
+                {
+                    return Err(FileError::Result("inconsistent validation evidence"));
+                }
+                let coverage = match &validation.completion {
+                    ValidationCompletion::EndOfInput => "Reached end of input.",
+                    ValidationCompletion::MalformedInput => "Malformed input.",
+                    ValidationCompletion::Cancelled => "Cancelled.",
+                    ValidationCompletion::Io { .. } => "Read error.",
+                    ValidationCompletion::UnitTooLarge { .. } => "Unit exceeds size limit.",
+                    ValidationCompletion::ObuLimit { .. } => "Reached the OBU limit.",
+                    ValidationCompletion::Unsupported => "Unsupported completion.",
+                };
+                let policy = validation_policy(validation.strict, validation.context)?;
+                let checked_end = validation
+                    .last_checked_obu_end
+                    .map_or_else(|| "Unavailable".into(), |byte| byte.to_string());
+                let summary = format!(
+                    "{policy}\n{coverage} Checked {} OBUs. Last checked OBU end {checked_end}. \
+                     Malformed units {}. Finalized {}.\n{} errors, {} warnings, {} info. \
+                     {retained} retained, {} omitted.\n{}",
+                    validation.checked_obus,
+                    validation.malformed_units,
+                    if validation.finalized { "yes" } else { "no" },
+                    validation.errors,
+                    validation.warnings,
+                    validation.info,
+                    validation.omitted,
+                    clean(&validation.scope, MAX_NOTES, true),
+                );
+                Ok((summary, vec![source], Evidence::Findings(findings)))
+            }
+            ValidateOutcome::Failed {
+                reason,
+                strict,
+                context,
+                ..
+            } if findings.is_empty() => {
+                let policy = validation_policy(strict, context)?;
+                let source = Source::new(&result.source, None, None)?;
+                Ok((
+                    format!("{policy}\n{}", clean(&reason, MAX_NOTES, true)),
+                    vec![source],
+                    Evidence::None,
+                ))
+            }
+            ValidateOutcome::Failed { .. } => {
+                Err(FileError::Result("inconsistent validation evidence"))
+            }
+        }
+    })
+}
+
+fn validation_policy(strict: bool, context: Option<ContextIdentity>) -> Result<String, FileError> {
+    let policy = if strict {
+        "Strict. Warnings fail validation."
+    } else {
+        "Standard. Errors fail validation."
+    };
+    if let Some(context) = context {
+        let digest = SourceDigest {
+            sha256: context.sha256,
+            bytes: 0,
+        };
+        if !valid_digest(&digest)
+            || context.sequence_headers.len() > MAX_EXTERNAL_HLS_BYTES
+            || context.operating_point_sets.len() > MAX_EXTERNAL_HLS_BYTES
+        {
+            return Err(FileError::Result("an invalid context identity"));
+        }
+        Ok(format!(
+            "{policy} External context SHA-256 {}.",
+            digest.sha256
+        ))
+    } else {
+        Ok(format!("{policy} No external context."))
+    }
+}
+
+fn valid_findings(findings: &[Finding], summary: &ValidationSummary, bytes: u64) -> bool {
+    let retained = findings.len() as u64;
+    let counts = [summary.errors, summary.warnings, summary.info];
+    let total = counts.into_iter().try_fold(0_u64, u64::checked_add);
+    if summary.finding_limit > 4_096
+        || retained > u64::from(summary.finding_limit)
+        || total.is_none_or(|total| total.checked_sub(retained) != Some(summary.omitted))
+        || summary.last_checked_obu_end.is_some_and(|end| end > bytes)
+    {
+        return false;
+    }
+    let mut got = [0; 3];
+    for finding in findings {
+        got[match finding.severity {
+            Severity::Error => 0,
+            Severity::Warning => 1,
+            Severity::Info => 2,
+        }] += 1;
+        if finding.rule_id.is_empty()
+            || finding.rule_id.chars().count() > MAX_LABEL
+            || finding.message.chars().count() > MAX_NOTES
+            || finding
+                .spec_section
+                .as_ref()
+                .is_some_and(|section| section.chars().count() > MAX_LABEL)
+            || finding.bit_offset.is_some_and(|bit| bit >= 8)
+            || finding.file_offset.is_some_and(|offset| offset > bytes)
+            || finding.stream_offset.is_some_and(|offset| offset > bytes)
+        {
+            return false;
+        }
+    }
+    got.into_iter().zip(counts).all(|(got, count)| got <= count)
+}
+
+fn show_finding(finding: &Finding) -> String {
+    use std::fmt::Write as _;
+    let mut text = format!(
+        "{:?} · {}\n{}",
+        finding.severity,
+        clean(&finding.rule_id, MAX_LABEL, false),
+        clean(&finding.message, MAX_NOTES, true),
+    );
+    if let Some(byte) = finding.file_offset {
+        let _ = write!(text, "\nFile byte {byte}");
+        if let Some(bit) = finding.bit_offset {
+            let _ = write!(text, ", bit {bit}");
+        }
+        text.push('.');
+    }
+    if let Some(byte) = finding.stream_offset {
+        let _ = write!(text, " Stream byte {byte}.");
+    }
+    if let Some(section) = &finding.spec_section {
+        let _ = write!(text, "\n{}", clean(section, MAX_LABEL, false));
+    }
+    text
+}

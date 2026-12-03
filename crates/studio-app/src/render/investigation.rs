@@ -10,7 +10,7 @@ use super::{model, refill};
 use crate::investigation::{Target, document_of, trace_of};
 use crate::present::analysis::offset;
 use crate::session::Session;
-use crate::ui::{AppWindow, BookmarkRow, Investigation};
+use crate::ui::{AppWindow, BookmarkRow, Investigation, ResultSourceRow};
 
 /// Pushes the notes, the bookmarks and the status of the last action.
 ///
@@ -22,6 +22,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     let investigation = session.investigation();
     let record = investigation.record();
     let global = window.global::<Investigation>();
+    render_result(&global, session);
     global.set_label(
         match record.bookmarks.len() {
             0 => "Investigation".to_owned(),
@@ -91,4 +92,42 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     let (status, problem) = investigation.status().unwrap_or_default();
     global.set_status(status.into());
     global.set_status_problem(problem);
+}
+
+fn render_result(global: &Investigation<'_>, session: &Session) {
+    if let Some(result) = session.investigation().result() {
+        let matches = session.investigation_build_matches();
+        let trust = if matches && result.sources_match() {
+            "The saved build and the SHA-256 values match. The checks apply at relink time."
+        } else if matches {
+            "Studio shows recorded facts. Relink the sources to check their identities."
+        } else {
+            "Studio cannot verify the saved build. Studio shows recorded facts."
+        };
+        global.set_result_summary(result.summary().into());
+        global.set_result_trust(trust.into());
+        global.set_result_detail(result.detail().into());
+        global.set_result_previous(result.can_step(false));
+        global.set_result_next(result.can_step(true));
+        let sources = result
+            .sources()
+            .iter()
+            .map(|source| ResultSourceRow {
+                label: source.label.as_str().into(),
+                identity: source.identity().into(),
+                state: source.state().into(),
+                can_relink: source.whole_digest().is_some(),
+            })
+            .collect();
+        if let Some(model) = refill(&global.get_result_sources(), sources) {
+            global.set_result_sources(model);
+        }
+    } else {
+        global.set_result_summary("".into());
+        global.set_result_detail("".into());
+        global.set_result_trust("".into());
+        global.set_result_sources(model(Vec::new()));
+        global.set_result_next(false);
+        global.set_result_previous(false);
+    }
 }
