@@ -4,7 +4,7 @@
 //! Reads native reference samples from one verified, read-only file.
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mHeader, Y4mReader};
 use splot_encode::{ChromaSamplePosition, MAX_FRAME_DIMENSION};
 use studio_domain::analysis::SourceDigest;
-use studio_domain::compare::metrics::PictureFormat;
+use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, PictureFormat};
 use studio_domain::compare::{
     Clock, ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat,
     SampleDomain, SideFacts,
@@ -27,10 +27,7 @@ use crate::source::{self, FileChangeStamp};
 
 const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
-// A measurement keeps at most one authenticated group in private memory.
-// Larger groups use the streaming reader.
-const MAX_SEQUENTIAL_GROUP_BYTES: usize = 128 * 1024 * 1024;
-// At most 2 MiB of record digests per open reference. Longer clips group records.
+// Random access keeps at most 2 MiB of group digests.
 const MAX_RECORD_GROUPS: u64 = 65_536;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
@@ -535,10 +532,17 @@ impl RecordDigests {
     }
 }
 
-struct SequentialGroup {
-    index: u64,
-    next: u64,
-    bytes: Cursor<Vec<u8>>,
+enum RecordIndex {
+    Groups(RecordDigests),
+    Selected(Vec<SelectedRecord>),
+}
+
+#[derive(Clone, Copy)]
+struct SelectedRecord {
+    ordinal: u64,
+    offset: u64,
+    bytes: u64,
+    digest: [u8; 32],
 }
 
 fn index_records(
@@ -595,6 +599,82 @@ fn index_records(
     Ok((records, frames))
 }
 
+// The whole-file hash sees the same bytes as these records. Keep only the
+// requested digests and offsets. The index is at most 56 MiB per measurement.
+fn index_selected_records(
+    geometry: &Geometry,
+    file_bytes: u64,
+    buffer: &mut impl Read,
+    row: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+    ordinals: &mut dyn Iterator<Item = u64>,
+    maximum: u64,
+) -> Result<(Vec<SelectedRecord>, u64), Error> {
+    let mut ordinals = ordinals.peekable();
+    let mut records = Vec::new();
+    let mut offset = geometry.header_bytes;
+    let mut frames = 0;
+    while offset < file_bytes {
+        let bytes = if ordinals.peek() == Some(&frames) {
+            if records.len() as u64 >= maximum {
+                return Err(Error::Layout("Select fewer reference outputs."));
+            }
+            ordinals.next();
+            let mut record = HashReader::new(&mut *buffer);
+            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            records.push(SelectedRecord {
+                ordinal: frames,
+                offset,
+                bytes,
+                digest: record.finish_bytes().0,
+            });
+            bytes
+        } else {
+            geometry.read_record(buffer, frames, row, None, cancelled)?
+        };
+        offset += bytes;
+        frames += 1;
+    }
+    if let Some(ordinal) = ordinals.next() {
+        return Err(Error::Ordinal(ordinal));
+    }
+    if frames == 0 {
+        return Err(Error::Layout(
+            "Select a reference file with at least one complete frame.",
+        ));
+    }
+    Ok((records, frames))
+}
+
+impl RecordIndex {
+    fn build(
+        geometry: &Geometry,
+        file_bytes: u64,
+        buffer: &mut impl Read,
+        row: &mut Vec<u8>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(u64, u64),
+        selected: Option<&mut dyn Iterator<Item = u64>>,
+    ) -> Result<(Self, u64), Error> {
+        if let Some(ordinals) = selected {
+            let (records, frames) = index_selected_records(
+                geometry,
+                file_bytes,
+                buffer,
+                row,
+                cancelled,
+                ordinals,
+                MAX_METRIC_PAIRS,
+            )?;
+            Ok((Self::Selected(records), frames))
+        } else {
+            let (records, frames) =
+                index_records(geometry, file_bytes, buffer, row, cancelled, progress)?;
+            Ok((Self::Groups(records), frames))
+        }
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -604,8 +684,7 @@ pub(crate) struct Reader {
     digest: SourceDigest,
     domain: SampleDomain,
     geometry: Geometry,
-    records: RecordDigests,
-    sequential: Option<SequentialGroup>,
+    records: RecordIndex,
     rate: Option<Rational>,
     frames: u64,
     row: Vec<u8>,
@@ -617,6 +696,31 @@ impl Reader {
         expected: Option<(SourceFingerprint, &SourceDigest)>,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Self, Error> {
+        Self::open_indexed(reference, expected, cancelled, progress, None)
+    }
+
+    pub(crate) fn open_for_measurement(
+        reference: &ExternalReference,
+        expected: (SourceFingerprint, &SourceDigest),
+        cancelled: &dyn Fn() -> bool,
+        ordinals: &mut dyn Iterator<Item = u64>,
+    ) -> Result<Self, Error> {
+        Self::open_indexed(
+            reference,
+            Some(expected),
+            cancelled,
+            &mut |_, _| {},
+            Some(ordinals),
+        )
+    }
+
+    fn open_indexed(
+        reference: &ExternalReference,
+        expected: Option<(SourceFingerprint, &SourceDigest)>,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(u64, u64),
+        selected: Option<&mut dyn Iterator<Item = u64>>,
     ) -> Result<Self, Error> {
         if cancelled() {
             return Err(Error::Cancelled);
@@ -663,13 +767,14 @@ impl Reader {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
                 None => y4m(&mut buffer, reference.grain)?,
             };
-            let (records, frames) = index_records(
+            let (records, frames) = RecordIndex::build(
                 &geometry,
                 fingerprint.len,
                 &mut buffer,
                 &mut row,
                 cancelled,
                 progress,
+                selected,
             )?;
             Ok((domain, geometry, records, rate, frames))
         })();
@@ -703,7 +808,6 @@ impl Reader {
             domain,
             geometry,
             records,
-            sequential: None,
             rate,
             frames,
             row,
@@ -811,8 +915,16 @@ impl Reader {
         self.read_group(ordinal, None, cancelled)
     }
 
+    fn groups(&self) -> Result<&RecordDigests, Error> {
+        match &self.records {
+            RecordIndex::Groups(groups) => Ok(groups),
+            RecordIndex::Selected(_) => Err(Error::Changed),
+        }
+    }
+
     fn group_span(&self, group: u64) -> Result<Range<u64>, Error> {
-        if let Some(offsets) = &self.records.offsets {
+        let groups = self.groups()?;
+        if let Some(offsets) = &groups.offsets {
             let index = usize::try_from(group).map_err(|_| Error::Changed)?;
             let start = *offsets.get(index).ok_or(Error::Changed)?;
             let end = offsets
@@ -821,7 +933,7 @@ impl Reader {
                 .unwrap_or(self.fingerprint.len);
             Ok(start..end)
         } else {
-            let ordinals = self.records.range(group, self.frames);
+            let ordinals = groups.range(group, self.frames);
             Ok(self.geometry.offset(ordinals.start)..self.geometry.offset(ordinals.end))
         }
     }
@@ -837,8 +949,10 @@ impl Reader {
         }
         self.unchanged()?;
         self.verify_header(cancelled)?;
-        let group = ordinal / self.records.records_per_group;
-        let range = self.records.range(group, self.frames);
+        let groups = self.groups()?;
+        let tagged = groups.offsets.is_some();
+        let group = ordinal / groups.records_per_group;
+        let range = groups.range(group, self.frames);
         let span = self.group_span(group)?;
         let length = span.end - span.start;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
@@ -847,7 +961,7 @@ impl Reader {
             HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
         let parsed = if let Some(output) = output {
             (|| -> Result<(), Error> {
-                if self.records.offsets.is_some() {
+                if tagged {
                     for _ in range.start..ordinal {
                         self.geometry.skip_record(&mut hashed, &mut self.row)?;
                     }
@@ -886,7 +1000,7 @@ impl Reader {
         found: ([u8; 32], u64),
     ) -> Result<(), Error> {
         let index = usize::try_from(group).map_err(|_| Error::Changed)?;
-        let hash = self.records.hashes.get(index).ok_or(Error::Changed)?;
+        let hash = self.groups()?.hashes.get(index).ok_or(Error::Changed)?;
         if found != (*hash, length) {
             return Err(Error::Changed);
         }
@@ -903,104 +1017,55 @@ impl Reader {
         Ok(planes)
     }
 
-    /// Reads a measurement output from its authenticated group. Keep private
-    /// bytes for sequential access, and stream groups that exceed the memory limit.
-    pub(crate) fn read_sequential_at(
+    /// Reads a selected record and verifies the exact bytes used for samples.
+    pub(crate) fn read_measurement_at(
         &mut self,
         ordinal: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<[Vec<u16>; 3], Error> {
-        self.read_sequential_at_bounded(ordinal, cancelled, MAX_SEQUENTIAL_GROUP_BYTES)
-    }
-
-    fn read_sequential_at_bounded(
-        &mut self,
-        ordinal: u64,
-        cancelled: &dyn Fn() -> bool,
-        maximum: usize,
-    ) -> Result<[Vec<u16>; 3], Error> {
-        if ordinal >= self.frames {
-            return Err(Error::Ordinal(ordinal));
-        }
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        let index = ordinal / self.records.records_per_group;
-        let range = self.records.range(index, self.frames);
-        // A single record gives no later pair a chance to reuse these bytes.
-        if range.end - range.start == 1 {
-            self.sequential = None;
-            return self.read_at(ordinal, cancelled);
-        }
-        self.unchanged()?;
-        let span = self.group_span(index)?;
-        let length = span.end - span.start;
-        let cached = self.sequential.take().filter(|group| {
-            group.index == index && group.next <= ordinal && group.bytes.get_ref().len() <= maximum
-        });
-        let mut group = if let Some(group) = cached {
-            group
-        } else {
-            let Ok(size) = usize::try_from(length) else {
-                return self.read_at(ordinal, cancelled);
-            };
-            let mut bytes = Vec::new();
-            if size > maximum || bytes.try_reserve_exact(size).is_err() {
-                return self.read_at(ordinal, cancelled);
-            }
-            bytes.resize(size, 0);
-            self.verify_header(cancelled)?;
-            let file = self.file.as_mut().ok_or(Error::Changed)?;
-            file.seek(SeekFrom::Start(span.start))?;
-            let mut hashed = HashReader::new(Checked::new(file.take(length), cancelled));
-            let read = hashed.read_exact(&mut bytes);
-            if cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let found = hashed.finish_bytes();
-            self.unchanged()?;
-            read.map_err(|error| {
-                if error.kind() == io::ErrorKind::UnexpectedEof {
-                    Error::Changed
-                } else {
-                    Error::Read(error)
-                }
-            })?;
-            self.check_group_digest(index, length, found)?;
-            SequentialGroup {
-                index,
-                next: range.start,
-                bytes: Cursor::new(bytes),
-            }
+        let RecordIndex::Selected(records) = &self.records else {
+            return Err(Error::Ordinal(ordinal));
         };
-        if self.records.offsets.is_some() {
-            for _ in group.next..ordinal {
-                if cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                self.geometry.skip_record(&mut group.bytes, &mut self.row)?;
-            }
-        } else {
-            let skip = (ordinal - group.next) * self.geometry.record_bytes();
-            group.bytes.set_position(group.bytes.position() + skip);
-        }
+        let index = records
+            .binary_search_by_key(&ordinal, |record| record.ordinal)
+            .map_err(|_| Error::Ordinal(ordinal))?;
+        let record = records[index];
+        self.unchanged()?;
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(record.offset))?;
+        let mut hashed = HashReader::new(BufReader::new(Checked::new(
+            file.take(record.bytes),
+            cancelled,
+        )));
         let mut planes = std::array::from_fn(|_| Vec::new());
-        self.geometry.read_record(
-            &mut group.bytes,
+        let parsed = self.geometry.read_record(
+            &mut hashed,
             ordinal,
             &mut self.row,
             Some(&mut planes),
             cancelled,
-        )?;
+        );
+        // A changed frame can fail parsing. Authenticate its complete bytes
+        // before reporting a layout or sample error.
+        let rest = io::copy(&mut hashed, &mut io::sink());
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let found = hashed.finish_bytes();
         self.unchanged()?;
-        group.next = ordinal + 1;
-        self.sequential = Some(group);
+        rest?;
+        if found != (record.digest, record.bytes) {
+            return Err(Error::Changed);
+        }
+        parsed?;
         Ok(planes)
     }
 
     /// Checks every byte before a measurement or scan publishes trusted evidence.
     pub(crate) fn verify_contents(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
-        self.sequential = None;
         self.unchanged()?;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
         file.seek(SeekFrom::Start(0))?;
@@ -1023,6 +1088,7 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
+    use std::io::Cursor;
 
     use studio_domain::job::WirePath;
 
@@ -1212,8 +1278,8 @@ mod tests {
             format: ReferenceFormat::Raw(layout),
         };
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
-        assert_eq!(reader.records.records_per_group, 2);
-        assert!(reader.records.hashes.len() as u64 <= MAX_RECORD_GROUPS);
+        assert_eq!(reader.groups()?.records_per_group, 2);
+        assert!(reader.groups()?.hashes.len() as u64 <= MAX_RECORD_GROUPS);
         assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
 
         replace_bytes(&mut reader, 16, &[1])?;
@@ -1238,10 +1304,10 @@ mod tests {
     }
 
     #[test]
-    fn sequential_reads_reuse_authenticated_bytes_and_fall_back_for_large_groups()
+    fn measurement_authenticates_selected_records_across_groups()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("sequential.yuv");
+        let path = directory.path().join("selected.yuv");
         let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
         layout.frames = MAX_RECORD_GROUPS + 1;
         File::create_new(&path)?.set_len(layout.frames * layout.frame_bytes)?;
@@ -1250,35 +1316,113 @@ mod tests {
             grain: GrainPolicy::Skip,
             format: ReferenceFormat::Raw(layout),
         };
-        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
-        let span = reader.group_span(0)?;
-        let smaller_limit = usize::try_from(span.end - span.start)? - 1;
-        assert_eq!(
-            reader.read_sequential_at_bounded(0, &|| false, smaller_limit)?[0],
-            [0; 3]
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let expected = (
+            facts.fingerprint,
+            facts.digest.as_ref().ok_or("Expected a digest.")?,
         );
-        assert!(reader.sequential.is_none());
-        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
-        assert!(reader.sequential.is_some());
-        assert_eq!(
-            reader.read_sequential_at(MAX_RECORD_GROUPS, &|| false)?[0],
-            [0; 3]
-        );
-        assert!(reader.sequential.is_none());
-        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
+        let mut reader = Reader::open_for_measurement(
+            &reference,
+            expected,
+            &|| false,
+            &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
+        )?;
+        let RecordIndex::Selected(records) = &reader.records else {
+            return Err("Expected selected records.".into());
+        };
+        assert_eq!(records.len(), 3);
+        assert!(matches!(
+            reader.read_measurement_at(1, &|| false),
+            Err(Error::Ordinal(1))
+        ));
 
-        // A later pair in this group must use the private authenticated bytes.
-        // Random access and final verification must still detect the write.
+        // A write in the first group cannot affect a selected frame in it.
+        // Final verification must still detect the change.
         replace_bytes(&mut reader, 8, &[1])?;
         reader.resume(&|| false)?;
-        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [0; 3]);
-        assert!(matches!(reader.read_at(1, &|| false), Err(Error::Changed)));
+        for ordinal in [0, 2, MAX_RECORD_GROUPS] {
+            assert_eq!(reader.read_measurement_at(ordinal, &|| false)?[0], [0; 3]);
+        }
         assert!(matches!(
             reader.verify_contents(&|| false),
             Err(Error::Changed)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn measurement_index_checks_the_selection_limit_and_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
+        let mut row = Vec::new();
+        let data = [0; 16];
+        let index = |row: &mut Vec<u8>, cancelled: &dyn Fn() -> bool, maximum| {
+            index_selected_records(
+                &geometry,
+                16,
+                &mut Cursor::new(data),
+                row,
+                cancelled,
+                &mut [0, 1].into_iter(),
+                maximum,
+            )
+        };
         assert!(matches!(
-            reader.read_sequential_at_bounded(1, &|| false, smaller_limit),
+            index(&mut row, &|| false, 1),
+            Err(Error::Layout(_))
+        ));
+        let calls = Cell::new(0);
+        let cancel_second = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 2
+        };
+        assert!(matches!(
+            index(&mut row, &cancel_second, 2),
+            Err(Error::Cancelled)
+        ));
+        assert_eq!(index(&mut row, &|| false, 2)?.0.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn measurement_rejects_changed_tags_in_a_selected_frame()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("selected.y4m");
+        let prefix =
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME XNOTE=unselected\n\x01\x02\x03\x04FRAME XNOTE=";
+        let mut bytes = prefix.to_vec();
+        bytes.extend_from_slice(b"old\n\x05\x06\x07\x08FRAME\n\x09\x0a\x0b\x0c");
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let expected = (
+            facts.fingerprint,
+            facts.digest.as_ref().ok_or("Expected a digest.")?,
+        );
+        let mut reader =
+            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
+        let mut unchanged =
+            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
+        assert_eq!(
+            unchanged.read_measurement_at(1, &|| false)?[0],
+            [5, 6, 7, 8]
+        );
+        assert_eq!(
+            unchanged.read_measurement_at(2, &|| false)?[0],
+            [9, 10, 11, 12]
+        );
+        drop(unchanged);
+
+        replace_bytes(&mut reader, prefix.len() as u64, b"new")?;
+        reader.resume(&|| false)?;
+        assert!(matches!(
+            reader.read_measurement_at(1, &|| false),
             Err(Error::Changed)
         ));
         Ok(())
@@ -1308,17 +1452,11 @@ mod tests {
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
         assert_eq!(reader.frames(), MAX_RECORD_GROUPS + 1);
         assert_eq!(reader.domain().full_range, Some(true));
-        assert!(reader.records.hashes.len() as u64 <= MAX_RECORD_GROUPS);
-        assert_eq!(reader.records.records_per_group, 2);
+        assert!(reader.groups()?.hashes.len() as u64 <= MAX_RECORD_GROUPS);
+        assert_eq!(reader.groups()?.records_per_group, 2);
         assert_eq!(reader.read_at(3, &|| false)?[0], [13, 14, 15, 16]);
         assert_eq!(reader.read_at(2, &|| false)?[0], [9, 10, 11, 12]);
         assert_eq!(reader.read_at(0, &|| false)?[0], [1, 2, 3, 4]);
-        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [1, 2, 3, 4]);
-        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [5, 6, 7, 8]);
-        assert_eq!(
-            reader.read_sequential_at(3, &|| false)?[0],
-            [13, 14, 15, 16]
-        );
 
         replace_bytes(&mut reader, tag_value as u64, b"no")?;
         reader.resume(&|| false)?;
@@ -1393,7 +1531,7 @@ mod tests {
             format: ReferenceFormat::Y4m,
         };
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
-        assert!(reader.records.offsets.is_none());
+        assert!(reader.groups()?.offsets.is_none());
         let rate = before
             .windows(5)
             .position(|bytes| bytes == b"F24:1")
