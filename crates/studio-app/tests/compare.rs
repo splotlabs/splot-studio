@@ -378,10 +378,11 @@ impl Rig {
     /// Waits until the comparison is read or refused.
     fn compared(&mut self, what: &str) {
         self.settle(what, ANSWER_TIMEOUT, |s| {
-            matches!(
-                s.compare().status(),
-                Status::Ready(_) | Status::Failed { .. }
-            )
+            !s.compare().importing_reference()
+                && matches!(
+                    s.compare().status(),
+                    Status::Ready(_) | Status::Failed { .. }
+                )
         });
         // An idle comparison holds no process.
         assert!(!self.session.comparing(), "{what}");
