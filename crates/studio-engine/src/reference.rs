@@ -743,7 +743,7 @@ impl Reader {
         })?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
-            return Err(Error::FileType);
+            return Err(expected.map_or(Error::FileType, |_| Error::Changed));
         }
         let fingerprint = SourceFingerprint::of(&metadata);
         if expected.is_some_and(|(expected, _)| fingerprint != expected) {
@@ -1608,7 +1608,7 @@ mod tests {
     }
 
     #[test]
-    fn an_expected_reference_distinguishes_unreadable_from_missing()
+    fn an_expected_reference_distinguishes_unreadable_from_missing_or_replaced()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("reference.y4m");
@@ -1638,6 +1638,23 @@ mod tests {
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)
         ));
+        #[cfg(unix)]
+        {
+            std::fs::create_dir(&path)?;
+            assert!(matches!(
+                Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+                Err(Error::FileType)
+            ));
+            assert!(matches!(
+                Reader::open_for_measurement(
+                    &reference,
+                    (facts.fingerprint, digest),
+                    &|| false,
+                    &mut std::iter::once(0),
+                ),
+                Err(Error::Changed)
+            ));
+        }
         Ok(())
     }
 
