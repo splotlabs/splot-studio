@@ -385,6 +385,11 @@ fn y4m(
             ('C', value) => color.replace(value).is_some(),
             ('X', value) if value.starts_with("YSCSS=") => extended.replace(&value[6..]).is_some(),
             ('X', value) if value.starts_with("COLORRANGE=") => range.replace(value).is_some(),
+            ('X', value)
+                if !value.is_empty() && value.as_bytes().iter().all(u8::is_ascii_graphic) =>
+            {
+                false
+            }
             ('W' | 'H' | 'F' | 'A' | 'I', _) => {
                 let key = match tag {
                     'W' => 1,
@@ -1045,9 +1050,14 @@ mod tests {
             "W2 H2 F24:1 Ip A0:1 C420",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=FULL XCOLORRANGE=LIMITED",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=UNKNOWN",
+            "W2 H2 F24:1 Ip C420 XYSCSS=420P8 XYSCSS=420P8",
+            "W2 H2 F24:1 Ip C420 XYSCSS=INVALID",
+            "W2 H2 F24:1 Ip C420 X",
+            "W2 H2 F24:1 Ip C420 XNOTE=bad\tvalue",
+            "W2 H2 F24:1 Ip C420 XNOTE=\u{00e9}",
             "W2 H2 F24:1 Ip C420paldv",
         ] {
-            let bytes = format!("YUV4MPEG2 {header}\n");
+            let bytes = format!("YUV4MPEG2 {header} XNOTE=ok\n");
             let result = y4m(&mut Cursor::new(bytes), GrainPolicy::Skip);
             assert!(result.is_err(), "{header}");
         }
@@ -1270,7 +1280,7 @@ mod tests {
     fn locates_and_authenticates_tagged_y4m_records() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("tagged.y4m");
-        let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
+        let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono XNOTE=yes XYSCSS=MONO8 XCOLORRANGE=FULL\n";
         let mut bytes = header.to_vec();
         bytes.extend_from_slice(b"FRAME\n\x01\x02\x03\x04");
         bytes.extend_from_slice(b"FRAME\n\x05\x06\x07\x08");
@@ -1289,6 +1299,7 @@ mod tests {
 
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
         assert_eq!(reader.frames(), MAX_RECORD_GROUPS + 1);
+        assert_eq!(reader.domain().full_range, Some(true));
         assert!(reader.records.hashes.len() as u64 <= MAX_RECORD_GROUPS);
         assert_eq!(reader.records.records_per_group, 2);
         assert_eq!(reader.read_at(3, &|| false)?[0], [13, 14, 15, 16]);
@@ -1309,6 +1320,9 @@ mod tests {
             Err(Error::Changed)
         ));
         assert!(matches!(reader.read_at(3, &|| false), Err(Error::Changed)));
+        let stream_note = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono XNOTE=".len();
+        replace_bytes(&mut reader, stream_note as u64, b"new")?;
+        assert!(matches!(reader.resume(&|| false), Err(Error::Changed)));
         Ok(())
     }
 

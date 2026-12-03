@@ -349,7 +349,8 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         let raw = fs::read(fixture(file))?;
         let frame_bytes =
             usize::try_from(raw_layout(&format!("layout-{depth}bit.json"))?.frame_bytes)?;
-        let mut y4m = format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace}\n").into_bytes();
+        let mut y4m =
+            format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace} XNOTE=source\n").into_bytes();
         for (ordinal, frame) in raw.chunks_exact(frame_bytes).enumerate() {
             let marker = match ordinal {
                 1 => b"FRAME XNOTE=first-tag\n".as_slice(),
