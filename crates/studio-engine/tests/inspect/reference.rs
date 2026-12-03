@@ -46,8 +46,8 @@ fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
-fn raw_layout(depth: u8) -> Result<RawReferenceLayout, Box<dyn Error>> {
-    let file = File::open(fixture(&format!("layout-{depth}bit.json")))?;
+fn raw_layout(name: &str) -> Result<RawReferenceLayout, Box<dyn Error>> {
+    let file = File::open(fixture(name))?;
     Ok(serde_json::from_reader(file)?)
 }
 
@@ -202,7 +202,10 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
             [64, 296, 164, 512],
         ),
     ] {
-        let reference = external(&fixture(file), ReferenceFormat::Raw(raw_layout(depth)?));
+        let reference = external(
+            &fixture(file),
+            ReferenceFormat::Raw(raw_layout(&format!("layout-{depth}bit.json"))?),
+        );
         let pair = session(&mut inspect, setup(reference, depth))?;
         assert_eq!(pair.setup.basis, AlignmentBasis::Timestamps);
         assert!(pair.setup.common_source().is_none());
@@ -292,7 +295,8 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         (10, "420p10", "layout-10bit-le-a.yuv", 296),
     ] {
         let raw = fs::read(fixture(file))?;
-        let frame_bytes = usize::try_from(raw_layout(depth)?.frame_bytes)?;
+        let frame_bytes =
+            usize::try_from(raw_layout(&format!("layout-{depth}bit.json"))?.frame_bytes)?;
         let mut y4m = format!("YUV4MPEG2 W64 H48 F24:1 Ip C{colorspace}\n").into_bytes();
         for frame in raw.chunks_exact(frame_bytes) {
             y4m.extend_from_slice(b"FRAME\n");
@@ -348,7 +352,7 @@ fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
     let good = fixture("layout-10bit-le-a.yuv");
-    let layout = raw_layout(10)?;
+    let layout = raw_layout("layout-10bit.json")?;
     for invalid in [
         RawReferenceLayout {
             endianness: ReferenceEndianness::Big,
@@ -378,16 +382,17 @@ fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
     invalid.planes.swap(1, 2);
     assert_describe_refused(&mut inspect, external(&good, ReferenceFormat::Raw(invalid)))?;
 
-    let malformed = dir.path().join("malformed.yuv");
-    let mut bytes = fs::read(&good)?;
-    fs::write(&malformed, &bytes[..bytes.len() - 1])?;
-    let reference = external(&malformed, ReferenceFormat::Raw(layout));
-    assert_describe_refused(&mut inspect, reference.clone())?;
-    for word in bytes.chunks_exact_mut(2) {
-        word.swap(0, 1);
+    for (file, descriptor) in [
+        ("layout-10bit-be-payload.yuv", "layout-10bit.json"),
+        ("layout-8bit-truncated.yuv", "layout-8bit.json"),
+        ("layout-8bit-a.yuv", "layout-8bit-wrong-stride.json"),
+    ] {
+        let reference = external(
+            &fixture(file),
+            ReferenceFormat::Raw(raw_layout(descriptor)?),
+        );
+        assert_describe_refused(&mut inspect, reference)?;
     }
-    fs::write(&malformed, bytes)?;
-    assert_describe_refused(&mut inspect, reference)?;
 
     let malformed = dir.path().join("malformed.y4m");
     let header = b"YUV4MPEG2 W64 H48 F24:1 Ip";
@@ -418,7 +423,7 @@ fn explicit_offset_maps_untimed_references_without_claiming_provenance() -> Test
     let mut inspect = Inspect::spawn()?;
     let mut preview = Inspect::spawn_mode("preview")?;
     let file = fixture("layout-8bit-a.yuv");
-    let layout = raw_layout(8)?;
+    let layout = raw_layout("layout-8bit.json")?;
     let timed = session(
         &mut inspect,
         setup(external(&file, ReferenceFormat::Raw(layout.clone())), 8),
@@ -487,7 +492,7 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
     let mut inspect = Inspect::spawn()?;
     let mut preview = Inspect::spawn_mode("preview")?;
     let file = fixture("layout-8bit-a.yuv");
-    let layout = raw_layout(8)?;
+    let layout = raw_layout("layout-8bit.json")?;
     let pair = session(
         &mut inspect,
         setup(external(&file, ReferenceFormat::Raw(layout.clone())), 8),
@@ -566,9 +571,11 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
     let path = dir.path().join("reference.yuv");
-    let mut bytes = fs::read(fixture("layout-8bit-a.yuv"))?;
-    fs::write(&path, &bytes)?;
-    let setup = setup(external(&path, ReferenceFormat::Raw(raw_layout(8)?)), 8);
+    fs::copy(fixture("replacement-before/reference.yuv"), &path)?;
+    let setup = setup(
+        external(&path, ReferenceFormat::Raw(raw_layout("layout-8bit.json")?)),
+        8,
+    );
     let old = session(&mut inspect, setup.clone())?;
     let old_row = outputs(&old, 0)?;
     let point = SamplePoint {
@@ -583,9 +590,8 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     #[cfg(windows)]
     drop(warm);
 
-    bytes[0] = 17;
     let modified = fs::metadata(&path)?.modified()?;
-    fs::write(&path, bytes)?;
+    fs::copy(fixture("replacement-after/reference.yuv"), &path)?;
     File::options()
         .write(true)
         .open(&path)?
@@ -628,7 +634,7 @@ fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestRe
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("long.yuv");
     // Use sparse zero-filled planes so the reader has work without storing a large fixture.
-    let mut layout = raw_layout(10)?;
+    let mut layout = raw_layout("layout-10bit.json")?;
     layout.frames = (4 * 1024 * 1024 * 1024_u64) / layout.frame_bytes;
     let size = layout.frame_bytes * layout.frames;
     File::create_new(&path)?.set_len(size)?;
