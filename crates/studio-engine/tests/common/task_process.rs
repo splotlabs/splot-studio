@@ -63,7 +63,15 @@ pub fn disrupt(
             Disruption::Interrupt => {
                 signal(cli.id(), "-INT")?;
                 let status = wait_for("the interrupted CLI to exit", || cli.try_wait())?;
-                signal(pid, "-CONT")?;
+                // Unix can send SIGHUP and SIGCONT when a stopped process group
+                // becomes orphaned. The worker can therefore exit with its parent.
+                if let Err(error) = signal(pid, "-CONT")
+                    && processes()?
+                        .iter()
+                        .any(|process| process.pid == pid && process.alive())
+                {
+                    return Err(error);
+                }
                 status
             }
             Disruption::WorkerDeath => {
