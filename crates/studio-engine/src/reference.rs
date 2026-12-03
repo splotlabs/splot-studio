@@ -361,7 +361,7 @@ fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
         .collect::<Vec<_>>()
         .join(&b' ');
     extension.push(b'\n');
-    let parsed = Y4mReader::new(extension.as_slice())?;
+    let parsed = Y4mReader::new_for_samples(extension.as_slice())?;
     let alternative = parsed.header();
     if (header.format, header.bit_depth, header.chroma_siting)
         != (
@@ -381,7 +381,7 @@ fn y4m(
 ) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
     let mut line = Vec::new();
     reader.take(MAX_HEADER_BYTES).read_until(b'\n', &mut line)?;
-    let parsed = Y4mReader::new(line.as_slice())?;
+    let parsed = Y4mReader::new_for_samples(line.as_slice())?;
     let header = parsed.header();
     let (mut color, mut extended, mut range) = (None, None, None);
     let mut keys = 0_u8;
@@ -463,10 +463,13 @@ fn y4m(
         chroma_position: chroma_position.map(|position| (position, position)),
         film_grain: grain == GrainPolicy::Apply,
     };
-    let (num, den) = header.frame_rate;
+    let rate = match header.frame_rate {
+        (0, 0) => None,
+        (num, den) => Some(Rational { num, den }),
+    };
     let mut geometry = Geometry::new(&domain, line.len() as u64, true, None)?;
     geometry.header_sha256 = Sha256::digest(&line).into();
-    Ok((domain, geometry, Some(Rational { num, den })))
+    Ok((domain, geometry, rate))
 }
 
 /// Compares the producer's grain policy with the decoder output variant.

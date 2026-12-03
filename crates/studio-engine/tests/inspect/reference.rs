@@ -21,7 +21,7 @@ use studio_domain::compare::{
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
-    ColorMatrix, GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureOptions,
+    ColorMatrix, GrainPolicy, MediaTime, PictureBox, PictureFailure, PictureFrame, PictureOptions,
     PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{Command, Event, EventFrame, read_event};
@@ -425,6 +425,86 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         }
         difference_picture(&mut preview, &sides, depth)?;
         assert_sample(&sample(&mut preview, &sides, LUMA)?, LUMA, expected);
+    }
+    Ok(())
+}
+
+#[test]
+fn y4m_uses_only_declared_timing_for_reference_alignment() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let raw = fs::read(fixture("layout-8bit-a.yuv"))?;
+    let frame_bytes = usize::try_from(raw_layout("layout-8bit.json")?.frame_bytes)?;
+    let write = |name, rate_tag| -> Result<PathBuf, Box<dyn Error>> {
+        // This valid tag pair also exercises the secondary XYSCSS parse.
+        let mut y4m = format!("YUV4MPEG2 W64 H48{rate_tag} Ip C420 XYSCSS=420P8\n").into_bytes();
+        for frame in raw.chunks_exact(frame_bytes) {
+            y4m.extend_from_slice(b"FRAME\n");
+            y4m.extend_from_slice(frame);
+        }
+        let path = dir.path().join(name);
+        fs::write(&path, y4m)?;
+        Ok(path)
+    };
+
+    for (name, rate_tag, rate) in [
+        ("positive.y4m", " F48:2", Some(Rational { num: 48, den: 2 })),
+        ("absent.y4m", "", None),
+        ("zero.y4m", " F0:0", None),
+    ] {
+        let path = write(name, rate_tag)?;
+        let mut pair = session(
+            &mut inspect,
+            setup(external(&path, ReferenceFormat::Y4m), 8),
+        )?;
+        assert_eq!(pair.a.clock, rate.map_or(Clock::Absent, Clock::constant));
+        let ordinal = if rate.is_some() {
+            assert_eq!(pair.alignment()?.matched(), 4);
+            2
+        } else {
+            assert_eq!(
+                pair.alignment(),
+                Err(AlignmentRefusal::NoTimestamps(Side::A))
+            );
+            assert_eq!(
+                MetricRequest::of(&pair, MetricRange::All),
+                Err(MetricRefusal::Unaligned(AlignmentRefusal::NoTimestamps(
+                    Side::A
+                )))
+            );
+            pair.setup.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+            assert_eq!(pair.alignment()?.matched(), 3);
+            1
+        };
+        let sides = outputs(&pair, ordinal)?;
+        let (reply, _) = reference_picture(&mut preview, &sides[0], PictureSurface::Y)?;
+        let Event::Picture { picture } = reply.body else {
+            return Err(format!("Expected a native plane. Received {:?}.", reply.body).into());
+        };
+        assert_eq!(picture.time, rate.map(|_| MediaTime { num: 4, den: 48 }));
+        let event = sample(&mut preview, &sides, LUMA)?;
+        if rate.is_some() {
+            assert_sample(&event, LUMA, 74);
+        } else {
+            assert!(
+                matches!(
+                    event,
+                    Event::CompareSample {
+                        a: Some(67),
+                        b: Some(74),
+                        difference: Some(-7),
+                        ..
+                    }
+                ),
+                "{event:?}"
+            );
+        }
+    }
+
+    for (name, rate_tag) in [("zero-num.y4m", " F0:24"), ("zero-den.y4m", " F24:0")] {
+        let path = write(name, rate_tag)?;
+        assert_describe_refused(&mut inspect, external(&path, ReferenceFormat::Y4m))?;
     }
     Ok(())
 }
