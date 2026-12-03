@@ -27,7 +27,7 @@ use crate::source::{self, FileChangeStamp};
 
 const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
-// At most 2 MiB of record digests per open reference. Longer clips group records.
+// Random access keeps at most 2 MiB of group digests.
 const MAX_RECORD_GROUPS: u64 = 65_536;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
