@@ -14,7 +14,8 @@ use crate::{package, sha256};
 
 const MANIFEST: &str = "crates/studio-app/release-inputs.json";
 const PACKAGE_PATH: &str = "release-inputs.json";
-const SPLOT_SOURCE: &str = "git+https://github.com/splotlabs/splot?branch=main#";
+#[path = "../../crates/studio-engine/splot_source.rs"]
+mod splot_source;
 
 // Include the inputs that build or supply the managed package and update feed.
 const FILES: &[&str] = &[
@@ -116,40 +117,36 @@ fn splot_revision(metadata: &Value) -> Result<&str, String> {
     let packages = metadata["packages"]
         .as_array()
         .ok_or("Cargo metadata has no packages.")?;
-    let mut revision = None;
+    let mut release = None;
     for package in packages {
         let name = package["name"]
             .as_str()
             .ok_or("Cargo metadata has a package without a name.")?;
         let source = package["source"].as_str().unwrap_or_default();
-        if !name.starts_with("splot-") && !source.starts_with(SPLOT_SOURCE) {
+        if !name.starts_with("splot-") && !source.starts_with(splot_source::TAGGED_SOURCE) {
             continue;
         }
-        let sha = source
-            .strip_prefix(SPLOT_SOURCE)
-            .filter(|sha| {
-                sha.len() == 40
-                    && sha
-                        .bytes()
-                        .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-            })
-            .ok_or_else(|| format!("Use the locked Splot main branch for {name}."))?;
-        if let Some(expected) = revision
-            && sha != expected
+        let current = splot_source::release(source)
+            .ok_or_else(|| format!("Use a locked Splot release tag for {name}."))?;
+        if let Some(expected) = release
+            && current != expected
         {
             return Err(format!(
-                "Splot revisions differ. {name} uses {sha}. Expected {expected}."
+                "Use the same Splot release tag and commit for {name} as for the other Splot packages."
             ));
         }
-        revision = Some(sha);
+        release = Some(current);
     }
-    revision.ok_or_else(|| "Cargo metadata has no locked Splot packages.".into())
+    release
+        .map(|(_, commit)| commit)
+        .ok_or_else(|| "Cargo metadata has no locked Splot packages.".into())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const SPLOT_SOURCE: &str = "git+https://github.com/splotlabs/splot?tag=v0.2.0#";
     const A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
@@ -166,9 +163,12 @@ mod tests {
         for source in [
             Value::Null,
             json!("registry+https://github.com/rust-lang/crates.io-index"),
-            json!(format!("git+https://example.com/splot?branch=main#{A}")),
+            json!(format!("git+https://example.com/splot?tag=v0.2.0#{A}")),
             json!(format!(
-                "git+https://github.com/splotlabs/splot?branch=other#{A}"
+                "git+https://github.com/splotlabs/splot?branch=main#{A}"
+            )),
+            json!(format!(
+                "git+https://github.com/splotlabs/splot?tag=v0.1.0#{A}"
             )),
             json!(format!("{SPLOT_SOURCE}abcd")),
         ] {
