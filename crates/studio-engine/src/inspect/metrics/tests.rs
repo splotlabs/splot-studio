@@ -683,23 +683,11 @@ fn a_reference_replaced_during_the_stream_tail_read_invalidates_measured_rows() 
 }
 
 #[test]
-fn a_stop_before_the_first_row_still_verifies_the_reference_digest() -> TestResult {
+fn a_stop_during_reference_verification_keeps_no_rows() -> TestResult {
     let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
     let a = b.path.with_file_name("reference.y4m");
     let session = reference_session(&a, &b.path)?;
     let request = MetricRequest::of(&session, MetricRange::All)?;
-    let stopped = || {
-        measure(
-            &request,
-            &|| true,
-            &|| false,
-            &AtomicBool::new(true),
-            &mut |_, _| {},
-        )
-        .ok_or("The process ended early.")
-    };
-    assert_eq!(stopped()?, (Vec::new(), MetricEnd::Cancelled));
-
     let modified = fs::metadata(&a)?.modified()?;
     let mut bytes = fs::read(&a)?;
     if let Some(last) = bytes.last_mut() {
@@ -715,7 +703,25 @@ fn a_stop_before_the_first_row_still_verifies_the_reference_digest() -> TestResu
         request.identity.a.fingerprint
     );
 
-    let (rows, end) = stopped()?;
+    let checks = Cell::new(0);
+    let (rows, end) = measure(
+        &request,
+        &|| {
+            checks.set(checks.get() + 1);
+            // Let the reader open the file, read its header and start the planes.
+            checks.get() >= 8
+        },
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _| unreachable!("Cancelled reference preflight emits no rows."),
+    )
+    .ok_or("The process ended early.")?;
+    assert!(checks.get() >= 8);
+    assert_eq!((rows, end), (Vec::new(), MetricEnd::Cancelled));
+
+    // Without a stop, the full read detects the changed tail at the same path,
+    // even though the file still has its original length and modification time.
+    let (rows, end) = measured(&request);
     assert_eq!(rows, []);
     assert!(
         matches!(
@@ -996,6 +1002,7 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
     write(&empty, &|| false)?;
     let data: Value = serde_json::from_str(&fs::read_to_string(&empty)?)?;
     assert_eq!(data["metadata"]["coverage"]["measured"], 0);
+    assert_eq!(data["metadata"]["coverage"]["inputs_verified"], false);
     assert!(data["metadata"]["aggregate"]["all"]["mse"].is_null());
     assert!(data["metadata"]["aggregate"]["all"]["psnr_db"].is_null());
     assert_eq!(data["metadata"]["aggregate"]["all"]["identical"], false);
