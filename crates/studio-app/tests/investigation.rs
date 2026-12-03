@@ -392,14 +392,23 @@ impl Rig {
         let native = self.window.window();
         let size = native.size();
         let palette = self.window.global::<studio_app::Palette>();
+        let old_scheme = palette.get_color_scheme();
+        let old_scale = native.scale_factor();
         palette.set_color_scheme(scheme);
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
         native.set_size(slint::LogicalSize::new(960.0, 680.0));
+        slint::platform::update_timers_and_animations();
         native.request_redraw();
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        // The labels change on the first frame. The control backgrounds animate.
+        self.platform
+            .draw_if_needed(|renderer| renderer.render(&mut pixels, width as usize));
+        std::thread::sleep(Duration::from_millis(220));
+        slint::platform::update_timers_and_animations();
+        native.request_redraw();
         assert!(self.platform.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, width as usize);
         }));
@@ -407,9 +416,11 @@ impl Rig {
         ok(write!(out, "P6\n{width} {height}\n255\n"));
         let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         ok(out.write_all(&rgb));
-        native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+        native.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: old_scale,
+        });
         native.set_size(size);
-        palette.set_color_scheme(slint::language::ColorScheme::Light);
+        palette.set_color_scheme(old_scheme);
     }
 }
 

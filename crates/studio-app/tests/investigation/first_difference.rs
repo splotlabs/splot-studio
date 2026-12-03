@@ -298,6 +298,19 @@ fn selected_sample(rig: &mut Rig, vector: &Vector) {
     assert_eq!(pictures.get_sample_copy(), lines);
 }
 
+fn snapshot(rig: &Rig, vector: &Vector, workspace: &str) {
+    let (scheme, scale) = if vector.depth == 8 {
+        (ColorScheme::Light, 1.0)
+    } else {
+        (ColorScheme::Dark, 2.0)
+    };
+    rig.snapshot(
+        scheme,
+        scale,
+        &format!("first-difference-{}bit-{workspace}.ppm", vector.depth),
+    );
+}
+
 fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     rig.session
         .compare_pictures_input(ComparePictureInput::Zoom(2));
@@ -308,6 +321,7 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     send(rig, inputs, Action::Select);
     selected_sample(rig, vector);
     let view = rig.session.compare_pictures().saved_view();
+    snapshot(rig, vector, "compare");
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
     rig.session.preview_input(PreviewInput::Resized {
@@ -342,6 +356,7 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
         .first_difference()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(shown.digest(), expected.identity.b.digest.as_ref());
+    snapshot(rig, vector, "analyze");
 
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
