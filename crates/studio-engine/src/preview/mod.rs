@@ -832,6 +832,7 @@ fn work(shared: &Shared) {
             } => previews.pair_sample(&context, &sides, grain, point, difference),
             Request::Stop => continue,
         };
+        previews.release_references();
         if let Err(Stopped::Unavailable(code, message)) = answer {
             match &target {
                 Some(target) if code == PictureFailure::SourceChanged => {
@@ -926,6 +927,21 @@ impl Target {
                 ..
             } => result::ResultPictures::open(path, None, Some((*fingerprint, digest)), context)
                 .map(|r| Self::Result(Box::new(r.with_layer_selection(*selection)))),
+        }
+    }
+
+    /// Reopens an idle reference or checks the current file.
+    fn resume(&mut self, key: &PictureTarget, context: &Context<'_>) -> Outcome<()> {
+        if let (Self::Reference(open), PictureTarget::Reference { reference, .. }) =
+            (&mut *self, key)
+        {
+            open.reader
+                .resume(reference, &|| context.superseded(), &mut |read, total| {
+                    context.progress(PictureStage::Scan, read, Some(total));
+                })
+                .map_err(|error| Stopped::from_reference(&error))
+        } else {
+            self.check()
         }
     }
 
@@ -1147,8 +1163,8 @@ fn open<'a>(
     context: &Context<'_>,
 ) -> Outcome<&'a mut Entry> {
     if let Some(at) = targets.iter().position(|entry| entry.key == *target) {
-        let entry = targets.remove(at);
-        if let Err(stopped) = entry.target.check() {
+        let mut entry = targets.remove(at);
+        if let Err(stopped) = entry.target.resume(target, context) {
             cache.forget(target);
             return Err(stopped);
         }
@@ -1178,6 +1194,15 @@ fn open<'a>(
 }
 
 impl Previews {
+    // Close reference handles before the caller can act on the reply.
+    fn release_references(&mut self) {
+        for entry in &mut self.targets {
+            if let Target::Reference(reference) = &mut entry.target {
+                reference.reader.release();
+            }
+        }
+    }
+
     fn close_document(&mut self, document: u64) {
         let matches = |target: &PictureTarget| matches!(target, PictureTarget::Document { document: id, .. } if *id == document);
         self.targets.retain(|entry| !matches(&entry.key));
@@ -1213,6 +1238,7 @@ impl Previews {
             header.generation = context.generation;
             header.frame_count = open.frame_count();
             open.check_document()?;
+            self.release_references();
             context.picture(header, pixels);
             return Ok(());
         }
@@ -1226,6 +1252,7 @@ impl Previews {
         let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
         open.check_document()?;
         self.cache.put(target.clone(), display, &header, &pixels);
+        self.release_references();
         context.picture(header, pixels);
         Ok(())
     }
@@ -1280,9 +1307,13 @@ impl Previews {
     ) -> Outcome<()> {
         let mut last = None;
         let played = self.playback(context, target, from, display, &mut last);
+        self.release_references();
         match played {
-            Err(error @ Stopped::Unavailable(..))
-                if last.is_none() || matches!(target, PictureTarget::Document { .. }) =>
+            Err(error @ Stopped::Unavailable(code, _))
+                if last.is_none()
+                    || matches!(target, PictureTarget::Document { .. })
+                    || (code == PictureFailure::SourceChanged
+                        && matches!(target, PictureTarget::Reference { .. })) =>
             {
                 Err(error)
             }

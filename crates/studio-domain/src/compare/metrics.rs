@@ -319,28 +319,7 @@ impl MetricRequest {
         if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
             return Err("Side B must be an AV2 stream.");
         }
-        if !self.format.is_supported() {
-            return Err("The picture format is not valid.");
-        }
-        if self.runs.len() > MAX_ALIGNMENT_SEGMENTS {
-            return Err("The number of pair runs is not valid.");
-        }
-        let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);
-        for run in &self.runs {
-            let ends = (run.a.checked_add(run.count), run.b.checked_add(run.count));
-            let (Some(end_a), Some(end_b)) = ends else {
-                return Err("A pair run is too long.");
-            };
-            if run.count == 0 || run.a < next_a || run.b < next_b {
-                return Err("The pair runs are empty or do not increase.");
-            }
-            (next_a, next_b) = (end_a, end_b);
-            pairs = pairs.saturating_add(run.count);
-        }
-        if pairs != self.coverage.pairs || pairs > MAX_METRIC_PAIRS {
-            return Err("The number of pairs is not valid.");
-        }
-        Ok(())
+        validate_mapping_shape(&self.format, &self.runs, self.coverage.pairs)
     }
 
     /// The pairs of the request in order: the output ordinals of side A and
@@ -351,13 +330,58 @@ impl MetricRequest {
 
     /// The pairs of the request from the pair at index `first`.
     pub fn pairs_from(&self, first: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
-        let mut skip = first;
-        self.runs.iter().flat_map(move |run| {
-            let start = skip.min(run.count);
-            skip -= start;
-            (start..run.count).map(move |n| (run.a + n, run.b + n))
-        })
+        pairs_from(&self.runs, first)
     }
+}
+
+pub(super) fn pairs_from(runs: &[PairRun], first: u64) -> impl Iterator<Item = (u64, u64)> + '_ {
+    let mut skip = first;
+    runs.iter().flat_map(move |run| {
+        let start = skip.min(run.count);
+        skip -= start;
+        (start..run.count).map(move |n| (run.a + n, run.b + n))
+    })
+}
+
+pub(super) fn validate_shape(
+    format: &PictureFormat,
+    runs: &[PairRun],
+    expected_pairs: u64,
+) -> Result<(), &'static str> {
+    if runs.is_empty() {
+        return Err("The number of pair runs is not valid.");
+    }
+    validate_mapping_shape(format, runs, expected_pairs)
+}
+
+/// A scan can report an alignment in which every output is unmatched.
+fn validate_mapping_shape(
+    format: &PictureFormat,
+    runs: &[PairRun],
+    expected_pairs: u64,
+) -> Result<(), &'static str> {
+    if !format.is_supported() {
+        return Err("The picture format is not valid.");
+    }
+    if runs.len() > MAX_ALIGNMENT_SEGMENTS {
+        return Err("The number of pair runs is not valid.");
+    }
+    let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);
+    for run in runs {
+        let ends = (run.a.checked_add(run.count), run.b.checked_add(run.count));
+        let (Some(end_a), Some(end_b)) = ends else {
+            return Err("A pair run is too long.");
+        };
+        if run.count == 0 || run.a < next_a || run.b < next_b {
+            return Err("The pair runs are empty or do not increase.");
+        }
+        (next_a, next_b) = (end_a, end_b);
+        pairs = pairs.saturating_add(run.count);
+    }
+    if pairs != expected_pairs || pairs > MAX_METRIC_PAIRS {
+        return Err("The number of pairs is not valid.");
+    }
+    Ok(())
 }
 
 /// The sample error of one matched pair.
@@ -391,7 +415,7 @@ pub enum MetricEnd {
 }
 
 /// What the scores of a result describe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
     /// Every output of both sides.
@@ -407,8 +431,15 @@ pub enum Scope {
 /// means that the measurement is not complete.
 #[must_use]
 pub fn scope(request: &MetricRequest, measured: u64, end: Option<&MetricEnd>) -> Scope {
-    let coverage = request.coverage;
-    if end != Some(&MetricEnd::Complete) || measured != coverage.pairs {
+    coverage_scope(
+        request.coverage,
+        measured,
+        end == Some(&MetricEnd::Complete),
+    )
+}
+
+pub(super) fn coverage_scope(coverage: Coverage, measured: u64, complete: bool) -> Scope {
+    if !complete || measured != coverage.pairs {
         Scope::Partial
     } else if coverage.only_a == 0 && coverage.only_b == 0 && coverage.outside == 0 {
         Scope::WholeStreams

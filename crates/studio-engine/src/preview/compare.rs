@@ -339,6 +339,7 @@ impl Previews {
         }
         context.check()?;
         self.check_references(sides)?;
+        self.release_references();
         context.pair(header, pixels);
         Ok(())
     }
@@ -390,6 +391,7 @@ impl Previews {
         };
         context.check()?;
         self.check_references(sides)?;
+        self.release_references();
         context.event(Event::CompareSample {
             generation: context.generation,
             point,

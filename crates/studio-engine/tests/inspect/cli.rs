@@ -322,16 +322,37 @@ fn cli_broken_stdout_returns_failure() -> TestResult {
     let dir = tempfile::tempdir()?;
     let source = dir.path().join("clip.ivf");
     write_fixture(&source, IVF)?;
-    let (reader, writer) = io::pipe()?;
-    drop(reader);
+    #[cfg(unix)]
+    let stdout = {
+        use std::net::Shutdown;
+        use std::os::fd::OwnedFd;
+        use std::os::unix::net::UnixStream;
+
+        // A parallel spawn can inherit the read descriptor before macOS sets
+        // close-on-exec. Shutting down writes still produces EPIPE.
+        let (reader, writer) = UnixStream::pair()?;
+        writer.shutdown(Shutdown::Write)?;
+        drop(reader);
+        Stdio::from(OwnedFd::from(writer))
+    };
+    #[cfg(not(unix))]
+    let stdout = {
+        let (reader, writer) = io::pipe()?;
+        drop(reader);
+        Stdio::from(writer)
+    };
     let output = Process::new(BIN)
         .arg("analyze")
         .arg(&source)
         .arg("--json")
-        .stdout(Stdio::from(writer))
+        .stdout(stdout)
         .output()?;
     exit(&output, 1);
-    assert_ne!(output.stderr.as_slice(), b"");
+    let diagnostic = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostic.contains("Cannot write the task result."),
+        "{diagnostic}"
+    );
     assert_eq!(fs::read(source)?, IVF);
     Ok(())
 }
@@ -479,7 +500,11 @@ fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestRes
     let unsynced = analyze();
     fs::set_permissions(&reports, permissions)?;
     let unsynced = unsynced?;
-    exit(&unsynced, 1);
+    let unsynced_evidence = evidence(&unsynced, "analyze", 1, "infrastructure_failure")?;
+    assert_eq!(
+        unsynced_evidence["publication_failure"],
+        "directory_sync_failed"
+    );
     let diagnostic = String::from_utf8_lossy(&unsynced.stderr);
     assert!(
         diagnostic.contains("The file was published, but its folder sync failed."),
@@ -488,10 +513,17 @@ fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestRes
     let installed = fs::read(&report)?;
     let result: Value = serde_json::from_slice(&installed)?;
     assert_eq!(result["status"], "complete");
+    assert_eq!(result["publication_failure"], Value::Null);
     assert_eq!(result["result"]["analysis"]["digest"]["sha256"], IVF_SHA256);
+    assert_eq!(unsynced_evidence["result"], result["result"]);
 
     let collision = analyze()?;
-    exit(&collision, 1);
+    let collision_evidence = evidence(&collision, "analyze", 1, "infrastructure_failure")?;
+    assert_eq!(
+        collision_evidence["publication_failure"],
+        "installation_unconfirmed"
+    );
+    assert_eq!(collision_evidence["result"], result["result"]);
     let diagnostic = String::from_utf8_lossy(&collision.stderr);
     assert!(
         diagnostic.contains("the destination already exists"),

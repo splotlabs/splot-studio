@@ -1613,6 +1613,13 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     assert!(rig.session.comparing());
     assert_eq!(rig.global().get_state(), CompareState::Reading);
     assert!(rig.global().get_reference_importing() && !rig.global().get_reference_setup());
+    assert!(
+        rig.session
+            .investigation_snapshot()
+            .view
+            .comparison
+            .is_none()
+    );
 
     rig.press(Key::Return);
     assert_eq!(
