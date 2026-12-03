@@ -452,7 +452,7 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     render(rig);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
-        "First difference · Side B, output 2 (zero-based) · Y (17, 9)"
+        "First difference · Side B, Output 3 (index 2) · Y (17, 9)"
     );
     snapshot(rig, vector, "analyze");
 

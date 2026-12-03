@@ -173,7 +173,10 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
                 Side::A => sample.output_a,
                 Side::B => sample.output_b,
             };
-            format!("First difference · Side {side}, output {output} (zero-based) · {location}")
+            format!(
+                "First difference · Side {side}, Output {} (index {output}) · {location}",
+                output.saturating_add(1)
+            )
         });
         let mut coverage = format!(
             "{} samples compared · {} of {} pairs completed",
