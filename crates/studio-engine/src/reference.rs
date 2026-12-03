@@ -227,7 +227,7 @@ fn read_frame_header(reader: &mut impl Read, tags: &mut Vec<u8>) -> Result<u64, 
             ));
         }
         reader.read_exact(&mut byte).map_err(frame_read_error)?;
-        if byte == [b'\n'] {
+        if byte == *b"\n" {
             break;
         }
         tags.push(byte[0]);
@@ -528,6 +528,60 @@ struct SequentialGroup {
     bytes: Cursor<Vec<u8>>,
 }
 
+fn index_records(
+    geometry: &Geometry,
+    file_bytes: u64,
+    buffer: &mut impl Read,
+    row: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(RecordDigests, u64), Error> {
+    let mut offset = geometry.header_bytes;
+    let payload = file_bytes.checked_sub(offset).ok_or(Error::Changed)?;
+    let max_frames = payload / geometry.record_bytes();
+    let mut records = RecordDigests::new(max_frames);
+    let max_groups = usize::try_from(max_frames.div_ceil(records.records_per_group))
+        .map_err(|_| Error::Changed)?;
+    let mut frames = 0;
+    let mut sent = Instant::now();
+    while offset < file_bytes {
+        let start = offset;
+        // This hash sees the same bytes as the full-file hash, after buffering.
+        let mut record = HashReader::new(&mut *buffer);
+        for _ in 0..records.records_per_group {
+            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            offset += bytes;
+            frames += 1;
+            if sent.elapsed() >= Duration::from_millis(200) {
+                progress(offset, file_bytes);
+                sent = Instant::now();
+            }
+            if offset == file_bytes {
+                break;
+            }
+        }
+        // Reconstruct earlier group offsets when the first tagged group ends.
+        if offset != geometry.offset(frames) {
+            let group = records.hashes.len() as u64;
+            let starts = records.offsets.get_or_insert_with(|| {
+                let mut starts = Vec::with_capacity(max_groups);
+                starts.extend(
+                    (0..group).map(|group| geometry.offset(group * records.records_per_group)),
+                );
+                starts
+            });
+            starts.push(start);
+        }
+        records.hashes.push(record.finish_bytes().0);
+    }
+    if frames == 0 {
+        return Err(Error::Layout(
+            "Select a reference file with at least one complete frame.",
+        ));
+    }
+    Ok((records, frames))
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -596,51 +650,14 @@ impl Reader {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
                 None => y4m(&mut buffer, reference.grain)?,
             };
-            let mut offset = geometry.header_bytes;
-            let file_bytes = fingerprint.len;
-            let payload = file_bytes.checked_sub(offset).ok_or(Error::Changed)?;
-            let max_frames = payload / geometry.record_bytes();
-            let mut records = RecordDigests::new(max_frames);
-            let mut frames = 0;
-            let mut sent = Instant::now();
-            while offset < file_bytes {
-                let start = offset;
-                // This hash sees the same bytes as the full-file hash, after buffering.
-                let mut record = HashReader::new(&mut buffer);
-                for _ in 0..records.records_per_group {
-                    let bytes =
-                        geometry.read_record(&mut record, frames, &mut row, None, cancelled)?;
-                    offset += bytes;
-                    frames += 1;
-                    if sent.elapsed() >= Duration::from_millis(200) {
-                        progress(offset, file_bytes);
-                        sent = Instant::now();
-                    }
-                    if offset == file_bytes {
-                        break;
-                    }
-                }
-                // Reconstruct earlier group offsets when the first tagged group ends.
-                if offset != geometry.offset(frames) {
-                    let group = records.hashes.len() as u64;
-                    let starts = records.offsets.get_or_insert_with(|| {
-                        let max_groups = max_frames.div_ceil(records.records_per_group) as usize;
-                        let mut starts = Vec::with_capacity(max_groups);
-                        starts.extend(
-                            (0..group)
-                                .map(|group| geometry.offset(group * records.records_per_group)),
-                        );
-                        starts
-                    });
-                    starts.push(start);
-                }
-                records.hashes.push(record.finish_bytes().0);
-            }
-            if frames == 0 {
-                return Err(Error::Layout(
-                    "Select a reference file with at least one complete frame.",
-                ));
-            }
+            let (records, frames) = index_records(
+                &geometry,
+                fingerprint.len,
+                &mut buffer,
+                &mut row,
+                cancelled,
+                progress,
+            )?;
             Ok((domain, geometry, records, rate, frames))
         })();
         let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
@@ -1331,7 +1348,7 @@ mod tests {
             ));
         }
         let mut oversized = b"FRAME XNOTE=".to_vec();
-        oversized.resize(MAX_HEADER_BYTES as usize, b'a');
+        oversized.resize(usize::try_from(MAX_HEADER_BYTES)?, b'a');
         oversized.push(b'\n');
         std::fs::write(&path, [header.as_slice(), &oversized].concat())?;
         assert!(matches!(
