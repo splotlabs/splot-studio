@@ -145,7 +145,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
 /// Renders the scan state and available actions for the current comparison.
 pub fn render_first_difference(window: &AppWindow, session: &Session) {
     use studio_domain::compare::Side;
-    use studio_domain::compare::scan::ScanOutcome;
+    use studio_domain::compare::scan::ScanResult;
 
     use crate::jobs::State;
     use crate::ui::FirstDifference;
@@ -155,11 +155,9 @@ pub fn render_first_difference(window: &AppWindow, session: &Session) {
     let state = session.difference_job().map(|job| job.state);
     controls.set_can_start(refusal.is_none() && state.is_none_or(|state| !state.is_active()));
     controls.set_can_stop(state == Some(State::Running));
-    controls.set_can_jump(
-        session
-            .first_difference()
-            .is_some_and(|result| matches!(result.outcome, ScanOutcome::FirstMismatch { .. })),
-    );
+    let causal_note = session.first_difference().and_then(ScanResult::causal_note);
+    controls.set_can_jump(causal_note.is_some());
+    controls.set_causal_note(causal_note.unwrap_or_default().into());
     controls.set_can_analyze_a(session.can_analyze_mismatch(Side::A));
     controls.set_can_analyze_b(session.can_analyze_mismatch(Side::B));
     controls.set_return_available(session.can_return_to_comparison());

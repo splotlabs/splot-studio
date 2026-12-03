@@ -293,9 +293,6 @@ fn first_difference(text: &mut String, result: &ScanResult) {
                 "    A {}. B {}. Delta (B minus A) {:+}.",
                 sample.a, sample.b, sample.delta,
             );
-            text.push_str(
-                "    The first differing output sample is not necessarily the first causal decoder error.\n",
-            );
         }
         DifferenceOutcome::NoMismatch => {
             let _ = writeln!(text, "    No difference in the verified scope.");
@@ -306,6 +303,9 @@ fn first_difference(text: &mut String, result: &ScanResult) {
                 "    No difference in the matched pairs. The scope includes unmatched outputs.",
             );
         }
+    }
+    if let Some(note) = result.causal_note() {
+        let _ = writeln!(text, "    {note}");
     }
     let coverage = result.coverage;
     let _ = writeln!(

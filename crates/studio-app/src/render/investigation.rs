@@ -58,7 +58,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                         },
                     )
                 }
-                Target::Mismatch { name, element, result } => {
+                Target::Mismatch { name, result } => {
                     let usable = session.first_difference() == Some(result.as_ref());
                     (
                         format!("{name} \u{b7} first difference \u{b7} {}", mismatch_location(result)),

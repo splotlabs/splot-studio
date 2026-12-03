@@ -12,6 +12,7 @@ export global FirstDifference {
     in property <bool> can-analyze-b;
     in property <bool> return-available;
     in property <string> message;
+    in property <string> causal-note;
     in property <string> unavailable;
     callback start();
     callback stop();
@@ -82,7 +83,7 @@ export component FirstDifferencePanel inherits PanelCard {
             }
 
             Caption {
-                text: "The first differing output sample is not necessarily the first causal decoder error.";
+                text: FirstDifference.causal-note;
                 wrap: word-wrap;
             }
         }
