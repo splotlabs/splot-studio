@@ -382,6 +382,7 @@ impl Rig {
     fn compared(&mut self, what: &str) {
         self.settle(what, ANSWER_TIMEOUT, |s| {
             !s.compare().importing_reference()
+                && !s.compare().selecting_reference_point()
                 && matches!(
                     s.compare().status(),
                     Status::Ready(_) | Status::Failed { .. }
