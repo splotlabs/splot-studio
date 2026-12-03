@@ -19,6 +19,9 @@ mod layers;
 mod metrics;
 #[path = "inspect/stages.rs"]
 mod stages;
+#[cfg(unix)]
+#[path = "common/task_process.rs"]
+mod task_process;
 #[path = "inspect/trace.rs"]
 mod trace;
 

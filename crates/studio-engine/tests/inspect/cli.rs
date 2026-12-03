@@ -354,6 +354,42 @@ fn cli_cancellation_keeps_json_and_skips_report_publication() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn cli_interrupt_and_worker_death_leave_no_report() -> TestResult {
+    use super::task_process::{Disruption, disrupt};
+    use std::os::unix::process::ExitStatusExt;
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("long.obu");
+    let report = dir.path().join("report.json");
+    // Separate each 100-byte padding OBU with a temporal delimiter.
+    let mut unit = [0; 103];
+    unit[..4].copy_from_slice(&[1, 8, 100, 0x64]);
+    unit[102] = 0x80;
+    write_fixture(&source, &unit.repeat(130_000))?;
+
+    for disruption in [Disruption::Interrupt, Disruption::WorkerDeath] {
+        let output = disrupt(
+            Process::new(BIN)
+                .arg("validate")
+                .arg(&source)
+                .args(["--json", "--report"])
+                .arg(&report),
+            disruption,
+        )?;
+        match disruption {
+            Disruption::Interrupt => assert_eq!(output.status.signal(), Some(2)),
+            Disruption::WorkerDeath => {
+                evidence(&output, "validate", 1, "infrastructure_failure")?;
+            }
+        }
+        assert!(!report.exists());
+        assert_eq!(fs::read_dir(dir.path())?.count(), 1);
+    }
+    Ok(())
+}
+
 #[test]
 fn cli_guide_examples_execute() -> TestResult {
     let dir = tempfile::tempdir()?;
