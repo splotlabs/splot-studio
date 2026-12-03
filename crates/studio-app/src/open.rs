@@ -8,15 +8,32 @@
 /// once, and the check of the opened handle refuses it. The engine has the
 /// same options.
 pub(crate) fn read_options() -> std::fs::OpenOptions {
+    options(false)
+}
+
+/// Read-only options that do not follow a link at the selected file name.
+pub(crate) fn read_options_no_follow() -> std::fs::OpenOptions {
+    options(true)
+}
+
+fn options(no_follow: bool) -> std::fs::OpenOptions {
     let mut options = std::fs::File::options();
     options.read(true);
     #[cfg(unix)]
     {
+        use rustix::fs::OFlags;
         use std::os::unix::fs::OpenOptionsExt;
 
-        options.custom_flags(i32::from_ne_bytes(
-            rustix::fs::OFlags::NONBLOCK.bits().to_ne_bytes(),
-        ));
+        let mut flags = OFlags::NONBLOCK;
+        flags.set(OFlags::NOFOLLOW, no_follow);
+        options.custom_flags(i32::from_ne_bytes(flags.bits().to_ne_bytes()));
+    }
+    #[cfg(windows)]
+    if no_follow {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     options
 }
