@@ -417,6 +417,21 @@ export component CompareView inherits ScrollView {
         padding: Tokens.space-3;
         spacing: root.focus-active ? 0px : Tokens.space-3;
 
+        if !root.focus-active && Comparison.state == CompareState.ready: FirstDifferencePanel { }
+
+        if Comparison.state == CompareState.ready && ComparePictures.available: PanelCard {
+            VerticalLayout {
+                padding: Tokens.space-3;
+
+                ComparePicturesPanel {
+                    modal-open: root.modal-open;
+                    copy(text) => {
+                        root.copy(text);
+                    }
+                }
+            }
+        }
+
         HorizontalLayout {
             visible: !root.focus-active;
             height: root.focus-active ? 0px : self.preferred-height;
@@ -503,21 +518,6 @@ export component CompareView inherits ScrollView {
             font-size: Tokens.type-caption * 1rem;
             wrap: word-wrap;
             accessible-role: text;
-        }
-
-        if !root.focus-active && Comparison.state == CompareState.ready: FirstDifferencePanel { }
-
-        if Comparison.state == CompareState.ready && ComparePictures.available: PanelCard {
-            VerticalLayout {
-                padding: Tokens.space-3;
-
-                ComparePicturesPanel {
-                    modal-open: root.modal-open;
-                    copy(text) => {
-                        root.copy(text);
-                    }
-                }
-            }
         }
 
         if !root.focus-active && Comparison.state == CompareState.ready: Section {

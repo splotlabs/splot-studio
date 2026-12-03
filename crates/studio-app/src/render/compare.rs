@@ -145,17 +145,60 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
 /// Renders the scan state and available actions for the current comparison.
 pub fn render_first_difference(window: &AppWindow, session: &Session) {
     use studio_domain::compare::Side;
-    use studio_domain::compare::scan::ScanResult;
+    use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 
     use crate::jobs::State;
-    use crate::ui::FirstDifference;
+    use crate::ui::{DifferenceDetails, FirstDifference};
 
     let controls = window.global::<FirstDifference>();
     let refusal = session.difference_request().err();
     let state = session.difference_job().map(|job| job.state);
     controls.set_can_start(refusal.is_none() && state.is_none_or(|state| !state.is_active()));
     controls.set_can_stop(state == Some(State::Running));
-    let causal_note = session.first_difference().and_then(ScanResult::causal_note);
+    let result = session.first_difference();
+    let causal_note = result.and_then(ScanResult::causal_note);
+    let details = result.map_or_else(DifferenceDetails::default, |result| {
+        let ScanOutcome::FirstMismatch { sample } = result.outcome else {
+            return DifferenceDetails::default();
+        };
+        let location = format!(
+            "{:?} ({}, {})",
+            sample.point.plane, sample.point.x, sample.point.y
+        );
+        let handoff = session.mismatch_analysis_side().map(|side| {
+            let output = match side {
+                Side::A => sample.output_a,
+                Side::B => sample.output_b,
+            };
+            format!("First difference · Side {side}, output {output} (zero-based) · {location}")
+        });
+        let mut coverage = format!(
+            "{} samples compared · {} of {} pairs completed",
+            result.scanned_samples, result.scanned_pairs, result.coverage.pairs,
+        );
+        if result.coverage.only_a != 0 || result.coverage.only_b != 0 {
+            use std::fmt::Write as _;
+            let _ = write!(
+                coverage,
+                " · Unmatched outputs: A {}, B {}",
+                result.coverage.only_a, result.coverage.only_b
+            );
+        }
+        DifferenceDetails {
+            location: location.into(),
+            outputs: format!(
+                "A output {}, B output {} (zero-based)",
+                sample.output_a, sample.output_b
+            )
+            .into(),
+            sample_a: sample.a.to_string().into(),
+            sample_b: sample.b.to_string().into(),
+            delta: format!("{:+}", sample.delta).into(),
+            coverage: coverage.into(),
+            handoff: handoff.unwrap_or_default().into(),
+        }
+    });
+    controls.set_details(details);
     controls.set_can_jump(causal_note.is_some());
     controls.set_causal_note(causal_note.unwrap_or_default().into());
     controls.set_can_analyze_a(session.can_analyze_mismatch(Side::A));
