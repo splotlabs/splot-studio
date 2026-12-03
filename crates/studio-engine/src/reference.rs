@@ -446,10 +446,10 @@ impl Reader {
         if cancelled() {
             return Err(Error::Cancelled);
         }
+        let digest = hashed.finish();
         source::still_verified(&path, &id, fingerprint, &file, stamp)
             .map_err(|_| Error::Changed)?;
         rest?;
-        let digest = hashed.finish();
         if expected.is_some_and(|(_, want)| *want != digest) {
             return Err(Error::Changed);
         }

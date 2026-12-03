@@ -63,6 +63,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 
 Pair a converted file with its verified source (**Compare with Source**), or open any two AV2 streams side by side at a chosen operating point. Studio verifies sample-domain compatibility, frame alignment and recorded setting differences without hidden scaling, cropping, bit-depth changes or color conversion.
 
+- **Independent reference** — choose **Import Reference…** on side A and an AV2 stream on side B. Select Y4M or raw planes and declare whether the reference contains film grain. For raw planes, paste the layout supplied by the producer. These examples show the [8-bit layout](tests/fixtures/c01-reference-layout/layout-8bit.json) and the [10-bit little-endian layout](tests/fixtures/c01-reference-layout/layout-10bit.json). Use exact timestamps when available. Choose **Assumed index offset** when you know how the outputs correspond.
 - **Synchronized views** — step through aligned frames as A, B, side by side, interactive wipe, or amplified plane-level sample differences with shared zoom, pan and exact sample values.
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
 - **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
