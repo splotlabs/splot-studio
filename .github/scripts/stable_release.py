@@ -20,6 +20,7 @@ from verify_stable_downloads import fingerprint, verify
 
 REPOSITORY = "splotlabs/splot-studio"
 API = f"repos/{REPOSITORY}"
+ROOT = Path(__file__).resolve().parents[2]
 TARGET = Path("target")
 RAW = TARGET / "release-raw"
 FINALIZED = TARGET / "release-finalized"
@@ -341,12 +342,29 @@ def check_gates():
     require(set(ISSUES) | {107} <= checked, "Mark all prepublication gates complete in issue #30.")
 
 
+def changelog_section(tag, commit):
+    stable(tag)
+    try:
+        changelog = command("git", "-C", str(ROOT), "show", f"{commit}:CHANGELOG.md", timeout=20)
+    except subprocess.CalledProcessError:
+        raise ValueError(f"Cannot read CHANGELOG.md at {commit}.") from None
+
+    heading = re.compile(rf"^##[ \t]+\[{re.escape(tag[1:])}\](?:[ \t(]|$)")
+    sections = re.split(r"(?m)(?=^##[ \t]+)", changelog)
+    matches = [section for section in sections if heading.match(section.partition("\n")[0])]
+    require(len(matches) == 1, f"Use one CHANGELOG.md section for {tag} at {commit}.")
+    section = matches[0].rstrip()
+    require(section.partition("\n")[2].strip(), f"Add changelog notes for {tag} at {commit}.")
+    return section
+
+
 def release_notes(tag, commit):
     name = f"Splot Studio {tag}"
     body = (
         f"<!-- studio-stable {tag} {commit} -->\n\n"
         f"Built from commit [`{commit}`](https://github.com/{REPOSITORY}/commit/{commit}).\n\n"
-        f"{SIGNING_NOTICE}"
+        f"{SIGNING_NOTICE}\n\n"
+        f"{changelog_section(tag, commit)}"
     )
     return name, body
 
@@ -405,10 +423,10 @@ def publish():
     check_operator()
     tag = release_ref()
     commit = check_commit(tag)
+    name, body = release_notes(tag, commit)
     check_gates()
     files = check_candidate(CANDIDATE, tag, commit, contracts(tag))
     release, _ = releases_for_tag(pages(f"{API}/releases"), tag)
-    name, body = release_notes(tag, commit)
     notes = ("-f", f"name={name}", "-f", f"body={body}")
     if release is None:
         release = api(f"{API}/releases", "--method", "POST",

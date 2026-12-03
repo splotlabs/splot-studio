@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,7 +15,13 @@ import stable_release as release
 
 TAG = "v1.10.0"
 COMMIT = "e" * 40
-RELEASE_NAME, RELEASE_BODY = release.release_notes(TAG, COMMIT)
+NOTES = "## [1.10.0] - 2026-12-03\n\n### Fixed\n\n- Keep the queue after an update."
+RELEASE_NAME = f"Splot Studio {TAG}"
+RELEASE_BODY = (
+    f"<!-- studio-stable {TAG} {COMMIT} -->\n\n"
+    f"Built from commit [`{COMMIT}`](https://github.com/{release.REPOSITORY}/commit/{COMMIT}).\n\n"
+    f"{release.SIGNING_NOTICE}\n\n{NOTES}"
+)
 DRAFT = {
     "id": 13, "tag_name": TAG, "draft": True, "prerelease": False,
     "author": {"login": "github-actions[bot]", "type": "Bot"},
@@ -27,6 +34,62 @@ FILES = {ASSET: (8, DIGEST)}
 REMOTE = {"name": ASSET, "id": 27, "state": "uploaded", "size": 8, "digest": f"sha256:{DIGEST}"}
 
 
+class ChangelogTests(unittest.TestCase):
+    def test_reads_notes_from_the_verified_commit(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+
+            def git(*args):
+                return subprocess.check_output(
+                    ["git", "-C", str(path), *args], stderr=subprocess.PIPE,
+                ).decode().strip()
+
+            git("init", "--quiet")
+            changelog = path / "CHANGELOG.md"
+            changelog.write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- Work in progress.\n\n"
+                f"{NOTES}\n\n## [1.9.9]\n\n- Earlier notes.\n",
+                encoding="utf-8",
+            )
+            git("add", "CHANGELOG.md")
+            git("-c", "user.name=Studio Test", "-c", "user.email=studio@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "Set release notes")
+            tagged = git("rev-parse", "HEAD")
+            changelog.write_text(NOTES.replace("Keep the queue", "Change the queue"), encoding="utf-8")
+            git("-c", "user.name=Studio Test", "-c", "user.email=studio@example.invalid",
+                "-c", "commit.gpgsign=false", "commit", "--quiet", "-am", "Change notes later")
+            with patch.object(release, "ROOT", path):
+                self.assertEqual(release.changelog_section(TAG, tagged), NOTES)
+                self.assertNotEqual(release.changelog_section(TAG, git("rev-parse", "HEAD")), NOTES)
+
+    def test_accepts_a_linked_release_heading(self):
+        notes = "## [1.10.0](https://example.test/compare) - 2026-12-03\n\n- Update."
+        with patch.object(release, "command", return_value=notes):
+            self.assertEqual(release.changelog_section(TAG, COMMIT), notes)
+
+    def test_rejects_missing_duplicate_or_empty_notes(self):
+        for changelog, error in (
+            (NOTES.replace("[1.10.0]", "[1.10.01]"), "Use one"),
+            (f"{NOTES}\n\n{NOTES}", "Use one"),
+            ("## [1.10.0]\n\n## [1.9.9]\n\n- Earlier notes.", "Add changelog notes"),
+        ):
+            with self.subTest(changelog=changelog), \
+                 patch.object(release, "command", return_value=changelog), \
+                 self.assertRaisesRegex(ValueError, error):
+                release.changelog_section(TAG, COMMIT)
+
+    def test_missing_changelog_prevents_publication(self):
+        with patch.object(release, "check_operator"), \
+             patch.object(release, "release_ref", return_value=TAG), \
+             patch.object(release, "check_commit", return_value=COMMIT), \
+             patch.object(release, "command", side_effect=subprocess.CalledProcessError(128, ["git"])), \
+             patch.object(release, "api") as api, \
+             self.assertRaisesRegex(ValueError, "Cannot read CHANGELOG.md"):
+            release.publish()
+        api.assert_not_called()
+
+
+@patch.object(release, "changelog_section", new=lambda tag, commit: NOTES)
 class StableReleaseTests(unittest.TestCase):
     def test_selects_latest_by_version_and_excludes_prereleases_and_drafts(self):
         previous = {"tag_name": "v1.9.9", "draft": False, "prerelease": False}
@@ -206,6 +269,26 @@ class StableReleaseTests(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, "wrong bytes"):
                         release.publish()
                     api.assert_not_called()
+
+    def test_published_retry_checks_notes_and_assets_without_mutating_the_release(self):
+        published = {**DRAFT, "draft": False}
+        with patch.object(release, "check_operator"), \
+             patch.object(release, "release_ref", return_value=TAG), \
+             patch.object(release, "check_commit", return_value=COMMIT), \
+             patch.object(release, "check_gates"), \
+             patch.object(release, "contracts", return_value=[]), \
+             patch.object(release, "check_candidate", return_value=FILES), \
+             patch.object(release, "pages", return_value=[published]), \
+             patch.object(release, "check_remote") as check_remote, \
+             patch.object(release, "api") as api, \
+             patch.object(release, "summarize"):
+            release.publish()
+            check_remote.assert_called_once_with(13, FILES)
+
+            published["body"] = published["body"].replace(NOTES, "Notes from another commit")
+            with self.assertRaisesRegex(ValueError, "different tag, commit, or publisher"):
+                release.publish()
+            api.assert_not_called()
 
     def test_checks_lightweight_tag_without_peeling_an_object(self):
         with patch.object(release, "head", return_value=COMMIT), \
