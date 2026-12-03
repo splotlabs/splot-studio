@@ -4,7 +4,7 @@
 //! Reads native reference samples from one verified, read-only file.
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,9 +27,13 @@ use crate::source::{self, FileChangeStamp};
 
 const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+// A measurement keeps at most one authenticated group in private memory.
+// Larger groups use the streaming reader.
+const MAX_SEQUENTIAL_GROUP_BYTES: usize = 128 * 1024 * 1024;
 // At most 2 MiB of record digests per open reference. Longer clips group records.
 const MAX_RECORD_GROUPS: u64 = 65_536;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
+const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
 const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
 
 #[derive(Debug, thiserror::Error)]
@@ -109,6 +113,7 @@ impl Geometry {
         })
     }
 
+    // A frame line with tags adds bytes to this minimum record size.
     fn record_bytes(&self) -> u64 {
         self.frame_bytes
             + if self.marker {
@@ -118,28 +123,17 @@ impl Geometry {
             }
     }
 
-    fn frames(&self, file_bytes: u64) -> Result<u64, Error> {
-        let payload = file_bytes
-            .checked_sub(self.header_bytes)
-            .ok_or(Error::Changed)?;
-        let record = self.record_bytes();
-        if !payload.is_multiple_of(record) {
-            return Err(Error::Layout(
-                "The Y4M file has an incomplete frame record.",
-            ));
-        }
-        let frames = payload / record;
-        if frames == 0 {
-            return Err(Error::Layout(
-                "Select a reference file with at least one complete frame.",
-            ));
-        }
-        Ok(frames)
-    }
-
     fn offset(&self, ordinal: u64) -> u64 {
         // A validated file fits in u64, and the caller bounds the ordinal.
         self.header_bytes + ordinal * self.record_bytes()
+    }
+
+    fn skip_record(&self, reader: &mut impl Read, row: &mut Vec<u8>) -> Result<(), Error> {
+        read_frame_header(reader, row)?;
+        if io::copy(&mut reader.take(self.frame_bytes), &mut io::sink())? != self.frame_bytes {
+            return Err(INCOMPLETE_FRAME);
+        }
+        Ok(())
     }
 
     fn read_record(
@@ -149,16 +143,12 @@ impl Geometry {
         row: &mut Vec<u8>,
         mut output: Option<&mut [Vec<u16>; 3]>,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Error> {
-        if self.marker {
-            let mut marker = [0; FRAME_MARKER.len()];
-            reader.read_exact(&mut marker)?;
-            if &marker != FRAME_MARKER {
-                return Err(Error::Layout(
-                    "Each Y4M frame must start with an untagged FRAME line.",
-                ));
-            }
-        }
+    ) -> Result<u64, Error> {
+        let header_bytes = if self.marker {
+            read_frame_header(reader, row)?
+        } else {
+            0
+        };
         let bytes = usize::from(self.format.bit_depth.div_ceil(8));
         let peak = self.format.peak();
         for (i, ((w, h), stride)) in self
@@ -179,7 +169,13 @@ impl Geometry {
                 if cancelled() {
                     return Err(Error::Cancelled);
                 }
-                reader.read_exact(row)?;
+                reader.read_exact(row).map_err(|error| {
+                    if self.marker {
+                        frame_read_error(error)
+                    } else {
+                        Error::Read(error)
+                    }
+                })?;
                 if bytes == 2 {
                     let (words, _) = row.as_chunks::<2>();
                     let samples = words.iter().copied().map(u16::from_le_bytes);
@@ -197,8 +193,57 @@ impl Geometry {
                 }
             }
         }
-        Ok(())
+        Ok(header_bytes + self.frame_bytes)
     }
+}
+
+fn frame_read_error(error: io::Error) -> Error {
+    if error.kind() == io::ErrorKind::UnexpectedEof {
+        INCOMPLETE_FRAME
+    } else {
+        Error::Read(error)
+    }
+}
+
+fn read_frame_header(reader: &mut impl Read, tags: &mut Vec<u8>) -> Result<u64, Error> {
+    let mut marker = [0; FRAME_MARKER.len()];
+    reader.read_exact(&mut marker).map_err(frame_read_error)?;
+    let prefix_bytes = marker.len() as u64;
+    match &marker {
+        FRAME_MARKER => return Ok(prefix_bytes),
+        b"FRAME " => {}
+        _ => {
+            return Err(Error::Layout(
+                "Each Y4M frame must start with a FRAME line.",
+            ));
+        }
+    }
+    tags.clear();
+    let mut byte = [0];
+    loop {
+        if prefix_bytes + tags.len() as u64 == MAX_HEADER_BYTES {
+            return Err(Error::Layout(
+                "A Y4M FRAME line exceeds the 4097-byte limit.",
+            ));
+        }
+        reader.read_exact(&mut byte).map_err(frame_read_error)?;
+        if byte == *b"\n" {
+            break;
+        }
+        tags.push(byte[0]);
+    }
+    for tag in tags.split(|&byte| byte == b' ') {
+        if tag.len() < 2 || !tag.iter().all(u8::is_ascii_graphic) {
+            return Err(Error::Layout("The Y4M FRAME line contains an invalid tag."));
+        }
+        if !tag.starts_with(b"X") || tag.starts_with(b"XYSCSS=") || tag.starts_with(b"XCOLORRANGE=")
+        {
+            return Err(Error::Layout(
+                "Use only metadata tags that preserve the sample layout in Y4M FRAME lines.",
+            ));
+        }
+    }
+    Ok(prefix_bytes + tags.len() as u64 + 1)
 }
 
 fn raw(
@@ -294,6 +339,11 @@ fn raw(
         }
     }
     Ok((domain, geometry, layout.frame_rate, size))
+}
+
+/// Whether the layout meets the same requirements used when Studio imports it.
+pub(crate) fn supports_raw_layout(layout: &RawReferenceLayout) -> bool {
+    raw(layout, GrainPolicy::Skip).is_ok()
 }
 
 fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
@@ -451,14 +501,17 @@ fn local_path(path: &Path) -> bool {
 struct RecordDigests {
     records_per_group: u64,
     hashes: Vec<[u8; 32]>,
+    // Only tagged Y4M needs an offset per group. These offsets use at most 512 KiB.
+    offsets: Option<Vec<u64>>,
 }
 
 impl RecordDigests {
-    fn new(frames: u64) -> Self {
-        let records_per_group = frames.div_ceil(MAX_RECORD_GROUPS);
+    fn new(max_frames: u64) -> Self {
+        let records_per_group = max_frames.div_ceil(MAX_RECORD_GROUPS).max(1);
         Self {
             records_per_group,
             hashes: Vec::new(),
+            offsets: None,
         }
     }
 
@@ -467,6 +520,66 @@ impl RecordDigests {
         let last = first + (frames - first).min(self.records_per_group);
         first..last
     }
+}
+
+struct SequentialGroup {
+    index: u64,
+    next: u64,
+    bytes: Cursor<Vec<u8>>,
+}
+
+fn index_records(
+    geometry: &Geometry,
+    file_bytes: u64,
+    buffer: &mut impl Read,
+    row: &mut Vec<u8>,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<(RecordDigests, u64), Error> {
+    let mut offset = geometry.header_bytes;
+    let payload = file_bytes.checked_sub(offset).ok_or(Error::Changed)?;
+    let max_frames = payload / geometry.record_bytes();
+    let mut records = RecordDigests::new(max_frames);
+    let max_groups = usize::try_from(max_frames.div_ceil(records.records_per_group))
+        .map_err(|_| Error::Changed)?;
+    let mut frames = 0;
+    let mut sent = Instant::now();
+    while offset < file_bytes {
+        let start = offset;
+        // This hash sees the same bytes as the full-file hash, after buffering.
+        let mut record = HashReader::new(&mut *buffer);
+        for _ in 0..records.records_per_group {
+            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            offset += bytes;
+            frames += 1;
+            if sent.elapsed() >= Duration::from_millis(200) {
+                progress(offset, file_bytes);
+                sent = Instant::now();
+            }
+            if offset == file_bytes {
+                break;
+            }
+        }
+        // Reconstruct earlier group offsets when the first tagged group ends.
+        if offset != geometry.offset(frames) {
+            let group = records.hashes.len() as u64;
+            let starts = records.offsets.get_or_insert_with(|| {
+                let mut starts = Vec::with_capacity(max_groups);
+                starts.extend(
+                    (0..group).map(|group| geometry.offset(group * records.records_per_group)),
+                );
+                starts
+            });
+            starts.push(start);
+        }
+        records.hashes.push(record.finish_bytes().0);
+    }
+    if frames == 0 {
+        return Err(Error::Layout(
+            "Select a reference file with at least one complete frame.",
+        ));
+    }
+    Ok((records, frames))
 }
 
 pub(crate) struct Reader {
@@ -479,6 +592,7 @@ pub(crate) struct Reader {
     domain: SampleDomain,
     geometry: Geometry,
     records: RecordDigests,
+    sequential: Option<SequentialGroup>,
     rate: Option<Rational>,
     frames: u64,
     row: Vec<u8>,
@@ -536,21 +650,14 @@ impl Reader {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
                 None => y4m(&mut buffer, reference.grain)?,
             };
-            let frames = geometry.frames(fingerprint.len)?;
-            let mut records = RecordDigests::new(frames);
-            let mut sent = Instant::now();
-            for group in 0..frames.div_ceil(records.records_per_group) {
-                // This hash sees the same bytes as the full-file hash, after buffering.
-                let mut record = HashReader::new(&mut buffer);
-                for ordinal in records.range(group, frames) {
-                    geometry.read_record(&mut record, ordinal, &mut row, None, cancelled)?;
-                    if sent.elapsed() >= Duration::from_millis(200) {
-                        progress(geometry.offset(ordinal + 1), fingerprint.len);
-                        sent = Instant::now();
-                    }
-                }
-                records.hashes.push(record.finish_bytes().0);
-            }
+            let (records, frames) = index_records(
+                &geometry,
+                fingerprint.len,
+                &mut buffer,
+                &mut row,
+                cancelled,
+                progress,
+            )?;
             Ok((domain, geometry, records, rate, frames))
         })();
         let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
@@ -583,6 +690,7 @@ impl Reader {
             domain,
             geometry,
             records,
+            sequential: None,
             rate,
             frames,
             row,
@@ -690,6 +798,21 @@ impl Reader {
         self.read_group(ordinal, None, cancelled)
     }
 
+    fn group_span(&self, group: u64) -> Result<Range<u64>, Error> {
+        if let Some(offsets) = &self.records.offsets {
+            let index = usize::try_from(group).map_err(|_| Error::Changed)?;
+            let start = *offsets.get(index).ok_or(Error::Changed)?;
+            let end = offsets
+                .get(index + 1)
+                .copied()
+                .unwrap_or(self.fingerprint.len);
+            Ok(start..end)
+        } else {
+            let ordinals = self.records.range(group, self.frames);
+            Ok(self.geometry.offset(ordinals.start)..self.geometry.offset(ordinals.end))
+        }
+    }
+
     fn read_group(
         &mut self,
         ordinal: u64,
@@ -703,25 +826,31 @@ impl Reader {
         self.verify_header(cancelled)?;
         let group = ordinal / self.records.records_per_group;
         let range = self.records.range(group, self.frames);
-        let width = self.geometry.record_bytes();
-        let length = width * (range.end - range.start);
+        let span = self.group_span(group)?;
+        let length = span.end - span.start;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
-        file.seek(SeekFrom::Start(self.geometry.offset(range.start)))?;
+        file.seek(SeekFrom::Start(span.start))?;
         let mut hashed =
             HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
         let parsed = if let Some(output) = output {
-            let prefix = width * (ordinal - range.start);
-            io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())
-                .map_err(Error::Read)
-                .and_then(|_| {
-                    self.geometry.read_record(
-                        &mut hashed,
-                        ordinal,
-                        &mut self.row,
-                        Some(output),
-                        cancelled,
-                    )
-                })
+            (|| -> Result<(), Error> {
+                if self.records.offsets.is_some() {
+                    for _ in range.start..ordinal {
+                        self.geometry.skip_record(&mut hashed, &mut self.row)?;
+                    }
+                } else {
+                    let prefix = self.geometry.record_bytes() * (ordinal - range.start);
+                    io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())?;
+                }
+                self.geometry.read_record(
+                    &mut hashed,
+                    ordinal,
+                    &mut self.row,
+                    Some(output),
+                    cancelled,
+                )?;
+                Ok(())
+            })()
         } else {
             Ok(())
         };
@@ -733,12 +862,22 @@ impl Reader {
         self.unchanged()?;
         rest?;
         // A changed record can also fail parsing. Report the identity failure first.
+        self.check_group_digest(group, length, found)?;
+        parsed
+    }
+
+    fn check_group_digest(
+        &self,
+        group: u64,
+        length: u64,
+        found: ([u8; 32], u64),
+    ) -> Result<(), Error> {
         let index = usize::try_from(group).map_err(|_| Error::Changed)?;
         let hash = self.records.hashes.get(index).ok_or(Error::Changed)?;
         if found != (*hash, length) {
             return Err(Error::Changed);
         }
-        parsed
+        Ok(())
     }
 
     pub(crate) fn read_at(
@@ -751,8 +890,104 @@ impl Reader {
         Ok(planes)
     }
 
+    /// Reads a measurement output from its authenticated group. Keep private
+    /// bytes for sequential access, and stream groups that exceed the memory limit.
+    pub(crate) fn read_sequential_at(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<[Vec<u16>; 3], Error> {
+        self.read_sequential_at_bounded(ordinal, cancelled, MAX_SEQUENTIAL_GROUP_BYTES)
+    }
+
+    fn read_sequential_at_bounded(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+        maximum: usize,
+    ) -> Result<[Vec<u16>; 3], Error> {
+        if ordinal >= self.frames {
+            return Err(Error::Ordinal(ordinal));
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let index = ordinal / self.records.records_per_group;
+        let range = self.records.range(index, self.frames);
+        // A single record gives no later pair a chance to reuse these bytes.
+        if range.end - range.start == 1 {
+            self.sequential = None;
+            return self.read_at(ordinal, cancelled);
+        }
+        self.unchanged()?;
+        let span = self.group_span(index)?;
+        let length = span.end - span.start;
+        let cached = self.sequential.take().filter(|group| {
+            group.index == index && group.next <= ordinal && group.bytes.get_ref().len() <= maximum
+        });
+        let mut group = if let Some(group) = cached {
+            group
+        } else {
+            let Ok(size) = usize::try_from(length) else {
+                return self.read_at(ordinal, cancelled);
+            };
+            let mut bytes = Vec::new();
+            if size > maximum || bytes.try_reserve_exact(size).is_err() {
+                return self.read_at(ordinal, cancelled);
+            }
+            bytes.resize(size, 0);
+            self.verify_header(cancelled)?;
+            let file = self.file.as_mut().ok_or(Error::Changed)?;
+            file.seek(SeekFrom::Start(span.start))?;
+            let mut hashed = HashReader::new(Checked::new(file.take(length), cancelled));
+            let read = hashed.read_exact(&mut bytes);
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let found = hashed.finish_bytes();
+            self.unchanged()?;
+            read.map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    Error::Changed
+                } else {
+                    Error::Read(error)
+                }
+            })?;
+            self.check_group_digest(index, length, found)?;
+            SequentialGroup {
+                index,
+                next: range.start,
+                bytes: Cursor::new(bytes),
+            }
+        };
+        if self.records.offsets.is_some() {
+            for _ in group.next..ordinal {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                self.geometry.skip_record(&mut group.bytes, &mut self.row)?;
+            }
+        } else {
+            let skip = (ordinal - group.next) * self.geometry.record_bytes();
+            group.bytes.set_position(group.bytes.position() + skip);
+        }
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        self.geometry.read_record(
+            &mut group.bytes,
+            ordinal,
+            &mut self.row,
+            Some(&mut planes),
+            cancelled,
+        )?;
+        self.unchanged()?;
+        group.next = ordinal + 1;
+        self.sequential = Some(group);
+        Ok(planes)
+    }
+
     /// Checks every byte before a measurement or scan publishes trusted evidence.
     pub(crate) fn verify_contents(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        self.sequential = None;
         self.unchanged()?;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
         file.seek(SeekFrom::Start(0))?;
@@ -775,7 +1010,6 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::io::Cursor;
 
     use studio_domain::job::WirePath;
 
@@ -986,6 +1220,145 @@ mod tests {
     }
 
     #[test]
+    fn sequential_reads_reuse_authenticated_bytes_and_fall_back_for_large_groups()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sequential.yuv");
+        let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        layout.frames = MAX_RECORD_GROUPS + 1;
+        File::create_new(&path)?.set_len(layout.frames * layout.frame_bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let span = reader.group_span(0)?;
+        let smaller_limit = usize::try_from(span.end - span.start)? - 1;
+        assert_eq!(
+            reader.read_sequential_at_bounded(0, &|| false, smaller_limit)?[0],
+            [0; 3]
+        );
+        assert!(reader.sequential.is_none());
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
+        assert!(reader.sequential.is_some());
+        assert_eq!(
+            reader.read_sequential_at(MAX_RECORD_GROUPS, &|| false)?[0],
+            [0; 3]
+        );
+        assert!(reader.sequential.is_none());
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
+
+        // A later pair in this group must use the private authenticated bytes.
+        // Random access and final verification must still detect the write.
+        replace_bytes(&mut reader, 8, &[1])?;
+        reader.resume(&|| false)?;
+        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [0; 3]);
+        assert!(matches!(reader.read_at(1, &|| false), Err(Error::Changed)));
+        assert!(matches!(
+            reader.verify_contents(&|| false),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(
+            reader.read_sequential_at_bounded(1, &|| false, smaller_limit),
+            Err(Error::Changed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn locates_and_authenticates_tagged_y4m_records() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("tagged.y4m");
+        let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
+        let mut bytes = header.to_vec();
+        bytes.extend_from_slice(b"FRAME\n\x01\x02\x03\x04");
+        bytes.extend_from_slice(b"FRAME\n\x05\x06\x07\x08");
+        let tag_value = bytes.len() + b"FRAME XNOTE=".len();
+        bytes.extend_from_slice(b"FRAME XNOTE=ok\n\x09\x0a\x0b\x0c");
+        bytes.extend_from_slice(b"FRAME XNOTE=another XTAKE=2\n\x0d\x0e\x0f\x10");
+        for _ in 4..=MAX_RECORD_GROUPS {
+            bytes.extend_from_slice(b"FRAME\n\x00\x00\x00\x00");
+        }
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert_eq!(reader.frames(), MAX_RECORD_GROUPS + 1);
+        assert!(reader.records.hashes.len() as u64 <= MAX_RECORD_GROUPS);
+        assert_eq!(reader.records.records_per_group, 2);
+        assert_eq!(reader.read_at(3, &|| false)?[0], [13, 14, 15, 16]);
+        assert_eq!(reader.read_at(2, &|| false)?[0], [9, 10, 11, 12]);
+        assert_eq!(reader.read_at(0, &|| false)?[0], [1, 2, 3, 4]);
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [1, 2, 3, 4]);
+        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [5, 6, 7, 8]);
+        assert_eq!(
+            reader.read_sequential_at(3, &|| false)?[0],
+            [13, 14, 15, 16]
+        );
+
+        replace_bytes(&mut reader, tag_value as u64, b"no")?;
+        reader.resume(&|| false)?;
+        assert_eq!(reader.read_at(1, &|| false)?[0], [5, 6, 7, 8]);
+        assert!(matches!(
+            reader.verify_record(3, &|| false),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(reader.read_at(3, &|| false), Err(Error::Changed)));
+        Ok(())
+    }
+
+    #[test]
+    fn distinguishes_unsupported_y4m_frame_tags_from_truncation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("bad-frame.y4m");
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
+        for frame in [
+            b"FRAME Itii\n\x01\x02\x03\x04".as_slice(),
+            b"FRAME XYSCSS=420P8\n\x01\x02\x03\x04",
+            b"FRAME XCOLORRANGE=FULL\n\x01\x02\x03\x04",
+        ] {
+            std::fs::write(&path, [header.as_slice(), frame].concat())?;
+            assert!(matches!(
+                Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+                Err(Error::Layout(message)) if message.contains("preserve the sample layout")
+            ));
+        }
+        for frame in [
+            b"FRAME XNOTE=ok".as_slice(),
+            b"FRAME XNOTE=ok\n\x01\x02\x03",
+            b"FRAME\n\x01\x02\x03",
+        ] {
+            std::fs::write(&path, [header.as_slice(), frame].concat())?;
+            assert!(matches!(
+                Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+                Err(Error::Layout(
+                    "The Y4M file has an incomplete frame record."
+                ))
+            ));
+        }
+        let mut oversized = b"FRAME XNOTE=".to_vec();
+        oversized.resize(usize::try_from(MAX_HEADER_BYTES)?, b'a');
+        oversized.push(b'\n');
+        std::fs::write(&path, [header.as_slice(), &oversized].concat())?;
+        assert!(matches!(
+            Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+            Err(Error::Layout(message)) if message.contains("exceeds")
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn changed_y4m_header_rejects_reuse_with_unchanged_frame_bytes()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
@@ -998,6 +1371,7 @@ mod tests {
             format: ReferenceFormat::Y4m,
         };
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert!(reader.records.offsets.is_none());
         let rate = before
             .windows(5)
             .position(|bytes| bytes == b"F24:1")

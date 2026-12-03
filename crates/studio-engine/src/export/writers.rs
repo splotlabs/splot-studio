@@ -14,6 +14,7 @@ use splot_recon::{
     Y4mWriter,
 };
 use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::RawReferenceLayout;
 use studio_domain::export::{
     ExportArtifactKind, ExportFormat, ExportLayer, ExportRange, ExportRequest, ExportSampleFormat,
 };
@@ -22,7 +23,7 @@ use studio_domain::preview::GrainPolicy;
 
 use super::artifact::{self, Artifact, Verified};
 use super::input::Output;
-use super::samples::{self, Layout, Metadata, unsupported};
+use super::samples::{self, Layout, Metadata, ReferenceInterpretation, unsupported};
 use super::timing::{Evidence, Status};
 use crate::job::Stop;
 use crate::output::{ExportControl, FileId};
@@ -61,6 +62,9 @@ impl<'a> Writers<'a> {
                         samples,
                         description: Report::new(description),
                         layout: None,
+                        format: request.expected,
+                        interpretation: None,
+                        starts_at_zero: false,
                     }))
                 }
                 ExportFormat::Hashes { path } => Self::Hashes(Box::new(Report::new(
@@ -134,13 +138,18 @@ impl<'a> Writers<'a> {
                 Ok(vec![writer.writer.into_inner().verify()?])
             }
             Self::Raw(raw) => {
-                let frame_bytes = raw.layout.as_ref().ok_or_else(no_output)?.frame_bytes;
+                let samples_layout = raw.layout.as_ref().ok_or_else(no_output)?;
+                let frame_bytes = samples_layout.frame_bytes;
                 let expected_bytes = raw
                     .description
                     .frames
                     .checked_mul(frame_bytes)
                     .ok_or_else(|| unsupported("The packed sample file is too large."))?;
-                let layout = raw.description.finish(timing, control)?.verify()?;
+                let compare_layout = raw.compare_layout(samples_layout, timing);
+                let layout = raw
+                    .description
+                    .finish(timing, compare_layout.as_ref(), control)?
+                    .verify()?;
                 let samples = raw.samples.verify()?;
                 if samples.bytes != expected_bytes {
                     return Err(Stop::failed(
@@ -150,7 +159,7 @@ impl<'a> Writers<'a> {
                 }
                 Ok(vec![layout, samples])
             }
-            Self::Hashes(report) => Ok(vec![report.finish(timing, control)?.verify()?]),
+            Self::Hashes(report) => Ok(vec![report.finish(timing, None, control)?.verify()?]),
         }
     }
 }
@@ -237,6 +246,9 @@ pub(super) struct Raw<'a> {
     samples: Artifact<'a>,
     description: Report<'a>,
     layout: Option<Layout>,
+    format: ExportSampleFormat,
+    interpretation: Option<ReferenceInterpretation>,
+    starts_at_zero: bool,
 }
 
 impl Raw<'_> {
@@ -248,13 +260,19 @@ impl Raw<'_> {
         control: &dyn ExportControl,
     ) -> Result<(), Stop> {
         let layout = Layout::of(frame)?;
+        let interpretation = record.metadata.reference();
         if let Some(expected) = &self.layout {
             if expected != &layout {
                 return Err(unsupported(
                     "The visible sample layout changes. Export each layout in its own range.",
                 ));
             }
+            if self.interpretation != interpretation {
+                self.interpretation = None;
+            }
         } else {
+            self.interpretation = interpretation;
+            self.starts_at_zero = record.timing.starts_at_zero();
             self.description.start(
                 &RawHeader {
                     common,
@@ -274,6 +292,20 @@ impl Raw<'_> {
             .write_to(&mut self.samples)
             .map_err(|e| artifact::failed(control, e))?;
         self.description.add(&RawRecord { record, offset }, control)
+    }
+
+    fn compare_layout(&self, layout: &Layout, timing: Status) -> Option<RawReferenceLayout> {
+        let rate = match timing {
+            Status::Constant { frame_rate } if self.starts_at_zero => Some(frame_rate),
+            _ => None,
+        };
+        let layout = layout.reference(
+            self.format,
+            self.description.frames,
+            rate,
+            self.interpretation?,
+        );
+        crate::reference::supports_raw_layout(&layout).then_some(layout)
     }
 }
 
@@ -340,10 +372,19 @@ impl<'a> Report<'a> {
         Ok(())
     }
 
-    fn finish(mut self, timing: Status, control: &dyn ExportControl) -> Result<Artifact<'a>, Stop> {
+    fn finish(
+        mut self,
+        timing: Status,
+        compare_layout: Option<&RawReferenceLayout>,
+        control: &dyn ExportControl,
+    ) -> Result<Artifact<'a>, Stop> {
         let finish = |file: &mut Artifact<'_>| -> io::Result<()> {
             write!(file, "\n],\"frames\":{},\"timing\":", self.frames)?;
             serde_json::to_writer(&mut *file, &timing)?;
+            if let Some(layout) = compare_layout {
+                file.write_all(b",\n\"compare_layout\":")?;
+                serde_json::to_writer(&mut *file, layout)?;
+            }
             file.write_all(b"}\n")
         };
         finish(&mut self.file).map_err(|e| artifact::failed(control, e))?;

@@ -297,6 +297,7 @@ fn run(
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
+    let mut ms_ssim = structural::MsSsim::default();
     read_pairs(
         request,
         cancelled,
@@ -306,7 +307,16 @@ fn run(
             let sse = pair_error(frame_a, frame_b)?;
             let structural = request
                 .structural
-                .map(|metric| pair_structural(metric, &request.format, frame_a, frame_b, cancelled))
+                .map(|metric| {
+                    pair_structural(
+                        metric,
+                        &request.format,
+                        frame_a,
+                        frame_b,
+                        &mut ms_ssim,
+                        cancelled,
+                    )
+                })
                 .transpose()?;
             on_row(MetricRow {
                 a,
@@ -667,7 +677,7 @@ impl<R: Read> Pictures<'_, R> {
             let (at, held) = match self {
                 Self::Reference(reader) => {
                     return reader
-                        .read_at(ordinal, cancelled)
+                        .read_sequential_at(ordinal, cancelled)
                         .map(Held::Planes)
                         .map_err(|error| reference_refusal(&error));
                 }
@@ -773,12 +783,16 @@ fn pair_structural(
     format: &PictureFormat,
     a: &Frame<'_>,
     b: &Frame<'_>,
+    ms_ssim: &mut structural::MsSsim,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<StructuralScores, Refusal> {
-    let score = |a: &Plane<'_>, b: &Plane<'_>| {
+    let mut score = |a: &Plane<'_>, b: &Plane<'_>| {
         let value = match metric {
             StructuralMetric::SsimWang2004Gaussian11V1 => {
                 structural::ssim(a, b, format.bit_depth, cancelled)?
+            }
+            StructuralMetric::MsSsimWang2003Gaussian11V1 => {
+                ms_ssim.compute(a, b, format.bit_depth, cancelled)?
             }
         };
         StructuralScore::try_from(value)

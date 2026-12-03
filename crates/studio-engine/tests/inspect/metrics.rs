@@ -5,6 +5,9 @@
 //! here: a result against its source at both depths, a stop, a report and a
 //! replaced input.
 
+#[path = "metrics/multiscale.rs"]
+mod multiscale;
+
 use std::error::Error;
 use std::fs;
 use std::path::Path;
