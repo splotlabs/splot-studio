@@ -295,17 +295,21 @@ fn cli_output_collision_preserves_files() -> TestResult {
     let report = dir.path().join("report.json");
     write_fixture(&source, IVF)?;
     write_fixture(&report, b"existing report")?;
-    for destination in [&source, &report] {
-        let output = Process::new(BIN)
-            .arg("validate")
-            .arg(&source)
-            .args(["--json", "--report"])
-            .arg(destination)
-            .output()?;
-        exit(&output, 1);
-        assert_eq!(fs::read(&source)?, IVF);
-        assert_eq!(fs::read(&report)?, b"existing report");
-        assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+    for (command, key) in [("analyze", "analysis"), ("validate", "outcome")] {
+        for destination in [&source, &report] {
+            let output = Process::new(BIN)
+                .arg(command)
+                .arg(&source)
+                .args(["--json", "--report"])
+                .arg(destination)
+                .output()?;
+            let result = evidence(&output, command, 1, "infrastructure_failure")?;
+            assert_eq!(result["result"][key]["digest"]["sha256"], IVF_SHA256);
+            assert!(!output.stderr.is_empty());
+            assert_eq!(fs::read(&source)?, IVF);
+            assert_eq!(fs::read(&report)?, b"existing report");
+            assert_eq!(fs::read_dir(dir.path())?.count(), 2);
+        }
     }
     Ok(())
 }

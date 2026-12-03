@@ -338,26 +338,32 @@ pub fn finish<T: Serialize>(
     if options.json || save.is_some() {
         bytes.encode(&report)?;
     }
-    let published = if let Some(path) = save {
+    let (published, publication_error) = if let Some(path) = save {
         match publish(path, sources, &bytes.0, cancelled) {
-            Ok(()) => true,
+            Ok(()) => (true, None),
             Err(OutputError::Cancelled) => {
                 interrupted = true;
-                false
+                (false, None)
+            }
+            Err(error) if options.json => {
+                report.status = TaskStatus::InfrastructureFailure;
+                bytes.encode(&report)?;
+                (false, Some(error))
             }
             Err(error) => return Err(error),
         }
     } else {
-        false
+        (false, None)
     };
-    deliver(
+    let delivered = deliver(
         &mut io::stdout().lock(),
         &mut report,
         options.json.then_some(&mut bytes),
         published,
         render,
         &|| interrupted || cancelled(),
-    )
+    );
+    publication_error.map_or(delivered, Err)
 }
 
 fn deliver(
@@ -368,7 +374,12 @@ fn deliver(
     render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), OutputError> {
-    let stopped = !published && report.status != TaskStatus::Cancelled && cancelled();
+    let stopped = !published
+        && !matches!(
+            report.status,
+            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure
+        )
+        && cancelled();
     if stopped {
         report.status = TaskStatus::Cancelled;
     }
@@ -395,15 +406,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cancellation_before_stdout_depends_on_publication() -> Result<(), Box<dyn std::error::Error>>
-    {
-        for published in [false, true] {
+    fn cancellation_preserves_published_and_failed_statuses()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (status, published, expected) in [
+            (TaskStatus::Complete, false, TaskStatus::Cancelled),
+            (TaskStatus::Complete, true, TaskStatus::Complete),
+            (
+                TaskStatus::InfrastructureFailure,
+                false,
+                TaskStatus::InfrastructureFailure,
+            ),
+        ] {
             let mut report = TaskReport {
                 schema: TASK_REPORT_SCHEMA,
                 engine_version: "test".into(),
                 codec_revision: "test".into(),
                 command: "analyze".into(),
-                status: TaskStatus::Complete,
+                status,
                 result: "complete scan evidence",
             };
             let mut bytes = ReportBytes(Vec::new());
@@ -418,13 +437,12 @@ mod tests {
                 &|| true,
             );
             let decoded: TaskReport<String> = serde_json::from_slice(&stdout)?;
-            if published {
-                delivered?;
-                assert_eq!(decoded.status, TaskStatus::Complete);
-            } else {
+            if expected == TaskStatus::Cancelled {
                 assert!(matches!(delivered, Err(OutputError::Cancelled)));
-                assert_eq!(decoded.status, TaskStatus::Cancelled);
+            } else {
+                delivered?;
             }
+            assert_eq!(decoded.status, expected);
             assert_eq!(decoded.result, "complete scan evidence");
         }
         Ok(())
