@@ -300,14 +300,68 @@ fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
         compare.import_reference(false, reference_grain, "");
         let effects = compare.pick(Side::B, stream("clip.ivf", None));
         compare.set_grain(decoded_grain);
-        let view = read(
+        let before = read(
             &mut compare,
             &effects,
             grain_facts(9000, reference_grain == GrainPolicy::Apply),
             grain_facts(700, true),
         );
-        assert!(view.verdict_problem);
-        assert_eq!(view.verdict_details, [expected, recovery, NO_CONVERSION]);
+        assert!(before.verdict_problem);
+        assert_eq!(before.verdict_details, [expected, recovery, NO_CONVERSION]);
+
+        compare.set_grain(reference_grain);
+        assert!(!view(&compare).verdict_problem);
+    }
+}
+
+#[test]
+fn a_reference_with_applied_grain_offers_no_toggle_without_a_grain_signal() {
+    for (depth, refusal) in [
+        (Some(10), None),
+        (
+            Some(8),
+            Some("The bit depth differs: side A has 10-bit, side B has 8-bit."),
+        ),
+        (
+            None,
+            Some("The sample format changes inside the stream of side B."),
+        ),
+    ] {
+        let mut a = facts(9000, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut a
+            && let Some(domain) = &mut facts.domain
+        {
+            domain.film_grain = true;
+        }
+        let mut b = facts(700, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut b {
+            facts.domain = depth.and_then(|bit_depth| {
+                facts.domain.map(|domain| SampleDomain {
+                    bit_depth,
+                    ..domain
+                })
+            });
+        }
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, GrainPolicy::Apply, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        compare.set_grain(GrainPolicy::Apply);
+        let actual = read(&mut compare, &effects, a, b);
+        assert!(actual.grain);
+        assert_eq!(actual.verdict_problem, refusal.is_some());
+        if let Some(refusal) = refusal {
+            assert_eq!(actual.verdict_details, [refusal, NO_CONVERSION]);
+        } else {
+            assert!(
+                actual
+                    .verdict_details
+                    .iter()
+                    .all(|detail| !detail.contains("Apply film grain")),
+                "{:?}",
+                actual.verdict_details
+            );
+        }
     }
 }
 
