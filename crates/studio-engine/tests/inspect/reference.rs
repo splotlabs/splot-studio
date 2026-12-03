@@ -20,8 +20,8 @@ use studio_domain::compare::{
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
-    GrainPolicy, PictureBox, PictureFailure, PictureSurface, PictureTarget, PictureView,
-    SamplePlane, SamplePoint,
+    ColorMatrix, GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureOptions,
+    PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{Command, Event, EventFrame, read_event};
 
@@ -146,6 +146,32 @@ fn sample(
     Ok(event.body)
 }
 
+fn reference_picture(
+    preview: &mut Inspect,
+    output: &PairedOutput,
+    surface: PictureSurface,
+) -> Result<EventFrame, Box<dyn Error>> {
+    preview_request(preview, |generation| Command::Picture {
+        generation,
+        target: output.target.clone(),
+        frame: PictureFrame::Index {
+            index: output.ordinal,
+        },
+        view: PictureView::Native {
+            x: LUMA.x,
+            y: LUMA.y,
+        },
+        options: PictureOptions {
+            surface,
+            ..PictureOptions::default()
+        },
+        size: PictureBox {
+            width: 1,
+            height: 1,
+        },
+    })
+}
+
 fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
     let [a, b] = sides;
     let (event, pixels) = preview_request(preview, |generation| Command::ComparePictures {
@@ -242,6 +268,13 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         }
 
         let middle = outputs(&pair, 2)?;
+        let (rgb, pixels) = reference_picture(&mut preview, &middle[0], PictureSurface::Rgb)?;
+        let Event::Picture { picture } = rgb.body else {
+            return Err(format!("Expected limited-range RGB. Received {:?}.", rgb.body).into());
+        };
+        assert_eq!(picture.basis.matrix, ColorMatrix::Bt709);
+        assert!(!picture.basis.assumed);
+        assert_eq!(pixels.ok_or("Read the RGB pixel.")?.len(), 3);
         difference_picture(&mut preview, &middle, depth)?;
         assert_sample(&sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
         for (ordinal, point, expected) in [
@@ -330,6 +363,31 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         assert_eq!(pair.a.clock, Clock::constant(RATE));
         assert_eq!(pair.alignment()?.matched(), 4);
         let sides = outputs(&pair, 2)?;
+        let (rgb, pixels) = reference_picture(&mut preview, &sides[0], PictureSurface::Rgb)?;
+        assert!(pixels.is_none());
+        assert!(
+            matches!(
+                rgb.body,
+                Event::PictureUnavailable { code: PictureFailure::Unsupported, ref message, .. }
+                    if message.contains("declared color range") && message.contains("Select a native plane")
+            ),
+            "{:?}",
+            rgb.body
+        );
+        for (surface, width, height, gray) in [
+            (PictureSurface::Y, 64, 48, 74),
+            (PictureSurface::U, 32, 24, 128),
+            (PictureSurface::V, 32, 24, 128),
+        ] {
+            let (native, pixels) = reference_picture(&mut preview, &sides[0], surface)?;
+            let Event::Picture { picture } = native.body else {
+                return Err(format!("Expected a native plane. Received {:?}.", native.body).into());
+            };
+            assert_eq!(picture.options.surface, surface);
+            assert_eq!((picture.frame_width, picture.frame_height), (width, height));
+            assert_eq!(picture.basis.matrix, ColorMatrix::Monochrome);
+            assert_eq!(pixels.ok_or("Read the native plane pixel.")?, [gray; 3]);
+        }
         difference_picture(&mut preview, &sides, depth)?;
         assert_sample(&sample(&mut preview, &sides, LUMA)?, LUMA, expected);
     }
