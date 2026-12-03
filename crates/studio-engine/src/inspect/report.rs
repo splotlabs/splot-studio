@@ -107,7 +107,7 @@ impl<'a> Metadata<'a> {
     }
 }
 
-fn failure_reason(code: AnalysisFailure) -> &'static str {
+pub(crate) fn failure_reason(code: AnalysisFailure) -> &'static str {
     match code {
         AnalysisFailure::InvalidRequest => "The worker refused the request.",
         AnalysisFailure::UnknownDocument => "The source document is unavailable.",
@@ -152,7 +152,7 @@ pub(super) fn export(
 
 /// Windows changes or reinterprets these names.
 #[allow(clippy::unnecessary_wraps)] // Only Windows refuses a name.
-pub(super) fn check_name(destination: &Path) -> Result<(), Stop> {
+pub(crate) fn check_name(destination: &Path) -> Result<(), Stop> {
     #[cfg(windows)]
     if destination.file_name().is_some_and(|name| {
         let name = name.to_string_lossy();
@@ -169,7 +169,7 @@ pub(super) fn check_name(destination: &Path) -> Result<(), Stop> {
 
 // The source can disappear after validation. Its directory entry still
 // identifies a location that a report must not occupy.
-pub(super) fn check_source_slot(source: &Path, destination: &Path) -> Result<(), Stop> {
+pub(crate) fn check_source_slot(source: &Path, destination: &Path) -> Result<(), Stop> {
     if output::same_destination_slot(source, destination) {
         return Err(Stop::failed(
             FailureCode::SourceIsDestination,

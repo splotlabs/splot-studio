@@ -43,6 +43,17 @@ fn main() -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => fail(&error, FAILURE),
         },
+        Ok(Cli::Task {
+            source,
+            command,
+            output,
+        }) => match cli::validation::run(&source, command, &output) {
+            Ok(status) => ExitCode::from(status.exit_code()),
+            Err(cli::task::OutputError::Cancelled) => {
+                ExitCode::from(studio_domain::task::TaskStatus::Cancelled.exit_code())
+            }
+            Err(error) => fail(&error, FAILURE),
+        },
         Ok(Cli::Encode {
             source,
             destination,
