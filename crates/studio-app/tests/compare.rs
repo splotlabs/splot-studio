@@ -1606,35 +1606,50 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
+    let expected = Input::ImportReference {
+        raw: true,
+        grain: GrainPolicy::Skip,
+        layout: layout.to_owned(),
+    };
+    let mut before = None;
 
     // Reach the toolbar toggle. Discard actions from intervening controls.
     let entered = (0..30).any(|_| {
         rig.press(Key::Tab);
         rig.press(" ");
-        rig.inputs.borrow_mut().clear();
+        before = rig
+            .inputs
+            .borrow_mut()
+            .drain(..)
+            .find(|input| matches!(input, Input::ImportReference { .. }))
+            .or(before.take());
         rig.area().get_focus_viewer()
     });
     assert!(entered, "Focus Viewer must be available by keyboard");
+    assert_eq!(before.as_ref(), Some(&expected), "before Focus Viewer");
     rig.animate();
     rig.press(Key::Escape);
     rig.animate();
     assert!(!rig.area().get_focus_viewer());
     assert!(rig.global().get_reference_setup());
 
-    // Escape returns to the Focus toggle. Move back to Import above the toolbar.
-    let submit = (0..40).find_map(|_| {
-        rig.back(" ")
+    // Find View, the first toolbar control. Down Arrow leaves the Focus toggle alone.
+    let at_view = (0..30).any(|_| {
+        rig.back_to_pictures(Key::DownArrow)
             .into_iter()
-            .find(|input| matches!(input, Input::ImportReference { .. }))
+            .any(|input| matches!(input, PictureInput::Mode(_)))
     });
-    let expected = Input::ImportReference {
-        raw: true,
-        grain: GrainPolicy::Skip,
-        layout: layout.to_owned(),
-    };
-    let submit = submit.unwrap_or_else(|| unreachable!("The draft must still be ready to submit"));
-    assert_eq!(submit, expected);
-    submit
+    assert!(at_view, "The viewer toolbar must be available after Escape");
+
+    // Cancel and Copy Layout Example are between View and Import.
+    rig.press(Key::Backtab);
+    rig.press(Key::Backtab);
+    let submitted = rig.back(" ");
+    assert_eq!(submitted, [expected]);
+    submitted
+        .into_iter()
+        .next()
+        .unwrap_or_else(|| unreachable!())
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze
