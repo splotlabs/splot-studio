@@ -548,6 +548,7 @@ export component ExperimentPanel inherits Rectangle {
                         ActionButton {
                             compact: true;
                             text: root.policy-shown ? "Hide Measurement Policy" : "Show Measurement Policy";
+                            accessible-expandable: true;
                             accessible-expanded: root.policy-shown;
                             clicked => { root.policy-shown = !root.policy-shown; }
                         }
