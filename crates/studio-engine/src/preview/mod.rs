@@ -867,6 +867,19 @@ enum Decoded {
 }
 
 impl Decoded {
+    fn reference(
+        planes: [Vec<u16>; 3],
+        format: studio_domain::compare::metrics::PictureFormat,
+    ) -> Self {
+        Self::Planes {
+            planes,
+            sizes: format
+                .plane_sizes()
+                .map(|(width, height)| (width as usize, height as usize)),
+            bit_depth: format.bit_depth,
+        }
+    }
+
     fn frame(&self) -> Option<Frame<'_>> {
         match self {
             Self::Planes {
@@ -1096,16 +1109,9 @@ impl Target {
                     .read_at(ordinal, &|| context.superseded())
                     .map_err(|error| Stopped::from_reference(&error))?;
                 r.next += 1;
-                let format = r.reader.format();
                 Ok(Some((
                     ordinal,
-                    Decoded::Planes {
-                        planes,
-                        sizes: format
-                            .plane_sizes()
-                            .map(|(width, height)| (width as usize, height as usize)),
-                        bit_depth: format.bit_depth,
-                    },
+                    Decoded::reference(planes, r.reader.format()),
                 )))
             }
             Self::Result(r) => r.next(context),
