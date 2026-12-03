@@ -22,9 +22,29 @@ use crate::present::metrics::psnr_text;
 #[cfg(test)]
 mod tests;
 
+#[derive(Clone, Copy)]
+enum Command {
+    Compare,
+    Measure,
+    Regress,
+}
+
+impl TryFrom<&str> for Command {
+    type Error = FileError;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        match name {
+            "compare" => Ok(Self::Compare),
+            "measure" => Ok(Self::Measure),
+            "regress" => Ok(Self::Regress),
+            _ => Err(FileError::Result("an unknown comparison command")),
+        }
+    }
+}
+
 pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileError> {
     let codec = report.codec_revision.clone();
-    let command = report.command.clone();
+    let command = Command::try_from(report.command.as_str())?;
     let worker_status = report.result.status();
     let result_encoding_failed = matches!(
         report.result,
@@ -34,8 +54,8 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
     );
     super::check_status(&report, worker_status, result_encoding_failed)?;
     let delivery_override = report.status != worker_status;
-    Imported::new(report, |result| match result {
-        MetricResult::Comparison { comparison } if command == "compare" => {
+    Imported::new(report, |result| match (command, result) {
+        (Command::Compare, MetricResult::Comparison { comparison }) => {
             let ComparisonSummary {
                 identity,
                 a_domain,
@@ -89,15 +109,18 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
             }
             Ok((text, sources, Evidence::None))
         }
-        MetricResult::Measurement { measurement, rows } if command == "measure" => {
+        (Command::Measure, MetricResult::Measurement { measurement, rows }) => {
             measured(*measurement, rows, &codec)
         }
-        MetricResult::Regression {
-            measurement,
-            rows,
-            baseline,
-            regression,
-        } if command == "regress" => {
+        (
+            Command::Regress,
+            MetricResult::Regression {
+                measurement,
+                rows,
+                baseline,
+                regression,
+            },
+        ) => {
             baseline
                 .validate()
                 .map_err(|_| FileError::Result("an invalid baseline"))?;
@@ -112,11 +135,33 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
             );
             Ok((text, sources, evidence))
         }
-        MetricResult::Failure { diagnostic } => {
+        (command, MetricResult::Failure { diagnostic }) if accepts_failure(command, diagnostic) => {
             Ok((describe_failure(diagnostic), Vec::new(), Evidence::None))
         }
         _ => Err(FileError::Result("evidence for a different command")),
     })
+}
+
+fn accepts_failure(command: Command, diagnostic: MetricDiagnostic) -> bool {
+    match diagnostic {
+        MetricDiagnostic::MissingBaseline | MetricDiagnostic::InvalidBaseline => {
+            matches!(command, Command::Regress)
+        }
+        MetricDiagnostic::BaselineCoverage
+        | MetricDiagnostic::BaselineExpectation
+        | MetricDiagnostic::BaselineWrite => matches!(command, Command::Measure),
+        MetricDiagnostic::MeasurementRefused
+        | MetricDiagnostic::MeasurementLimit
+        | MetricDiagnostic::UnsupportedMeasurement
+        | MetricDiagnostic::RangeIncomplete => {
+            matches!(command, Command::Measure | Command::Regress)
+        }
+        MetricDiagnostic::Input { .. }
+        | MetricDiagnostic::Pairing
+        | MetricDiagnostic::ResultEncoding
+        | MetricDiagnostic::Worker
+        | MetricDiagnostic::Cancelled => true,
+    }
 }
 
 fn describe_failure(diagnostic: MetricDiagnostic) -> String {
