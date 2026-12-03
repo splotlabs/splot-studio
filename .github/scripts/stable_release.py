@@ -150,10 +150,17 @@ def check_release_pr(number, commit):
         and (pull_request["merged_by"] or {}).get("login") == os.environ["RELEASE_OWNER"],
         "Use a release PR from the configured App that the release owner squash-merged into main.",
     )
+    reviewed_head = pull_request["head"]["sha"]
+    require(COMMIT_PATTERN.fullmatch(reviewed_head), "Use the full reviewed release PR head SHA.")
     parents = command("git", "show", "-s", "--format=%P", commit, timeout=20).split()
-    require(len(parents) == 1 and commit != pull_request["head"]["sha"],
+    require(len(parents) == 1 and commit != reviewed_head,
             "Use the squash commit from the merged release PR.")
-    return parents[0]
+    parent = parents[0]
+    comparison = api(f"{API}/compare/{parent}...{reviewed_head}")
+    require(comparison["status"] in ("identical", "ahead")
+            and comparison["merge_base_commit"]["sha"] == parent,
+            "The reviewed release PR must include the main commit that preceded the squash.")
+    return parent
 
 
 def check_producer(run_id, attempt, pull_request, commit):

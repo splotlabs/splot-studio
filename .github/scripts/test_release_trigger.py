@@ -15,6 +15,7 @@ import stable_release as release
 
 COMMIT = "e" * 40
 PARENT = "d" * 40
+REVIEWED_HEAD = "a" * 40
 OWNER = "release-owner"
 APP = "studio-release-app"
 TAG = "v0.1.1"
@@ -24,10 +25,11 @@ PR = "123"
 REPO = {"full_name": release.REPOSITORY}
 PULL_REQUEST = {
     "number": int(PR), "user": {"login": f"{APP}[bot]", "type": "Bot"},
-    "head": {"ref": "release-plz-2026", "repo": REPO, "sha": "a" * 40},
+    "head": {"ref": "release-plz-2026", "repo": REPO, "sha": REVIEWED_HEAD},
     "base": {"ref": "main", "repo": REPO}, "merge_commit_sha": COMMIT,
     "merged_at": "2026-12-03T08:00:00Z", "merged": True, "merged_by": {"login": OWNER},
 }
+SYNCHRONIZED = {"status": "ahead", "merge_base_commit": {"sha": PARENT}}
 BOT = "github-actions[bot]"
 BOT_ENV = {
     "GITHUB_EVENT_NAME": "workflow_dispatch", "RELEASE_OWNER": OWNER, "RELEASE_APP_SLUG": APP,
@@ -76,12 +78,42 @@ class ReleaseTriggerTests(unittest.TestCase):
                  patch.object(trigger, "version_at", side_effect=lambda ref: "0.1.1" if ref == COMMIT else "0.1.0"), \
                  patch.object(trigger, "pages", return_value=[{**PULL_REQUEST, "merge_commit_sha": PARENT},
                                                               PULL_REQUEST]), \
-                 patch.object(release, "api", return_value=PULL_REQUEST), \
+                 patch.object(release, "api", side_effect=[PULL_REQUEST, SYNCHRONIZED]), \
                  patch.object(release, "command", return_value=PARENT), \
                  patch.object(trigger, "check_main_commit") as check_main:
                 trigger.candidate(COMMIT)
                 self.assertEqual(output.read_text(), f"commit={COMMIT}\ntag={TAG}\nrelease-pr={PR}\n")
                 check_main.assert_called_once_with(COMMIT)
+
+    def test_reviewed_head_includes_the_exact_squash_parent(self):
+        manual_note_head = "b" * 40
+        edited_pr = {**PULL_REQUEST, "head": {**PULL_REQUEST["head"], "sha": manual_note_head}}
+        with patch.dict(os.environ, BOT_ENV), patch.object(release, "command", return_value=PARENT) as git, \
+             patch.object(release, "api", side_effect=[edited_pr, SYNCHRONIZED]) as api:
+            self.assertEqual(release.check_release_pr(PR, COMMIT), PARENT)
+            git.assert_called_once_with("git", "show", "-s", "--format=%P", COMMIT, timeout=20)
+            self.assertEqual([call.args[0] for call in api.call_args_list], [
+                f"{release.API}/pulls/{PR}", f"{release.API}/compare/{PARENT}...{manual_note_head}",
+            ])
+
+    def test_stale_reviewed_head_cannot_produce_a_release_candidate(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            for comparison in (
+                {"status": "diverged", "merge_base_commit": {"sha": "c" * 40}},
+                {"status": "behind", "merge_base_commit": {"sha": REVIEWED_HEAD}},
+                {"status": "ahead", "merge_base_commit": {"sha": "c" * 40}},
+            ):
+                with self.subTest(comparison=comparison), \
+                     patch.dict(os.environ, {**BOT_ENV, "GITHUB_OUTPUT": str(output)}), \
+                     patch.object(trigger, "command", return_value=PARENT), \
+                     patch.object(trigger, "version_at", side_effect=["0.1.1", "0.1.0"]), \
+                     patch.object(trigger, "find_release_pr", return_value=PR), \
+                     patch.object(release, "command", return_value=PARENT), \
+                     patch.object(release, "api", side_effect=[PULL_REQUEST, comparison]), \
+                     self.assertRaisesRegex(ValueError, "must include the main commit"):
+                    trigger.candidate(COMMIT)
+                self.assertFalse(output.exists())
 
     def test_product_output_must_include_exactly_one_app_and_one_shared_tag(self):
         app = {"package_name": "studio-app", "version": TAG[1:], "tag": TAG}
@@ -165,15 +197,16 @@ class ReleaseTriggerTests(unittest.TestCase):
 
     def test_verified_producer_can_dispatch_before_its_run_completes(self):
         with patch.dict(os.environ, BOT_ENV), patch.object(release, "head", return_value=COMMIT), \
-             patch.object(release, "api", side_effect=[PRODUCER, {"jobs": [JOB]}, PULL_REQUEST] * 2) as api, \
+             patch.object(release, "api", side_effect=[PRODUCER, {"jobs": [JOB]}, PULL_REQUEST, SYNCHRONIZED] * 2) as api, \
              patch.object(release, "command", return_value=PARENT):
             release.check_operator()
             os.environ["RELEASE_TRIGGERING_ACTOR"] = OWNER
             release.check_operator()
-        self.assertEqual([call.args[0] for call in api.call_args_list[:3]], [
+        self.assertEqual([call.args[0] for call in api.call_args_list[:4]], [
             f"{release.API}/actions/runs/{RUN}/attempts/{ATTEMPT}",
             f"{release.API}/actions/runs/{RUN}/attempts/{ATTEMPT}/jobs",
             f"{release.API}/pulls/{PR}",
+            f"{release.API}/compare/{PARENT}...{REVIEWED_HEAD}",
         ])
 
     def test_bot_is_insufficient_without_the_producer_and_owner_merged_pr(self):
