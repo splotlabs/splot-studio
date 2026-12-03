@@ -4,6 +4,9 @@
 use std::path::Path;
 use std::time::Instant;
 
+use studio_domain::compare::metrics::{
+    STRUCTURAL_METRICS_SCHEMA, StructuralScore, StructuralScores,
+};
 use studio_domain::job::{
     ChromaLayout, Failure, FailureCode, JobReport, SourceFingerprint, WirePath,
 };
@@ -118,6 +121,7 @@ fn experiment(trials: &[(u8, u8)]) -> Experiment {
             chroma: ChromaLayout::Yuv420,
         },
         codec: codec(),
+        structural: None,
         estimate: None,
         trials: trials
             .iter()
@@ -144,6 +148,7 @@ fn measured(trial: &Trial, sse: u128) -> SavedMetrics {
     let mut saved = crate::metrics::tests::saved(&input, &output);
     saved.request.identity.a.input =
         studio_domain::compare::DescribeInput::Source { source: source() };
+    saved.request.identity.a.fingerprint = source().fingerprint;
     let coverage = &mut saved.request.coverage;
     (coverage.rows, coverage.pairs, coverage.only_a) = (4, 4, 0);
     saved.request.runs[0].a = 0;
@@ -315,7 +320,7 @@ fn only_complete_comparable_measurements_are_ranked_and_sorted() {
     let mut experiment = completed(&[(900, 10), (300, 400), (600, 40), (700, 20)]);
     assert_eq!(order(&experiment, Sort::Trial), [0, 1, 2, 3]);
     assert_eq!(order(&experiment, Sort::Size), [1, 2, 3, 0]);
-    assert_eq!(order(&experiment, Sort::Psnr), [0, 3, 2, 1]);
+    assert_eq!(order(&experiment, Sort::Quality), [0, 3, 2, 1]);
 
     // A partial measurement, another policy and a failed trial are not
     // ranked, and they say why. They stay in trial order after the others.
@@ -351,6 +356,7 @@ fn only_complete_comparable_measurements_are_ranked_and_sorted() {
 
 #[test]
 fn the_pair_with_the_largest_error_is_the_lowest_psnr() {
+    let request = measured(&experiment(&[(24, 10)]).trials[0], 0).request;
     let rows = [
         MetricRow {
             a: 0,
@@ -372,13 +378,121 @@ fn the_pair_with_the_largest_error_is_the_lowest_psnr() {
         },
     ];
     assert_eq!(
-        lowest(&rows),
+        lowest(&rows, &request),
         Some(Position {
             a: Some(1),
             b: Some(1)
         })
     );
-    assert_eq!(lowest(&[]), None);
+    assert_eq!(lowest(&[], &request), None);
+}
+
+fn structural_scores(
+    metric: StructuralMetric,
+    format: &PictureFormat,
+    score: f64,
+) -> StructuralScores {
+    let plane = StructuralScore::try_from(score).ok();
+    StructuralScores::from_planes(metric, [plane; 3], format).unwrap_or_else(|| unreachable!())
+}
+
+#[test]
+fn structural_rankings_keep_different_policies_and_coverage_out_of_the_series() {
+    let ssim = StructuralMetric::SsimWang2004Gaussian11V1;
+    let ms_ssim = StructuralMetric::MsSsimWang2003Gaussian11V1;
+    let mut experiment = completed(&[(900, 0), (700, 45), (500, 60), (300, 10), (200, 8)]);
+    experiment.structural = Some(ssim);
+    experiment.format.width = 352;
+    experiment.format.height = 352;
+    let domain = SampleDomain {
+        width: 352,
+        height: 352,
+        bit_depth: 10,
+        chroma: ChromaLayout::Yuv420,
+        primaries: None,
+        transfer: None,
+        matrix: None,
+        full_range: None,
+        chroma_position: None,
+        film_grain: false,
+    };
+    for (trial, (metric, score)) in experiment.trials.iter_mut().zip([
+        (ssim, 0.5),
+        (ssim, 0.75),
+        (ms_ssim, 1.0),
+        (ssim, 1.0),
+        (ssim, 1.0),
+    ]) {
+        let metrics = trial.metrics.as_mut().unwrap_or_else(|| unreachable!());
+        metrics.request.schema = STRUCTURAL_METRICS_SCHEMA;
+        metrics.request.structural = Some(metric);
+        metrics.request.format = experiment.format;
+        metrics.request.native_domains = Some([domain; 2]);
+        metrics.structural = Some(structural_scores(metric, &experiment.format, score));
+    }
+    let partial = experiment.trials[3]
+        .metrics
+        .as_mut()
+        .unwrap_or_else(|| unreachable!());
+    partial.measured = 2;
+    partial.end = MetricEnd::Cancelled;
+    // Both results say Complete, but their denominators differ.
+    let short = experiment.trials[4]
+        .metrics
+        .as_mut()
+        .unwrap_or_else(|| unreachable!());
+    short.request.runs[0].count = 3;
+    short.request.coverage.rows = 3;
+    short.request.coverage.pairs = 3;
+    short.measured = 3;
+
+    assert_eq!(experiment.validate(), Ok(()));
+    let rows = experiment.rows(Sort::Quality);
+    assert_eq!(
+        rows.iter().map(|row| row.index).collect::<Vec<_>>(),
+        [1, 0, 2, 3, 4]
+    );
+    assert_eq!(rows[0].rank.as_ref().ok().map(|r| r.quality), Some(0.75));
+    let why = |at: usize| rows[at].rank.as_ref().err().map_or("", String::as_str);
+    assert!(why(2).contains("metric policy"), "{}", why(2));
+    assert!(why(3).contains("2 of 4 pairs"), "{}", why(3));
+    assert!(why(4).contains("every picture"), "{}", why(4));
+
+    let json = serde_json::to_string(&experiment).unwrap_or_default();
+    assert!(json.contains(ssim.id()));
+    assert!(json.contains(ms_ssim.id()));
+    assert_eq!(
+        serde_json::from_str::<Experiment>(&json).ok(),
+        Some(experiment)
+    );
+}
+
+#[test]
+fn structural_worst_pair_uses_its_score_with_actual_output_ordinals() {
+    let ssim = StructuralMetric::SsimWang2004Gaussian11V1;
+    let mut request = measured(&experiment(&[(24, 10)]).trials[0], 0).request;
+    let row = |a, b, error, score| MetricRow {
+        a,
+        b,
+        sse: [error, 0, 0],
+        structural: Some(structural_scores(ssim, &request.format, score)),
+    };
+    let rows = [row(3, 7, 45, 0.75), row(4, 8, 1, -0.5), row(5, 9, 0, 1.0)];
+    assert_eq!(
+        lowest(&rows, &request),
+        Some(Position {
+            a: Some(3),
+            b: Some(7)
+        })
+    );
+    request.structural = Some(ssim);
+    assert_eq!(
+        lowest(&rows, &request),
+        Some(Position {
+            a: Some(4),
+            b: Some(8)
+        })
+    );
 }
 
 #[test]
@@ -417,6 +531,12 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     }));
     assert!(refused(&|e| {
         e.trials[0].lowest = Some(Position { a: None, b: None });
+    }));
+    assert!(refused(&|e| {
+        e.trials[0].lowest = Some(Position {
+            a: Some(1),
+            b: Some(2),
+        });
     }));
     // A matrix: each trial once, and no other setting changes between trials.
     let why = |edit: &dyn Fn(&mut Experiment)| {
@@ -457,6 +577,7 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     assert!(result(|job| job.codec = None).contains("other settings than its trial"));
     // The serde form round-trips.
     let text = serde_json::to_string(&good).unwrap_or_default();
+    assert!(!text.contains("\"structural\""));
     let back: Result<Experiment, _> = serde_json::from_str(&text);
     assert_eq!(back.ok(), Some(good));
     // An unknown field is refused.

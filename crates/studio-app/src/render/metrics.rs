@@ -8,7 +8,7 @@ use slint::ComponentHandle;
 
 use super::{model, refill};
 use crate::compare::Compare;
-use crate::metrics::Metrics;
+use crate::metrics::{Metrics, STRUCTURAL_CHOICES};
 use crate::present::metrics::{self as text, GRAPH_HEIGHT, GRAPH_WIDTH};
 use crate::ui::{AppWindow, MetricFrame, MetricValue, QualityMetrics};
 
@@ -19,6 +19,17 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
     let view = text::view(compare, metrics);
     let global = window.global::<QualityMetrics>();
     global.set_status(view.status.into());
+    global.set_refusal(view.refusal.into());
+    let structural = metrics.structural();
+    global.set_metric_choice(
+        STRUCTURAL_CHOICES
+            .iter()
+            .position(|choice| *choice == structural)
+            .and_then(|at| i32::try_from(at).ok())
+            .unwrap_or_default(),
+    );
+    global.set_result_metric(view.structural.map_or("", text::structural_label).into());
+    global.set_can_select_lowest(view.can_select_lowest);
     global.set_problem(view.problem);
     global.set_can_measure(view.can_measure);
     global.set_measured(metrics.measurement().is_some());
@@ -34,6 +45,7 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
             plane: value.plane.into(),
             mse: value.mse.into(),
             psnr: value.psnr.into(),
+            structural: value.structural.into(),
             label: value.label.into(),
         })
         .collect();
@@ -61,7 +73,7 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
         .frames
         .into_iter()
         .map(|frame| {
-            let [y, u, v, all] = frame.psnr;
+            let [y, u, v, all] = frame.values;
             MetricFrame {
                 index: i32::try_from(frame.index).unwrap_or(i32::MAX),
                 a: frame.a.into(),

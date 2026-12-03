@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::path::PathBuf;
 
 use studio_domain::compare::baseline::{CoveragePolicy, Threshold};
-use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, MetricRange};
+use studio_domain::compare::metrics::{MAX_METRIC_PAIRS, MetricRange, StructuralMetric};
 use studio_domain::preview::GrainPolicy;
 
 use super::{Cli, TaskOutput, UsageError, task_path};
@@ -52,6 +52,8 @@ pub struct MetricCommand {
     pub grain: GrainPolicy,
     /// The alignment rows to measure.
     pub range: MetricRange,
+    /// Also compute this structural metric from the native samples.
+    pub structural: Option<StructuralMetric>,
     /// The output and cancellation options common to task commands.
     pub output: TaskOutput,
 }
@@ -74,6 +76,7 @@ pub(super) fn parse(
         offset: None,
         grain: GrainPolicy::default(),
         range: MetricRange::All,
+        structural: None,
         output: TaskOutput::default(),
     };
     let mut baseline = None;
@@ -108,6 +111,13 @@ pub(super) fn parse(
                     }
                     "--offset" => result.offset = Some(text.parse().map_err(|_| invalid())?),
                     "--range" => result.range = range(text).ok_or_else(invalid)?,
+                    "--metric" => {
+                        result.structural = Some(match text {
+                            "ssim" => StructuralMetric::SsimWang2004Gaussian11V1,
+                            "ms-ssim" => StructuralMetric::MsSsimWang2003Gaussian11V1,
+                            _ => return Err(invalid()),
+                        });
+                    }
                     "--expected-sse" => expected_sse = Some(text.parse().map_err(|_| invalid())?),
                     "--coverage" => {
                         coverage = Some(match text {
@@ -183,6 +193,7 @@ fn flag(arg: OsString, command: &str) -> Result<&'static str, UsageError> {
         Some("--report") => "--report",
         Some("--grain") => "--grain",
         Some("--offset") => "--offset",
+        Some("--metric") if command != "compare" => "--metric",
         Some("--range") if command != "compare" => "--range",
         Some("--baseline") if command == "regress" => "--baseline",
         Some("--write-baseline") if command == "measure" => "--write-baseline",

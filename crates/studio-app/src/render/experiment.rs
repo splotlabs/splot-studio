@@ -6,13 +6,19 @@
 
 use std::fmt::Write as _;
 
-use slint::{ComponentHandle, SharedString};
-use studio_domain::compare::metrics::Psnr;
+use slint::{ComponentHandle, Model, SharedString};
+use studio_domain::compare::metrics::{Psnr, StructuralMetric};
 use studio_domain::job::JobTiming;
 
 use super::model;
-use crate::experiment::{Experiment, Ranked, Row, Sort, Trial, TrialOutcome};
-use crate::present::{self, metrics::psnr_text};
+use crate::experiment::{Experiment, Row, Sort, Trial, TrialOutcome, quality_value};
+use crate::metrics::STRUCTURAL_CHOICES;
+use crate::present::{
+    self,
+    metrics::{
+        policy_lines, psnr_text, structural_label, structural_policy_lines, structural_text,
+    },
+};
 use crate::queue::ItemState;
 use crate::session::Session;
 use crate::state::AppState;
@@ -100,8 +106,26 @@ fn status(trial: &Trial, state: &AppState, measuring: bool) -> String {
 fn coverage(trial: &Trial) -> String {
     match &trial.metrics {
         Some(m) => format!("{} of {} pairs", m.measured, m.request.coverage.pairs),
+        None if trial.unmeasured.is_some() => "Unavailable".into(),
         None if trial.result().is_some() => "Not yet".into(),
         None => "—".into(),
+    }
+}
+
+fn quality_name(structural: Option<StructuralMetric>) -> &'static str {
+    structural.map_or("PSNR", structural_label)
+}
+
+fn quality_text(value: f64, structural: Option<StructuralMetric>) -> String {
+    if structural.is_some() {
+        structural_text(value)
+    } else {
+        let psnr = if value.is_infinite() {
+            Psnr::Infinite
+        } else {
+            Psnr::Decibels(value)
+        };
+        psnr_text(psnr)
     }
 }
 
@@ -112,10 +136,12 @@ fn row_of(
     measuring: Option<usize>,
 ) -> TrialRow {
     let trial = &experiment.trials[row.index];
-    let psnr = trial
+    let quality = trial
         .metrics
         .as_ref()
-        .map(|m| psnr_text(m.scores().all.psnr(m.request.format.peak())));
+        .filter(|m| m.request.structural == experiment.structural)
+        .and_then(quality_value)
+        .map(|value| quality_text(value, experiment.structural));
     let size = trial.bytes().map(present::bytes);
     let timing = match &trial.outcome {
         Some(TrialOutcome::Completed {
@@ -136,9 +162,17 @@ fn row_of(
     if let Some(size) = &size {
         let _ = write!(label, " Size {size}.");
     }
-    if let Some(psnr) = &psnr {
-        let _ = write!(label, " PSNR of all planes {psnr} decibels.");
+    if let Some(quality) = &quality {
+        let metric = quality_name(experiment.structural);
+        let unit = if experiment.structural.is_none() {
+            " decibels"
+        } else {
+            ""
+        };
+        let _ = write!(label, " {metric} of all planes {quality}{unit}.");
     }
+    let measured = coverage(trial);
+    let _ = write!(label, " Measured {measured}.");
     label.push(' ');
     label.push_str(if rank.is_empty() {
         "Ranked."
@@ -153,8 +187,8 @@ fn row_of(
         preset: trial.preset.to_string().into(),
         status: status.into(),
         size: size.unwrap_or_else(|| "—".into()).into(),
-        psnr: psnr.unwrap_or_else(|| "—".into()).into(),
-        coverage: coverage(trial).into(),
+        quality: quality.unwrap_or_else(|| "—".into()).into(),
+        coverage: measured.into(),
         timing: timing.into(),
         rank: rank.into(),
         ranked: row.rank.is_ok(),
@@ -162,29 +196,28 @@ fn row_of(
     }
 }
 
-/// The plot of the ranked trials with a finite PSNR: size against PSNR of
-/// all planes. Returns the path, the caption and the selected point.
-fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, f32)>) {
+/// The plot of size against quality of all planes for ranked trials.
+/// Returns the path, the caption and the selected point.
+fn plot(
+    rows: &[Row],
+    selected: Option<usize>,
+    structural: Option<StructuralMetric>,
+) -> (String, String, Option<(f32, f32)>) {
     let points: Vec<(usize, u64, f64)> = rows
         .iter()
-        .filter_map(|row| match row.rank {
-            Ok(Ranked {
-                bytes,
-                psnr: Psnr::Decibels(db),
-            }) => Some((row.index, bytes, db)),
-            _ => None,
+        .filter_map(|row| {
+            let rank = row.rank.as_ref().ok()?;
+            rank.quality
+                .is_finite()
+                .then_some((row.index, rank.bytes, rank.quality))
         })
         .collect();
     let infinite = rows
         .iter()
         .filter(|row| {
-            matches!(
-                row.rank,
-                Ok(Ranked {
-                    psnr: Psnr::Infinite,
-                    ..
-                })
-            )
+            row.rank
+                .as_ref()
+                .is_ok_and(|rank| rank.quality.is_infinite())
         })
         .count();
     if points.len() < 2 {
@@ -200,10 +233,10 @@ fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, 
         });
     // Display precision only.
     #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
-    let place = |bytes: u64, db: f64| -> (f32, f32) {
+    let place = |bytes: u64, quality: f64| -> (f32, f32) {
         let share = |v: f64, lo: f64, hi: f64| if hi > lo { (v - lo) / (hi - lo) } else { 0.5 };
         let x = share(bytes as f64, low as f64, high as f64) as f32;
-        let y = share(db, bottom, top) as f32;
+        let y = share(quality, bottom, top) as f32;
         (
             PLOT_MARGIN + x * (PLOT.0 - 2.0 * PLOT_MARGIN),
             PLOT.1 - PLOT_MARGIN - y * (PLOT.1 - 2.0 * PLOT_MARGIN),
@@ -211,8 +244,8 @@ fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, 
     };
     let mut commands = String::new();
     let mut marker = None;
-    for &(index, bytes, db) in &points {
-        let (x, y) = place(bytes, db);
+    for &(index, bytes, quality) in &points {
+        let (x, y) = place(bytes, quality);
         let _ = write!(
             commands,
             "M {:.1} {:.1} L {:.1} {:.1} M {:.1} {:.1} L {:.1} {:.1} ",
@@ -229,13 +262,15 @@ fn plot(rows: &[Row], selected: Option<usize>) -> (String, String, Option<(f32, 
             marker = Some((x / PLOT.0, y / PLOT.1));
         }
     }
+    let metric = quality_name(structural);
+    let unit = if structural.is_none() { " dB" } else { "" };
     let mut caption = format!(
-        "Size against PSNR of all planes for {} ranked trials. Each cross is one trial. Size from {} at the left to {} at the right. PSNR from {:.2} dB at the bottom to {:.2} dB at the top. The plot draws no curve between the trials.",
+        "Size against {metric} of all planes for {} ranked trials. Each cross is one trial. Size runs from {} on the left to {} on the right. {metric} runs from {}{unit} at the bottom to {}{unit} at the top.",
         points.len(),
         present::bytes(low),
         present::bytes(high),
-        bottom,
-        top
+        quality_text(bottom, structural),
+        quality_text(top, structural),
     );
     if infinite > 0 {
         let _ = write!(
@@ -326,6 +361,16 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String, (String, bool)) 
                 ),
                 counted(distinct(|job| job.settings.base.crf.get()), "rate factor"),
             )];
+            if let Some(metric) = plan.structural {
+                lines.push(format!("Quality policy {}.", metric.name()));
+                if !metric.supports(&plan.format) {
+                    let minimum = metric.minimum_plane_side();
+                    lines.push(format!(
+                        "{0} requires each plane to be at least {minimum} × {minimum}. Studio can encode these trials, but their {0} scores will be unavailable.",
+                        quality_name(Some(metric)),
+                    ));
+                }
+            }
             let names: Vec<String> = plan
                 .jobs
                 .iter()
@@ -437,7 +482,49 @@ fn detail_text(experiment: &Experiment, selected: Option<usize>) -> String {
         }) => format!(" Time: {}.", timing_text(*wall_us, timing.as_ref())),
         _ => String::new(),
     };
-    format!("Trial {}: {name}.{timing}", at + 1)
+    let metric = trial.metrics.as_ref().map_or_else(String::new, |metrics| {
+        let structural = metrics.request.structural;
+        let name = structural.map_or("PSNR (dB)", StructuralMetric::name);
+        let score = quality_value(metrics).map_or_else(
+            || "Unavailable".into(),
+            |value| quality_text(value, structural),
+        );
+        format!(" Measured quality of all planes ({name}) {score}.")
+    });
+    format!("Trial {}. {name}.{timing}{metric}", at + 1)
+}
+
+fn experiment_policy(experiment: &Experiment, rows: &[Row]) -> Vec<SharedString> {
+    let codec = &experiment.codec.codec_revision;
+    let mut policy = vec![
+        "Ranked trials cover every picture against the same source. They share the metric policy, picture format, alignment, grain policy and codec.".into(),
+        "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder time includes the packet writes and the flush of the output file to disk. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
+        format!("Codec {}. Engine option schema {}.", codec.get(..12).unwrap_or(codec), experiment.codec.schema),
+        experiment.estimate.map_or_else(
+            || "Storage estimate when queued: not known.".to_owned(),
+            |bytes| format!(
+                "Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial{}.",
+                present::bytes(bytes),
+                trace_basis(experiment.trials.iter().filter(|t| t.job.trace.is_some()).count()),
+            ),
+        ),
+    ];
+    let ranked_request = rows
+        .iter()
+        .find(|row| row.rank.is_ok())
+        .and_then(|row| experiment.trials[row.index].metrics.as_ref())
+        .map(|metrics| &metrics.request);
+    if let Some(request) = ranked_request {
+        policy.extend(policy_lines(request));
+    } else if let Some(metric) = experiment.structural {
+        policy.extend(structural_policy_lines(metric, &experiment.format));
+    } else {
+        policy.push(
+            "PSNR compares native code values of all planes. It weights each sample equally."
+                .into(),
+        );
+    }
+    policy.into_iter().map(SharedString::from).collect()
 }
 
 /// Empties the results of the panel.
@@ -461,6 +548,26 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let state = session.state();
     let global = window.global::<Panel>();
     global.set_shown(lab.shown());
+    if global.get_metric_choices().row_count() == 0 {
+        global.set_metric_choices(model(
+            STRUCTURAL_CHOICES
+                .iter()
+                .map(|choice| {
+                    choice
+                        .map_or("MSE and PSNR", |_| quality_name(*choice))
+                        .into()
+                })
+                .collect(),
+        ));
+    }
+    let choice = STRUCTURAL_CHOICES
+        .iter()
+        .position(|&choice| choice == lab.next_structural)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or_default();
+    if global.get_metric_choice() != choice {
+        global.set_metric_choice(choice);
+    }
     let (crfs, presets) = lab.typed();
     if global.get_crfs() != crfs {
         global.set_crfs(crfs.into());
@@ -492,7 +599,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     global.set_sort(match lab.sort() {
         Sort::Trial => 0,
         Sort::Size => 1,
-        Sort::Psnr => 2,
+        Sort::Quality => 2,
     });
     let Some(experiment) = lab.experiment() else {
         clear(&global);
@@ -501,20 +608,8 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let rows = experiment.rows(lab.sort());
     let measuring = lab.measuring();
     global.set_summary(summary(experiment, &rows, measuring, lab.source_changed()).into());
-    let codec = &experiment.codec.codec_revision;
-    global.set_policy(model(vec![
-        "Ranked trials have a complete measurement of every picture against the same source, with the same metric version, picture format, alignment, film grain policy and codec. PSNR compares code values of all planes, as Compare measures them.".into(),
-        "Times are one run on this computer. Studio runs no two trials at once and measures no trial while one encodes, but other work on the computer changes the times. Studio does not rank trials by time. The encoder time includes the packet writes and the flush of the output file to disk. The encoder can use its own threads, so its parts do not add up to the wall time.".into(),
-        format!("Codec {}. Engine option schema {}.", codec.get(..12).unwrap_or(codec), experiment.codec.schema).into(),
-        experiment.estimate.map_or_else(
-            || "Storage estimate when queued: not known.".to_owned(),
-            |bytes| format!(
-                "Storage estimate when queued: at most about {}, the size of the uncompressed source pictures of each trial{}.",
-                present::bytes(bytes),
-                trace_basis(experiment.trials.iter().filter(|t| t.job.trace.is_some()).count()),
-            ),
-        ).into(),
-    ]));
+    global.set_quality_name(quality_name(experiment.structural).into());
+    global.set_policy(model(experiment_policy(experiment, &rows)));
     let selected = lab.selected();
     global.set_rows(model(
         rows.iter()
@@ -539,7 +634,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let job = session.trial_job();
     global.set_can_clone(job.is_ok());
     global.set_clone_reason(job.err().unwrap_or_default().into());
-    let (commands, caption, marker) = plot(&rows, selected);
+    let (commands, caption, marker) = plot(&rows, selected, experiment.structural);
     global.set_plot_width(PLOT.0);
     global.set_plot_height(PLOT.1);
     global.set_plot_commands(commands.into());
@@ -552,14 +647,12 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::experiment::Ranked;
 
     fn row(index: usize, bytes: u64, db: f64) -> Row {
         Row {
             index,
-            rank: Ok(Ranked {
-                bytes,
-                psnr: Psnr::Decibels(db),
-            }),
+            rank: Ok(Ranked { bytes, quality: db }),
         }
     }
 
@@ -576,11 +669,11 @@ mod tests {
                 index: 3,
                 rank: Ok(Ranked {
                     bytes: 9000,
-                    psnr: Psnr::Infinite,
+                    quality: f64::INFINITY,
                 }),
             },
         ];
-        let (commands, caption, marker) = plot(&rows, Some(1));
+        let (commands, caption, marker) = plot(&rows, Some(1), None);
         // Two crosses of two strokes each.
         assert_eq!(commands.matches('M').count(), 4);
         assert!(caption.contains("2 ranked trials"), "{caption}");
@@ -592,7 +685,7 @@ mod tests {
         let (x, y) = marker.unwrap_or_default();
         assert!(x > 0.9 && y < 0.1, "{x} {y}");
         // One point is not a plot.
-        assert_eq!(plot(&rows[..1], None).0, "");
+        assert_eq!(plot(&rows[..1], None, None).0, "");
     }
 
     #[test]

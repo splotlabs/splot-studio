@@ -6,7 +6,7 @@
 // trial. Rust owns every value, every string and the path of the plot.
 // This view computes no number.
 
-import { LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
@@ -20,7 +20,7 @@ export struct TrialRow {
     preset: string,
     status: string,
     size: string,
-    psnr: string,
+    quality: string,
     coverage: string,
     timing: string,
     rank: string,
@@ -33,6 +33,9 @@ export global Experiment {
     in property <bool> shown;
     in-out property <string> crfs;
     in-out property <string> presets;
+    in property <[string]> metric-choices;
+    in-out property <int> metric-choice;
+    in property <string> quality-name: "PSNR";
     in property <string> source;
     // The preview of the matrix, or why there is none.
     in property <[string]> plan;
@@ -49,7 +52,7 @@ export global Experiment {
     in property <[TrialRow]> rows;
     // The index in `rows` of the selected trial. Negative: none.
     in property <int> selected: -1;
-    // 0 trial order, 1 size, 2 PSNR.
+    // 0 trial order, 1 size, 2 quality.
     in property <int> sort;
     in property <bool> can-stop;
     in property <bool> can-continue;
@@ -69,6 +72,7 @@ export global Experiment {
 
     callback close();
     callback edited(string, string);
+    callback choose-structural(int);
     callback queue();
     callback stop();
     callback continue-run();
@@ -99,8 +103,10 @@ component TrialCells inherits HorizontalLayout {
     padding-right: Tokens.space-2;
     spacing: Tokens.space-2;
 
-    for cell[i] in [root.trial.trial, root.trial.crf, root.trial.preset, root.trial.status, root.trial.size, root.trial.psnr, root.trial.coverage, root.trial.timing]: Cell {
-        width: root.width * [0.06, 0.06, 0.07, 0.2, 0.1, 0.1, 0.13, 0.22][i];
+    for cell[i] in [root.trial.trial, root.trial.crf, root.trial.preset, root.trial.status, root.trial.size, root.trial.quality, root.trial.coverage, root.trial.timing]: Cell {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: [6, 6, 7, 18, 11, 13, 15, 24][i];
         horizontal-alignment: i == 3 || i == 7 ? left : right;
         text: cell;
         strong: root.header || i == 5;
@@ -225,6 +231,24 @@ export component ExperimentPanel inherits Rectangle {
                         }
                     }
 
+                    HorizontalLayout {
+                        spacing: Tokens.space-3;
+                        alignment: start;
+
+                        Caption {
+                            text: "Quality for next trials";
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            model: Experiment.metric-choices;
+                            current-index <=> Experiment.metric-choice;
+                            accessible-label: "Quality measure for the next trials";
+                            selected => {
+                                Experiment.choose-structural(self.current-index);
+                            }
+                        }
+                    }
+
                     for line in Experiment.plan: Caption {
                         text: line;
                         color: Experiment.plan-problem ? Tokens.warning : Tokens.text;
@@ -305,13 +329,13 @@ export component ExperimentPanel inherits Rectangle {
                             vertical-alignment: center;
                         }
 
-                        for title[i] in ["Trial", "Size", "PSNR"]: LinkButton {
+                        for title[i] in ["Trial", "Size", Experiment.quality-name]: LinkButton {
                             text: title;
                             quiet: Experiment.sort != i;
                             highlighted: Experiment.sort == i;
                             description: Experiment.sort == i
                                 ? "The ranked trials are in this order"
-                                : ["Order the ranked trials as they were queued", "Order the ranked trials by output size, the smallest first", "Order the ranked trials by PSNR of all planes, the highest first"][i];
+                                : ["Order the ranked trials as they were queued", "Order the ranked trials by output size, the smallest first", "Order the ranked trials by " + Experiment.quality-name + " of all planes, the highest first"][i];
                             clicked => {
                                 Experiment.sort-by(i);
                             }
@@ -321,8 +345,8 @@ export component ExperimentPanel inherits Rectangle {
                     // The plot shows ranked trials only. The table gives the
                     // same values to the keyboard and to a screen reader.
                     if Experiment.plot-commands != "": Rectangle {
-                        width: Experiment.plot-width * 1px;
-                        height: Experiment.plot-height * 1px;
+                        width: min(parent.width, Experiment.plot-width * 1px);
+                        height: self.width * (Experiment.plot-height / Experiment.plot-width);
                         border-radius: Tokens.radius-small;
                         background: Tokens.track;
                         accessible-role: none;
@@ -361,7 +385,7 @@ export component ExperimentPanel inherits Rectangle {
                             preset: "Preset",
                             status: "Status",
                             size: "Size",
-                            psnr: "PSNR (dB)",
+                            quality: Experiment.quality-name == "PSNR" ? "PSNR (dB)" : Experiment.quality-name,
                             coverage: "Measured",
                             timing: "Time",
                         };
@@ -469,7 +493,7 @@ export component ExperimentPanel inherits Rectangle {
                         ActionButton {
                             compact: true;
                             text: "Open in Compare";
-                            description: "Compare the output of the selected trial with its source, at its pair with the largest error";
+                            description: "Compare the selected trial with its source. Open at the measured pair with the lowest quality.";
                             enabled: Experiment.can-open;
                             clicked => {
                                 Experiment.open-compare();
@@ -479,7 +503,7 @@ export component ExperimentPanel inherits Rectangle {
                         ActionButton {
                             compact: true;
                             text: "Open in Analyze";
-                            description: "Inspect the output of the selected trial, at its picture with the largest error";
+                            description: "Inspect the selected trial. Open at the measured picture with the lowest quality.";
                             enabled: Experiment.can-open;
                             clicked => {
                                 Experiment.open-analyze();

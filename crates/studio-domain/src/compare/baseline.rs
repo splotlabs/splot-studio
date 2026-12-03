@@ -13,9 +13,12 @@ use thiserror::Error;
 
 use super::metrics::{
     Coverage, METRICS_IMPLEMENTATION, METRICS_SCHEMA, MetricEnd, MetricRange, MetricRequest,
-    MetricRow, PairRun, PictureFormat, Scope, coverage_scope, pairs_from, validate_shape,
+    MetricRow, PairRun, PictureFormat, STRUCTURAL_METRICS_SCHEMA, Scope, StructuralMetric,
+    StructuralScores, coverage_scope, pairs_from, validate_shape, validate_structural,
 };
-use super::{AlignmentBasis, COMPARE_SCHEMA, DescribeInput, EvidenceIdentity, InputIdentity};
+use super::{
+    AlignmentBasis, COMPARE_SCHEMA, DescribeInput, EvidenceIdentity, InputIdentity, SampleDomain,
+};
 use crate::analysis::{AnalysisFailure, SourceDigest};
 use crate::layers::LayerDecodeSelection;
 use crate::preview::GrainPolicy;
@@ -124,6 +127,15 @@ pub struct MeasurementIdentity {
     pub metric_schema: u32,
     /// The implementation of the measure, including its native sample policy.
     pub metric_implementation: String,
+    /// The exact structural metric variant, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralMetric>,
+    /// The serialized policy of the structural metric at the native bit depth.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural_policy: Option<serde_json::Value>,
+    /// Both native sample domains for a structural measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_domains: Option<[SampleDomain; 2]>,
     /// The native picture format.
     pub format: PictureFormat,
     /// The selected range of alignment rows.
@@ -146,6 +158,16 @@ impl MeasurementIdentity {
             return Err(BaselineError::Identity);
         }
         validate_shape(&self.format, &self.runs, coverage.pairs).map_err(BaselineError::Request)?;
+        validate_structural(
+            self.structural,
+            self.native_domains,
+            &self.format,
+            self.comparison.grain,
+        )
+        .map_err(BaselineError::Request)?;
+        if self.structural_policy != encoded_structural_policy(self.structural, &self.format)? {
+            return Err(BaselineError::Identity);
+        }
         let rows = coverage
             .pairs
             .checked_add(coverage.only_a)
@@ -215,6 +237,9 @@ pub struct Measurement {
     pub scope: Scope,
     /// Aggregate sample counts, errors and scores.
     pub scores: MeasurementScores,
+    /// Aggregate structural scores from the measured prefix, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralScores>,
 }
 
 impl Measurement {
@@ -232,11 +257,16 @@ impl Measurement {
         if measured > request.coverage.pairs {
             return Err(BaselineError::Scores);
         }
+        let (scores, structural) =
+            row_scores(rows, &request.format, &request.runs, request.structural)?;
         let measurement = Self {
             identity: MeasurementIdentity {
                 comparison: ComparisonIdentity::of(&request.identity)?,
                 metric_schema: request.schema,
                 metric_implementation: METRICS_IMPLEMENTATION.into(),
+                structural: request.structural,
+                structural_policy: encoded_structural_policy(request.structural, &request.format)?,
+                native_domains: request.native_domains,
                 format: request.format,
                 range: request.range,
                 runs: request.runs.clone(),
@@ -245,7 +275,8 @@ impl Measurement {
             measured,
             scope: coverage_scope(request.coverage, measured, end == MetricEnd::Complete),
             end: end.into(),
-            scores: row_scores(rows, &request.format, &request.runs)?,
+            scores,
+            structural,
         };
         measurement.validate()?;
         Ok(measurement)
@@ -257,7 +288,12 @@ impl Measurement {
     /// The record has an unsupported identity or an inconsistent result.
     pub fn validate(&self) -> Result<(), BaselineError> {
         self.identity.validate(self.coverage)?;
-        if self.identity.metric_schema != METRICS_SCHEMA
+        let schema = if self.identity.structural.is_some() {
+            STRUCTURAL_METRICS_SCHEMA
+        } else {
+            METRICS_SCHEMA
+        };
+        if self.identity.metric_schema != schema
             || self.identity.metric_implementation != METRICS_IMPLEMENTATION
         {
             return Err(BaselineError::Identity);
@@ -275,6 +311,13 @@ impl Measurement {
         {
             return Err(BaselineError::Coverage);
         }
+        match (self.identity.structural, self.structural) {
+            (Some(metric), Some(scores))
+                if self.measured > 0 && scores.valid_for(metric, &self.identity.format) => {}
+            (_, None) if self.measured == 0 => {}
+            (None, None) => {}
+            _ => return Err(BaselineError::Scores),
+        }
         self.scores.validate(self.measured, &self.identity.format)
     }
 
@@ -287,30 +330,51 @@ impl Measurement {
         if rows.len() as u64 != self.measured {
             return Err(BaselineError::Coverage);
         }
-        let expected = row_scores(rows, &self.identity.format, &self.identity.runs)?;
-        if !self.scores.same_error(&expected) {
+        let (scores, structural) = row_scores(
+            rows,
+            &self.identity.format,
+            &self.identity.runs,
+            self.identity.structural,
+        )?;
+        if !self.scores.same_error(&scores) || self.structural != structural {
             return Err(BaselineError::Scores);
         }
         Ok(())
     }
 }
 
+fn encoded_structural_policy(
+    metric: Option<StructuralMetric>,
+    format: &PictureFormat,
+) -> Result<Option<serde_json::Value>, BaselineError> {
+    metric
+        .map(|metric| serde_json::to_value(metric.policy(format)))
+        .transpose()
+        .map_err(|_| BaselineError::Identity)
+}
+
 fn row_scores(
     rows: &[MetricRow],
     format: &PictureFormat,
     runs: &[PairRun],
-) -> Result<MeasurementScores, BaselineError> {
+    metric: Option<StructuralMetric>,
+) -> Result<(MeasurementScores, Option<StructuralScores>), BaselineError> {
     let maxima = format
         .plane_samples()
         .map(|samples| samples * u64::from(format.peak()).pow(2));
     if rows.iter().zip(pairs_from(runs, 0)).any(|(row, pair)| {
-        (row.a, row.b) != pair
-            || row.structural.is_some()
-            || row.sse.iter().zip(maxima).any(|(&sse, max)| sse > max)
+        (row.a, row.b) != pair || row.sse.iter().zip(maxima).any(|(&sse, max)| sse > max)
     }) {
         return Err(BaselineError::Scores);
     }
-    Ok(MeasurementScores::of(rows, format))
+    let structural = match metric {
+        Some(metric) if !rows.is_empty() => {
+            Some(StructuralScores::of(metric, rows, format).ok_or(BaselineError::Scores)?)
+        }
+        _ if rows.iter().all(|row| row.structural.is_none()) => None,
+        _ => return Err(BaselineError::Scores),
+    };
+    Ok((MeasurementScores::of(rows, format), structural))
 }
 
 /// The coverage required for a baseline to pass.
@@ -525,6 +589,12 @@ impl Baseline {
         self.threshold
     }
 
+    /// The structural metric variant that the measurement must use.
+    #[must_use]
+    pub const fn structural_metric(&self) -> Option<StructuralMetric> {
+        self.identity.structural
+    }
+
     /// The coverage that a result must have.
     #[must_use]
     pub const fn coverage_policy(&self) -> CoveragePolicy {
@@ -618,7 +688,7 @@ pub enum BaselineError {
     Schema,
     /// The comparison or metric identity is invalid.
     #[error(
-        "The measurement identity is invalid. Check both stream digests and the metric version."
+        "The measurement identity is invalid. Check both stream digests and the metric policy."
     )]
     Identity,
     /// A field of the metric request is invalid.

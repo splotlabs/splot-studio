@@ -23,14 +23,17 @@ use std::time::{Duration, Instant};
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
 use slint::{
-    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+    ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
     VecModel,
 };
+use studio_app::compare::Status;
 use studio_app::engine::{Delivery, ENGINE_NAME};
+use studio_app::investigation::{Loaded, load, save};
 use studio_app::queue::ItemState;
 use studio_app::session::{ExperimentInput, Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::{AppWindow, Experiment, Opening, Palette, TrialRow};
+use studio_domain::compare::metrics::{MetricEnd, StructuralMetric};
 use studio_domain::protocol::BuildIdentity;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -64,9 +67,9 @@ fn engine() -> PathBuf {
 struct Scratch(PathBuf);
 
 impl Scratch {
-    fn new() -> Self {
+    fn new(test: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
-            "studio-app-experiment-space-{}",
+            "studio-app-experiment-{test}-{}",
             std::process::id()
         ));
         let _ = fs::remove_dir_all(&dir);
@@ -89,8 +92,7 @@ impl Drop for Scratch {
 }
 
 /// A progressive 8-bit 4:2:0 Y4M of `frames` grey pictures.
-fn write_y4m(path: &Path, frames: usize) {
-    let (width, height) = (64_usize, 36_usize);
+fn write_y4m(path: &Path, (width, height): (usize, usize), frames: usize) {
     let mut bytes = format!("YUV4MPEG2 W{width} H{height} F25:1 Ip A1:1 C420jpeg\n").into_bytes();
     for _ in 0..frames {
         bytes.extend_from_slice(b"FRAME\n");
@@ -153,12 +155,15 @@ fn preview(
     )
 }
 
-#[test]
-fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
-    let scratch = Scratch::new();
-    let source = scratch.0.join("clip.y4m");
-    write_y4m(&source, 2);
-
+fn setup(
+    scratch: &Scratch,
+    source: PathBuf,
+) -> (
+    Rc<MinimalSoftwareWindow>,
+    AppWindow,
+    Session,
+    Receiver<(Route, Delivery)>,
+) {
     let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     ok(slint::platform::set_platform(Box::new(Headless(
         platform.clone(),
@@ -187,6 +192,15 @@ fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
             .iter()
             .all(|i| i.state() != ItemState::Probing)
     });
+    (platform, window, session, rx)
+}
+
+#[test]
+fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
+    let scratch = Scratch::new("space");
+    let source = scratch.0.join("clip.y4m");
+    write_y4m(&source, (64, 36), 2);
+    let (platform, window, mut session, rx) = setup(&scratch, source);
     let plan = session.experiment_plan();
     let estimate = plan.as_ref().ok().and_then(|p| p.estimate);
     assert!(estimate.is_some_and(|bytes| bytes > 1), "{plan:?}");
@@ -219,6 +233,184 @@ fn the_preview_shows_the_free_space_and_warns_without_blocking_queue() {
     assert!(warning && queue, "{space}");
 
     click_cut_trial_table_keeps_scroll(&window, &platform);
+}
+
+#[test]
+fn structural_trials_keep_their_policy_scores_and_refusals() {
+    let scratch = Scratch::new("structure");
+    let small = scratch.0.join("small.y4m");
+    let large = scratch.0.join("large.y4m");
+    write_y4m(&small, (64, 36), 2);
+    write_y4m(&large, (352, 352), 2);
+    let (platform, window, mut session, rx) = setup(&scratch, large);
+    let inputs: Rc<RefCell<Vec<ExperimentInput>>> = Rc::default();
+    studio_app::bind_experiment(&window, {
+        let inputs = inputs.clone();
+        move |input| inputs.borrow_mut().push(input)
+    });
+    let _ = session.experiment_input(ExperimentInput::Show, Instant::now());
+    let _ = session.experiment_input(
+        ExperimentInput::Typed("35, 45".into(), "10".into()),
+        Instant::now(),
+    );
+    studio_app::render_experiment(&window, &session);
+    animate(&window, &platform);
+
+    // Focus starts in the rate factors. Tab twice to select SSIM with Down Arrow.
+    let ssim = StructuralMetric::SsimWang2004Gaussian11V1;
+    let ms_ssim = StructuralMetric::MsSsimWang2003Gaussian11V1;
+    press(&window, Key::Tab);
+    press(&window, Key::Tab);
+    press(&window, Key::DownArrow);
+    let got = inputs.take();
+    assert_eq!(got, [ExperimentInput::ChooseStructural(Some(ssim))]);
+    let _ = session.experiment_input(got[0].clone(), Instant::now());
+    measure_trials(&mut session, &rx);
+    check_structure(&session, ssim);
+
+    // Select MS-SSIM while the previous experiment exists. Its policy stays fixed.
+    press(&window, Key::DownArrow);
+    let got = inputs.take();
+    assert_eq!(got, [ExperimentInput::ChooseStructural(Some(ms_ssim))]);
+    let _ = session.experiment_input(got[0].clone(), Instant::now());
+    check_structure(&session, ssim);
+    measure_trials(&mut session, &rx);
+    check_structure(&session, ms_ssim);
+    studio_app::render_experiment(&window, &session);
+    let panel = window.global::<Experiment>();
+    let rows = panel.get_rows();
+    assert!(panel.get_plot_caption().contains("MS-SSIM"));
+    assert!(
+        panel
+            .get_policy()
+            .iter()
+            .any(|line| line.contains(ms_ssim.id()))
+    );
+
+    let loaded = save_experiment(&session, &scratch.0);
+    let expected = loaded.view.experiment.clone();
+    let trials = &expected.as_ref().unwrap_or_else(|| unreachable!()).trials;
+    for (row, trial) in rows.iter().zip(trials) {
+        let score = trial
+            .metrics
+            .as_ref()
+            .and_then(|metrics| metrics.structural)
+            .unwrap_or_else(|| unreachable!())
+            .all
+            .value();
+        assert!(row.ranked);
+        assert_eq!(row.quality, format!("{score:.6}").as_str());
+    }
+
+    let _ = session.dispatch(Intent::FilesOpened(vec![small]), Instant::now());
+    settle(&mut session, &rx, "the small source check", None, |s| {
+        s.state()
+            .items()
+            .iter()
+            .all(|i| i.state() != ItemState::Probing)
+    });
+    let at = i32::try_from(session.state().items().len() - 1).unwrap_or_default();
+    let _ = session.dispatch(Intent::RowSelected(at), Instant::now());
+    let _ = session.experiment_input(
+        ExperimentInput::Typed("35".into(), "10".into()),
+        Instant::now(),
+    );
+    measure_trials(&mut session, &rx);
+    studio_app::render_experiment(&window, &session);
+    let row = panel
+        .get_rows()
+        .row_data(0)
+        .unwrap_or_else(|| unreachable!());
+    assert!(!row.ranked);
+    assert!(row.rank.contains("plane"), "{}", row.rank);
+    assert_eq!(row.coverage, "Unavailable");
+    assert_eq!(row.quality, "—");
+    assert!(panel.get_plot_commands().is_empty());
+
+    let _ = session.investigation_opened(loaded, Instant::now());
+    assert_eq!(session.experiment().experiment(), expected.as_ref());
+    studio_app::render_experiment(&window, &session);
+    assert_eq!(panel.get_metric_choice(), 2);
+    let reopened = panel.get_rows();
+    assert_eq!(
+        reopened.iter().collect::<Vec<_>>(),
+        rows.iter().collect::<Vec<_>>()
+    );
+    check_reopened_trial(&mut session, &rx);
+}
+
+fn check_reopened_trial(session: &mut Session, rx: &Receiver<(Route, Delivery)>) {
+    let trial = session
+        .experiment()
+        .experiment()
+        .unwrap_or_else(|| unreachable!())
+        .trials[0]
+        .clone();
+    let _ = session.experiment_input(ExperimentInput::Select(0), Instant::now());
+    let _ = session.experiment_input(ExperimentInput::Compare, Instant::now());
+    settle(session, rx, "Compare for the reopened trial", None, |s| {
+        matches!(s.compare().status(), Status::Ready(_))
+    });
+    assert_eq!(session.metrics().saved(), trial.metrics.as_ref());
+    assert_eq!(session.compare_position(), trial.lowest);
+}
+
+fn save_experiment(session: &Session, directory: &Path) -> Loaded {
+    let path = directory.join("saved.json");
+    let snapshot = session.investigation_snapshot();
+    let mut expected = snapshot
+        .view
+        .experiment
+        .clone()
+        .unwrap_or_else(|| unreachable!());
+    for trial in &mut expected.trials {
+        trial.item = None;
+    }
+    ok(save(&path, snapshot, None));
+    let saved = ok(fs::read(&path));
+    assert!(save(&path, session.investigation_snapshot(), None).is_err());
+    assert_eq!(ok(fs::read(&path)), saved);
+    let loaded = ok(load(&path));
+    assert_eq!(loaded.view.experiment.as_ref(), Some(&expected));
+
+    loaded
+}
+
+fn measure_trials(session: &mut Session, rx: &Receiver<(Route, Delivery)>) {
+    assert!(
+        session.experiment_plan().is_ok(),
+        "{:?}",
+        session.experiment_plan()
+    );
+    let _ = session.experiment_input(ExperimentInput::Queue, Instant::now());
+    settle(session, rx, "the trial measurements", None, |s| {
+        s.experiment().experiment().is_some_and(|e| {
+            e.ended()
+                && e.trials
+                    .iter()
+                    .all(|t| t.metrics.is_some() || t.unmeasured.is_some())
+        })
+    });
+}
+
+fn check_structure(session: &Session, metric: StructuralMetric) {
+    let experiment = session
+        .experiment()
+        .experiment()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(experiment.structural, Some(metric));
+    for trial in &experiment.trials {
+        let metrics = trial
+            .metrics
+            .as_ref()
+            .unwrap_or_else(|| unreachable!("{:?}", trial.unmeasured));
+        assert_eq!(metrics.request.structural, Some(metric));
+        assert_eq!(metrics.end, MetricEnd::Complete);
+        assert_eq!(metrics.measured, 2);
+        assert_eq!(metrics.request.coverage.pairs, 2);
+        assert_eq!(metrics.structural.map(|score| score.metric), Some(metric));
+        assert!(trial.lowest.is_some());
+    }
 }
 
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
@@ -279,7 +471,7 @@ fn sample_trial_rows() -> Vec<TrialRow> {
             preset: "10".into(),
             status: "Done".into(),
             size: "12 KB".into(),
-            psnr: "42.10".into(),
+            quality: "42.10".into(),
             coverage: "4 / 4".into(),
             timing: "0.2 s".into(),
             rank: "".into(),

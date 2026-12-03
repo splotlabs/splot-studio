@@ -6,7 +6,7 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ActionButton, Caption, SectionTitle } from "controls.slint";
+import { ActionButton, Caption, SectionTitle, Segmented } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -15,6 +15,7 @@ export struct MetricValue {
     plane: string,
     mse: string,
     psnr: string,
+    structural: string,
     label: string,
 }
 
@@ -33,6 +34,10 @@ export struct MetricFrame {
 
 export global QualityMetrics {
     in property <string> status;
+    in property <string> refusal;
+    in property <int> metric-choice;
+    in property <string> result-metric;
+    in property <bool> can-select-lowest;
     in property <bool> problem;
     in property <bool> can-measure;
     in property <bool> measured;
@@ -65,12 +70,14 @@ export global QualityMetrics {
     in property <bool> can-export;
     in property <string> notice;
 
+    callback choose-structural(int);
     callback measure();
     callback stop();
     // The index of a pair in the measurement.
     callback select(int);
     // A share of the width of the graph.
     callback select-at(float);
+    callback select-lowest();
     // 0 up, 1 down, 2 page up, 3 page down, 4 first, 5 last.
     callback step(int);
     // 0 JSON, 1 CSV.
@@ -87,6 +94,21 @@ component Cell inherits Caption {
     accessible-role: none;
 }
 
+component AggregateCells inherits HorizontalLayout {
+    in property <MetricValue> value;
+    in property <bool> header;
+
+    spacing: Tokens.space-2;
+
+    for cell[i] in [root.value.plane, root.value.mse, root.value.psnr, root.value.structural]: Cell {
+        visible: i != 3 || QualityMetrics.result-metric != "";
+        width: self.visible ? root.width * (i == 0 ? 0.18 : 0.20) : 0px;
+        horizontal-alignment: i == 0 ? left : right;
+        text: cell;
+        strong: root.header || i != 1;
+    }
+}
+
 // The cells of one pair. The header row uses them too.
 component FrameCells inherits HorizontalLayout {
     in property <MetricFrame> frame;
@@ -97,8 +119,10 @@ component FrameCells inherits HorizontalLayout {
     spacing: Tokens.space-2;
 
     for cell[i] in [root.frame.a, root.frame.b, root.frame.y, root.frame.u, root.frame.v, root.frame.all, root.frame.mse]: Cell {
-        visible: QualityMetrics.chroma || (i != 3 && i != 4);
-        width: !self.visible ? 0px : root.width * (i == 6 ? 0.18 : 0.12);
+        visible: (QualityMetrics.chroma || (i != 3 && i != 4))
+            && (QualityMetrics.result-metric == "" || i != 6);
+        width: !self.visible ? 0px : root.width *
+            (QualityMetrics.result-metric != "" ? 0.15 : i == 6 ? 0.18 : 0.12);
         text: cell;
         strong: root.header || i == 5;
     }
@@ -111,6 +135,28 @@ export component MetricsSection inherits VerticalLayout {
         text: "Quality metrics";
     }
 
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-3;
+
+        Caption {
+            text: "Next measurement";
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        Segmented {
+            width: 22rem;
+            options: ["MSE / PSNR", "SSIM", "MS-SSIM"];
+            label: "Metric for the next measurement";
+            selected: QualityMetrics.metric-choice;
+            enabled: !QualityMetrics.running;
+            chosen(index) => {
+                QualityMetrics.choose-structural(index);
+            }
+        }
+    }
+
     Text {
         text: QualityMetrics.status;
         color: QualityMetrics.problem ? Tokens.error : Tokens.text;
@@ -118,6 +164,15 @@ export component MetricsSection inherits VerticalLayout {
         wrap: word-wrap;
         accessible-role: text;
         accessible-label: "Quality metrics: " + QualityMetrics.status;
+        accessible-live-region: polite;
+    }
+
+    if QualityMetrics.refusal != "": Text {
+        text: QualityMetrics.refusal;
+        color: Tokens.error;
+        font-size: Tokens.type-body * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
         accessible-live-region: polite;
     }
 
@@ -160,7 +215,7 @@ export component MetricsSection inherits VerticalLayout {
             text: self.stops ? "Stop Measurement" : QualityMetrics.measured ? "Measure Again" : "Measure";
             description: self.stops
                 ? "Stop the measurement. The pairs measured before the stop stay as a partial result."
-                : "Decode both sides and measure the sample error and the PSNR of each matched pair of pictures";
+                : "Decode both sides and measure each matched pair of pictures.";
             enabled: QualityMetrics.can-measure || QualityMetrics.can-stop;
             clicked => {
                 if QualityMetrics.can-stop {
@@ -204,41 +259,22 @@ export component MetricsSection inherits VerticalLayout {
         accessible-role: list;
         accessible-label: QualityMetrics.partial ? "Values of the partial result" : "Values of all measured pairs";
 
-        HorizontalLayout {
-            spacing: Tokens.space-2;
-
-            for title[i] in ["Plane", "MSE", "PSNR (dB)"]: Cell {
-                width: i == 0 ? 18% : 20%;
-                horizontal-alignment: i == 0 ? left : right;
-                text: title;
-                strong: true;
-            }
+        AggregateCells {
+            header: true;
+            value: {
+                plane: "Plane",
+                mse: "MSE",
+                psnr: "PSNR (dB)",
+                structural: QualityMetrics.result-metric,
+            };
         }
 
-        for value[i] in QualityMetrics.aggregate: HorizontalLayout {
-            spacing: Tokens.space-2;
+        for value[i] in QualityMetrics.aggregate: AggregateCells {
+            value: value;
             accessible-role: list-item;
             accessible-label: value.label;
             accessible-item-index: i;
             accessible-item-count: QualityMetrics.aggregate.length;
-
-            Cell {
-                width: 18%;
-                horizontal-alignment: left;
-                text: value.plane;
-                strong: true;
-            }
-
-            Cell {
-                width: 20%;
-                text: value.mse;
-            }
-
-            Cell {
-                width: 20%;
-                text: value.psnr;
-                strong: true;
-            }
         }
     }
 
@@ -249,7 +285,7 @@ export component MetricsSection inherits VerticalLayout {
     // The graph. A click selects the pair under the pointer. The table
     // gives the same pairs to the keyboard and to a screen reader.
     if QualityMetrics.graph-commands != "": Rectangle {
-        width: QualityMetrics.graph-width * 1px;
+        width: min(parent.width, QualityMetrics.graph-width * 1px);
         height: QualityMetrics.graph-height * 1px;
         border-radius: Tokens.radius-small;
         background: Tokens.track;
@@ -291,10 +327,10 @@ export component MetricsSection inherits VerticalLayout {
         frame: {
             a: "Side A",
             b: "Side B",
-            y: "Y (dB)",
-            u: "U (dB)",
-            v: "V (dB)",
-            all: "All (dB)",
+            y: QualityMetrics.result-metric == "" ? "Y (dB)" : "Y",
+            u: QualityMetrics.result-metric == "" ? "U (dB)" : "U",
+            v: QualityMetrics.result-metric == "" ? "V (dB)" : "V",
+            all: QualityMetrics.result-metric == "" ? "All (dB)" : "All",
             mse: "MSE, all",
         };
     }
@@ -390,6 +426,17 @@ export component MetricsSection inherits VerticalLayout {
         Caption {
             text: QualityMetrics.page;
             vertical-alignment: center;
+        }
+
+        if QualityMetrics.can-select-lowest: ActionButton {
+            compact: true;
+            text: "Lowest Score";
+            description: QualityMetrics.result-metric == ""
+                ? "Show the pair with the lowest PSNR."
+                : "Show the pair with the lowest " + QualityMetrics.result-metric + ".";
+            clicked => {
+                QualityMetrics.select-lowest();
+            }
         }
 
         if QualityMetrics.earlier || QualityMetrics.later: ActionButton {

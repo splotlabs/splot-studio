@@ -12,6 +12,9 @@
 //! binary; build it first (`cargo build -p studio-engine`). Set
 //! `SPLOT_STUDIO_TEST_SNAPSHOTS` to a folder to keep renders of the states.
 
+#[path = "metrics/structural.rs"]
+mod structural;
+
 use std::cell::RefCell;
 use std::collections::VecDeque;
 use std::fs;
@@ -842,6 +845,8 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         1.0,
         "metrics-unavailable-light.ppm",
     );
+
+    structural::check(&mut rig, &scratch);
 
     rig.inputs
         .borrow_mut()

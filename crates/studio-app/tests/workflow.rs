@@ -1259,8 +1259,9 @@ fn experiment_failures(rig: &Rig, source: &Path) {
     // Stop: two fast trials complete, the slow third one runs, the fourth waits.
     queue_matrix(rig, "40 50", "0, 10", 4);
     trial_running(rig, 2);
-    // From the speed presets, Tab passes Queue, which waits, and reaches Stop.
+    // From the speed presets, Tab passes Quality and reaches Stop.
     assert!(!rig.panel().get_can_queue() && rig.panel().get_can_stop());
+    rig.press(Key::Tab);
     rig.press(Key::Tab);
     rig.press(Key::Return);
     let stopped = settled(rig, "the stopped experiment");
@@ -1556,14 +1557,14 @@ fn experiment_continued(rig: Rig) -> Rig {
         })
         .collect();
     assert!(waiting.len() >= 2, "{:?}", before.trials);
-    // The panel opens in the rate factors. Tab passes the speed presets,
-    // Queue, which waits, and Stop. Return on Continue runs the waiting trials.
+    // The panel opens in the rate factors. Tab passes Speed presets, Quality and Stop.
+    // Return on Continue runs the waiting trials.
     rig.window().invoke_experiment_requested();
     rig.until("Continue", ANSWER_TIMEOUT, |rig| {
         rig.panel().get_shown() && rig.panel().get_can_continue()
     });
     assert!(!rig.panel().get_can_queue() && rig.panel().get_can_stop());
-    for _ in 0..3 {
+    for _ in 0..4 {
         rig.press(Key::Tab);
     }
     rig.press(Key::Return);
@@ -1591,7 +1592,7 @@ fn experiment_restored(rig: &Rig, done: &Experiment) {
     assert_eq!(rig.experiment().as_ref(), Some(done));
     let rows: Vec<_> = rig.panel().get_rows().iter().collect();
     assert!(
-        rows.iter().all(|row| row.ranked && row.psnr != "—"),
+        rows.iter().all(|row| row.ranked && row.quality != "—"),
         "{rows:?}"
     );
 }
