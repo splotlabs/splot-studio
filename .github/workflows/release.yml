@@ -78,6 +78,8 @@ jobs:
   installed-upgrades:
     needs: identity
     uses: ./.github/workflows/installed-updates.yml
+    with:
+      release-commit: ${{ needs.identity.outputs.commit }}
 
   finalize:
     name: Finalize ${{ matrix.lane }}

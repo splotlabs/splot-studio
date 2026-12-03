@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+name: PR package smoke
+on:
+  pull_request:
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/pr-package-checks.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-package-checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: Linux package smoke test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libfontconfig-dev nasm meson ninja-build
+      - name: Cache the FFmpeg build
+        id: ffmpeg
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: native/ffmpeg/out/linux-x86_64
+          key: ffmpeg-linux-x86_64-ubuntu-24.04-${{ hashFiles('native/ffmpeg/versions.env', 'native/ffmpeg/build.sh') }}
+      - if: steps.ffmpeg.outputs.cache-hit != 'true'
+        run: native/ffmpeg/build.sh linux-x86_64
+      - name: Cache Cargo
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target/package/cargo
+          key: package-cargo-linux-x86_64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          restore-keys: package-cargo-linux-x86_64-
+      - run: cargo xtask package --smoke

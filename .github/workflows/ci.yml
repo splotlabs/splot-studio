@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 #
-# Full gate on the three supported desktop targets: `cargo xtask ci`.
+# Pull requests run the fast Linux gate. Main and release commits run the full gate on all three platforms.
 #
 # Cost: in a private repository, GitHub bills macOS and Windows minutes at a
 # multiplier over Linux minutes. Runners are pinned to specific images rather
@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -38,15 +38,12 @@ env:
 jobs:
   gate:
     name: ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 60
+    runs-on: ${{ fromJSON('{"linux-x86_64":"ubuntu-24.04","windows-x86_64":"windows-2025","macos-arm64":"macos-15"}')[matrix.name] }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 20 || 60 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { name: linux-x86_64, runner: ubuntu-24.04 }
-          - { name: windows-x86_64, runner: windows-2025 }
-          - { name: macos-arm64, runner: macos-15 }
+        name: ${{ fromJSON(github.event_name == 'pull_request' && '["linux-x86_64"]' || '["linux-x86_64","windows-x86_64","macos-arm64"]') }}
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -119,5 +116,10 @@ jobs:
       - name: Doctor
         run: cargo xtask doctor
 
-      - name: Gate
+      - name: Fast PR gate
+        if: github.event_name == 'pull_request'
+        run: cargo xtask ci --fast
+
+      - name: Full gate
+        if: github.event_name != 'pull_request'
         run: cargo xtask ci
