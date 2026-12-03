@@ -34,6 +34,7 @@ pub mod metrics;
 mod pictures;
 mod position;
 mod reference;
+pub mod scan;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -350,7 +351,7 @@ pub struct SampleDomain {
 pub struct SideFacts {
     /// The file as it was read.
     pub fingerprint: SourceFingerprint,
-    /// SHA-256 of the whole file. A source is not hashed.
+    /// SHA-256 of the whole file, when the engine hashed it.
     pub digest: Option<SourceDigest>,
     /// The number of outputs in display order. `None` when a source cannot
     /// count its frames without decoding.

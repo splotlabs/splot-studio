@@ -17,7 +17,7 @@ use std::time::Instant;
 use splot_core::annexb::AnnexBObuCursor;
 use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader};
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
-use studio_domain::analysis::AnalysisFailure;
+use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::{
     Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
 };
@@ -32,9 +32,10 @@ use super::identity::multiple_temporal_units;
 use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
+use crate::output::FileId;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
-use crate::source::{self, Selection};
+use crate::source::{self, FileChangeStamp, Selection};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -64,7 +65,7 @@ pub(super) fn read_facts(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     match input {
-        DescribeInput::Source { source } => describe_source(source),
+        DescribeInput::Source { source } => describe_source(source, cancelled),
         DescribeInput::Stream { path, selection } => {
             describe_stream(path, *selection, cancelled, progress)
         }
@@ -89,7 +90,7 @@ pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
     Refusal::new(code, error.to_string())
 }
 
-fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
+fn describe_source(source: &SourceRef, cancelled: &dyn Fn() -> bool) -> Result<SideFacts, Refusal> {
     let path = source
         .path
         .to_path_buf()
@@ -99,7 +100,12 @@ fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
         video_stream: Some(source.video_stream),
     };
     match source::open(&path, selection) {
-        Ok(opened) => Ok(source_facts(&opened.facts)),
+        Ok(opened) => {
+            let mut facts = source_facts(&opened.facts);
+            facts.digest = Some(source_digest(&path, facts.fingerprint, cancelled)?);
+            opened.unchanged().map_err(|_| source_changed())?;
+            Ok(facts)
+        }
         Err(Stop::Cancelled) => Err(cancelled_read()),
         Err(Stop::Failed(failure)) => Err(Refusal::new(
             match failure.code {
@@ -110,6 +116,44 @@ fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
             failure.message,
         )),
     }
+}
+
+fn source_changed() -> Refusal {
+    Refusal::new(
+        AnalysisFailure::SourceChanged,
+        "The source changed while Studio read it.",
+    )
+}
+
+fn source_digest(
+    path: &std::path::Path,
+    expected: SourceFingerprint,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<SourceDigest, Refusal> {
+    let file = source::open_verified(path).map_err(|_| source_changed())?;
+    let metadata = file.metadata().map_err(|_| source_changed())?;
+    if !metadata.is_file() || SourceFingerprint::of(&metadata) != expected {
+        return Err(source_changed());
+    }
+    let id = FileId::of_file(&file, path).map_err(|_| source_changed())?;
+    let stamp = FileChangeStamp::of(&metadata);
+    let mut hashed = HashReader::new(Checked::new((&file).take(expected.len), cancelled));
+    let copied = std::io::copy(&mut hashed, &mut std::io::sink());
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    let digest = hashed.finish();
+    source::still_verified(path, &id, expected, &file, stamp).map_err(|_| source_changed())?;
+    copied.map_err(|error| {
+        Refusal::new(
+            AnalysisFailure::Io,
+            format!("Cannot read the source. {error}"),
+        )
+    })?;
+    if digest.bytes != expected.len {
+        return Err(source_changed());
+    }
+    Ok(digest)
 }
 
 /// A source presents frame `n` at `n` periods of its declared constant rate.

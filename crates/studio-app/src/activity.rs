@@ -331,6 +331,8 @@ impl Activity {
             | Event::CompareDescribed { .. }
             | Event::CompareProgress { .. }
             | Event::CompareFailed { .. }
+            | Event::CompareScanProgress { .. }
+            | Event::CompareScanned { .. }
             | Event::CompareMetricRows { .. }
             | Event::CompareMeasured { .. }
             | Event::CompareMetricsExportPrepared { .. }

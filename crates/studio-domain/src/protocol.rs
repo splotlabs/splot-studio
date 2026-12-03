@@ -27,6 +27,7 @@ use crate::analysis::{
 };
 use crate::blocks::{BlockEvidence, BlockQuery};
 use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
+use crate::compare::scan::{ScanEnd, ScanRequest};
 use crate::compare::{DescribeInput, PairContent, PairHeader, PairedOutput, SideFacts};
 use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
@@ -52,7 +53,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 43;
+pub const PROTOCOL_VERSION: u32 = 44;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -678,6 +679,16 @@ pub enum Command {
         /// The file and the selected track or layers.
         input: DescribeInput,
     },
+    /// Inspect process only. Scans native sample values in mapping order.
+    CompareScan {
+        /// The resolved comparison and its expected mapping.
+        request: Box<ScanRequest>,
+    },
+    /// Stop the scan with this request ID.
+    CompareScanCancel {
+        /// The request ID of [`Command::CompareScan`].
+        scan: u64,
+    },
     /// Inspect process only. Measures the sample error of the matched
     /// pictures of a comparison. The request ID identifies the measurement.
     /// [`Event::CompareMetricRows`] carries the rows as they are measured.
@@ -1176,6 +1187,19 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
+    },
+    /// Progress of a running [`Command::CompareScan`]. The worker still
+    /// needs to check both inputs before the result is valid.
+    CompareScanProgress {
+        /// The number of pairs whose final sample was compared.
+        scanned_pairs: u64,
+        /// The number of sample pairs compared.
+        scanned_samples: u64,
+    },
+    /// The terminal answer to [`Command::CompareScan`].
+    CompareScanned {
+        /// The scan outcome.
+        end: ScanEnd,
     },
     /// Rows of a running [`Command::CompareMeasure`], in request order.
     CompareMetricRows {

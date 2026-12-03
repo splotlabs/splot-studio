@@ -99,7 +99,10 @@ fn an_encode_pairs_with_its_verified_source_in_both_framings() -> TestResult {
 
         // The source is the file the job read, and the result the file it published.
         assert_eq!(session.a.fingerprint, job.fingerprint);
-        assert_eq!(session.a.digest, None);
+        assert_eq!(
+            session.a.digest.as_ref().map(|digest| digest.bytes),
+            Some(fs::metadata(job.source.to_path_buf()?)?.len())
+        );
         assert_eq!(
             session.b.digest.as_ref().map(|digest| digest.bytes),
             Some(fs::metadata(job.destination.to_path_buf()?)?.len())

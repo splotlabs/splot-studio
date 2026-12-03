@@ -112,6 +112,13 @@ impl PictureFormat {
         }
     }
 
+    pub(super) fn is_supported(self) -> bool {
+        let side = 1..=MAX_PICTURE_SIDE;
+        matches!(self.bit_depth, 8 | 10)
+            && side.contains(&self.width)
+            && side.contains(&self.height)
+    }
+
     /// The largest code value: `2^bit_depth - 1`.
     #[must_use]
     pub const fn peak(&self) -> u32 {
@@ -215,6 +222,17 @@ impl MetricRequest {
     /// When the sample domains are not compatible, the pictures are not
     /// aligned, or the range holds no pair.
     pub fn of(session: &ComparisonSession, range: MetricRange) -> Result<Self, MetricRefusal> {
+        let request = Self::of_mapping(session, range)?;
+        if request.coverage.pairs == 0 {
+            return Err(MetricRefusal::NoPairs);
+        }
+        Ok(request)
+    }
+
+    pub(super) fn of_mapping(
+        session: &ComparisonSession,
+        range: MetricRange,
+    ) -> Result<Self, MetricRefusal> {
         let identity = session.identity().ok_or(MetricRefusal::Unresolved)?;
         let (Compatibility::Exact { .. }, Some(domain)) =
             (session.compatibility(), session.a.domain)
@@ -265,9 +283,6 @@ impl MetricRequest {
                 Segment::OnlyB { .. } => coverage.only_b += taken,
             }
         }
-        if coverage.pairs == 0 {
-            return Err(MetricRefusal::NoPairs);
-        }
         if coverage.pairs > MAX_METRIC_PAIRS {
             return Err(MetricRefusal::TooManyPairs);
         }
@@ -280,7 +295,9 @@ impl MetricRequest {
             coverage,
         };
         // The facts came from the engine: the format is checked like a request.
-        request.validate().map_err(|_| MetricRefusal::Unsupported)?;
+        request
+            .validate_mapping()
+            .map_err(|_| MetricRefusal::Unsupported)?;
         Ok(request)
     }
 
@@ -289,21 +306,23 @@ impl MetricRequest {
     /// # Errors
     /// The reason, when a value is outside what a session can make.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.runs.is_empty() {
+            return Err("The number of pair runs is not valid.");
+        }
+        self.validate_mapping()
+    }
+
+    pub(super) fn validate_mapping(&self) -> Result<(), &'static str> {
         if self.schema != METRICS_SCHEMA || self.identity.schema != COMPARE_SCHEMA {
             return Err("The request has another metric or comparison schema.");
         }
         if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
             return Err("Side B must be an AV2 stream.");
         }
-        let format = self.format;
-        let side = 1..=MAX_PICTURE_SIDE;
-        if !matches!(format.bit_depth, 8 | 10)
-            || !side.contains(&format.width)
-            || !side.contains(&format.height)
-        {
+        if !self.format.is_supported() {
             return Err("The picture format is not valid.");
         }
-        if self.runs.is_empty() || self.runs.len() > MAX_ALIGNMENT_SEGMENTS {
+        if self.runs.len() > MAX_ALIGNMENT_SEGMENTS {
             return Err("The number of pair runs is not valid.");
         }
         let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);

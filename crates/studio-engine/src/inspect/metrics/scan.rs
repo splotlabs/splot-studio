@@ -1,0 +1,236 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Scans the native samples of a verified comparison in mapping order.
+
+use std::io::Write;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use studio_domain::analysis::AnalysisFailure;
+use studio_domain::compare::scan::{
+    Mismatch, SCAN_SCHEMA, ScanEnd, ScanOutcome, ScanRequest, ScanResult,
+};
+use studio_domain::compare::{ComparisonSession, Side};
+use studio_domain::preview::{SamplePlane, SamplePoint};
+use studio_domain::protocol::Event;
+
+use super::super::{PROGRESS_INTERVAL, Pending, Shared, compare::read_facts};
+use super::{Refusal, changed, read_pairs};
+use crate::picture::Frame;
+
+pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest) {
+    let operation = Pending::CompareScan(id);
+    let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
+    let cancelled = || shared.cancelled(operation);
+    let result = scan(
+        request,
+        &cancelled,
+        &stop,
+        &mut |scanned_pairs, scanned_samples| {
+            shared.send(
+                id,
+                Event::CompareScanProgress {
+                    scanned_pairs,
+                    scanned_samples,
+                },
+            );
+        },
+    );
+    let mut ledger = shared.ledger();
+    let end = if ledger.is_cancelled(operation) {
+        ScanEnd::Cancelled
+    } else {
+        match result {
+            Ok(result) => ScanEnd::Verified {
+                result: Box::new(result),
+            },
+            Err(Refusal { code, message, .. }) => ScanEnd::Failed { code, message },
+        }
+    };
+    ledger.settle(operation);
+    if !shared.stopped() {
+        shared.send(id, Event::CompareScanned { end });
+    }
+}
+
+fn scan(
+    request: &ScanRequest,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<ScanResult, Refusal> {
+    let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
+    let refused = |error: studio_domain::compare::metrics::MetricRefusal| {
+        Refusal::new(AnalysisFailure::Unsupported, error.to_string())
+    };
+    request.validate().map_err(invalid)?;
+    let metrics = &request.metrics;
+    let identity = &metrics.identity;
+    let codec_revision = env!("SPLOT_CODEC_REVISION");
+    if codec_revision != identity.codec_revision {
+        return Err(invalid(
+            "Another codec revision read this comparison. Read both files again.",
+        ));
+    }
+    if cancelled() {
+        return Err(stopped());
+    }
+
+    // Rebuild the mapping from the files. A structurally valid mapping from
+    // the caller could still omit outputs or select the wrong pairs.
+    let mut verifying = |_, _| progress(0, 0);
+    let a = read_facts(&identity.a.input, cancelled, &mut verifying)?;
+    let b = if identity.b.input == identity.a.input {
+        a.clone()
+    } else {
+        read_facts(&identity.b.input, cancelled, &mut verifying)?
+    };
+    for (side, expected, found) in [(Side::A, &identity.a, &a), (Side::B, &identity.b, &b)] {
+        if expected.fingerprint != found.fingerprint || expected.digest != found.digest {
+            return Err(changed(side));
+        }
+    }
+    let session = ComparisonSession::resolve(request.setup.clone(), codec_revision.into(), a, b)
+        .map_err(|error| Refusal::new(AnalysisFailure::Unsupported, error.to_string()))?;
+    if ScanRequest::of(&session).map_err(refused)?.metrics != *metrics {
+        return Err(invalid(
+            "The current comparison does not match the scan request.",
+        ));
+    }
+
+    let mut scanned_samples = 0;
+    let per_pair = metrics.format.plane_samples().iter().sum::<u64>();
+    let mut first = None;
+    let mut reported = Instant::now();
+    // A cancelled scan never publishes evidence. It can stop hashing too.
+    read_pairs(
+        metrics,
+        cancelled,
+        cancelled,
+        stop,
+        &mut |ordinals, a, b| {
+            first = first_sample(a, b, ordinals, cancelled, &mut scanned_samples)?;
+            if reported.elapsed() >= PROGRESS_INTERVAL {
+                progress(scanned_samples / per_pair, scanned_samples);
+                reported = Instant::now();
+            }
+            Ok(first.is_none())
+        },
+    )?;
+    let outcome = match first {
+        Some(sample) => ScanOutcome::FirstMismatch { sample },
+        None if metrics.coverage.only_a != 0 || metrics.coverage.only_b != 0 => {
+            ScanOutcome::Unmatched
+        }
+        None => ScanOutcome::NoMismatch,
+    };
+    let result = ScanResult {
+        schema: SCAN_SCHEMA,
+        identity: identity.clone(),
+        format: metrics.format,
+        coverage: metrics.coverage,
+        scanned_pairs: scanned_samples / per_pair,
+        scanned_samples,
+        outcome,
+    };
+    if !result.applies(request) {
+        return Err(invalid("The scan result does not match the request."));
+    }
+    Ok(result)
+}
+
+fn stopped() -> Refusal {
+    Refusal::new(AnalysisFailure::Cancelled, "The scan stopped.")
+}
+
+fn first_sample(
+    a: &Frame<'_>,
+    b: &Frame<'_>,
+    (output_a, output_b): (u64, u64),
+    cancelled: &dyn Fn() -> bool,
+    scanned: &mut u64,
+) -> Result<Option<Mismatch>, Refusal> {
+    let invalid = || {
+        Refusal::new(
+            AnalysisFailure::Unsupported,
+            "The picture sample planes do not match.",
+        )
+    };
+    for plane in [SamplePlane::Y, SamplePlane::U, SamplePlane::V] {
+        let (a, b) = match (a.plane(plane), b.plane(plane)) {
+            (Some(a), Some(b)) if a.size() == b.size() => (a, b),
+            (None, None) => continue,
+            _ => return Err(invalid()),
+        };
+        let (w, h) = a.size();
+        let (w, h) = (
+            u32::try_from(w).map_err(|_| invalid())?,
+            u32::try_from(h).map_err(|_| invalid())?,
+        );
+        for y in 0..h {
+            if cancelled() {
+                return Err(stopped());
+            }
+            for x in 0..w {
+                let left = a.sample(x, y).ok_or_else(invalid)?;
+                let right = b.sample(x, y).ok_or_else(invalid)?;
+                *scanned += 1;
+                if left != right {
+                    return Ok(Some(Mismatch {
+                        output_a,
+                        output_b,
+                        point: SamplePoint { plane, x, y },
+                        a: left,
+                        b: right,
+                        delta: i32::from(right) - i32::from(left),
+                    }));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sample_order_includes_the_first_and_last_native_samples() -> Result<(), String> {
+        let sizes = [(5, 3), (3, 2), (3, 2)];
+        let a = [vec![64; 15], vec![512; 6], vec![512; 6]];
+        let mut b = a.clone();
+        b[2][5] -= 1;
+        for (want, scanned, delta) in [
+            (
+                SamplePoint {
+                    plane: SamplePlane::V,
+                    x: 2,
+                    y: 1,
+                },
+                27,
+                -1,
+            ),
+            (
+                SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 0,
+                    y: 0,
+                },
+                1,
+                1,
+            ),
+        ] {
+            let frame_a = Frame::packed(&a, sizes, 10).ok_or("Expected frame A.")?;
+            let frame_b = Frame::packed(&b, sizes, 10).ok_or("Expected frame B.")?;
+            let mut count = 0;
+            let sample = first_sample(&frame_a, &frame_b, (2, 5), &|| false, &mut count)
+                .map_err(|error| error.message)?
+                .ok_or("Expected a mismatch.")?;
+            assert_eq!((sample.point, count, sample.delta), (want, scanned, delta));
+            b[0][0] = 65;
+        }
+        Ok(())
+    }
+}

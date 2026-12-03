@@ -19,6 +19,7 @@
 //! The process keeps the rows of its newest measurement for the report.
 
 mod report;
+mod scan;
 
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
@@ -34,6 +35,7 @@ use studio_domain::compare::metrics::{
     MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricReportFormat, MetricRequest, MetricRow,
     PictureFormat,
 };
+use studio_domain::compare::scan::{ScanEnd, ScanRequest};
 use studio_domain::compare::{DescribeInput, InputIdentity, Side};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -44,14 +46,16 @@ use super::compare::reference_refusal;
 use super::document::{Checked, HashReader, Refusal};
 use super::{PROGRESS_INTERVAL, Pending, Queued, Shared, refusal};
 use crate::job::Stop;
+use crate::output::FileId;
 use crate::picture::Frame;
 use crate::reference;
-use crate::source::{self, Selection, Source};
+use crate::source::{self, FileChangeStamp, Selection, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
 #[derive(Debug)]
 pub(super) enum Request {
     Measure(Box<MetricRequest>),
+    Scan(Box<ScanRequest>),
     Export {
         measurement: u64,
         destination: WirePath,
@@ -63,6 +67,7 @@ impl Request {
     pub(super) fn from_command(command: &Command) -> Option<Self> {
         Some(match command {
             Command::CompareMeasure { request } => Self::Measure(request.clone()),
+            Command::CompareScan { request } => Self::Scan(request.clone()),
             Command::CompareMetricsExport {
                 measurement,
                 destination,
@@ -84,9 +89,13 @@ pub(super) fn queue<W: Write>(
     request: Request,
 ) {
     let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let operation = match &request {
+        Request::Measure(_) => Some(Pending::Metrics(id)),
+        Request::Scan(_) => Some(Pending::CompareScan(id)),
+        Request::Export { .. } => None,
+    };
     let queued = (id, 0, super::Request::Metrics(request));
-    if matches!(queued.2, super::Request::Metrics(Request::Measure(_))) {
-        let operation = Pending::Metrics(id);
+    if let Some(operation) = operation {
         let mut ledger = shared.ledger();
         if ledger.contains(operation) {
             drop(ledger);
@@ -94,7 +103,7 @@ pub(super) fn queue<W: Write>(
                 id,
                 refusal(
                     ErrorCode::WrongState,
-                    "This measurement is already pending.",
+                    "This comparison operation is already pending.",
                 ),
             );
         } else if requests.try_send(queued).is_ok() {
@@ -124,6 +133,7 @@ struct Measured {
 impl Archive {
     pub(super) fn work<W: Write>(&mut self, shared: &Shared<W>, id: u64, request: Request) {
         match request {
+            Request::Scan(request) => scan::work(shared, id, &request),
             Request::Measure(request) => {
                 let operation = Pending::Metrics(id);
                 self.newest = None;
@@ -280,14 +290,39 @@ fn run(
 ) -> Result<(), Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
+    read_pairs(
+        request,
+        cancelled,
+        ended,
+        stop,
+        &mut |(a, b), frame_a, frame_b| {
+            let sse = pair_error(frame_a, frame_b)?;
+            on_row(MetricRow { a, b, sse });
+            Ok(true)
+        },
+    )
+}
+
+type ReadPair<'a> = dyn FnMut((u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
+
+/// Reads the matched pictures and checks the full identities of the inputs.
+/// Returning false from `on_pair` stops sample work, but still verifies both inputs.
+fn read_pairs(
+    request: &MetricRequest,
+    cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    on_pair: &mut ReadPair<'_>,
+) -> Result<(), Refusal> {
+    let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
     if identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
         return Err(invalid(
             "Another codec revision read this comparison. Read both files again.",
         ));
     }
-    let mut file_a = StreamFile::open(Side::A, &identity.a)?;
-    let mut file_b = StreamFile::open(Side::B, &identity.b)?
+    let mut file_a = VerifiedFile::open(Side::A, &identity.a)?;
+    let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // The reads stop at the end of the process only. A stop of the
     // measurement ends the decode, and the hash still reads the rest.
@@ -299,7 +334,7 @@ fn run(
         &mut hashed_b,
         cancelled,
         stop,
-        on_row,
+        on_pair,
     );
     // The bytes after the last measured picture are part of the identity.
     // The end of the process ends the read of those bytes. A stop or a
@@ -338,7 +373,7 @@ fn pairs(
     stream_b: &mut Hashed<'_>,
     cancelled: &dyn Fn() -> bool,
     stop: &AtomicBool,
-    on_row: &mut dyn FnMut(MetricRow),
+    on_pair: &mut ReadPair<'_>,
 ) -> Result<(), Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
@@ -379,25 +414,25 @@ fn pairs(
         identity.grain,
         *selection,
     )?));
-    let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
-        let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
-        let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
-        if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
-            reference::check_pair(reader.domain(), picture)
-                .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
+    let measured = (|| {
+        for (ordinal_a, ordinal_b) in request.pairs() {
+            let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
+            let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
+            if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
+                reference::check_pair(reader.domain(), picture)
+                    .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
+            }
+            if !on_pair(
+                (ordinal_a, ordinal_b),
+                &held_a.frame(Side::A, &request.format)?,
+                &held_b.frame(Side::B, &request.format)?,
+            )? {
+                break;
+            }
         }
-        let sse = pair_error(
-            &held_a.frame(Side::A, &request.format)?,
-            &held_b.frame(Side::B, &request.format)?,
-        )?;
-        on_row(MetricRow {
-            a: ordinal_a,
-            b: ordinal_b,
-            sse,
-        });
         Ok(())
-    });
-    // The source is checked after a stop or a failure too.
+    })();
+    // Check an input that uses its own reader after a stop or failure too.
     a.unchanged()?;
     measured
 }
@@ -430,19 +465,24 @@ fn rest(mut hashed: Hashed<'_>, cancelled: &dyn Fn() -> bool) -> Result<SourceDi
     Ok(hashed.finish())
 }
 
-/// A stream file that still has the fingerprint of the comparison.
-struct StreamFile {
+/// A file that still has the fingerprint of the comparison.
+struct VerifiedFile {
     side: Side,
     file: File,
+    path: PathBuf,
+    id: FileId,
+    stamp: FileChangeStamp,
     fingerprint: SourceFingerprint,
     digest: SourceDigest,
 }
 
-impl StreamFile {
-    /// `None` for a source: its own reader checks it.
+impl VerifiedFile {
     fn open(side: Side, identity: &InputIdentity) -> Result<Option<Self>, Refusal> {
-        let DescribeInput::Stream { path, .. } = &identity.input else {
-            return Ok(None);
+        let path = match &identity.input {
+            DescribeInput::Stream { path, .. } => path,
+            DescribeInput::Source { source } if identity.digest.is_some() => &source.path,
+            DescribeInput::Reference { reference } => &reference.path,
+            _ => return Ok(None),
         };
         let digest = identity.digest.clone().ok_or_else(|| {
             Refusal::new(
@@ -458,12 +498,18 @@ impl StreamFile {
         if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
             return Err(changed(side));
         }
-        Ok(Some(Self {
+        let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
+        let verified = Self {
             side,
             file,
+            path,
+            id,
+            stamp: FileChangeStamp::of(&metadata),
             fingerprint: identity.fingerprint,
             digest,
-        }))
+        };
+        verified.unchanged()?;
+        Ok(Some(verified))
     }
 
     fn hashed<'a>(&'a mut self, cancelled: &'a dyn Fn() -> bool) -> Hashed<'a> {
@@ -471,17 +517,16 @@ impl StreamFile {
         HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
     }
 
-    /// The file still has the size and the modification time of the comparison.
+    /// The current path and the open handle still identify the same file.
     fn unchanged(&self) -> Result<(), Refusal> {
-        let unchanged = self
-            .file
-            .metadata()
-            .is_ok_and(|after| SourceFingerprint::of(&after) == self.fingerprint);
-        if unchanged {
-            Ok(())
-        } else {
-            Err(changed(self.side))
-        }
+        source::still_verified(
+            &self.path,
+            &self.id,
+            self.fingerprint,
+            &self.file,
+            self.stamp,
+        )
+        .map_err(|_| changed(self.side))
     }
 
     /// The bytes read have the digest of the comparison.
