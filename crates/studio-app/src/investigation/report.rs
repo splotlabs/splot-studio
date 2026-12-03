@@ -24,7 +24,8 @@ use studio_domain::preview::GrainPolicy;
 use studio_domain::validation::ValidationCompletion;
 
 use super::{
-    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, trace_of,
+    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, mismatch_location,
+    trace_of,
 };
 use crate::analysis::{Analysis, Document, Phase};
 use crate::compare::{Compare, Status};
@@ -342,7 +343,7 @@ fn bookmark(
     let (name, element) = bookmark.target.labels();
     let (name, element) = (
         clean(name, MAX_LABEL, false),
-        clean(element, MAX_LABEL, false),
+        clean(element.unwrap_or_default(), MAX_LABEL, false),
     );
     let evidence = match &bookmark.target {
         Target::Stream {
@@ -374,7 +375,11 @@ fn bookmark(
             }
         }
         Target::Mismatch { result, .. } => {
-            let _ = writeln!(text, "{name}, first difference, {element}");
+            let _ = writeln!(
+                text,
+                "{name}, first difference, {}",
+                mismatch_location(result)
+            );
             if verified == Some(result.as_ref()) {
                 first_difference(text, result);
                 "verified in this session. The current scan confirms this bookmark.".to_owned()

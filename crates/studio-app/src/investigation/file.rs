@@ -299,7 +299,9 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         *note = clean(note, MAX_BOOKMARK_NOTE, false);
         let (name, element) = target.labels_mut();
         *name = clean(name, MAX_LABEL, false);
-        *element = clean(element, MAX_LABEL, false);
+        if let Some(element) = element {
+            *element = clean(element, MAX_LABEL, false);
+        }
     }
 
     let saved_root = file.root.to_path_buf().ok().filter(|p| plain_local(p));
@@ -541,7 +543,10 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     }
     for Bookmark { note, target } in &record.bookmarks {
         let (name, element) = target.labels();
-        if long(note, MAX_BOOKMARK_NOTE) || long(name, MAX_LABEL) || long(element, MAX_LABEL) {
+        if long(note, MAX_BOOKMARK_NOTE)
+            || long(name, MAX_LABEL)
+            || element.is_some_and(|text| long(text, MAX_LABEL))
+        {
             return Err(FileError::Limit("a bookmark text that is too long"));
         }
         if target.digest().is_some_and(|value| !digest(value)) {

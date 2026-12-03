@@ -92,7 +92,7 @@ impl Session {
                     return outcome;
                 }
                 if let Some(place) = mark.target.decision() {
-                    let name = mark.target.labels().0.clone();
+                    let name = mark.target.labels().0.to_owned();
                     if trace_of(&self.decisions, &mark.target) {
                         outcome.merge(self.decisions_go_to(place));
                     } else {
@@ -210,24 +210,18 @@ impl Session {
 
     fn bookmark_mismatch(&mut self) {
         let bookmark = self.first_difference().and_then(|result| {
-            let ScanOutcome::FirstMismatch { sample } = &result.outcome else {
+            if !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }) {
                 return None;
-            };
+            }
             let Status::Ready(pair) = self.compare.status() else {
                 return None;
             };
             let path = pair.setup.b.path.to_path_buf().ok()?;
             let name = clean(&path.file_name()?.to_string_lossy(), MAX_LABEL, false);
-            let point = sample.point;
-            let element = format!(
-                "Output {} \u{b7} {:?} ({}, {})",
-                sample.output_b, point.plane, point.x, point.y
-            );
             Some(Bookmark {
                 note: String::new(),
                 target: Target::Mismatch {
                     name,
-                    element,
                     result: Box::new(result.clone()),
                 },
             })

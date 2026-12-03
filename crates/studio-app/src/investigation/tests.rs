@@ -177,7 +177,6 @@ fn first_difference_and_bookmark_survive_file_relocation() -> TestResult {
         note: "One code value".into(),
         target: Target::Mismatch {
             name: "b.ivf".into(),
-            element: "Output 0, Y (17, 9)".into(),
             result: Box::new(saved),
         },
     });
@@ -238,7 +237,6 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
             note: String::new(),
             target: Target::Mismatch {
                 name: "b.ivf".into(),
-                element: "Output 0, Y (1, 1)".into(),
                 result: Box::new(forged),
             },
         }],
@@ -863,7 +861,7 @@ fn text_from_a_file_is_cleaned_before_it_is_used() -> TestResult {
     assert_eq!(record.notes, "a[31mb\ncdefgh");
     let Bookmark { note, target } = &record.bookmarks[0];
     let (name, element) = target.labels();
-    for text in [note, name, element] {
+    for text in [note.as_str(), name, element.unwrap_or_default()] {
         assert_eq!(text, "a[31mbcdefgh");
     }
     assert_eq!(loaded.codec_revision.as_deref(), Some("evil"));
@@ -1073,7 +1071,9 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         "x\nBookmarks\n9. y",
         "note\nComparison\n    Read and verified",
     );
-    let (_, element) = mark.target.labels_mut();
+    let (_, Some(element)) = mark.target.labels_mut() else {
+        unreachable!("the test bookmark names a stream");
+    };
     *element = "el\u{202e}ement\nNotes".into();
     let hostile = Record {
         notes: forged.into(),

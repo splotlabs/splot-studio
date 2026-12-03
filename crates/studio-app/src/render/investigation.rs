@@ -7,7 +7,7 @@
 use slint::ComponentHandle;
 
 use super::{model, refill};
-use crate::investigation::{Target, document_of, trace_of};
+use crate::investigation::{Target, document_of, mismatch_location, trace_of};
 use crate::present::analysis::offset;
 use crate::session::Session;
 use crate::ui::{AppWindow, BookmarkRow, Investigation};
@@ -61,7 +61,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                 Target::Mismatch { name, element, result } => {
                     let usable = session.first_difference() == Some(result.as_ref());
                     (
-                        format!("{name} \u{b7} first difference \u{b7} {element}"),
+                        format!("{name} \u{b7} first difference \u{b7} {}", mismatch_location(result)),
                         usable,
                         if usable {
                             "Verified. The current scan confirms this bookmark."

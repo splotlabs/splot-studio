@@ -31,7 +31,7 @@
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::BlockId;
-use studio_domain::compare::scan::ScanResult;
+use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 use studio_domain::trace::TraceRequest;
 
 use crate::analysis::{Analysis, SavedBlock};
@@ -107,8 +107,6 @@ pub enum Target {
     Mismatch {
         /// The decoded stream name. For display only.
         name: String,
-        /// The sample location. For display only.
-        element: String,
         /// The result and the exact comparison policy that produced it.
         result: Box<ScanResult>,
     },
@@ -117,19 +115,21 @@ pub enum Target {
 impl Target {
     /// The file name and the description. For display only.
     #[must_use]
-    pub const fn labels(&self) -> (&String, &String) {
+    pub fn labels(&self) -> (&str, Option<&str>) {
         match self {
-            Self::Stream { name, element, .. }
-            | Self::Decision { name, element, .. }
-            | Self::Mismatch { name, element, .. } => (name, element),
+            Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
+                (name, Some(element))
+            }
+            Self::Mismatch { name, .. } => (name, None),
         }
     }
 
-    pub(crate) const fn labels_mut(&mut self) -> (&mut String, &mut String) {
+    pub(crate) const fn labels_mut(&mut self) -> (&mut String, Option<&mut String>) {
         match self {
-            Self::Stream { name, element, .. }
-            | Self::Decision { name, element, .. }
-            | Self::Mismatch { name, element, .. } => (name, element),
+            Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
+                (name, Some(element))
+            }
+            Self::Mismatch { name, .. } => (name, None),
         }
     }
 
@@ -160,6 +160,17 @@ impl Target {
             }),
         }
     }
+}
+
+pub(crate) fn mismatch_location(result: &ScanResult) -> String {
+    let ScanOutcome::FirstMismatch { sample } = result.outcome else {
+        return String::new();
+    };
+    let point = sample.point;
+    format!(
+        "Output {} \u{b7} {:?} ({}, {})",
+        sample.output_b, point.plane, point.x, point.y
+    )
 }
 
 /// A place the user marked, with the note the user wrote for it.
