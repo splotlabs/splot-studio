@@ -16,6 +16,9 @@ It writes two JSON reports for Studio's Investigation panel.
 4. Open either JSON file with **Investigation → Open** in Studio.
 5. Use **Relink** to check the SHA-256 identity of a local media file.
 
+Studio shows any notes from the report under **Notes from the saved report**.
+Use **Notes** for your own observations. Opening a report preserves your edits.
+
 | Script exit | Meaning |
 | --- | --- |
 | 0 | Both checks passed. |

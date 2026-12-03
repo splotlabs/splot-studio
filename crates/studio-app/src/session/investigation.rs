@@ -286,9 +286,7 @@ impl Session {
         match opened {
             OpenFile::Investigation(loaded) => self.investigation_opened(*loaded, now),
             OpenFile::Result(imported) => {
-                if self.investigation.import(imported) {
-                    self.persist();
-                }
+                self.investigation.import(imported);
                 Outcome::nothing()
             }
         }

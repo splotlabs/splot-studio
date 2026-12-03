@@ -106,6 +106,7 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         };
         global.set_result_summary(result.summary().into());
         global.set_result_trust(trust.into());
+        global.set_result_notes(result.report_notes().into());
         global.set_result_detail(result.detail().into());
         global.set_result_previous(result.can_step(false));
         global.set_result_next(result.can_step(true));
@@ -126,6 +127,7 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         global.set_result_summary("".into());
         global.set_result_detail("".into());
         global.set_result_trust("".into());
+        global.set_result_notes("".into());
         global.set_result_sources(model(Vec::new()));
         global.set_result_next(false);
         global.set_result_previous(false);

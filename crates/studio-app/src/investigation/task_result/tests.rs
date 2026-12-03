@@ -114,12 +114,12 @@ fn a_backslash_in_a_source_label_stays_display_only() -> TestResult {
         "failure": {"code": "unsupported", "reason": "Unsupported input."},
     });
     fs::write(&path, serde_json::to_vec(&json)?)?;
-    let OpenFile::Result(mut imported) = read_open(&path)? else {
+    let OpenFile::Result(imported) = read_open(&path)? else {
         return Err("not a task result".into());
     };
     assert_eq!(imported.sources()[0].label, label);
     assert!(imported.reference(0).is_none());
-    assert_eq!(imported.take_notes().as_deref(), Some("Review the scan."));
+    assert_eq!(imported.report_notes(), "Review the scan.");
     Ok(())
 }
 

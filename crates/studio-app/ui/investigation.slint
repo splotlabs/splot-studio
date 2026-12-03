@@ -45,6 +45,7 @@ export global Investigation {
     in property <string> result-summary;
     in property <string> result-trust;
     in property <string> result-detail;
+    in property <string> result-notes;
     in property <[ResultSourceRow]> result-sources;
     in property <bool> result-previous;
     in property <bool> result-next;
@@ -258,6 +259,14 @@ export component InvestigationPanel inherits Rectangle {
                                 text: "Cancel";
                                 accessible-label: "Cancel source check";
                                 clicked => { Investigation.cancel-result-relink(); }
+                            }
+                        }
+                        if Investigation.result-notes != "": VerticalLayout {
+                            spacing: Tokens.space-1;
+                            SectionTitle { text: "Notes from the saved report"; }
+                            Label {
+                                text: Investigation.result-notes;
+                                wrap: char-wrap;
                             }
                         }
                     }

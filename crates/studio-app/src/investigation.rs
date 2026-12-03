@@ -283,31 +283,10 @@ impl Investigation {
         self.result.as_deref_mut()
     }
 
-    pub(crate) fn import(&mut self, mut result: Box<Imported>) -> bool {
-        let mut notes_changed = false;
-        if let Some(notes) = result
-            .take_notes()
-            .filter(|notes| *notes != self.record.notes)
-        {
-            let combined = if self.record.notes.is_empty() {
-                notes
-            } else {
-                format!("{}\n\n{notes}", self.record.notes)
-            };
-            if combined.chars().count() > MAX_NOTES {
-                self.say(
-                    "The imported and current notes exceed the note limit.",
-                    true,
-                );
-                return false;
-            }
-            self.set_notes(&combined);
-            notes_changed = true;
-        }
+    pub(crate) fn import(&mut self, result: Box<Imported>) {
         self.result = Some(result);
         self.generation = self.generation.wrapping_add(1);
         self.say("Studio opened the CLI result.", false);
-        notes_changed
     }
 
     /// The notes and bookmarks.

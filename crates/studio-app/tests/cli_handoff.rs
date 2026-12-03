@@ -38,6 +38,7 @@ mod metric_vector;
 
 const IVF: &[u8] =
     include_bytes!("../../studio-engine/tests/inspect/fixtures/syn-hrect-intra-64x64-q120.ivf");
+const USER_NOTE: &str = "My observation.";
 const NOTE: &str = "<img src=outside.ivf> $(touch outside.ivf)";
 
 struct Scratch(PathBuf);
@@ -218,14 +219,22 @@ fn validation_panel(
     saved["notes"] = NOTE.into();
     saved["studio_build_commit"] = format!("{}-dirty", "f".repeat(40)).into();
     write_json(&annotated, &saved);
+    session.investigation_input(Input::Notes("First observation.".into()), Instant::now());
     open(session, window, &annotated);
-    assert_eq!(panel.get_notes(), NOTE);
+    assert_eq!(panel.get_result_notes(), NOTE);
+    assert_eq!(panel.get_notes(), "First observation.");
+
+    session.investigation_input(Input::Notes(USER_NOTE.into()), Instant::now());
+    open(session, window, &annotated);
+    assert_eq!(panel.get_result_notes(), NOTE);
+    assert_eq!(session.investigation().record().notes, USER_NOTE);
 
     check_relink(session, window, input);
     let trust = panel.get_result_trust();
     assert!(trust.contains("could not match the build listed in the report"));
     assert!(trust.contains("The report's origin is unverified."));
-    assert_eq!(panel.get_notes(), NOTE);
+    assert_eq!(panel.get_result_notes(), NOTE);
+    assert_eq!(panel.get_notes(), USER_NOTE);
 
     let invalid = work.join("invalid.json");
     let mut unknown = saved.clone();
@@ -233,13 +242,13 @@ fn validation_panel(
     write_json(&invalid, &unknown);
     open(session, window, &invalid);
     assert!(panel.get_status_problem());
-    assert_eq!(panel.get_notes(), NOTE);
+    assert_eq!(panel.get_notes(), USER_NOTE);
 
     saved["result"]["source"] = "../outside.ivf".into();
     write_json(&invalid, &saved);
     open(session, window, &invalid);
     assert!(panel.get_status_problem());
-    assert_eq!(panel.get_notes(), NOTE);
+    assert_eq!(panel.get_notes(), USER_NOTE);
 }
 
 #[test]
@@ -420,7 +429,8 @@ fn check_publication_failures(
             .get_result_detail()
             .contains("Output A 1 · Output B 1")
     );
-    assert_eq!(panel.get_notes(), NOTE);
+    assert_eq!(panel.get_result_notes().as_str(), "");
+    assert_eq!(panel.get_notes(), USER_NOTE);
 }
 
 fn regression_fixture(work: &Path, engine: &Path) -> (PathBuf, PathBuf, PathBuf) {
@@ -672,7 +682,7 @@ fn exercise_controls(session: &mut Session, window: &AppWindow, platform: &Minim
     let edit = entered.borrow_mut().pop();
     assert!(
         matches!(&edit, Some(Input::Notes(note))
-            if note.len() == NOTE.len() + 1 && note.replace('x', "") == NOTE),
+            if note.len() == USER_NOTE.len() + 1 && note.replace('x', "") == USER_NOTE),
         "{edit:?}"
     );
 }

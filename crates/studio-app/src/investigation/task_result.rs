@@ -209,8 +209,8 @@ impl Imported {
         })
     }
 
-    pub(super) fn take_notes(&mut self) -> Option<String> {
-        self.notes.take().filter(|notes| !notes.is_empty())
+    pub(crate) fn report_notes(&self) -> &str {
+        self.notes.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn matches_build(
