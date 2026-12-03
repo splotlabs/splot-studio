@@ -35,7 +35,7 @@ use studio_domain::compare::metrics::{
     MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricReportFormat, MetricRequest, MetricRow,
     PictureFormat,
 };
-use studio_domain::compare::scan::{ScanEnd, ScanRequest};
+use studio_domain::compare::scan::ScanRequest;
 use studio_domain::compare::{DescribeInput, InputIdentity, Side};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
