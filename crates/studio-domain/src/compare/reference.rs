@@ -15,7 +15,7 @@ use crate::preview::{GrainPolicy, SamplePlane};
 pub struct ExternalReference {
     /// The sample file.
     pub path: WirePath,
-    /// The user declares whether the samples contain synthesized film grain.
+    /// Whether the producer applied film grain where the source signals it.
     pub grain: GrainPolicy,
     /// The description of the sample layout.
     pub format: ReferenceFormat,

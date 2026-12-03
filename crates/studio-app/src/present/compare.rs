@@ -110,8 +110,9 @@ pub struct View {
     pub alignment_problem: bool,
     /// The first segments of the mapping.
     pub segments: Vec<String>,
-    /// Film grain is applied.
+    /// The decoder applies film grain when the stream signals it.
     pub grain: bool,
+    grain_summary: &'static str,
     /// What is known about the settings of both sides.
     pub settings_status: String,
     /// The settings that differ.
@@ -427,7 +428,7 @@ fn reference_side(reference: &ExternalReference, facts: Option<(&SideFacts, u64)
         ReferenceFormat::Raw(_) => "Raw planes",
     };
     let grain = match reference.grain {
-        GrainPolicy::Apply => "with film grain",
+        GrainPolicy::Apply => "signaled film grain applied",
         GrainPolicy::Skip => "before film grain",
     };
     let mut lines = vec![
@@ -525,10 +526,7 @@ fn grain_recovery(session: &ComparisonSession) -> &'static str {
         Reference::External(reference) if reference.grain == GrainPolicy::Skip => {
             "Clear Apply film grain to match side A."
         }
-        Reference::External(_) if session.b.domain.is_some_and(|domain| domain.film_grain) => {
-            "Select Apply film grain to match side A."
-        }
-        Reference::External(_) => "Import a reference before film grain to match side B.",
+        Reference::External(_) => "Select Apply film grain to match side A.",
         _ => "Clear Apply film grain to compare the pictures before grain.",
     }
 }
@@ -808,11 +806,7 @@ pub(crate) fn summary(view: &View) -> String {
     for line in &view.verdict_details {
         let _ = writeln!(text, "  {line}");
     }
-    let _ = writeln!(
-        text,
-        "Film grain: {}",
-        if view.grain { "applied" } else { "not applied" }
-    );
+    let _ = writeln!(text, "{}", view.grain_summary);
     let basis = view
         .basis_labels
         .get(view.basis_index)
@@ -907,6 +901,7 @@ pub fn view(compare: &Compare) -> View {
         alignment_problem: false,
         segments: Vec::new(),
         grain: false,
+        grain_summary: "",
         settings_status: String::new(),
         settings: Vec::new(),
         summary: String::new(),
@@ -965,6 +960,12 @@ pub fn view(compare: &Compare) -> View {
             view.offset_limit = session.outputs(Side::A).max(session.outputs(Side::B));
             (view.alignment, view.alignment_problem, view.segments) = alignment(session);
             view.grain = session.setup.grain == GrainPolicy::Apply;
+            view.grain_summary = match (&session.setup.a, view.grain) {
+                (Reference::External(_), true) => "Side B film grain: apply when signaled",
+                (Reference::External(_), false) => "Side B film grain: skip",
+                (_, true) => "Film grain: applied",
+                (_, false) => "Film grain: not applied",
+            };
             (view.settings_status, view.settings) = settings(session);
             view.summary = summary(&view);
         }

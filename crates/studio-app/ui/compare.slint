@@ -336,7 +336,7 @@ component ReferenceSetup inherits Section {
         ComboBox {
             model: ["Choose film grain variant", "Before film grain", "With film grain"];
             current-index <=> root.grain-index;
-            accessible-label: "Film grain variant of the reference samples";
+            accessible-label: "Reference producer treatment of signaled film grain";
             enabled: !Comparison.reference-importing;
         }
     }
