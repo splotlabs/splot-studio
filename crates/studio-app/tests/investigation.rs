@@ -383,6 +383,21 @@ impl Rig {
     }
 
     fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        self.snapshot_at(
+            scheme,
+            scale,
+            slint::LogicalSize::new(960.0, 680.0),
+            file_name,
+        );
+    }
+
+    fn snapshot_at(
+        &self,
+        scheme: slint::language::ColorScheme,
+        scale: f32,
+        logical: slint::LogicalSize,
+        file_name: &str,
+    ) {
         use std::io::Write;
         let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
         else {
@@ -398,7 +413,7 @@ impl Rig {
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
-        native.set_size(slint::LogicalSize::new(960.0, 680.0));
+        native.set_size(logical);
         slint::platform::update_timers_and_animations();
         native.request_redraw();
         let (width, height) = (native.size().width, native.size().height);

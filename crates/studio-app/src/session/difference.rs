@@ -27,7 +27,7 @@ pub(super) struct Difference {
     result: Option<Box<ScanResult>>,
     restored: Option<Box<ScanResult>>,
     rechecking: Option<Box<ScanResult>>,
-    return_to_compare: bool,
+    return_from_side: Option<Side>,
     sample: Option<AnalyzeSample>,
     dirty: bool,
 }
@@ -88,7 +88,11 @@ impl Session {
     }
 
     pub(crate) const fn can_return_to_comparison(&self) -> bool {
-        self.difference.return_to_compare
+        self.difference.return_from_side.is_some()
+    }
+
+    pub(crate) const fn mismatch_analysis_side(&self) -> Option<Side> {
+        self.difference.return_from_side
     }
 
     /// Starts a first-difference job for the current comparison.
@@ -284,7 +288,7 @@ impl Session {
             self.difference.identity = None;
             self.difference.result = None;
             self.difference.rechecking = None;
-            self.difference.return_to_compare = false;
+            self.difference.return_from_side = None;
             self.difference.sample = None;
             self.set_difference_state(State::Stopped, "The comparison changed. Scan again.".into());
             outcome.compare = true;
@@ -367,7 +371,7 @@ impl Session {
             Side::B => sample.output_b,
         };
         let location = (sample.point, result.identity.grain);
-        self.difference.return_to_compare = true;
+        self.difference.return_from_side = Some(side);
         let mut outcome = self.analyze_compared_at(side, output, Some(location), now);
         outcome.compare = true;
         outcome
@@ -375,7 +379,7 @@ impl Session {
 
     /// Returns to Compare after inspecting a difference in Analyze.
     pub fn return_to_mismatch_comparison(&mut self, now: Instant) -> Outcome {
-        if !self.difference.return_to_compare {
+        if !self.can_return_to_comparison() {
             return Outcome::nothing();
         }
         self.leave_mismatch_analysis();
@@ -386,7 +390,7 @@ impl Session {
 
     pub(super) fn leave_mismatch_analysis(&mut self) {
         self.difference.sample = None;
-        self.difference.return_to_compare = false;
+        self.difference.return_from_side = None;
     }
 
     pub(super) const fn take_difference_dirty(&mut self) -> bool {

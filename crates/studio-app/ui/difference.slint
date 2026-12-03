@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ActionButton, Caption, PanelCard } from "controls.slint";
+import { ActionButton, Caption, Label, LinkButton, PanelCard } from "controls.slint";
 import { Tokens } from "tokens.slint";
+
+export struct DifferenceDetails {
+    location: string,
+    outputs: string,
+    sample-a: string,
+    sample-b: string,
+    delta: string,
+    coverage: string,
+    handoff: string,
+}
 
 export global FirstDifference {
     in property <bool> can-start;
@@ -14,6 +24,7 @@ export global FirstDifference {
     in property <string> message;
     in property <string> causal-note;
     in property <string> unavailable;
+    in property <DifferenceDetails> details;
     callback start();
     callback stop();
     callback jump();
@@ -21,42 +32,30 @@ export global FirstDifference {
     callback return-to-compare();
 }
 
+component SampleValue inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    spacing: Tokens.space-1;
+    accessible-role: none;
+
+    Caption {
+        text: root.label;
+        accessible-role: none;
+    }
+
+    Label {
+        text: root.value;
+        font-size: Tokens.type-title * 1rem;
+        accessible-role: none;
+    }
+}
+
 export component FirstDifferencePanel inherits PanelCard {
     VerticalLayout {
         padding: Tokens.space-3;
         spacing: Tokens.space-2;
 
-        HorizontalLayout {
-            alignment: start;
-            spacing: Tokens.space-2;
-
-            ActionButton {
-                text: "Find First Difference";
-                enabled: FirstDifference.can-start;
-                description: "Scan the aligned outputs in native sample order.";
-                clicked => { FirstDifference.start(); }
-            }
-
-            ActionButton {
-                text: "Stop Scan";
-                enabled: FirstDifference.can-stop;
-                clicked => { FirstDifference.stop(); }
-            }
-        }
-
-        if FirstDifference.unavailable != "": Caption {
-            text: FirstDifference.unavailable;
-            wrap: word-wrap;
-        }
-
-        if FirstDifference.message != "": Caption {
-            text: FirstDifference.message;
-            wrap: word-wrap;
-            accessible-role: text;
-            accessible-live-region: FirstDifference.can-stop ? off : polite;
-        }
-
-        if FirstDifference.can-jump: VerticalLayout {
+        if !FirstDifference.can-jump: VerticalLayout {
             spacing: Tokens.space-2;
 
             HorizontalLayout {
@@ -64,7 +63,78 @@ export component FirstDifferencePanel inherits PanelCard {
                 spacing: Tokens.space-2;
 
                 ActionButton {
+                    text: "Find First Difference";
+                    enabled: FirstDifference.can-start;
+                    description: "Scan the aligned outputs in native sample order.";
+                    clicked => { FirstDifference.start(); }
+                }
+
+                if FirstDifference.can-stop: ActionButton {
+                    text: "Stop Scan";
+                    description: "Cancel the current scan.";
+                    clicked => { FirstDifference.stop(); }
+                }
+            }
+
+            if FirstDifference.unavailable != "": Caption {
+                text: FirstDifference.unavailable;
+            }
+
+            if FirstDifference.message != "": Caption {
+                text: FirstDifference.message;
+                accessible-role: text;
+                accessible-live-region: FirstDifference.can-stop ? off : polite;
+            }
+        }
+
+        if FirstDifference.can-jump: VerticalLayout {
+            spacing: Tokens.space-3;
+
+            VerticalLayout {
+                spacing: Tokens.space-1;
+                accessible-role: text;
+                accessible-label: FirstDifference.message + " " + FirstDifference.causal-note;
+                accessible-live-region: polite;
+
+                Label {
+                    text: "First differing sample";
+                    font-size: Tokens.type-title * 1rem;
+                    accessible-role: none;
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-2;
+                    Label {
+                        text: FirstDifference.details.location;
+                        accessible-role: none;
+                    }
+                    Caption {
+                        text: FirstDifference.details.outputs;
+                        vertical-alignment: center;
+                        accessible-role: none;
+                    }
+                }
+
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: Tokens.space-6;
+                    padding-top: Tokens.space-1;
+                    SampleValue { label: "Side A"; value: FirstDifference.details.sample-a; }
+                    SampleValue { label: "Side B"; value: FirstDifference.details.sample-b; }
+                    SampleValue { label: "B − A"; value: FirstDifference.details.delta; }
+                }
+            }
+
+            FlexboxLayout {
+                alignment: start;
+                cross-axis-alignment: center;
+                spacing-horizontal: Tokens.space-2;
+                spacing-vertical: Tokens.space-1;
+
+                ActionButton {
                     text: "Select Sample";
+                    primary: true;
                     description: "Show the aligned outputs at the differing sample.";
                     clicked => { FirstDifference.jump(); }
                 }
@@ -80,11 +150,26 @@ export component FirstDifferencePanel inherits PanelCard {
                     description: "Inspect side B at this output and sample.";
                     clicked => { FirstDifference.analyze(1); }
                 }
+
+                LinkButton {
+                    text: "Scan Again";
+                    enabled: FirstDifference.can-start;
+                    quiet: true;
+                    description: "Scan the aligned outputs again.";
+                    clicked => { FirstDifference.start(); }
+                }
             }
 
-            Caption {
-                text: FirstDifference.causal-note;
-                wrap: word-wrap;
+            VerticalLayout {
+                spacing: Tokens.space-1;
+                Caption {
+                    text: FirstDifference.details.coverage;
+                    accessible-role: none;
+                }
+                Caption {
+                    text: FirstDifference.causal-note;
+                    accessible-role: none;
+                }
             }
         }
     }

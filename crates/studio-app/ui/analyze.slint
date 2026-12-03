@@ -858,6 +858,7 @@ export component AnalyzeView inherits VerticalLayout {
     }
     HorizontalLayout {
         alignment: start;
+        spacing: Tokens.space-3;
         visible: root.mismatch-return;
         height: root.mismatch-return ? self.preferred-height : 0px;
 
@@ -865,6 +866,13 @@ export component AnalyzeView inherits VerticalLayout {
             text: "Back to Compare";
             description: "Return to the comparison at its previous position.";
             clicked => { FirstDifference.return-to-compare(); }
+        }
+
+        Caption {
+            text: FirstDifference.details.handoff;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-live-region: polite;
         }
     }
 

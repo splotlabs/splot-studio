@@ -295,6 +295,16 @@ fn scan_result(rig: &Rig, vector: &Vector) -> ScanResult {
         message.contains(&format!("2 of 4 pairs in full and {COMPARED} samples")),
         "{message}"
     );
+    let details = ui.get_details();
+    assert_eq!(details.location, "Y (17, 9)");
+    assert_eq!(details.outputs, "A output 2, B output 2 (zero-based)");
+    assert_eq!(details.sample_a, vector.a.to_string());
+    assert_eq!(details.sample_b, (vector.a + 1).to_string());
+    assert_eq!(details.delta, "+1");
+    assert_eq!(
+        details.coverage,
+        format!("{COMPARED} samples compared · 2 of 4 pairs completed")
+    );
     assert!(ui.get_can_analyze_b());
     assert!(!ui.get_can_analyze_a());
     result.clone()
@@ -330,16 +340,29 @@ fn selected_sample(rig: &mut Rig, vector: &Vector) {
 }
 
 fn snapshot(rig: &Rig, vector: &Vector, workspace: &str) {
-    let (scheme, scale) = if vector.depth == 8 {
-        (ColorScheme::Light, 1.0)
+    let (scale, density) = if vector.depth == 8 {
+        (1.0, "1x")
     } else {
-        (ColorScheme::Dark, 2.0)
+        (2.0, "2x")
     };
     render(rig);
-    rig.snapshot(
+    for (scheme, appearance) in [(ColorScheme::Light, "light"), (ColorScheme::Dark, "dark")] {
+        rig.snapshot(
+            scheme,
+            scale,
+            &format!("first-difference-{workspace}-{appearance}-{density}.ppm"),
+        );
+    }
+    let (scheme, appearance) = if vector.depth == 8 {
+        (ColorScheme::Light, "light")
+    } else {
+        (ColorScheme::Dark, "dark")
+    };
+    rig.snapshot_at(
         scheme,
         scale,
-        &format!("first-difference-{}bit-{workspace}.ppm", vector.depth),
+        slint::LogicalSize::new(460.0, 680.0),
+        &format!("first-difference-{workspace}-narrow-{appearance}-{density}.ppm"),
     );
 }
 
@@ -388,6 +411,11 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
         .first_difference()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(shown.digest(), expected.identity.b.digest.as_ref());
+    render(rig);
+    assert_eq!(
+        rig.window.global::<FirstDifference>().get_details().handoff,
+        "First difference · Side B, output 2 (zero-based) · Y (17, 9)"
+    );
     snapshot(rig, vector, "analyze");
 
     send(rig, inputs, Action::Back);
