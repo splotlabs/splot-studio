@@ -801,31 +801,6 @@ fn reference_playback_releases_the_file_at_normal_end() -> TestResult {
 
 #[cfg(unix)]
 #[test]
-fn reference_playback_reports_a_changed_file_after_the_first_picture() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("reference.yuv");
-    let replacement = dir.path().join("replacement.yuv");
-    fs::copy(fixture("replacement-before/reference.yuv"), &path)?;
-    fs::copy(fixture("replacement-after/reference.yuv"), &replacement)?;
-    // Slow playback leaves time for the producer to replace the first reference.
-    let mut layout = raw_layout("layout-8bit.json")?;
-    layout.frame_rate = Some(Rational { num: 1, den: 2 });
-    let reference = external(&path, ReferenceFormat::Raw(layout));
-    let mut setup = setup(reference, 8);
-    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
-    let pair = session(&mut Inspect::spawn()?, setup)?;
-    let output = outputs(&pair, 0)?;
-    let mut preview = Inspect::spawn_mode("preview")?;
-    let generation = play_reference(&mut preview, &output[0])?;
-    fs::rename(replacement, &path)?;
-    let ended = preview.next()?;
-    assert_eq!(ended.request_id, generation);
-    assert_sample_refused(&ended.body, PictureFailure::SourceChanged);
-    Ok(())
-}
-
-#[cfg(unix)]
-#[test]
 fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("long.yuv");

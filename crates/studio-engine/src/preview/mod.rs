@@ -931,18 +931,25 @@ impl Target {
     }
 
     /// Reopens an idle reference or checks the current file.
-    fn resume(&mut self, key: &PictureTarget, context: &Context<'_>) -> Outcome<()> {
-        if let (Self::Reference(open), PictureTarget::Reference { reference, .. }) =
-            (&mut *self, key)
-        {
-            open.reader
-                .resume(reference, &|| context.superseded(), &mut |read, total| {
-                    context.progress(PictureStage::Scan, read, Some(total));
-                })
-                .map_err(|error| Stopped::from_reference(&error))
-        } else {
-            self.check()
+    fn resume(&mut self, context: &Context<'_>) -> Outcome<()> {
+        match self {
+            Self::Reference(open) => open
+                .reader
+                .resume(&|| context.superseded())
+                .map_err(|error| Stopped::from_reference(&error)),
+            _ => self.check(),
         }
+    }
+
+    /// Checks reference bytes before using a cached frame from them.
+    fn verify_cached_frame(&mut self, index: u64, context: &Context<'_>) -> Outcome<()> {
+        if let Self::Reference(reference) = self {
+            reference
+                .reader
+                .verify_record(index, &|| context.superseded())
+                .map_err(|error| Stopped::from_reference(&error))?;
+        }
+        Ok(())
     }
 
     /// Releases the decoding session, keeping the file open.
@@ -1164,7 +1171,7 @@ fn open<'a>(
 ) -> Outcome<&'a mut Entry> {
     if let Some(at) = targets.iter().position(|entry| entry.key == *target) {
         let mut entry = targets.remove(at);
-        if let Err(stopped) = entry.target.resume(target, context) {
+        if let Err(stopped) = entry.target.resume(context) {
             cache.forget(target);
             return Err(stopped);
         }
@@ -1235,6 +1242,7 @@ impl Previews {
             }
         };
         if let Some((mut header, pixels)) = self.cache.get(target, index, display) {
+            open.verify_cached_frame(index, context)?;
             header.generation = context.generation;
             header.frame_count = open.frame_count();
             open.check_document()?;
@@ -1242,9 +1250,13 @@ impl Previews {
             context.picture(header, pixels);
             return Ok(());
         }
-        let decoded = match decoded.or_else(|| self.recent.get(target, index, grain)) {
-            Some(decoded) => decoded,
-            None => open.decode_at(context, index, grain)?,
+        let decoded = if let Some(decoded) = decoded {
+            decoded
+        } else if let Some(cached) = self.recent.get(target, index, grain) {
+            open.verify_cached_frame(index, context)?;
+            cached
+        } else {
+            open.decode_at(context, index, grain)?
         };
         context.check()?;
         open.check_document()?;
@@ -1305,8 +1317,21 @@ impl Previews {
         from: u64,
         display: Display,
     ) -> Outcome<()> {
+        self.play_with(context, target, from, display, &mut |header, pixels| {
+            context.picture(header, pixels);
+        })
+    }
+
+    fn play_with(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        from: u64,
+        display: Display,
+        show: &mut dyn FnMut(PictureHeader, Vec<u8>),
+    ) -> Outcome<()> {
         let mut last = None;
-        let played = self.playback(context, target, from, display, &mut last);
+        let played = self.playback(context, target, from, display, &mut last, show);
         self.release_references();
         match played {
             Err(error @ Stopped::Unavailable(code, _))
@@ -1336,6 +1361,7 @@ impl Previews {
         from: u64,
         display: Display,
         last: &mut Option<u64>,
+        show: &mut dyn FnMut(PictureHeader, Vec<u8>),
     ) -> Outcome<()> {
         let grain = display.options.grain;
         self.recent.prepare(target, grain);
@@ -1366,7 +1392,7 @@ impl Previews {
                         render(open, index, &decoded, display, context.generation)?;
                     open.check_document()?;
                     self.recent.keep(target, grain, &decoded);
-                    context.picture(header, pixels);
+                    show(header, pixels);
                     *last = Some(index);
                 }
                 open.check_document()?;
@@ -1393,7 +1419,7 @@ impl Previews {
                 return Err(Stopped::Superseded);
             }
             open.check_document()?;
-            context.picture(header, pixels);
+            show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
         }
@@ -1621,6 +1647,63 @@ mod tests {
                 ..
             }))
         ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn playback_reports_a_reference_change_after_the_first_picture()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::{ExternalReference, ReferenceFormat};
+        use studio_domain::job::WirePath;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let replacement = directory.path().join("replacement.y4m");
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip C420 XCOLORRANGE=LIMITED\nFRAME\n\x10\x10\x10\x10\x80\x80FRAME\n\x11\x11\x11\x11\x80\x80";
+        std::fs::write(&path, bytes)?;
+        std::fs::write(&replacement, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = reference::Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let target = PictureTarget::Reference {
+            reference: Box::new(reference),
+            fingerprint: facts.fingerprint,
+            digest: Box::new(facts.digest.ok_or("Read the reference digest.")?),
+        };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut replaced = None;
+        let result = Previews::default().play_with(
+            &context,
+            &target,
+            0,
+            Display {
+                view: PictureView::Fit,
+                size: PictureBox::clamped(2, 2),
+                options: PictureOptions::default(),
+            },
+            &mut |header, pixels| {
+                assert_eq!(header.frame, 0);
+                context.picture(header, pixels);
+                replaced = Some(std::fs::rename(&replacement, &path));
+            },
+        );
+        replaced.ok_or("The first picture was not emitted.")??;
+        assert!(matches!(
+            result,
+            Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+        ));
+        assert!(shared.lock().queue.is_empty());
+        Ok(())
     }
 
     #[test]

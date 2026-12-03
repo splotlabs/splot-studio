@@ -325,19 +325,18 @@ fn run(
         file.unchanged()?;
     }
     file_b.unchanged()?;
-    let verified = (|| {
-        let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
-        if let (Some(file), Some(digest)) = (&file_a, digest_a) {
-            file.verify(&digest)?;
-        }
-        file_b.verify(&digest_b)
-    })();
-    if let Some(reader) = &reference_a {
-        reader
-            .unchanged()
-            .map_err(|error| reference_refusal(&error))?;
+    let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
+    if let (Some(file), Some(digest)) = (&file_a, digest_a) {
+        file.verify(&digest)?;
     }
-    verified?;
+    file_b.verify(&digest_b)?;
+    if let Some(reader) = &mut reference_a {
+        reader
+            .verify_contents(ended)
+            .map_err(|error| reference_refusal(&error))?;
+        // Side B must still name the verified stream after the reference hash.
+        file_b.unchanged()?;
+    }
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())
