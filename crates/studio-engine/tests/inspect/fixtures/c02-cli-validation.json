@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "command": "validate",
+  "status": "complete",
+  "result": {
+    "source": "klip-żółć-片.ivf",
+    "outcome": {
+      "kind": "validated",
+      "fingerprint": { "len": 73, "modified": [946684800, 0] },
+      "digest": {
+        "bytes": 73,
+        "sha256": "0f85478c9dd5ad50bf4b5523be73b3213c8fd10e0d5b5f1c11997a46e9d21257"
+      },
+      "validation": {
+        "schema": 2,
+        "spec_revision": "AV2 v1.0.0",
+        "strict": false,
+        "context": null,
+        "scope": "Splot checks OBU syntax and stream relationships. Per-rule execution is unavailable. These checks cover part of AV2 v1.0.0. They exclude independent decoding.",
+        "completion": { "kind": "end_of_input" },
+        "checked_obus": 3,
+        "last_checked_obu_end": 73,
+        "malformed_units": 0,
+        "finalized": true,
+        "errors": 0,
+        "warnings": 0,
+        "info": 0,
+        "finding_limit": 4096,
+        "omitted": 0
+      },
+      "policy_failed": false,
+      "retained": 0
+    },
+    "findings": []
+  }
+}

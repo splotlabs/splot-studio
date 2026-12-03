@@ -14,15 +14,13 @@ use splot_validate::{
 };
 use studio_domain::analysis::SourceDigest;
 use studio_domain::validation::{
-    Finding, Severity, VALIDATION_SCHEMA, ValidationCompletion, ValidationEvidence,
-    ValidationSettings, ValidationSummary,
+    Finding, MAX_VALIDATION_FINDINGS, Severity, VALIDATION_SCHEMA, ValidationCompletion,
+    ValidationEvidence, ValidationSettings, ValidationSummary,
 };
 
 use super::document::{Checked, HashReader, MAX_RETAINED_ELEMENTS, MAX_UNIT_BYTES, Refusal};
 
-const MAX_FINDINGS: u32 = 4096;
-
-pub(super) fn check_settings(
+pub(crate) fn check_settings(
     settings: &ValidationSettings,
 ) -> Result<Option<studio_domain::validation::ContextIdentity>, Refusal> {
     context::options(settings.external_hls.as_deref()).map(|(_, identity)| identity)
@@ -40,7 +38,7 @@ pub(super) fn validate(
         &options,
         ValidationLimits {
             max_unit_bytes: MAX_UNIT_BYTES,
-            max_diagnostics: MAX_FINDINGS as usize,
+            max_diagnostics: MAX_VALIDATION_FINDINGS as usize,
             max_obus: MAX_RETAINED_ELEMENTS as u64,
         },
         cancelled,
@@ -113,7 +111,7 @@ pub(super) fn validate(
             errors: counts.errors as u64,
             warnings: counts.warnings as u64,
             info: counts.info as u64,
-            finding_limit: MAX_FINDINGS,
+            finding_limit: MAX_VALIDATION_FINDINGS,
             omitted: total.saturating_sub(findings.len()) as u64,
         },
         findings,
@@ -143,16 +141,16 @@ mod tests {
     fn diagnostic_omission_retains_counts_and_complete_execution() -> std::io::Result<()> {
         let mut file = tempfile::tempfile()?;
         // A temporal delimiter must use the global layer. This one signals layer 5.
-        let units = MAX_FINDINGS + 2;
+        let units = MAX_VALIDATION_FINDINGS + 2;
         file.write_all(&[0x02, 0x88, 0x05].repeat(units as usize))?;
         let ValidationEvidence { summary, findings } = validate_fixture(&mut file, false)?;
         assert_eq!(summary.completion, ValidationCompletion::EndOfInput);
         assert!(summary.finalized);
         assert_eq!(summary.checked_obus, u64::from(units));
-        assert_eq!(summary.finding_limit, MAX_FINDINGS);
-        assert_eq!(findings.len(), MAX_FINDINGS as usize);
+        assert_eq!(summary.finding_limit, MAX_VALIDATION_FINDINGS);
+        assert_eq!(findings.len(), MAX_VALIDATION_FINDINGS as usize);
         assert_eq!(
-            summary.omitted + u64::from(MAX_FINDINGS),
+            summary.omitted + u64::from(MAX_VALIDATION_FINDINGS),
             summary.errors + summary.warnings + summary.info
         );
         assert!(summary.omitted >= 2);
