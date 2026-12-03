@@ -4,6 +4,7 @@
 //! First-difference evidence from the real Compare and Analyze workers.
 
 use std::cell::Cell;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
@@ -12,15 +13,18 @@ use slint::language::ColorScheme;
 use slint::private_unstable_api::re_exports::{
     AccessibleStringProperty, FocusReason, ItemRc, WindowInner,
 };
-use studio_app::compare::Input as CompareInput;
 use studio_app::compare::pictures::Input as ComparePictureInput;
+use studio_app::compare::{Input as CompareInput, Status};
+use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
 use studio_app::preview::Input as PreviewInput;
+use studio_app::session::Route;
 use studio_app::{ComparePictures, Comparison, FirstDifference, Palette};
 use studio_domain::compare::metrics::Coverage;
 use studio_domain::compare::scan::{Mismatch, ScanOutcome, ScanResult};
 use studio_domain::compare::{Position, Side};
 use studio_domain::preview::{GrainPolicy, PictureBox, SamplePlane, SamplePoint};
+use studio_domain::protocol::Event;
 
 use super::{
     ANSWER_TIMEOUT, AppWindow, ComponentHandle, Input, Intent, Key, MinimalSoftwareWindow, Rig,
@@ -210,7 +214,6 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
 }
 
 fn scan_result(rig: &Rig, vector: &Vector) -> ScanResult {
-    use studio_app::compare::Status;
     use studio_domain::compare::AlignmentBasis;
 
     let result = rig
@@ -346,6 +349,46 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     selected_sample(rig, vector);
 }
 
+fn wait_delivery<T>(rig: &mut Rig, select: impl Fn(Route, &Delivery) -> Option<T>) -> T {
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        let result = select(route, &delivery);
+        rig.session.deliver(route, delivery, Instant::now());
+        if let Some(result) = result {
+            return result;
+        }
+    }
+}
+
+fn release_reference(rig: &mut Rig) {
+    // A fresh sample identifies the current preview worker. Older workers can
+    // send their exit notices after Compare has started a new preview.
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 0,
+        y: 0,
+    };
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Sample(Some(point.x), Some(point.y)));
+    let spawn = wait_delivery(rig, |route, delivery| match (route, delivery) {
+        (Route::ComparePictures(spawn), Delivery::Event(envelope)) if matches!(&envelope.body, Event::CompareSample { point: read, .. } if *read == point) => {
+            Some(spawn)
+        }
+        _ => None,
+    });
+    rig.session
+        .compare_input(CompareInput::Close, Instant::now());
+    assert!(!rig.session.comparing_pictures());
+    // Ended follows the OS process wait. Windows releases the file handle by then.
+    wait_delivery(rig, |route, delivery| {
+        (matches!(route, Route::ComparePictures(id) if id == spawn)
+            && matches!(delivery, Delivery::Ended(_)))
+        .then_some(())
+    });
+}
+
 fn save_and_reopen(
     rig: &mut Rig,
     scratch: &Scratch,
@@ -366,8 +409,7 @@ fn save_and_reopen(
 
     let file = scratch.0.join("mismatch.json");
     ok(rig.save(&file));
-    rig.session
-        .compare_input(CompareInput::Close, Instant::now());
+    release_reference(rig);
     ok(rig.open_file(&file));
     assert!(rig.session.first_difference().is_none());
     rig.settle(
@@ -394,16 +436,33 @@ fn save_and_reopen(
         );
     }
 
+    release_reference(rig);
     let mut changed = vector.raw.to_vec();
     changed[0] += 1;
-    ok(fs::write(raw, changed));
+    let modified = ok(ok(fs::metadata(raw)).modified());
+    let mut replacement = ok(fs::File::create(raw));
+    ok(replacement.write_all(&changed));
+    ok(replacement.set_modified(modified));
+    drop(replacement);
     let loaded = ok(rig.open_file(&file));
-    assert_eq!(loaded.refused, 1);
-    rig.settle(
-        "the rejected changed reference",
-        ANSWER_TIMEOUT,
-        |session| !session.comparing(),
-    );
+    // The path remains valid. The worker must read the new content before it rejects the evidence.
+    assert_eq!(loaded.refused, 0);
+    rig.compared("the replacement reference identity");
+    let Status::Ready(compared) = rig.session.compare().status() else {
+        unreachable!("The replacement has a valid layout");
+    };
+    let actual = compared.identity().unwrap_or_else(|| unreachable!());
+    let before = result
+        .identity
+        .a
+        .digest
+        .as_ref()
+        .unwrap_or_else(|| unreachable!());
+    let after = actual.a.digest.as_ref().unwrap_or_else(|| unreachable!());
+    assert_eq!(result.identity.a.fingerprint, actual.a.fingerprint);
+    assert_eq!(before.bytes, after.bytes);
+    assert_ne!(before.sha256, after.sha256);
+    assert_eq!(result.identity.b.digest, actual.b.digest);
     render(rig);
     assert!(rig.session.first_difference().is_none());
     assert!(!rig.window.global::<FirstDifference>().get_can_jump());
