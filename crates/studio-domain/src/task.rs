@@ -28,8 +28,21 @@ pub struct TaskReport<T> {
     pub command: String,
     /// Completion, delivery and exit policy.
     pub status: TaskStatus,
+    /// What the engine confirmed about the requested output when publication failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publication_failure: Option<PublicationFailure>,
     /// The evidence, in the schema for this command.
     pub result: T,
+}
+
+/// What the engine confirmed about an output after publication failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PublicationFailure {
+    /// The engine did not confirm installation. The destination can exist.
+    InstallationUnconfirmed,
+    /// The engine installed the file and could not sync its parent directory.
+    DirectorySyncFailed,
 }
 
 /// Completion and policy status for a task.
@@ -44,6 +57,10 @@ pub enum TaskStatus {
     Partial,
     /// The engine cannot process this input or use the requested context.
     Unsupported,
+    /// The inputs or the baseline cannot be compared.
+    Incomparable,
+    /// The requested baseline file does not exist.
+    MissingBaseline,
     /// The user interrupted the task or its delivery.
     Cancelled,
     /// The environment, input reader or worker failed.
@@ -74,7 +91,8 @@ impl TaskStatus {
             Self::UsageError => 2,
             Self::PolicyFailed => 3,
             Self::Partial => 4,
-            Self::Unsupported => 5,
+            Self::Unsupported | Self::Incomparable => 5,
+            Self::MissingBaseline => 6,
             Self::Cancelled => 130,
         }
     }
