@@ -483,10 +483,23 @@ impl Compare {
             grain,
             format,
         });
-        let Some(Pair::Ready(previous)) = self.pair.take_if(|pair| matches!(pair, Pair::Ready(_)))
+        let checking = self.checking();
+        let Some(
+            Pair::Ready(previous)
+            | Pair::Checking {
+                session: previous, ..
+            },
+        ) = self
+            .pair
+            .take_if(|pair| matches!(pair, Pair::Ready(_) | Pair::Checking { .. }))
         else {
             return self.pick_reference(reference);
         };
+        if checking {
+            self.notice = None;
+            self.notice_is_check = false;
+            self.changed_during_check = false;
+        }
         let mut setup = ComparisonSetup::new(reference, previous.setup.b.clone());
         setup.grain = previous.setup.grain;
         if let (Reference::External(previous_reference), Reference::External(new_reference)) =
@@ -859,8 +872,12 @@ impl Compare {
                     self.replacement = None;
                     self.set_reference_draft(None);
                 }
-                // A dropped job already says what changed.
-                if self.expected.is_some() && self.expected != identity && self.notice.is_none() {
+                // A replacement has a new identity by choice. A dropped job already says what changed.
+                if !replacing
+                    && self.expected.is_some()
+                    && self.expected != identity
+                    && self.notice.is_none()
+                {
                     self.notice = Some(
                         "A file or the codec changed after Studio saved this comparison. \
                          Earlier results for it do not apply."

@@ -1518,6 +1518,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("the replaced reference");
     assert_ne!(rig.session().identity(), before);
+    assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(
         rig.session().setup.basis,
         AlignmentBasis::AssumedOffset { offset: -1 }
@@ -1566,6 +1567,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     rig.settle("Y4M reference setup", ANSWER_TIMEOUT, |_| true);
     rig.global().invoke_import_reference(false, 1, "".into());
     rig.compared("Y4M reference replacement");
+    assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
     assert_eq!(
         rig.session().alignment().map(|mapping| mapping.matched()),
