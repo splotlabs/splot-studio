@@ -290,6 +290,33 @@ class StableReleaseTests(unittest.TestCase):
                 release.publish()
             api.assert_not_called()
 
+    def test_new_draft_and_promotion_use_the_same_reviewed_body(self):
+        body = ("-f", f"name={RELEASE_NAME}", "-f", f"body={RELEASE_BODY}")
+        with patch.object(release, "check_operator"), \
+             patch.object(release, "release_ref", return_value=TAG), \
+             patch.object(release, "check_commit", return_value=COMMIT), \
+             patch.object(release, "check_gates"), \
+             patch.object(release, "contracts", return_value=[]), \
+             patch.object(release, "check_candidate", return_value=FILES), \
+             patch.object(release, "pages", side_effect=[[], [DRAFT]]), \
+             patch.object(release, "upload_draft"), \
+             patch.object(release, "check_remote"), \
+             patch.object(release, "assert_draft"), \
+             patch.object(release, "api", side_effect=[DRAFT, {**DRAFT, "draft": False}]) as api, \
+             patch.object(release, "summarize"):
+            release.publish()
+
+        draft, promotion = api.call_args_list
+        self.assertEqual(draft.args, (
+            f"{release.API}/releases", "--method", "POST",
+            "-f", f"tag_name={TAG}", "-f", f"target_commitish={COMMIT}",
+            *body, "-F", "draft=true", "-F", "prerelease=false", "-f", "make_latest=false",
+        ))
+        self.assertEqual(promotion.args, (
+            f"{release.API}/releases/13", "--method", "PATCH",
+            *body, "-F", "draft=false", "-f", "make_latest=true",
+        ))
+
     def test_checks_lightweight_tag_without_peeling_an_object(self):
         with patch.object(release, "head", return_value=COMMIT), \
              patch.object(release, "command", return_value=""), \
