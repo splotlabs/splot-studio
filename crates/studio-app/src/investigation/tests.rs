@@ -254,7 +254,7 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
     };
     let text = report_with(&result);
     for expected in [
-        "Output A 0, output B 0. Plane Y (1, 1).",
+        "Output A 0, output B 0 (zero-based). Plane Y (1, 1).",
         "A 316. B 317. Delta (B minus A) +1.",
         "compared 4 sample pairs and completed 0 of 4 matched output pairs.",
         "Scope includes 4 rows, 0 outputs only in A and 0 outputs only in B.",
