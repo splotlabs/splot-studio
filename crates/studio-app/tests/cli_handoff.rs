@@ -28,7 +28,9 @@ use studio_domain::compare::baseline::{CoveragePolicy, Regression, Threshold};
 use studio_domain::compare::metrics::{Coverage, MetricRange};
 use studio_domain::compare::task::MetricResult;
 use studio_domain::protocol::BuildIdentity;
-use studio_domain::task::{TaskReport, TaskStatus, ValidateOutcome, ValidateResult};
+use studio_domain::task::{
+    PublicationFailure, TaskReport, TaskStatus, ValidateOutcome, ValidateResult,
+};
 use studio_domain::validation::ValidationCompletion;
 
 #[path = "../../studio-engine/tests/common/metric_vector.rs"]
@@ -374,6 +376,10 @@ fn check_publication_failures(
     let (validation, regression) = redirected;
     let report: TaskReport<ValidateResult> = ok(serde_json::from_slice(&ok(fs::read(validation))));
     assert_eq!(report.status, TaskStatus::InfrastructureFailure);
+    assert_eq!(
+        report.publication_failure,
+        Some(PublicationFailure::InstallationUnconfirmed)
+    );
     assert_eq!(report.result.status(), TaskStatus::Complete);
 
     open(session, window, validation);
@@ -385,18 +391,27 @@ fn check_publication_failures(
         "{summary}"
     );
     assert!(
+        summary.contains("The CLI could not confirm that it installed the file."),
+        "{summary}"
+    );
+    assert!(
         summary.contains("Reached end of input. Checked 3 OBUs."),
         "{summary}"
     );
 
     let report: TaskReport<MetricResult> = ok(serde_json::from_slice(&ok(fs::read(regression))));
     assert_eq!(report.status, TaskStatus::InfrastructureFailure);
+    assert_eq!(
+        report.publication_failure,
+        Some(PublicationFailure::InstallationUnconfirmed)
+    );
     assert_eq!(report.result.status(), TaskStatus::PolicyFailed);
     open(session, window, regression);
     assert!(!panel.get_status_problem());
     let summary = panel.get_result_summary();
     for text in [
         "Regress · Infrastructure failure",
+        "The CLI could not confirm that it installed the file.",
         "Recorded baseline decision: Metric regression.",
         "All · SSE 1 · 12288 samples",
     ] {

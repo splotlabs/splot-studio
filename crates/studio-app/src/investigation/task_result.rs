@@ -12,8 +12,8 @@ use serde::Deserialize;
 use studio_domain::analysis::{ScanOutcome, SourceDigest};
 use studio_domain::compare::metrics::{MetricRow, PictureFormat};
 use studio_domain::task::{
-    AnalyzeResult, MAX_TASK_REPORT_BYTES, TASK_REPORT_SCHEMA, TaskReport, TaskStatus,
-    ValidateOutcome, ValidateResult,
+    AnalyzeResult, MAX_TASK_REPORT_BYTES, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport,
+    TaskStatus, ValidateOutcome, ValidateResult,
 };
 use studio_domain::validation::{
     ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, Severity, VALIDATION_SCHEMA,
@@ -51,6 +51,7 @@ struct TaskFile<T> {
     codec_revision: String,
     command: String,
     status: TaskStatus,
+    publication_failure: Option<PublicationFailure>,
     result: T,
     notes: Option<String>,
 }
@@ -99,9 +100,13 @@ fn decode<T: serde::de::DeserializeOwned>(
         codec_revision,
         command,
         status,
+        publication_failure,
         result,
         notes,
     } = serde_json::from_slice(bytes)?;
+    if publication_failure.is_some() && status != TaskStatus::InfrastructureFailure {
+        return Err(FileError::Result("an inconsistent publication failure"));
+    }
     if !valid_revision(&codec_revision)
         || studio_build_commit
             .as_deref()
@@ -127,6 +132,7 @@ fn decode<T: serde::de::DeserializeOwned>(
         codec_revision,
         command,
         status,
+        publication_failure,
         result,
     };
     let mut imported = import(report)?;
@@ -172,7 +178,18 @@ impl Imported {
         report: TaskReport<T>,
         result: impl FnOnce(T) -> Result<(String, Vec<Source>, Evidence), FileError>,
     ) -> Result<Self, FileError> {
-        let (summary, sources, evidence) = result(report.result)?;
+        let (mut summary, sources, evidence) = result(report.result)?;
+        if let Some(failure) = report.publication_failure {
+            let text = match failure {
+                PublicationFailure::InstallationUnconfirmed => {
+                    "The CLI could not confirm that it installed the file.\n"
+                }
+                PublicationFailure::DirectorySyncFailed => {
+                    "The CLI installed the file. The directory sync failed.\n"
+                }
+            };
+            summary.insert_str(0, text);
+        }
         let selected = match &evidence {
             Evidence::Metrics { rows, .. } if report.command == "regress" => {
                 rows.iter().position(|row| row.sse != [0; 3]).unwrap_or(0)
