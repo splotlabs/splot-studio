@@ -323,9 +323,9 @@ impl<'a> Metadata<'a> {
                 measured,
                 completion,
                 failure,
-                // The engine checks both inputs also after a stop. A failure can be
-                // the failure of that check.
-                inputs_verified: matches!(report.end, MetricEnd::Complete | MetricEnd::Cancelled),
+                // A stop before the first row can leave the inputs unchecked.
+                inputs_verified: matches!(report.end, MetricEnd::Complete)
+                    || (measured != 0 && matches!(report.end, MetricEnd::Cancelled)),
                 scope: scope(request, measured, Some(report.end)),
             },
             aggregate: Values::of(report.rows, format),

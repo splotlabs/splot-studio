@@ -143,6 +143,8 @@ struct Reading {
     /// The bytes read of each stream and its size, as the engine last sent them.
     progress: [Option<(u64, u64)>; 2],
     codec_revision: Option<String>,
+    /// Facts to match when Studio reads the replacement reference again.
+    reference_before_check: Option<SideFacts>,
     /// The one side that a change of its operating point reads again.
     again: Option<Side>,
 }
@@ -397,8 +399,7 @@ impl Compare {
             self.pair = Some(Pair::Ready(session));
             return Vec::new();
         };
-        let requests = [self.next_request + 1, self.next_request + 2];
-        self.next_request += 2;
+        let requests = self.request_ids();
         self.notice =
             Some("Studio reads both files again to check that they did not change.".into());
         self.notice_is_check = true;
@@ -410,6 +411,7 @@ impl Compare {
                 facts: [None, None],
                 progress: [None, None],
                 codec_revision: None,
+                reference_before_check: None,
                 again: None,
             }),
             session,
@@ -581,6 +583,12 @@ impl Compare {
         }
     }
 
+    fn request_ids(&mut self) -> [u64; 2] {
+        let requests = [self.next_request + 1, self.next_request + 2];
+        self.next_request += 2;
+        requests
+    }
+
     fn read(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
         let inputs = setup
@@ -588,14 +596,14 @@ impl Compare {
             .and_then(|a| Ok((a, setup.describe(Side::B)?)));
         match inputs {
             Ok((a, b)) => {
-                let requests = [self.next_request + 1, self.next_request + 2];
-                self.next_request += 2;
+                let requests = self.request_ids();
                 self.pair = Some(Pair::Reading(Box::new(Reading {
                     setup,
                     requests,
                     facts: [None, None],
                     progress: [None, None],
                     codec_revision: None,
+                    reference_before_check: None,
                     again: None,
                 })));
                 vec![Effect::Read(vec![(requests[0], a), (requests[1], b)])]
@@ -641,14 +649,15 @@ impl Compare {
         let mut facts = [Some(session.a.clone()), Some(session.b.clone())];
         facts[at] = None;
         // Two ids, as for any read. The side that is not read again sends none.
-        let requests = [self.next_request + 1, self.next_request + 2];
-        self.next_request += 2;
+        let codec_revision = Some(session.codec_revision.clone());
+        let requests = self.request_ids();
         let reading = Reading {
             setup,
             requests,
             facts,
             progress: [None, None],
-            codec_revision: Some(session.codec_revision.clone()),
+            codec_revision,
+            reference_before_check: None,
             again: Some(side),
         };
         self.pair = Some(Pair::Reading(Box::new(reading)));
@@ -742,6 +751,11 @@ impl Compare {
 
     /// The inspect process could not start or ended while it read.
     pub(crate) fn interrupted(&mut self, detail: &str) -> Vec<Effect> {
+        if self.importing_reference() {
+            return self.fail(format!(
+                "The engine stopped during the reference import. {detail}"
+            ));
+        }
         if self.unchecked(&format!("The engine stopped. {detail}")) {
             Vec::new()
         } else if self.reading() {
@@ -768,6 +782,13 @@ impl Compare {
                 codec_revision,
                 facts,
             } => {
+                if reading.reference_before_check.is_some()
+                    && reading.codec_revision.as_ref() != Some(&codec_revision)
+                {
+                    return self.fail(
+                        "The codec revision changed during import. Start the import again.".into(),
+                    );
+                }
                 reading.facts[at] = Some(*facts);
                 reading.codec_revision = Some(codec_revision);
                 self.dirty = true;
@@ -793,6 +814,20 @@ impl Compare {
         }
     }
 
+    /// Reads the reference again after side B. The accepted pair stays active.
+    fn confirm_reference(&mut self, mut reading: Box<Reading>) -> Vec<Effect> {
+        let describe = match reading.setup.describe(Side::A) {
+            Ok(describe) => describe,
+            Err(refusal) => return self.fail(refusal.to_string()),
+        };
+        reading.reference_before_check = reading.facts[0].take();
+        reading.requests = self.request_ids();
+        reading.progress = [None, None];
+        let request = reading.requests[0];
+        self.pair = Some(Pair::Reading(reading));
+        vec![Effect::Read(vec![(request, describe)])]
+    }
+
     /// Makes the session once both sides are read.
     fn resolve(&mut self) -> Vec<Effect> {
         let reading = match self.pair.take() {
@@ -803,16 +838,37 @@ impl Compare {
                 return Vec::new();
             }
         };
+        let replacing = self.importing_reference();
+        if replacing
+            && reading.reference_before_check.is_none()
+            && matches!(reading.facts, [Some(_), Some(_)])
+        {
+            return self.confirm_reference(reading);
+        }
         let Reading {
-            mut setup,
+            setup,
             facts: [Some(a), Some(b)],
             codec_revision: Some(codec_revision),
+            reference_before_check,
             ..
         } = *reading
         else {
             self.pair = Some(Pair::Reading(reading));
             return Vec::new();
         };
+        if reference_before_check.is_some_and(|previous| previous != a) {
+            return self.fail("The reference changed during import. Select it again.".into());
+        }
+        self.accept_read(setup, codec_revision, a, b)
+    }
+
+    fn accept_read(
+        &mut self,
+        mut setup: ComparisonSetup,
+        codec_revision: String,
+        a: SideFacts,
+        b: SideFacts,
+    ) -> Vec<Effect> {
         let replacing = self.importing_reference();
         if replacing {
             self.notice = None;

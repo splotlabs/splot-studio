@@ -49,7 +49,7 @@ use studio_domain::compare::{
     DomainProperty, Position, Side,
 };
 use studio_domain::preview::GrainPolicy;
-use studio_domain::protocol::BuildIdentity;
+use studio_domain::protocol::{BuildIdentity, Event};
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -1529,6 +1529,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     );
     let lines = rig.sample(17, 9);
     assert_eq!(lines[1], "A = 75 (8 bits), output 2");
+    changed_reference_during_import(rig, scratch, layout, &mut bytes);
 
     // A valid JSON descriptor with an inconsistent stride must fail in the worker.
     let saved = rig.session.compare().saved();
@@ -1594,6 +1595,70 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Changes the candidate after its first describe, before the app receives side B.
+fn changed_reference_during_import(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    layout: &str,
+    bytes: &mut [u8],
+) {
+    let path = scratch.media("reference-changed-during-import.yuv");
+    fs::write(&path, &*bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    let modified = fs::metadata(&path)
+        .and_then(|metadata| metadata.modified())
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let accepted = rig.session.compare().saved();
+    let position = rig.session.compare_position();
+
+    rig.picks.push_back(path.clone());
+    rig.global().invoke_pick_reference();
+    rig.settle("setup for the candidate", ANSWER_TIMEOUT, |_| true);
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    for input in rig.inputs.borrow_mut().drain(..) {
+        rig.session.compare_input(input, Instant::now());
+    }
+
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let (route, delivery) = rig
+            .rx
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .unwrap_or_else(|e| unreachable!("The first candidate read did not finish. {e}"));
+        let read_candidate = matches!(route, Route::Compare(_))
+            && matches!(&delivery, Delivery::Event(event) if matches!(
+                &event.body,
+                Event::CompareDescribed { facts, .. }
+                    if facts.fingerprint.len == bytes.len() as u64
+            ));
+        rig.session.deliver(route, delivery, Instant::now());
+        if read_candidate {
+            break;
+        }
+    }
+    assert!(rig.session.compare().importing_reference());
+    assert_eq!(rig.session.compare().saved(), accepted);
+
+    bytes[0] ^= 1;
+    fs::write(&path, &*bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::File::options()
+        .write(true)
+        .open(&path)
+        .and_then(|file| file.set_times(fs::FileTimes::new().set_modified(modified)))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    rig.settle("the candidate changed before commit", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert_eq!(rig.global().get_state(), CompareState::Ready);
+    assert_eq!(
+        rig.global().get_reference_error(),
+        "The reference changed during import. Select it again."
+    );
+    assert_eq!(rig.session.compare().saved(), accepted);
+    assert_eq!(rig.session.compare_position(), position);
+    rig.global().invoke_cancel_reference();
+    rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
 /// Enters a layout in the compiled setup and submits it after Focus Viewer.

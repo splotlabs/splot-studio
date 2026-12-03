@@ -12,9 +12,9 @@
 //!
 //! Each input must still have the fingerprint and the digest from the
 //! comparison. An older encode source can have only a fingerprint. When
-//! the user stops a measurement, the worker still checks the input files.
-//! The worker discards rows from an input that changed. When the process
-//! ends, the worker stops without a terminal answer.
+//! the user stops during reference preflight, the worker keeps no rows.
+//! The worker still checks the inputs for rows already measured. When the
+//! process ends, the worker sends no terminal event.
 //!
 //! The process keeps the rows of its newest measurement for the report.
 
@@ -24,7 +24,7 @@ mod scan;
 use std::fs::File;
 use std::io::{self, BufReader, Read, Write};
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
 use std::time::Instant;
 
@@ -140,7 +140,7 @@ impl Archive {
                 let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
                 let measured = measure(
                     &request,
-                    &|| shared.cancelled(operation),
+                    &|| shared.stopped() || stop.load(Ordering::Relaxed),
                     &|| shared.stopped(),
                     &stop,
                     &mut |first, rows| {
@@ -263,7 +263,7 @@ pub(super) fn measure(
             rows.clear();
             MetricEnd::Failed { code, message }
         }
-        // `run` verified the inputs before it reports a stop.
+        // A stop during reference preflight has no rows. Later stops retain only verified rows.
         Err(Refusal {
             code: AnalysisFailure::Cancelled,
             ..
@@ -324,9 +324,8 @@ fn read_pairs(
     let mut file_a = VerifiedFile::open(Side::A, &identity.a)?;
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
-    // A measurement still checks the files after cancellation. A scan can
-    // stop reading immediately because it keeps no evidence after cancellation.
-    let mut reference_a = open_reference(request, ended)?;
+    // Reference preflight holds no rows to verify after a stop.
+    let mut reference_a = open_reference(request, cancelled)?;
     let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
     let mut hashed_b = file_b.hashed(ended);
     let outcome = pairs(
@@ -375,11 +374,11 @@ fn read_pairs(
     }
 }
 
-/// Verifies the full reference even if the user stopped measuring before the first pair.
-/// Keep the reader open until the stream's unread bytes have been checked too.
+/// Verifies the reference before reading the first pair. Keep the reader
+/// open until the stream's unread bytes have been checked too.
 fn open_reference(
     request: &MetricRequest,
-    ended: &dyn Fn() -> bool,
+    cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<reference::Reader>, Refusal> {
     let input = &request.identity.a;
     let DescribeInput::Reference { reference } = &input.input else {
@@ -394,7 +393,7 @@ fn open_reference(
     let reader = reference::Reader::open(
         reference,
         Some((input.fingerprint, digest)),
-        ended,
+        cancelled,
         &mut |_, _| {},
     )
     .map_err(|error| reference_refusal(&error))?;
