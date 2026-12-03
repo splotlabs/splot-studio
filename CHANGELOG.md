@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0](https://github.com/splotlabs/splot-studio/compare/v0.1.0...v0.2.0) - 2026-12-03
+
+### Added
+
+- *(release)* prepare Studio releases with release-plz ([#241](https://github.com/splotlabs/splot-studio/pull/241)) ([#249](https://github.com/splotlabs/splot-studio/pull/249))
+- *(engine)* add analyze and validate CLI commands ([#356](https://github.com/splotlabs/splot-studio/pull/356))
+
+### Fixed
+
+- *(test)* wait for the journal file before blocking writes ([#359](https://github.com/splotlabs/splot-studio/pull/359))
+- *(release)* track shipped build notes and Cargo release profiles ([#243](https://github.com/splotlabs/splot-studio/pull/243)) ([#250](https://github.com/splotlabs/splot-studio/pull/250))
+
+### Other
+
+- *(engine)* use the Splot v0.2.0 release tag ([#253](https://github.com/splotlabs/splot-studio/pull/253))
+
 ## [0.1.0](https://github.com/splotlabs/splot-studio/releases/tag/v0.1.0) - 2026-12-03
 
 See the [Studio 0.1.0 release notes](https://github.com/splotlabs/splot-studio/blob/v0.1.0/docs/release/RELEASE-NOTES-0.1.0.md).
