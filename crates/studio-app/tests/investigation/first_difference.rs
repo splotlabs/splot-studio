@@ -366,6 +366,43 @@ fn snapshot(rig: &Rig, vector: &Vector, workspace: &str) {
     );
 }
 
+fn check_narrow_toolbar(rig: &Rig) {
+    let native = rig.window.window();
+    let size = native.size();
+    native.set_size(slint::LogicalSize::new(460.0, 680.0));
+    let pictures = rig.window.global::<ComparePictures>();
+    let zoom = Rc::new(Cell::new(None));
+    pictures.on_choose_zoom({
+        let zoom = zoom.clone();
+        move |index| zoom.set(Some(index))
+    });
+    for label in ["Fit", "Actual pixels (1:1)", "Focus Viewer"] {
+        let item = accessible_button(rig, label);
+        let bounds = item.geometry();
+        let left = item.map_to_window(bounds.origin).x;
+        assert!(left >= 0.0 && left + bounds.size.width <= 460.0, "{label}");
+    }
+
+    let tab_from_zoom_in = |steps| {
+        let item = accessible_button(rig, "+");
+        WindowInner::from_pub(native).set_focus_item(&item, true, FocusReason::TabNavigation);
+        for _ in 0..steps {
+            rig.press(Key::Tab);
+        }
+        rig.press(Key::Return);
+    };
+    tab_from_zoom_in(1);
+    assert_eq!(zoom.take(), Some(0), "Fit");
+    tab_from_zoom_in(2);
+    assert_eq!(zoom.take(), Some(1), "Actual pixels (1:1)");
+    tab_from_zoom_in(3);
+    assert!(pictures.get_focus_viewer());
+    rig.press(Key::Escape);
+    assert!(!pictures.get_focus_viewer());
+    pictures.on_choose_zoom(|_| {});
+    native.set_size(size);
+}
+
 fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     rig.session
         .compare_pictures_input(ComparePictureInput::Zoom(2));
@@ -377,6 +414,7 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     selected_sample(rig, vector);
     let view = rig.session.compare_pictures().saved_view();
     snapshot(rig, vector, "compare");
+    check_narrow_toolbar(rig);
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
     rig.session.preview_input(PreviewInput::Resized {
