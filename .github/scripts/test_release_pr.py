@@ -1,10 +1,14 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
+import os
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_pr import edited_by_reviewer, external_packages, open_release_pr, pr_state
+from release_pr import edited_by_reviewer, external_packages, open_release_pr, pr_state, update_draft
 
 
 REPOSITORY = "splotlabs/splot-studio"
@@ -12,9 +16,9 @@ APP = "splotlabs-release-automation[bot]"
 PR = {
     "number": 43,
     "draft": True,
-    "base": {"ref": "main"},
+    "base": {"ref": "main", "repo": {"full_name": REPOSITORY}},
     "head": {"ref": "release-plz-test", "sha": "candidate", "repo": {"full_name": REPOSITORY}},
-    "user": {"login": APP},
+    "user": {"login": APP, "type": "Bot"},
 }
 
 
@@ -64,6 +68,90 @@ checksum = "{checksum}"
             self.assertNotEqual(baseline, external_packages(template.format(
                 workspace="0.2.0", revision=revision, checksum=checksum,
             )))
+
+
+class DraftBranchTests(unittest.TestCase):
+    def test_creates_refreshes_and_preserves_a_racing_commit(self):
+        def git(*args):
+            return subprocess.check_output(["git", *args], text=True).strip()
+
+        def run(args, **kwargs):
+            self.assertEqual(args[0], "git")
+            if "push" in args and competing_commit:
+                native_run(["git", "push", "--quiet", "origin", f"{competing_commit[0]}:{ref}"],
+                           check=True)
+                kwargs["stderr"] = subprocess.PIPE
+            return native_run(args, **kwargs)
+
+        with TemporaryDirectory() as directory:
+            self.addCleanup(os.chdir, Path.cwd())
+            os.chdir(directory)
+            git("init", "--quiet", "--initial-branch=main")
+            git("config", "user.name", "Fixture")
+            git("config", "user.email", "fixture@example.invalid")
+            with TemporaryDirectory() as remote:
+                git("init", "--quiet", "--bare", remote)
+                git("remote", "add", "origin", remote)
+                for name in ("Cargo.toml", "Cargo.lock", "CHANGELOG.md"):
+                    Path(name).write_text("baseline\n")
+                git("add", ".")
+                git("commit", "--quiet", "-m", "baseline")
+                git("push", "--quiet", "origin", "main")
+                first_main = git("rev-parse", "HEAD")
+                Path("CHANGELOG.md").write_text("first draft\n")
+                native_run = subprocess.run
+                native_output = subprocess.check_output
+                edits = []
+                competing_commit = []
+                ref = "refs/heads/release-plz-1-1"
+
+                def capture(args, **kwargs):
+                    if tuple(args[:2]) == ("gh", "api"):
+                        if args[2].startswith("users/"):
+                            return "100"
+                        edits.append(args)
+                        return "https://example.invalid/pull/43"
+                    return native_output(args, **kwargs)
+
+                with (patch.dict(os.environ, {"GITHUB_RUN_ID": "1", "GITHUB_RUN_ATTEMPT": "1"}),
+                      patch("release_pr.subprocess.run", side_effect=run),
+                      patch("release_pr.subprocess.check_output", side_effect=capture),
+                      patch("release_pr.open_release_pr", return_value=None) as current):
+                    update_draft(REPOSITORY, APP, None, first_main, "chore: release v0.2.0")
+                    self.assertIn("draft=true", edits[0])
+                    first_draft = git("ls-remote", "origin", ref).split()[0]
+                    self.assertEqual(git("rev-parse", f"{first_draft}^1"), first_main)
+
+                    git("restore", "--source=HEAD", "--staged", "--worktree", "CHANGELOG.md")
+                    Path("product").write_text("new main input\n")
+                    git("add", "product")
+                    git("commit", "--quiet", "-m", "product change")
+                    git("push", "--quiet", "origin", "main")
+                    main = git("rev-parse", "HEAD")
+                    Path("CHANGELOG.md").write_text("refreshed draft\n")
+                    pr = {**PR, "title": "chore: release v0.2.0",
+                          "head": {**PR["head"], "ref": ref.removeprefix("refs/heads/"), "sha": first_draft}}
+                    current.return_value = pr
+                    update_draft(REPOSITORY, APP, pr, main, "chore: release v0.2.0")
+                    refreshed = git("ls-remote", "origin", ref).split()[0]
+                    self.assertEqual(git("rev-list", "--parents", "-1", refreshed).split()[1:],
+                                     [first_draft, main])
+                    self.assertEqual(git("diff", "--name-only", main, refreshed), "CHANGELOG.md")
+                    self.assertEqual(len(edits), 1)
+                    self.assertEqual(git("show", f"{refreshed}:product"), "new main input")
+
+                    current.return_value = {**pr, "head": {**pr["head"], "sha": refreshed}}
+                    update_draft(REPOSITORY, APP, current.return_value, main, "chore: release v0.2.0")
+                    self.assertEqual(git("ls-remote", "origin", ref).split()[0], refreshed)
+                    self.assertEqual(len(edits), 1)
+                    Path("CHANGELOG.md").write_text("concurrent draft\n")
+                    competing_commit.append(git("commit-tree", git("rev-parse", f"{refreshed}^{{tree}}"),
+                                                "-p", refreshed, "-m", "reviewer edit"))
+                    with self.assertRaises(subprocess.CalledProcessError) as rejected:
+                        update_draft(REPOSITORY, APP, current.return_value, main, "chore: release v0.2.0")
+                    self.assertIn(b"non-fast-forward", rejected.exception.stderr)
+                    self.assertEqual(git("ls-remote", "origin", ref).split()[0], competing_commit[0])
+                os.chdir("..")
 
 
 if __name__ == "__main__":

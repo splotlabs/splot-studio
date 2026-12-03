@@ -13,7 +13,6 @@ semver_check = false
 # In 0.x, fixes increase the patch version. Features and breaking changes increase the minor version.
 features_always_increment_minor = true
 pr_branch_prefix = "release-plz-"
-pr_draft = true
 
 [[package]]
 name = "studio-app"

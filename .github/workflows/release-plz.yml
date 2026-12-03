@@ -69,6 +69,7 @@ jobs:
       - name: Maintain the release PR
         if: steps.baseline.outputs.run == 'true'
         env:
+          GIT_TERMINAL_PROMPT: "0"
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           EXPECTED_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
           GH_TOKEN: ${{ steps.app.outputs.token }}
