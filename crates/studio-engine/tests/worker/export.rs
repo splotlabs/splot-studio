@@ -403,7 +403,11 @@ fn y4m_reopens_with_reference_samples_and_declared_geometry() -> TestResult {
 }
 
 fn ivf_timing(ticks: [u64; 4]) -> Answer<Vec<u8>> {
-    let mut bytes = IVF_10.to_vec();
+    retime_ivf(IVF_10, ticks)
+}
+
+fn retime_ivf(source: &[u8], ticks: [u64; 4]) -> Answer<Vec<u8>> {
+    let mut bytes = source.to_vec();
     let mut start = 32;
     for tick in ticks {
         let size = u32::from_le_bytes(bytes[start..][..4].try_into()?);
@@ -471,6 +475,138 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
     assert_eq!(header.frame_rate, (24_000, 1001));
     assert_eq!((frames, hash), (4, sha(ref_10)));
     Ok(())
+}
+
+#[test]
+fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::{
+        Clock, DescribeInput, ExternalReference, RawReferenceLayout, ReferenceFormat,
+    };
+
+    const SOURCE: &[u8] = include_bytes!(
+        "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
+    );
+    const RATE: Rational = Rational { num: 24, den: 1 };
+
+    let dir = tempfile::tempdir()?;
+    for (name, stream, rate) in [
+        ("fixed", SOURCE.to_vec(), Some(RATE)),
+        ("variable", retime_ivf(SOURCE, [0, 1, 3, 4])?, None),
+        ("later", retime_ivf(SOURCE, [1, 2, 3, 4])?, None),
+    ] {
+        let source = input(dir.path(), &format!("{name}.ivf"), &stream)?;
+        let samples = dir.path().join(format!("{name}.yuv"));
+        let description = dir.path().join(format!("{name}.json"));
+        let mut export = request(
+            &source,
+            8,
+            ChromaLayout::Yuv420,
+            raw(&samples, &description),
+        )?;
+        export.grain = GrainPolicy::Skip;
+        done(&run(export)?, 4, 2);
+
+        let report: serde_json::Value = serde_json::from_reader(fs::File::open(description)?)?;
+        let layout: RawReferenceLayout = serde_json::from_value(report["compare_layout"].clone())?;
+        assert_eq!(layout.frame_rate, rate, "{name}");
+        let reference = ExternalReference {
+            path: WirePath::from_path(&samples),
+            grain: serde_json::from_value(report["grain"].clone())?,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let mut inspect = Live::spawn_mode("inspect")?;
+        inspect.send(
+            REQUEST,
+            Command::CompareDescribe {
+                input: DescribeInput::Reference {
+                    reference: reference.clone(),
+                },
+            },
+        )?;
+        let mut answers = inspect.read_until(|event| {
+            matches!(
+                event,
+                Event::CompareDescribed { .. } | Event::CompareFailed { .. }
+            )
+        })?;
+        let answer = answers.pop().ok_or("Read the reference description.")?;
+        let Event::CompareDescribed { facts, .. } = answer.body else {
+            return Err(
+                format!("The portable export layout was refused. {:?}", answer.body).into(),
+            );
+        };
+        close(inspect)?;
+        assert_eq!(facts.clock, rate.map_or(Clock::Absent, Clock::constant));
+        assert_eq!(facts.outputs, Some(4));
+        let bytes = fs::read(&samples)?;
+        let digest = facts.digest.ok_or("Read the raw sample digest.")?;
+        assert_eq!(
+            digest,
+            SourceDigest {
+                sha256: sha(&bytes),
+                bytes: bytes.len() as u64
+            }
+        );
+
+        read_exported_reference_sample(reference, facts.fingerprint, digest)?;
+    }
+    Ok(())
+}
+
+fn read_exported_reference_sample(
+    reference: studio_domain::compare::ExternalReference,
+    fingerprint: studio_domain::job::SourceFingerprint,
+    digest: studio_domain::analysis::SourceDigest,
+) -> TestResult {
+    use studio_domain::compare::PairedOutput;
+    use studio_domain::preview::{PictureTarget, SamplePlane, SamplePoint};
+
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 17,
+        y: 9,
+    };
+    let mut preview = Live::spawn_mode("preview")?;
+    preview.send(
+        REQUEST,
+        Command::CompareSample {
+            generation: REQUEST,
+            a: Some(PairedOutput {
+                target: PictureTarget::Reference {
+                    reference: Box::new(reference),
+                    fingerprint,
+                    digest: Box::new(digest),
+                },
+                ordinal: 2,
+            }),
+            b: None,
+            grain: GrainPolicy::Skip,
+            point,
+            difference: false,
+        },
+    )?;
+    let mut answers = preview.read_until(|event| {
+        matches!(
+            event,
+            Event::CompareSample { .. } | Event::PictureUnavailable { .. }
+        )
+    })?;
+    let answer = answers.pop().ok_or("Read the reference sample.")?;
+    assert!(
+        matches!(
+            answer.body,
+            Event::CompareSample {
+                a: Some(74),
+                b: None,
+                difference: None,
+                ..
+            }
+        ),
+        "{:?}",
+        answer.body
+    );
+    close(preview)
 }
 
 #[test]

@@ -73,6 +73,11 @@ impl Evidence {
             frame_presentation_time,
         }
     }
+
+    pub fn starts_at_zero(self) -> bool {
+        self.ivf
+            .is_some_and(|time| time.pts == 0 && time.time_base.num > 0 && time.time_base.den > 0)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
