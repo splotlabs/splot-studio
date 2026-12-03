@@ -93,8 +93,10 @@ and the update package digest before handing an in-app update to the installer.
 
 In a supported, writable managed installation, open **Help → Software Updates…**.
 The panel shows the installed version, update status and download progress.
-On macOS, open the verified package in Installer. It installs Studio for your
-account in `~/Applications`. Open that copy for in-app updates. If an administrator
+On macOS, compare the package SHA-256 with the value in the release's `SHA256SUMS.txt`.
+Open the verified package in Installer. If Gatekeeper blocks it, open **System Settings →
+Privacy & Security** and select **Open Anyway** for that package. Installer puts Studio in
+`~/Applications`. Open that copy for in-app updates. If an administrator
 used `sudo installer` with an explicit `-target /` to install a system-wide copy,
 install the verified package in Installer for your account. Keep your per-user
 Studio data folder to retain your settings and queue.

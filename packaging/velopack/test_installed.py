@@ -241,13 +241,14 @@ def fixture_builds(scratch, feed, lane, target, channel):
         if version == VERSIONS[0]:
             run("cargo", "xtask", "package", cwd=source, env=environment, timeout=3600)
             raw_stage = source / "target/package" / f"splot-studio-{version}-unsigned-test-{lane}"
-            release_guard = subprocess.run(
-                ["cargo", "xtask", "managed-package", "--signed", "--stage", raw_stage],
-                cwd=source, env=environment, capture_output=True, timeout=180,
-            )
-            if (release_guard.returncode == 0
-                    or b"Use a production Studio build for signed packaging." not in release_guard.stderr):
-                raise ValueError(f"Signed packaging did not reject the fixture. {release_guard.stderr!r}")
+            for mode in ("--release", "--signed"):
+                release_guard = subprocess.run(
+                    ["cargo", "xtask", "managed-package", mode, "--stage", raw_stage],
+                    cwd=source, env=environment, capture_output=True, timeout=180,
+                )
+                if (release_guard.returncode == 0
+                        or b"Use a production Studio build for release packaging." not in release_guard.stderr):
+                    raise ValueError(f"{mode} must reject the installed-test build. {release_guard.stderr!r}")
         run("cargo", "xtask", "managed-package", cwd=source, env=environment, timeout=3600)
         artifacts, = (source / "target/managed-package").glob("*/artifacts")
         folder = scratch / version / "artifacts"
