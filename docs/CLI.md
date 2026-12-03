@@ -20,7 +20,13 @@ splot-studio-engine validate clip.obu --strict --json --report validation.json
 With `--json`, standard output contains one JSON result. Read diagnostics on
 standard error. Omit `--json` for text on standard output. Use `--report FILE`
 to save a JSON report. Select a new file name for each report. Studio refuses
-to replace an existing file or the source.
+to replace an existing file or the source. On Unix, Studio gives report files
+only owner read and write permissions. The umask can remove these permissions.
+
+If publication fails, standard error gives the reason. With `--json`, standard
+output still contains the available evidence with status `infrastructure_failure`.
+If the directory sync fails after publication, the report can still be visible.
+Check the report before you retry. Use a new destination if you need to publish again.
 
 Use `--strict` to make warnings fail the validation policy. Each finding keeps
 its native severity. Use `--external-hls FILE` to supply up to 8,192 bytes of
