@@ -408,7 +408,7 @@ fn pairs(
         let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
         let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
         if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
-            reference::check_pair(reader.domain(), picture, identity.grain)
+            reference::check_pair(reader.domain(), picture)
                 .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
         }
         let sse = pair_error(

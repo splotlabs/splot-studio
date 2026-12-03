@@ -657,47 +657,35 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
         full_range: Some(true),
         ..layout.clone()
     };
-    let mut with_grain = external(&file, ReferenceFormat::Raw(layout));
-    with_grain.grain = GrainPolicy::Apply;
-    for (reference, property) in [
-        (
-            external(&file, ReferenceFormat::Raw(different_range)),
-            DomainProperty::Range,
-        ),
-        (with_grain, DomainProperty::Grain),
-    ] {
-        let pair = session(&mut inspect, setup(reference, 8))?;
-        assert_eq!(
-            pair.compatibility(),
-            Compatibility::Refused {
-                reasons: vec![DomainMismatch::Differs(property)]
-            }
-        );
-        assert_eq!(
-            MetricRequest::of(&pair, MetricRange::All),
-            Err(MetricRefusal::Incompatible)
-        );
-        assert_sample_refused(
-            &sample(&mut preview, &outputs(&pair, 2)?, LUMA)?,
-            PictureFailure::Unsupported,
-        );
+    let reference = external(&file, ReferenceFormat::Raw(different_range));
+    let pair = session(&mut inspect, setup(reference, 8))?;
+    assert_eq!(
+        pair.compatibility(),
+        Compatibility::Refused {
+            reasons: vec![DomainMismatch::Differs(DomainProperty::Range)]
+        }
+    );
+    assert_eq!(
+        MetricRequest::of(&pair, MetricRange::All),
+        Err(MetricRefusal::Incompatible)
+    );
+    assert_sample_refused(
+        &sample(&mut preview, &outputs(&pair, 2)?, LUMA)?,
+        PictureFailure::Unsupported,
+    );
 
-        // The worker must also refuse a request sent without the session check.
-        request.identity = pair.identity().ok_or("Read the refused pair identity.")?;
-        let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert_eq!(rows, [] as [MetricRow; 0]);
-        assert!(
-            matches!(
-                end,
-                MetricEnd::Failed {
-                    code: AnalysisFailure::Unsupported,
-                    ..
-                }
-            ),
-            "{end:?}"
-        );
-        assert_eq!(scope(&request, 0, Some(&end)), Scope::Partial);
-    }
+    // The worker must also refuse a request sent without the session check.
+    request.identity = pair.identity().ok_or("Read the refused pair identity.")?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            ..
+        }
+    ));
+    assert_eq!(scope(&request, 0, Some(&end)), Scope::Partial);
     Ok(())
 }
 
@@ -780,7 +768,33 @@ fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestRe
 }
 
 #[test]
-fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> TestResult {
+fn grain_free_streams_accept_both_opposite_reference_policies() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let file = fixture("layout-8bit-a.yuv");
+    let layout = ReferenceFormat::Raw(raw_layout("layout-8bit.json")?);
+    for (producer, decoder) in [
+        (GrainPolicy::Apply, GrainPolicy::Skip),
+        (GrainPolicy::Skip, GrainPolicy::Apply),
+    ] {
+        let mut reference = external(&file, layout.clone());
+        reference.grain = producer;
+        let mut setup = setup(reference, 8);
+        setup.grain = decoder;
+        let pair = session(&mut inspect, setup)?;
+        let request = MetricRequest::of(&pair, MetricRange::All)?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.sse == [0; 3]));
+        let result = sample_with_grain(&mut preview, &outputs(&pair, 2)?, LUMA, decoder)?;
+        assert_sample(&result, LUMA, 74);
+    }
+    Ok(())
+}
+
+#[test]
+fn mixed_grain_outputs_require_matching_policies_only_on_signaled_pictures() -> TestResult {
     use splot_core::stream_reader::TemporalUnitReader;
 
     const FRAME_BYTES: usize = 64 * 64 * 3;
@@ -807,27 +821,7 @@ fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> Te
     assert_eq!(applied[..4 * FRAME_BYTES], skipped[..4 * FRAME_BYTES]);
     assert_ne!(applied[4 * FRAME_BYTES..], skipped[4 * FRAME_BYTES..]);
 
-    let mut y4m = b"YUV4MPEG2 W64 H64 F30:1 Ip C420p10\n".to_vec();
-    let (frames, _) = applied.as_chunks::<FRAME_BYTES>();
-    for frame in frames {
-        y4m.extend_from_slice(b"FRAME\n");
-        y4m.extend_from_slice(frame);
-    }
-    fs::write(&file, y4m)?;
-    let mut reference = external(&file, ReferenceFormat::Y4m);
-    reference.grain = GrainPolicy::Apply;
-    let mut setup = setup(reference, 10);
-    setup.b.path = WirePath::from_path(&stream);
-    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
-    setup.grain = GrainPolicy::Apply;
     let mut inspect = Inspect::spawn()?;
-    let pair = session(&mut inspect, setup)?;
-    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(end, MetricEnd::Complete);
-    assert_eq!(rows.len(), 7);
-    assert!(rows.iter().all(|row| row.sse == [0; 3]));
-
     let mut preview = Inspect::spawn_mode("preview")?;
     let point = SamplePoint {
         plane: SamplePlane::Y,
@@ -836,23 +830,58 @@ fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> Te
     };
     let sample_bytes = (5 * 64 + 3) * 2;
     let without_grain = u16::from_le_bytes([applied[sample_bytes], applied[sample_bytes + 1]]);
-    for (ordinal, expected) in [(0, without_grain), (6, 110)] {
-        let sides = outputs(&pair, ordinal)?;
-        let result = sample_with_grain(&mut preview, &sides, point, GrainPolicy::Apply)?;
-        assert_sample(&result, point, expected);
-        let wrong_policy = sample_with_grain(&mut preview, &sides, point, GrainPolicy::Skip)?;
-        assert_sample_refused(&wrong_policy, PictureFailure::Unsupported);
-    }
-
-    request.identity.grain = GrainPolicy::Skip;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::Unsupported,
-            ..
+    for (policy, opposite, samples, signaled_sample) in [
+        (GrainPolicy::Apply, GrainPolicy::Skip, &applied, 110),
+        (GrainPolicy::Skip, GrainPolicy::Apply, &skipped, 120),
+    ] {
+        let mut y4m = b"YUV4MPEG2 W64 H64 F30:1 Ip C420p10\n".to_vec();
+        let (frames, _) = samples.as_chunks::<FRAME_BYTES>();
+        for frame in frames {
+            y4m.extend_from_slice(b"FRAME\n");
+            y4m.extend_from_slice(frame);
         }
-    ));
+        let file = file.with_extension(format!("{policy:?}.y4m"));
+        fs::write(&file, y4m)?;
+        let mut reference = external(&file, ReferenceFormat::Y4m);
+        reference.grain = policy;
+        let mut setup = setup(reference, 10);
+        setup.b.path = WirePath::from_path(&stream);
+        setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+        setup.grain = policy;
+        let mut pair = session(&mut inspect, setup)?;
+        let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), 7);
+        assert!(rows.iter().all(|row| row.sse == [0; 3]));
+
+        pair.setup.grain = opposite;
+        assert_eq!(
+            MetricRequest::of(&pair, MetricRange::All),
+            Err(MetricRefusal::Incompatible)
+        );
+        let grain_free = outputs(&pair, 0)?;
+        let signaled = outputs(&pair, 6)?;
+        for grain in [policy, opposite] {
+            let result = sample_with_grain(&mut preview, &grain_free, point, grain)?;
+            assert_sample(&result, point, without_grain);
+        }
+        let result = sample_with_grain(&mut preview, &signaled, point, policy)?;
+        assert_sample(&result, point, signaled_sample);
+        let wrong_policy = sample_with_grain(&mut preview, &signaled, point, opposite)?;
+        assert_sample_refused(&wrong_policy, PictureFailure::Unsupported);
+
+        request.identity.grain = opposite;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| row.sse == [0; 3]));
+        assert!(matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ));
+    }
     Ok(())
 }

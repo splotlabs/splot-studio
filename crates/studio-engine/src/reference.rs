@@ -357,7 +357,6 @@ fn y4m(
 pub(crate) fn check_pair(
     reference: SampleDomain,
     picture: &splot_decode::Picture,
-    grain: GrainPolicy,
 ) -> Result<(), &'static str> {
     use splot_decode::FilmGrainState;
     use studio_domain::compare::{Compatibility, sample_compatibility};
@@ -367,7 +366,7 @@ pub(crate) fn check_pair(
     let decoded_grain = match picture.film_grain_state() {
         FilmGrainState::Applied => true,
         FilmGrainState::Pending => false,
-        FilmGrainState::None => reference.film_grain && grain == GrainPolicy::Apply,
+        FilmGrainState::None => reference.film_grain,
     };
     match sample_compatibility(reference, decoded, reference.film_grain, decoded_grain) {
         Compatibility::Exact { .. } => Ok(()),
