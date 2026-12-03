@@ -418,7 +418,7 @@ fn local_path(path: &Path) -> bool {
 }
 
 pub(crate) struct Reader {
-    file: File,
+    file: Option<File>,
     path: PathBuf,
     id: FileId,
     stamp: FileChangeStamp,
@@ -515,7 +515,7 @@ impl Reader {
             return Err(Error::Changed);
         }
         Ok(Self {
-            file,
+            file: Some(file),
             path,
             id,
             stamp,
@@ -564,12 +564,50 @@ impl Reader {
         self.rate.map_or(0, |rate| u64::from(rate.num / rate.den))
     }
 
+    /// Releases the handle while the preview worker has no active request.
+    pub(crate) fn release(&mut self) {
+        self.file = None;
+    }
+
+    /// Verifies the reopened file before the worker uses cached samples.
+    pub(crate) fn resume(
+        &mut self,
+        reference: &ExternalReference,
+        cancelled: &dyn Fn() -> bool,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<(), Error> {
+        if self.file.is_some() {
+            return self.unchanged();
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        // Unix supplies a change time independent of the modification time.
+        // Use the full digest when the file system cannot prove continuity.
+        #[cfg(unix)]
+        if let Ok(file) = source::open_verified(&self.path)
+            && FileId::of_file(&file, &self.path).is_ok_and(|id| id == self.id)
+            && source::still_verified(&self.path, &self.id, self.fingerprint, &file, self.stamp)
+                .is_ok()
+        {
+            self.file = Some(file);
+            return Ok(());
+        }
+        *self = Self::open(
+            reference,
+            Some((self.fingerprint, &self.digest)),
+            cancelled,
+            progress,
+        )?;
+        Ok(())
+    }
+
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
         source::still_verified(
             &self.path,
             &self.id,
             self.fingerprint,
-            &self.file,
+            self.file.as_ref().ok_or(Error::Changed)?,
             self.stamp,
         )
         .map_err(|_| Error::Changed)
@@ -584,9 +622,9 @@ impl Reader {
             return Err(Error::Ordinal(ordinal));
         }
         self.unchanged()?;
-        self.file
-            .seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
-        let mut reader = BufReader::new(Checked::new(&mut self.file, cancelled));
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
+        let mut reader = BufReader::new(Checked::new(file, cancelled));
         let mut planes = std::array::from_fn(|_| Vec::new());
         let outcome = self.geometry.read_record(
             &mut reader,
