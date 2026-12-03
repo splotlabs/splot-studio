@@ -3377,6 +3377,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pic-scale"
+version = "0.7.14"
+source = "git+https://github.com/bartekplus/pic-scale?rev=66fb8b275db2f3fc28e7898fa5d13f31e62b6dbe#66fb8b275db2f3fc28e7898fa5d13f31e62b6dbe"
+dependencies = [
+ "num-traits",
+ "pxfm",
+]
+
+[[package]]
 name = "pico-args"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4385,8 +4394,8 @@ dependencies = [
 
 [[package]]
 name = "splot-core"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "fearless_simd",
  "serde",
@@ -4396,11 +4405,12 @@ dependencies = [
 
 [[package]]
 name = "splot-decode"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "fearless_simd",
  "parking_lot 0.13.0",
+ "pic-scale",
  "splot-core",
  "splot-parallel",
  "splot-recon",
@@ -4409,8 +4419,8 @@ dependencies = [
 
 [[package]]
 name = "splot-encode"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "fearless_simd",
  "md-5",
@@ -4423,8 +4433,8 @@ dependencies = [
 
 [[package]]
 name = "splot-parallel"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "parking_lot 0.13.0",
  "rayon",
@@ -4433,8 +4443,8 @@ dependencies = [
 
 [[package]]
 name = "splot-recon"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "fearless_simd",
  "sha2",
@@ -4445,13 +4455,13 @@ dependencies = [
 
 [[package]]
 name = "splot-tables"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 
 [[package]]
 name = "splot-validate"
-version = "0.0.0"
-source = "git+https://github.com/splotlabs/splot?branch=main#baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+version = "0.2.0"
+source = "git+https://github.com/splotlabs/splot?tag=v0.2.0#5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 dependencies = [
  "serde",
  "splot-core",

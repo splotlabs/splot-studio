@@ -121,10 +121,10 @@ its adapter and no Slint types in the media/job model.
 ## Toolchain and dependencies
 
 Use the pinned rust-toolchain.toml, edition 2024, resolver 3, and committed Cargo.lock.
-Until Splot has releases,
-splot-* Git sources track `main` (owner decision, 2026-11-20): Cargo.lock holds the
-one exact commit for all of them, and it moves only by a deliberate `cargo update`
-with the full gate. No other moving branch dependency, uncommitted path patch,
+Use one Splot release tag for all `splot-*` Git dependencies. When the tag
+changes, update Cargo.lock, run `cargo xtask release-inputs`, and run the full
+gate. Cargo.lock records the exact commit for all Splot packages.
+Do not use a moving branch dependency, uncommitted path patch,
 random prebuilt FFmpeg, or generated latest-version guess.
 
 Add only dependencies that are used. New dependencies or crate-graph changes
