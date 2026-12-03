@@ -17,7 +17,7 @@ use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, Status};
 use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
-use studio_app::preview::Input as PreviewInput;
+use studio_app::preview::{Dirty, Input as PreviewInput};
 use studio_app::session::Route;
 use studio_app::{ComparePictures, Comparison, FirstDifference, Palette};
 use studio_domain::compare::metrics::Coverage;
@@ -127,6 +127,16 @@ fn render(rig: &Rig) {
     rig.render();
     studio_app::render_compare_pictures(&rig.window, rig.session.compare_pictures());
     studio_app::render_first_difference(&rig.window, &rig.session);
+    studio_app::render_preview(
+        &rig.window,
+        rig.session.state(),
+        rig.session.preview(),
+        Dirty {
+            picture: true,
+            view: true,
+            thumbs: true,
+        },
+    );
 }
 
 fn send(rig: &mut Rig, input: &Cell<Option<Action>>, action: Action) {
@@ -201,6 +211,10 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
     rig.session.compare_input(input, now);
     rig.pick(Side::B, &av2);
     rig.compared("the canonical external reference and AV2 pair");
+    rig.window.global::<Comparison>().invoke_set_grain(false);
+    let [input]: [CompareInput; 1] = inputs.take().try_into().unwrap_or_else(|_| unreachable!());
+    assert_eq!(input, CompareInput::Grain(false));
+    rig.session.compare_input(input, now);
     render(rig);
     assert_eq!(rig.window.global::<ComparePictures>().get_rows(), 4);
     assert!(rig.window.global::<FirstDifference>().get_can_start());
@@ -304,6 +318,7 @@ fn snapshot(rig: &Rig, vector: &Vector, workspace: &str) {
     } else {
         (ColorScheme::Dark, 2.0)
     };
+    render(rig);
     rig.snapshot(
         scheme,
         scale,

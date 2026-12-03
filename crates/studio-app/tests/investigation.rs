@@ -404,8 +404,9 @@ impl Rig {
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
         // The labels change on the first frame. The control backgrounds animate.
-        self.platform
-            .draw_if_needed(|renderer| renderer.render(&mut pixels, width as usize));
+        self.platform.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        });
         std::thread::sleep(Duration::from_millis(220));
         slint::platform::update_timers_and_animations();
         native.request_redraw();
