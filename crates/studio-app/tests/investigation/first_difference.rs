@@ -455,7 +455,7 @@ fn save_and_reopen(
 
     let report = rig.session.investigation_report();
     for expected in [
-        "Output A 2, output B 2. Plane Y (17, 9).".to_owned(),
+        "Output A 2, output B 2 (zero-based). Plane Y (17, 9).".to_owned(),
         format!("A {}. B {}. Delta (B minus A) +1.", vector.a, vector.a + 1),
         format!(
             "Verified scan compared {COMPARED} sample pairs and completed 2 of 4 matched output pairs."
