@@ -185,6 +185,16 @@ pub(crate) fn sample(root: &Path) -> Experiment {
     experiment
 }
 
+/// A completed experiment that measures SSIM for each trial.
+pub(crate) fn ssim_sample(root: &Path) -> Experiment {
+    let mut experiment = sample(root);
+    experiment.structural = Some(StructuralMetric::SsimWang2004Gaussian11V1);
+    for trial in &mut experiment.trials {
+        trial.metrics = trial.metrics.take().map(crate::metrics::tests::with_ssim);
+    }
+    experiment
+}
+
 #[test]
 fn a_matrix_is_whole_numbers_in_range_sorted_once_each_and_bounded() {
     let crf = |text| parse_values(text, "rate factor", 1..=63, MAX_CRF_VALUES);
