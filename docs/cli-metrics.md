@@ -58,6 +58,8 @@ locally and does not execute expressions or fetch media or models.
 Use either `--report` or `--write-baseline` in one measurement command.
 `--json` can accompany either option. A published file remains if stdout
 fails after publication.
+If baseline publication fails, the JSON result retains its measurement and
+reports `infrastructure_failure`.
 Metric reports contain each measured pair's output ordinals and plane SSE,
 and omit paths. Reports have a 16 MiB limit. Use a smaller range for larger
 measurements. `--cancel-stdin` cancels on one byte or end of input. On Unix,
