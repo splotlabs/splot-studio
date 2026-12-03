@@ -433,8 +433,10 @@ impl Controller {
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);
                 }
-                // The user agreed to replace the record as it was then.
-                Done::Opened(Ok(_)) if started.record != *session.investigation().record() => {
+                // A native investigation replaces the record the user agreed to discard.
+                Done::Opened(Ok(OpenFile::Investigation(_)))
+                    if started.record != *session.investigation().record() =>
+                {
                     session.investigation_said(
                         "The notes or bookmarks changed while Studio read the file. Studio did \
                          not open the file. Open it again."

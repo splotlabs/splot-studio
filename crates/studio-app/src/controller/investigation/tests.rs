@@ -190,6 +190,84 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
 }
 
 #[test]
+fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestResult {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, PlatformError, WindowAdapter};
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(surface)))?;
+    let window = crate::new_window()?;
+    window.show()?;
+    let session = Session::new(
+        crate::state::AppState::default(),
+        Err("No engine for this test.".into()),
+        super::super::post(),
+        None,
+    );
+    let ctl = Controller::start(&window, session, Vec::new(), None);
+    let panel = window.global::<Investigation>();
+
+    let dir = Scratch::new("edited-open");
+    let native = dir.path("investigation.json");
+    investigation::save(&native, *snapshot(), None)?;
+    let report = dir.path("report.json");
+    fs::write(
+        &report,
+        br#"{
+            "schema":1,"command":"analyze","engine_version":"0.2.0",
+            "codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "status":"unsupported","result":{
+                "source":"work.ivf","analysis":null,
+                "failure":{"code":"unsupported","reason":"Unsupported input."}
+            },"notes":"Report notes."
+        }"#,
+    )?;
+
+    let complete_after_edit = |path, notes: &str| -> TestResult {
+        let when_started = ctl.session.borrow().investigation().record().clone();
+        let flag = Arc::default();
+        let id = {
+            let mut tasks = ctl.investigation_task.borrow_mut();
+            tasks.choose(Task::Open)?;
+            tasks
+                .start(when_started, Some(Arc::clone(&flag)))
+                .ok_or("Expected an Open task.")?
+                .0
+        };
+        let done = work(Job::Open(path, flag));
+        assert!(matches!(done, Done::Opened(Ok(_))));
+        panel.invoke_edit_notes(notes.into());
+        ctl.finish_investigation_file(id, done);
+        assert_eq!(ctl.session.borrow().investigation().record().notes, notes);
+        assert_eq!(panel.get_notes(), notes);
+        Ok(())
+    };
+
+    complete_after_edit(native, "Keep this native edit.")?;
+    assert!(panel.get_status_problem());
+    assert!(
+        panel
+            .get_status()
+            .contains("The notes or bookmarks changed")
+    );
+    assert_eq!(panel.get_result_verdict(), "");
+
+    complete_after_edit(report, "Keep this CLI edit.")?;
+    assert!(!panel.get_status_problem());
+    assert_eq!(panel.get_result_verdict(), "Analyze · Unsupported");
+    assert_eq!(panel.get_result_notes(), "Report notes.");
+    Ok(())
+}
+
+#[test]
 fn cancelling_a_relink_discards_its_queued_completion() -> TestResult {
     let dir = Scratch::new("cancelled-relink");
     let mut tasks = FileTasks::default();
