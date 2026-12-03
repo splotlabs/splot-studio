@@ -673,7 +673,7 @@ pub enum Command {
     /// probed again and checked against its fingerprint, a stream is decoded
     /// once from its first byte to its last. Answered by
     /// [`Event::CompareDescribed`] or [`Event::CompareFailed`]. The read of a
-    /// stream also sends [`Event::CompareProgress`]. Closing the input stops
+    /// file also sends [`Event::CompareProgress`]. Closing the input stops
     /// the read.
     CompareDescribe {
         /// The file and the selected track or layers.

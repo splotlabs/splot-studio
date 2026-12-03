@@ -10,11 +10,11 @@
 //! planes. It is not a codec algorithm. `splot_encode::stats::psnr` gives a
 //! floating-point PSNR of packed planes only, which cannot be aggregated.
 //!
-//! A stream must still have the size, the modification time and the SHA-256
-//! digest that the comparison recorded. A source must still match its
-//! fingerprint. Rows from an input that changed are dropped. A stop does
-//! not skip the check: the rest of each stream is hashed before the end is
-//! sent. Only the end of the process skips it, and then no end is sent.
+//! Each input must still have the fingerprint and the digest from the
+//! comparison. An older encode source can have only a fingerprint. When
+//! the user stops a measurement, the worker still checks the input files.
+//! The worker discards rows from an input that changed. When the process
+//! ends, the worker stops without a terminal answer.
 //!
 //! The process keeps the rows of its newest measurement for the report.
 

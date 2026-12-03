@@ -40,8 +40,8 @@ use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
 
-/// Answers one describe request. `progress` receives the bytes read of a
-/// stream and its size, at most once per [`PROGRESS_INTERVAL`].
+/// Answers one describe request. `progress` receives the bytes read and
+/// the file size, at most once per [`PROGRESS_INTERVAL`].
 pub(super) fn describe(
     input: &DescribeInput,
     cancelled: &dyn Fn() -> bool,
@@ -65,7 +65,7 @@ pub(super) fn read_facts(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     match input {
-        DescribeInput::Source { source } => describe_source(source, cancelled),
+        DescribeInput::Source { source } => describe_source(source, cancelled, progress),
         DescribeInput::Stream { path, selection } => {
             describe_stream(path, *selection, cancelled, progress)
         }
@@ -90,7 +90,11 @@ pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
     Refusal::new(code, error.to_string())
 }
 
-fn describe_source(source: &SourceRef, cancelled: &dyn Fn() -> bool) -> Result<SideFacts, Refusal> {
+fn describe_source(
+    source: &SourceRef,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SideFacts, Refusal> {
     let path = source
         .path
         .to_path_buf()
@@ -102,7 +106,12 @@ fn describe_source(source: &SourceRef, cancelled: &dyn Fn() -> bool) -> Result<S
     match source::open(&path, selection) {
         Ok(opened) => {
             let mut facts = source_facts(&opened.facts);
-            facts.digest = Some(source_digest(&path, facts.fingerprint, cancelled)?);
+            facts.digest = Some(source_digest(
+                &path,
+                facts.fingerprint,
+                cancelled,
+                progress,
+            )?);
             opened.unchanged().map_err(|_| source_changed())?;
             Ok(facts)
         }
@@ -129,6 +138,7 @@ fn source_digest(
     path: &std::path::Path,
     expected: SourceFingerprint,
     cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SourceDigest, Refusal> {
     let file = source::open_verified(path).map_err(|_| source_changed())?;
     let metadata = file.metadata().map_err(|_| source_changed())?;
@@ -137,7 +147,13 @@ fn source_digest(
     }
     let id = FileId::of_file(&file, path).map_err(|_| source_changed())?;
     let stamp = FileChangeStamp::of(&metadata);
-    let mut hashed = HashReader::new(Checked::new((&file).take(expected.len), cancelled));
+    let mut hashed = HashReader::new(Reported {
+        inner: Checked::new((&file).take(expected.len), cancelled),
+        read: 0,
+        total: expected.len,
+        sent: Instant::now(),
+        progress,
+    });
     let copied = std::io::copy(&mut hashed, &mut std::io::sink());
     if cancelled() {
         return Err(cancelled_read());

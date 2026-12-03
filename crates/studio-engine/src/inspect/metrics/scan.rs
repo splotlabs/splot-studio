@@ -4,7 +4,7 @@
 //! Scans the native samples of a verified comparison in mapping order.
 
 use std::io::Write;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use studio_domain::analysis::AnalysisFailure;
@@ -22,7 +22,7 @@ use crate::picture::Frame;
 pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest) {
     let operation = Pending::CompareScan(id);
     let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
-    let cancelled = || shared.cancelled(operation);
+    let cancelled = || shared.stopped() || stop.load(Ordering::Relaxed);
     let result = scan(
         request,
         &cancelled,

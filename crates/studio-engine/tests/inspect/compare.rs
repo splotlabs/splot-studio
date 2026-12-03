@@ -61,12 +61,20 @@ pub(super) fn stream(job: &JobSpec, encode: Option<EncodeProvenance>) -> StreamI
 }
 
 fn described(inspect: &mut Inspect, input: DescribeInput) -> Result<(String, SideFacts), String> {
-    match inspect.ask(Command::CompareDescribe { input }) {
-        Ok(Event::CompareDescribed {
-            codec_revision,
-            facts,
-        }) => Ok((codec_revision, *facts)),
-        other => Err(format!("{other:?}")),
+    let ids = inspect
+        .send(vec![Command::CompareDescribe { input }])
+        .map_err(|error| error.to_string())?;
+    loop {
+        let answer = inspect.next().map_err(|error| error.to_string())?;
+        assert_eq!(ids, [answer.request_id]);
+        match answer.body {
+            Event::CompareProgress { .. } => {}
+            Event::CompareDescribed {
+                codec_revision,
+                facts,
+            } => return Ok((codec_revision, *facts)),
+            other => return Err(format!("{other:?}")),
+        }
     }
 }
 
