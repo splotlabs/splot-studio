@@ -489,8 +489,8 @@ fn exercise_structural_policy(
     let palette = window.global::<Palette>();
     let native = window.window();
 
-    check_policy_accessibility(window, false);
     snapshot(window, "cli-ms-ssim-summary.ppm", &pixels(window, platform));
+    check_policy_accessibility(window, false);
     press(window, Key::Escape);
     window.invoke_show_investigation();
     // Two source controls and the disclosure precede Notes.
@@ -499,10 +499,11 @@ fn exercise_structural_policy(
     }
     press(window, Key::Space);
     assert!(panel.get_result_policy_open());
-    check_policy_accessibility(window, true);
     snapshot(window, "cli-ms-ssim-policy.ppm", &pixels(window, platform));
+    check_policy_accessibility(window, true);
     press(window, Key::Space);
     assert!(!panel.get_result_policy_open());
+    let _ = pixels(window, platform);
     check_policy_accessibility(window, false);
 
     palette.set_color_scheme(ColorScheme::Dark);
