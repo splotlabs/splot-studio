@@ -193,12 +193,23 @@ impl Session {
                     );
                     return difference_update();
                 }
-                let should_select = self.state.workspace() == Workspace::Compare
-                    && (rechecking.is_none() || self.is_selected_sample(&result));
+                let sample = match result.outcome {
+                    ScanOutcome::FirstMismatch { sample } => Some(sample),
+                    _ => None,
+                };
                 self.accept_difference(result);
                 let mut outcome = difference_update();
-                if should_select {
-                    outcome.merge(self.jump_to_first_difference());
+                if self.state.workspace() == Workspace::Compare
+                    && let Some(sample) = sample
+                {
+                    outcome.merge(self.select_mismatch_sample(
+                        Position {
+                            a: Some(sample.output_a),
+                            b: Some(sample.output_b),
+                        },
+                        sample.point,
+                        rechecking.is_none(),
+                    ));
                 }
                 outcome
             }
@@ -218,14 +229,6 @@ impl Session {
                 difference_update()
             }
         }
-    }
-
-    fn is_selected_sample(&self, result: &ScanResult) -> bool {
-        matches!(&result.outcome, ScanOutcome::FirstMismatch { sample }
-        if self.compare_position() == Some(Position {
-            a: Some(sample.output_a),
-            b: Some(sample.output_b),
-        }))
     }
 
     fn accept_difference(&mut self, result: Box<ScanResult>) {
@@ -313,6 +316,7 @@ impl Session {
                 b: Some(sample.output_b),
             },
             sample.point,
+            true,
         )
     }
 
@@ -329,6 +333,7 @@ impl Session {
                 b: Some(sample.output_b),
             },
             sample.point,
+            true,
         )
     }
 

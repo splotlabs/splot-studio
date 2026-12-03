@@ -49,10 +49,11 @@ impl Session {
         &mut self,
         position: Position,
         point: SamplePoint,
+        center: bool,
     ) -> Outcome {
         let effects = self
             .compare_pictures
-            .select_mismatch_sample(position, point);
+            .select_mismatch_sample(position, point, center);
         let mut outcome = self.run_compare_pictures(effects);
         self.metrics.follow(self.compare_pictures.position());
         outcome.compare |= self.metrics.take_dirty();

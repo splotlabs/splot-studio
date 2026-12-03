@@ -48,7 +48,7 @@ impl Preview {
                 .block_picture_header()
                 .is_some_and(|(header, document, _)| {
                     document == id
-                        && output.checked_add(1) == Some(header.frame)
+                        && header.output.map_or(header.frame, |event| event.ordinal) == output
                         && plane(header.options.surface) == point.plane
                         && header.options.grain == grain
                 })

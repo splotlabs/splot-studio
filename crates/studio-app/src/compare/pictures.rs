@@ -915,6 +915,7 @@ impl Pictures {
         &mut self,
         position: Position,
         point: SamplePoint,
+        center: bool,
     ) -> Vec<Effect> {
         let Some(row) = self
             .mapping()
@@ -922,20 +923,25 @@ impl Pictures {
         else {
             return Vec::new();
         };
-        if !self.point_is_valid(point) {
-            return Vec::new();
-        }
-        self.row = row;
-        self.surface = match point.plane {
+        let surface = match point.plane {
             SamplePlane::Y => PictureSurface::Y,
             SamplePlane::U => PictureSurface::U,
             SamplePlane::V => PictureSurface::V,
         };
+        if !self.point_is_valid(point) || (!center && (self.row != row || self.surface != surface))
+        {
+            return Vec::new();
+        }
+        self.row = row;
+        self.surface = surface;
         self.sample = Some(Sample {
             point,
             state: SampleState::Wanted,
         });
-        self.apply_zoom_with_anchor(self.zoom, Some((point.x, point.y)), (0.5, 0.5));
+        if center {
+            self.apply_zoom_with_anchor(self.zoom, Some((point.x, point.y)), (0.5, 0.5));
+        }
+        self.dirty = true;
         self.pump()
     }
 
