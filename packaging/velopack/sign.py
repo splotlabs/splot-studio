@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 from urllib.parse import urlsplit
+from xml.etree import ElementTree
 from zipfile import ZipFile
 
 
@@ -201,16 +202,32 @@ def verify_windows_tree(folder, required, thumbprint):
         verify_windows_files(files, thumbprint)
 
 
-def verify_pe(path):
+def verify_pe(path, *, unsigned=False):
+    invalid = f"Require a PE executable for {path.name}."
     with path.open("rb") as file:
-        header = file.read(64)
-        if len(header) == 64 and header.startswith(b"MZ"):
-            offset, = struct.unpack_from("<I", header, 60)
-            if offset >= len(header):
-                file.seek(offset)
-                if file.read(4) == b"PE\0\0":
-                    return
-    raise ValueError(f"Require a PE executable for {path.name}.")
+        dos = file.read(64)
+        if len(dos) != 64 or not dos.startswith(b"MZ"):
+            raise ValueError(invalid)
+        offset, = struct.unpack_from("<I", dos, 60)
+        if offset < len(dos):
+            raise ValueError(invalid)
+        file.seek(offset)
+        coff = file.read(24)  # PE signature and COFF file header.
+        if len(coff) != 24 or not coff.startswith(b"PE\0\0"):
+            raise ValueError(invalid)
+        if unsigned:
+            size, = struct.unpack_from("<H", coff, 20)
+            optional = file.read(size)
+            count_offset = {b"\x0b\x01": 92, b"\x0b\x02": 108}.get(optional[:2])
+            if count_offset is None or len(optional) != size or size < count_offset + 4:
+                raise ValueError(invalid)
+            count, = struct.unpack_from("<I", optional, count_offset)
+            start = count_offset + 4
+            if count > (size - start) // 8:
+                raise ValueError(invalid)
+            # Directory 4 is the embedded certificate table, after four other entries.
+            if count > 4 and optional[start + 32:start + 40] != bytes(8):
+                raise ValueError(f"Remove the embedded certificate table from {path.name}.")
 
 
 def verify_windows_files(files, thumbprint):
@@ -334,7 +351,9 @@ def verify(folder, log=None):
         if sys.platform == "darwin":
             installer = exactly_one(folder, "*-Setup.pkg")
             app_id = None
-            if log is not None:
+            if log is None:
+                verify_unsigned_mac_installer(installer)
+            else:
                 app_id, installer_id = apple_identities()
                 verify_mac_installer_signature(installer, installer_id)
             run("Expand the final installer", "pkgutil", "--expand-full", installer, temp / "installer")
@@ -348,7 +367,7 @@ def verify(folder, log=None):
             setup = exactly_one(folder, "*-Setup.exe")
             thumbprint = windows_certificate() if log is not None else None
             if thumbprint is None:
-                verify_pe(setup)
+                verify_pe(setup, unsigned=True)
             else:
                 verify_windows_files([setup], thumbprint)
             verify_embedded_package(setup, package)
@@ -361,6 +380,19 @@ def verify(folder, log=None):
                 check_windows_ffmpeg(update)
         else:
             raise ValueError("Use a supported native release runner.")
+
+
+def verify_unsigned_mac_installer(installer):
+    xml, _ = run("Read the installer table of contents", "xar", "--dump-toc=-", "-f", installer)
+    invalid = "Require a valid installer table of contents."
+    try:
+        toc = ElementTree.fromstring(xml).find("toc")
+    except ElementTree.ParseError as error:
+        raise ValueError(invalid) from error
+    if toc is None:
+        raise ValueError(invalid)
+    if any(entry.tag.rsplit("}", 1)[-1] in {"signature", "x-signature"} for entry in toc):
+        raise ValueError("Remove the macOS installer signature.")
 
 
 def verify_mac_installer_signature(installer, installer_id):

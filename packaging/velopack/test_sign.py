@@ -18,6 +18,17 @@ from zipfile import ZipFile
 import sign
 
 
+def pe_fixture(magic=0x20b, certificate=(0, 0)):
+    count_offset = {0x10b: 92, 0x20b: 108}[magic]
+    optional = bytearray(count_offset + 4 + 16 * 8)
+    struct.pack_into("<H", optional, 0, magic)
+    struct.pack_into("<I", optional, count_offset, 16)
+    struct.pack_into("<II", optional, count_offset + 4 + 4 * 8, *certificate)
+    dos = b"MZ" + bytes(58) + struct.pack("<I", 64)
+    coff = b"PE\0\0" + bytes(16) + struct.pack("<H", len(optional)) + bytes(2)
+    return dos + coff + optional
+
+
 class SigningTest(unittest.TestCase):
     def test_manifest_rotation_and_payload_tampering(self):
         target = "aarch64-apple-darwin"
@@ -161,11 +172,13 @@ class SigningTest(unittest.TestCase):
                         sign.check_notary_log(log, signed)
 
     def test_unsigned_windows_release_checks_the_setup_and_full_package(self):
-        pe = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0"
+        pe = pe_fixture()
         marker = bytes.fromhex("94f0b17b6893e02937eb34ef53aae7d42b54f5707ef5d6f57854983e5e94ed7d")
         files = {f"lib/app/{name}": pe for name in (
             "splot-studio.exe", "splot-studio-engine.exe", "Squirrel.exe", "Splot Studio_ExecutionStub.exe",
         )}
+        # A vendor certificate on a bundled helper does not sign Setup.
+        files["lib/app/Squirrel.exe"] = pe_fixture(certificate=(512, 16))
         executables = {}
         for name in ("ffmpeg.exe", "ffprobe.exe"):
             files[f"lib/app/ffmpeg/{name}"] = pe
@@ -176,16 +189,22 @@ class SigningTest(unittest.TestCase):
             setup = folder / "release-Setup.exe"
             package = folder / "release-full.nupkg"
 
-            def pack():
+            def pack(stub=pe):
                 with ZipFile(package, "w") as archive:
                     for name, data in files.items():
                         archive.writestr(name, data)
                 update = package.read_bytes()
-                start = len(pe) + 16 + len(marker)
-                setup.write_bytes(pe + struct.pack("<QQ", start, len(update)) + marker + update)
+                start = len(stub) + 16 + len(marker)
+                setup.write_bytes(stub + struct.pack("<QQ", start, len(update)) + marker + update)
 
+            for magic in (0x10b, 0x20b):
+                pack(pe_fixture(magic))
+                sign.verify(folder)
+                for certificate in ((512, 16), (512, 0), (0, 16)):
+                    pack(pe_fixture(magic, certificate))
+                    with self.assertRaisesRegex(ValueError, "Remove the embedded certificate table"):
+                        sign.verify(folder)
             pack()
-            sign.verify(folder)
             setup.write_bytes(setup.read_bytes()[:-1] + b"X")
             with self.assertRaisesRegex(ValueError, "embeds the finalized"):
                 sign.verify(folder)
@@ -197,6 +216,20 @@ class SigningTest(unittest.TestCase):
             pack()
             with self.assertRaisesRegex(ValueError, "Require a PE executable for Squirrel.exe"):
                 sign.verify(folder)
+
+    def test_unsigned_mac_installer_rejects_both_xar_signature_records(self):
+        installer = Path("release-Setup.pkg")
+        with patch.object(sign, "run", return_value=(b"<xar><toc/></xar>", b"")):
+            sign.verify_unsigned_mac_installer(installer)
+        for entry in (b"<signature/>", b"<x-signature/>", b"<x-signature xmlns='urn:fixture'/>"):
+            toc = b"<xar><toc>" + entry + b"</toc></xar>"
+            with patch.object(sign, "run", return_value=(toc, b"")):
+                with self.assertRaisesRegex(ValueError, "Remove the macOS installer signature"):
+                    sign.verify_unsigned_mac_installer(installer)
+        for toc in (b"<xar/>", b"<xar><toc>"):
+            with patch.object(sign, "run", return_value=(toc, b"")):
+                with self.assertRaisesRegex(ValueError, "Require a valid installer table of contents"):
+                    sign.verify_unsigned_mac_installer(installer)
 
     def test_setup_contains_exact_package(self):
         with tempfile.TemporaryDirectory() as work:
