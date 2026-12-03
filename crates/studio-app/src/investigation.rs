@@ -199,6 +199,12 @@ impl Record {
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.bookmarks.is_empty()
     }
+
+    pub(crate) fn has_mismatch_bookmark(&self) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|bookmark| matches!(bookmark.target, Target::Mismatch { .. }))
+    }
 }
 
 /// Text from a person or a file, made safe to show and to report: no

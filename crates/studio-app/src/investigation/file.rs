@@ -51,7 +51,11 @@ use crate::metrics::SavedMetrics;
 use crate::publish::new_file;
 use crate::recovery::{self, RestoredView};
 
-/// The investigation file format this build writes. Format 2 adds the
+const PRE_REFERENCE_VERSION: u32 = 8;
+const EXTERNAL_REFERENCE_VERSION: u32 = 9;
+const FIRST_DIFFERENCE_VERSION: u32 = 10;
+
+/// The newest investigation file format this build reads. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
 /// measurement. Format 4 adds decision bookmarks. Format 5 adds the details
 /// tab, the operating point and the film grain policy of each document, the
@@ -60,9 +64,10 @@ use crate::recovery::{self, RestoredView};
 /// picture view of the comparison.
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
-/// native identity and digest. Format 9 adds external comparison references.
-/// Format 10 adds first-difference results and bookmarks.
-pub const VERSION: u32 = 10;
+/// native identity and digest. Format 9 adds external reference inputs to
+/// Compare. Format 10 adds first-difference results and bookmarks. Each save
+/// uses the oldest format that supports the saved data.
+pub const VERSION: u32 = FIRST_DIFFERENCE_VERSION;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -242,7 +247,13 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: VERSION,
+        version: if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
+            FIRST_DIFFERENCE_VERSION
+        } else if view.has_external_reference() {
+            EXTERNAL_REFERENCE_VERSION
+        } else {
+            PRE_REFERENCE_VERSION
+        },
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         codec_revision,
         root: WirePath::from_path(root),
@@ -439,32 +450,13 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a published file in a format that has none",
         ));
     }
-    if version < 9 {
-        let external_input =
-            |input: &DescribeInput| matches!(input, DescribeInput::Reference { .. });
-        let external_identity = |identity: &studio_domain::compare::EvidenceIdentity| {
-            external_input(&identity.a.input) || external_input(&identity.b.input)
-        };
-        let comparison = file.view.comparison.as_ref().is_some_and(|saved| {
-            matches!(saved.setup.a, Reference::External(_))
-                || saved.identity.as_ref().is_some_and(external_identity)
-        });
-        let metrics = file
-            .view
-            .metrics
-            .as_ref()
-            .is_some_and(|saved| external_identity(&saved.request.identity));
-        if comparison || metrics {
-            return Err(FileError::Limit(
-                "an external reference in a format that has none",
-            ));
-        }
+    if version < EXTERNAL_REFERENCE_VERSION && file.view.has_external_reference() {
+        return Err(FileError::Limit(
+            "an external reference in a format that has none",
+        ));
     }
-    if version < 10
-        && (file.first_difference.is_some()
-            || marks
-                .iter()
-                .any(|mark| matches!(mark.target, Target::Mismatch { .. })))
+    if version < FIRST_DIFFERENCE_VERSION
+        && (file.first_difference.is_some() || file.view.investigation.has_mismatch_bookmark())
     {
         return Err(FileError::Limit(
             "a first-difference result or bookmark in a format that has none",
