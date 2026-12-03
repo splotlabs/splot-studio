@@ -482,7 +482,7 @@ impl VerifiedFile {
             DescribeInput::Stream { path, .. } => path,
             DescribeInput::Source { source } if identity.digest.is_some() => &source.path,
             DescribeInput::Reference { reference } => &reference.path,
-            _ => return Ok(None),
+            DescribeInput::Source { .. } => return Ok(None),
         };
         let digest = identity.digest.clone().ok_or_else(|| {
             Refusal::new(
