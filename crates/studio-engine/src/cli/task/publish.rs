@@ -16,6 +16,7 @@ use crate::output;
 pub(in crate::cli) const PUBLISH_COMMAND: &str = "--publish-task-report";
 const READY: u8 = b'R';
 const COMMIT: u8 = b'C';
+const DIRECTORY_SYNC_FAILED: u8 = b'D';
 
 /// Publishes bounded bytes at a new path and protects all input paths.
 ///
@@ -56,10 +57,26 @@ pub fn publish(
         if cancelled() {
             return Err(OutputError::Cancelled);
         }
-        input.write_all(&[COMMIT]).map_err(OutputError::PublisherIo)
+        input
+            .write_all(&[COMMIT])
+            .map_err(OutputError::PublisherIo)?;
+        let mut marker = [0];
+        match reply.read_exact(&mut marker) {
+            Ok(()) if marker == [DIRECTORY_SYNC_FAILED] => Err(OutputError::DirectorySyncFailed),
+            Ok(()) => Err(OutputError::PublisherIo(io::Error::other(
+                "The publisher sent an invalid reply.",
+            ))),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(()),
+            Err(error) => Err(OutputError::PublisherIo(error)),
+        }
     })();
     let status = child.wait().map_err(OutputError::PublisherIo)?;
-    if !status.success() && !matches!(result, Err(OutputError::Cancelled)) {
+    if !status.success()
+        && !matches!(
+            result,
+            Err(OutputError::Cancelled | OutputError::DirectorySyncFailed)
+        )
+    {
         return Err(OutputError::PublisherExit(status));
     }
     result
@@ -111,7 +128,12 @@ pub fn serve_publisher(
         return Err(output::output("The report commit marker is invalid."));
     }
     check_inputs()?;
-    output::publish(temp, destination)?;
+    if let Err(error) = output::publish_recorded(temp, destination)?.sync {
+        let _ = reply
+            .write_all(&[DIRECTORY_SYNC_FAILED])
+            .and_then(|()| reply.flush());
+        return Err(error);
+    }
     Ok(())
 }
 
