@@ -25,7 +25,9 @@ only owner read and write permissions. The umask can remove these permissions.
 
 If publication fails, standard error gives the reason. With `--json`, standard
 output still contains the available evidence with status `infrastructure_failure`.
-If the directory sync fails after publication, the report can still be visible.
+If `publication_failure` is `directory_sync_failed`, the engine installed the
+report and could not sync the directory. If it is `installation_unconfirmed`,
+the report can already exist.
 Check the report before you retry. Use a new destination if you need to publish again.
 
 Use `--strict` to make warnings fail the validation policy. Each finding keeps

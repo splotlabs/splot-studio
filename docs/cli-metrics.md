@@ -1,0 +1,82 @@
+# Compare, measure and check AV2 streams
+
+Use two local AV2 IVF or Annex B OBU files. The engine aligns decoded outputs by
+exact timestamps. If the files have no usable timestamps, supply `--offset N`.
+This declares that reference output `n` matches candidate output `n + N`.
+The commands use the default decoder operating point. Use `--grain skip` to
+compare reconstructed samples before film grain. The default is `--grain apply`.
+
+```sh
+splot-studio-engine compare reference.ivf candidate.ivf --json
+splot-studio-engine measure reference.ivf candidate.ivf --json
+splot-studio-engine measure reference.ivf candidate.ivf --write-baseline baseline.json --max-mse-increase 0
+splot-studio-engine regress reference.ivf candidate.ivf --baseline baseline.json --json --report regression.json
+```
+
+`compare` reports compatible sample domains and counts matched and unmatched
+outputs. `measure` reports the sum of squared errors (SSE), mean squared error
+(MSE) and peak signal-to-noise ratio (PSNR). The aggregate gives equal weight to
+each native sample. It uses `2^bit_depth - 1` as the peak. The engine applies no
+crop, scale, depth change or colour conversion. JSON reports use a tagged
+`infinite` PSNR for identical samples.
+
+`--range FIRST:LAST` selects inclusive, zero-based alignment rows for `measure`
+and `regress`. A baseline uses complete coverage of both streams by default.
+Select `--coverage matched-pairs` during baseline creation to accept complete
+measurement of only the matched pairs in the selected range. A measurement
+still reports partial coverage if it covers fewer than all outputs.
+
+A baseline records the ordered SHA-256 digests, the codec and metric versions,
+the format, alignment, grain, frame range and the threshold. `regress` requires
+these identities to agree. Use the same options for the two commands. Copies
+of the same file retain their content identity. If the candidate file changes,
+create a baseline for the new pair.
+
+Supply exactly one threshold when you create a baseline. `--max-mse-increase N`
+uses squared code values. `--max-psnr-loss N` uses decibels. Both accept finite,
+nonnegative numbers. The MSE check uses the exact ratio of error increase to
+sample count. Displayed MSE is rounded. Equality at an exact MSE threshold
+or a multiple of 10 dB passes. For other dB limits, the engine adds a relative
+margin of eight binary64 epsilons to the computed loss. Then it rounds the
+result up by one representable value. A loss within that margin of the limit
+fails.
+By default the baseline uses the measured SSE. To supply an independently
+expected SSE for the same pair and range, use `--expected-sse N` with
+`--write-baseline`.
+
+```sh
+splot-studio-engine measure reference.ivf candidate.ivf --write-baseline expected.json --expected-sse 0 --max-mse-increase 0
+splot-studio-engine regress reference.ivf candidate.ivf --baseline expected.json --json
+```
+
+The second command exits with status 3 if any measured sample differs and the
+pair has complete coverage. A baseline is versioned JSON. The engine reads it
+locally and does not execute expressions or fetch media or models.
+
+`--json` writes one versioned result to stdout. Diagnostics go to stderr.
+`--report FILE` creates the same JSON without replacing an existing file.
+Use either `--report` or `--write-baseline` in one measurement command.
+`--json` can accompany either option. A published file remains if stdout
+fails after publication.
+If publication fails, the JSON result retains its measurement and reports
+`infrastructure_failure`. A `publication_failure` of `directory_sync_failed`
+means the engine installed the file and could not sync the directory. A value
+of `installation_unconfirmed` means the file can already exist. Check the
+destination before you retry.
+Metric reports contain each measured pair's output ordinals and plane SSE,
+and omit paths. Reports have a 16 MiB limit. The engine checks the JSON size
+before publication. An oversized JSON result returns `result_encoding`.
+Use a smaller range for larger measurements. `--cancel-stdin` cancels on one byte
+or end of input. On Unix,
+SIGINT interrupts the CLI and closes the worker connection.
+
+| Exit | JSON status | Result |
+| --- | --- | --- |
+| 0 | `complete` | Full comparison or measurement, or an accepted regression policy. |
+| 1 | `infrastructure_failure` | A file, report publication, worker or baseline read failed. |
+| 2 | | Invalid command-line arguments. |
+| 3 | `policy_failed` | The metric exceeds the baseline threshold. |
+| 4 | `partial` | The requested work lacked full coverage. |
+| 5 | `incomparable`, `unsupported` | The baseline or inputs are incompatible, or the engine cannot process the input. |
+| 6 | `missing_baseline` | The imported baseline file does not exist. |
+| 130 | `cancelled` | The user stopped the task. Unix process interrupts can terminate before JSON output. |
