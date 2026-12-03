@@ -45,6 +45,7 @@ pub use file::{
     FILE_NAME, FileError, Loaded, MAX_FILE_BYTES, OLDEST_VERSION, Snapshot, VERSION, load, save,
 };
 pub use report::{Provenance, report};
+pub(crate) use task_result::read_open_with_cancel;
 pub use task_result::{Imported, OpenFile, RelinkError, read_open, verify_source};
 
 /// The most characters the notes keep.

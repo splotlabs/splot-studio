@@ -36,7 +36,7 @@ fn save_error(path: PathBuf) -> String {
 }
 
 fn open_error(path: PathBuf) -> String {
-    match work(Job::Open(path)) {
+    match work(Job::Open(path, Arc::default())) {
         Done::Opened(Err(text)) => text,
         other => unreachable!("{other:?}"),
     }
@@ -103,14 +103,15 @@ fn an_open_of_a_file_that_went_away_or_became_a_folder_says_why() -> TestResult 
 }
 
 #[test]
-fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> TestResult {
+fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one() -> TestResult {
     let mut tasks = FileTasks::default();
     assert!(!tasks.busy());
     tasks.choose(Task::Open)?;
     // The dialog is open: the buttons wait, and a second dialog is refused.
     assert!(tasks.busy());
     assert!(tasks.choose(Task::Save).is_err());
-    let Some((first, false)) = tasks.start(record()) else {
+    let cancelled = Arc::<AtomicBool>::default();
+    let Some((first, false)) = tasks.start(record(), Some(cancelled.clone())) else {
         unreachable!("the first open starts");
     };
 
@@ -118,10 +119,13 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
     let (release, held) = mpsc::channel::<()>();
     let (results, delivered) = mpsc::channel();
     let sent = results.clone();
+    let dir = Scratch::new("superseded-open");
+    let path = dir.path("work.json");
+    fs::write(&path, b"{}")?;
     spawn(
         move || {
             let _ = held.recv();
-            Done::Failed("the slow disk answered".into())
+            work(Job::Open(path, cancelled))
         },
         move |done| {
             let _ = sent.send((first, done));
@@ -145,23 +149,27 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
         );
     }
     tasks.choose(Task::Open)?;
-    let Some((second, true)) = tasks.start(record()) else {
+    let newer = Arc::<AtomicBool>::default();
+    let Some((second, true)) = tasks.start(record(), Some(newer.clone())) else {
         unreachable!("the second open leaves the first");
     };
     assert_ne!(first, second);
+    assert!(!tasks.relink_running());
+    tasks.cancel_relink();
+    assert!(!newer.load(Ordering::Relaxed));
 
-    // The left read ends: its result is not used. The new one is.
+    // The superseded Open stops and its completion changes nothing.
     release.send(())?;
     let (id, done) = delivered.recv_timeout(Duration::from_secs(10))?;
     assert_eq!(id, first);
-    assert!(matches!(done, Done::Failed(_)));
+    assert!(matches!(done, Done::Opened(Err(text)) if text.contains("Studio stopped reading")));
     assert!(tasks.finish(first).is_none());
     assert!(tasks.finish(second).is_some_and(|r| r.task == Task::Open));
     assert!(tasks.finish(second).is_none());
 
     // A Save runs to its end before any other task.
     tasks.choose(Task::Save)?;
-    let Some((save, false)) = tasks.start(record()) else {
+    let Some((save, false)) = tasks.start(record(), None) else {
         unreachable!("the save starts");
     };
     assert!(tasks.busy());
@@ -176,7 +184,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
     // A closed dialog starts nothing.
     tasks.choose(Task::Report)?;
     tasks.cancel();
-    assert!(tasks.start(record()).is_none());
+    assert!(tasks.start(record(), None).is_none());
     assert!(!tasks.busy());
     Ok(())
 }

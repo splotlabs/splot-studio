@@ -6,7 +6,7 @@
 //! and writes no file. Each file task runs on its own thread.
 //!
 //! One file task runs at a time, with one exception: Open only reads, so a
-//! new Open leaves a long Open. The result of the left task is not used.
+//! new Open cancels the earlier read. Studio discards its result.
 //! Save and Report write a file, so they always end before the next task.
 
 use std::path::PathBuf;
@@ -48,7 +48,7 @@ impl Task {
 /// The file work of one task, with the values taken on the Slint thread.
 enum Job {
     Save(PathBuf, Box<Snapshot>, Option<Staging>),
-    Open(PathBuf),
+    Open(PathBuf, Arc<AtomicBool>),
     Relink(usize, PathBuf, SourceDigest, Arc<AtomicBool>),
     Report(PathBuf, String, Option<Staging>),
 }
@@ -74,7 +74,10 @@ fn work(job: Job) -> Done {
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
             Done::Saved(saved.map(|saved| (record, experiment, saved)).map_err(text))
         }
-        Job::Open(path) => Done::Opened(investigation::read_open(&path).map_err(text)),
+        Job::Open(path, cancelled) => Done::Opened(
+            investigation::read_open_with_cancel(&path, &|| cancelled.load(Ordering::Relaxed))
+                .map_err(text),
+        ),
         Job::Relink(index, path, digest, cancelled) => Done::Relinked(
             index,
             investigation::verify_source(&path, &digest, &|| cancelled.load(Ordering::Relaxed)),
@@ -128,11 +131,16 @@ impl FileTasks {
     }
 
     fn relink_running(&self) -> bool {
-        self.running.as_ref().is_some_and(|r| r.cancelled.is_some())
+        self.running
+            .as_ref()
+            .is_some_and(|r| matches!(r.task, Task::Relink(_)))
     }
 
     fn cancel_relink(&self) {
-        if let Some(flag) = self.running.as_ref().and_then(|r| r.cancelled.as_ref()) {
+        if let Some(running) = &self.running
+            && matches!(running.task, Task::Relink(_))
+            && let Some(flag) = &running.cancelled
+        {
             flag.store(true, Ordering::Relaxed);
         }
     }
@@ -161,22 +169,20 @@ impl FileTasks {
 
     /// The dialog gave a file: the task starts. Returns its ID, and
     /// whether it leaves a running Open.
-    fn start(&mut self, record: Record) -> Option<(u64, bool)> {
+    fn start(&mut self, record: Record, cancelled: Option<Arc<AtomicBool>>) -> Option<(u64, bool)> {
         let task = self.choosing.take()?;
         self.last += 1;
         let left = self.running.replace(Running {
             id: self.last,
             task,
             record,
-            cancelled: None,
+            cancelled,
         });
-        Some((self.last, left.is_some()))
-    }
-
-    fn cancel_flag(&mut self, flag: Arc<AtomicBool>) {
-        if let Some(running) = &mut self.running {
-            running.cancelled = Some(flag);
+        let replaced = left.is_some();
+        if let Some(flag) = left.and_then(|running| running.cancelled) {
+            flag.store(true, Ordering::Relaxed);
         }
+        Some((self.last, replaced))
     }
 
     /// The task `id` ended. `None` when another task left it.
@@ -348,7 +354,7 @@ impl Controller {
                 Box::new(session.investigation_snapshot()),
                 session.staging(),
             ),
-            Task::Open => Job::Open(path),
+            Task::Open => Job::Open(path, Arc::default()),
             Task::Relink(index) => {
                 let Some(reference) = session.investigation_reference(index) else {
                     drop(session);
@@ -361,14 +367,17 @@ impl Controller {
             Task::Report => Job::Report(path, session.investigation_report(), session.staging()),
         };
         drop(session);
-        let Some((id, left)) = self.investigation_task.borrow_mut().start(record) else {
+        let cancelled = match &job {
+            Job::Open(_, flag) | Job::Relink(_, _, _, flag) => Some(flag.clone()),
+            Job::Save(..) | Job::Report(..) => None,
+        };
+        let Some((id, left)) = self
+            .investigation_task
+            .borrow_mut()
+            .start(record, cancelled)
+        else {
             return;
         };
-        if let Job::Relink(_, _, _, cancelled) = &job {
-            self.investigation_task
-                .borrow_mut()
-                .cancel_flag(cancelled.clone());
-        }
         let spawned = spawn(
             move || work(job),
             move |done| {

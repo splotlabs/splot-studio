@@ -12,15 +12,15 @@ use serde::Deserialize;
 use studio_domain::analysis::{ScanOutcome, SourceDigest};
 use studio_domain::compare::metrics::{MetricRow, PictureFormat};
 use studio_domain::task::{
-    AnalyzeResult, MAX_TASK_REPORT_BYTES, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport,
-    TaskStatus, ValidateOutcome, ValidateResult,
+    AnalyzeResult, PublicationFailure, TASK_REPORT_SCHEMA, TaskReport, TaskStatus, ValidateOutcome,
+    ValidateResult,
 };
 use studio_domain::validation::{
     ContextIdentity, Finding, MAX_EXTERNAL_HLS_BYTES, Severity, VALIDATION_SCHEMA,
     ValidationCompletion, ValidationSummary,
 };
 
-use super::file::{open_regular, plain_local, read_bounded, valid_digest};
+use super::file::{check_cancelled, open_regular, plain_local, read_open_bytes, valid_digest};
 use super::{FileError, Loaded, MAX_LABEL, MAX_NOTES, clean};
 
 mod comparison;
@@ -62,14 +62,16 @@ struct TaskFile<T> {
 /// # Errors
 /// Returns an error if the file is unreadable, malformed or unsupported.
 pub fn read_open(path: &Path) -> Result<OpenFile, FileError> {
-    let bytes = read_bounded(path, MAX_TASK_REPORT_BYTES as u64).map_err(|error| {
-        if matches!(error, FileError::Size) {
-            FileError::ResultSize
-        } else {
-            error
-        }
-    })?;
+    read_open_with_cancel(path, &|| false)
+}
+
+pub(crate) fn read_open_with_cancel(
+    path: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<OpenFile, FileError> {
+    let bytes = read_open_bytes(path, cancelled)?;
     let header: Header = serde_json::from_slice(&bytes)?;
+    check_cancelled(cancelled)?;
     let Some(schema) = header.schema else {
         let path = std::path::absolute(path)?;
         let root = path.parent().unwrap_or(Path::new(""));
