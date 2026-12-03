@@ -252,7 +252,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
     assert_eq!(IVF.len(), 73);
     ok(fs::write(&truncated, &IVF[..72]));
     let (a, b, baseline) = regression_fixture(work, &engine);
-    let redirected = publication_failure(work, &engine);
+    let redirected = publication_failures(work, &engine, &a, &b, &baseline);
     let reports = if let Some(path) = std::env::var_os("SPLOT_STUDIO_CLI_ARTIFACTS") {
         let reports = PathBuf::from(path);
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/check.sh");
@@ -318,7 +318,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &truncated,
         &reports.join("validation.json"),
     );
-    check_publication_failure(&mut session, &window, &redirected);
+    check_publication_failures(&mut session, &window, &redirected);
     regression_panel(
         &mut session,
         &window,
@@ -330,31 +330,53 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
     exercise_controls(&mut session, &window, &platform);
 }
 
-fn publication_failure(work: &Path, engine: &Path) -> PathBuf {
+fn publication_failures(
+    work: &Path,
+    engine: &Path,
+    a: &Path,
+    b: &Path,
+    baseline: &Path,
+) -> (PathBuf, PathBuf) {
     let source = work.join("complete.ivf");
     ok(fs::write(&source, IVF));
+    let validation = capture_failed_report(
+        work,
+        Command::new(engine).arg("validate").arg(source),
+        "redirected-validation.json",
+    );
+    let regression = capture_failed_report(
+        work,
+        Command::new(engine)
+            .arg("regress")
+            .args([a, b])
+            .arg("--baseline")
+            .arg(baseline),
+        "redirected-regression.json",
+    );
+    (validation, regression)
+}
+
+fn capture_failed_report(work: &Path, command: &mut Command, name: &str) -> PathBuf {
     let collision = work.join("occupied.json");
     ok(fs::write(&collision, b"existing report"));
-    let output = run(
-        Command::new(engine)
-            .arg("validate")
-            .arg(source)
-            .args(["--json", "--report"])
-            .arg(&collision),
-        1,
-    );
+    let output = run(command.args(["--json", "--report"]).arg(&collision), 1);
     assert_eq!(ok(fs::read(collision)), b"existing report");
-    let redirected = work.join("redirected.json");
+    let redirected = work.join(name);
     ok(fs::write(&redirected, output.stdout));
     redirected
 }
 
-fn check_publication_failure(session: &mut Session, window: &AppWindow, redirected: &Path) {
-    let report: TaskReport<ValidateResult> = ok(serde_json::from_slice(&ok(fs::read(redirected))));
+fn check_publication_failures(
+    session: &mut Session,
+    window: &AppWindow,
+    redirected: &(PathBuf, PathBuf),
+) {
+    let (validation, regression) = redirected;
+    let report: TaskReport<ValidateResult> = ok(serde_json::from_slice(&ok(fs::read(validation))));
     assert_eq!(report.status, TaskStatus::InfrastructureFailure);
     assert_eq!(report.result.status(), TaskStatus::Complete);
 
-    open(session, window, redirected);
+    open(session, window, validation);
     let panel = window.global::<Investigation>();
     assert!(!panel.get_status_problem());
     let summary = panel.get_result_summary();
@@ -365,6 +387,25 @@ fn check_publication_failure(session: &mut Session, window: &AppWindow, redirect
     assert!(
         summary.contains("Reached end of input. Checked 3 OBUs."),
         "{summary}"
+    );
+
+    let report: TaskReport<MetricResult> = ok(serde_json::from_slice(&ok(fs::read(regression))));
+    assert_eq!(report.status, TaskStatus::InfrastructureFailure);
+    assert_eq!(report.result.status(), TaskStatus::PolicyFailed);
+    open(session, window, regression);
+    assert!(!panel.get_status_problem());
+    let summary = panel.get_result_summary();
+    for text in [
+        "Regress · Infrastructure failure",
+        "Recorded baseline decision: Metric regression.",
+        "All · SSE 1 · 12288 samples",
+    ] {
+        assert!(summary.contains(text), "{summary}");
+    }
+    assert!(
+        panel
+            .get_result_detail()
+            .contains("Output A 1 · Output B 1")
     );
     assert_eq!(panel.get_notes(), NOTE);
 }

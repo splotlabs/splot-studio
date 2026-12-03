@@ -13,7 +13,7 @@ use studio_domain::compare::task::{ComparisonSummary, MetricDiagnostic, MetricRe
 use studio_domain::compare::{AlignmentBasis, Compatibility, SampleDomain, compare_sample_domains};
 use studio_domain::layers::{LayerDecodeSelection, LayerScope};
 use studio_domain::preview::GrainPolicy;
-use studio_domain::task::{TaskReport, TaskStatus};
+use studio_domain::task::TaskReport;
 
 use super::{Evidence, FileError, Imported, Source};
 use crate::present::metrics::psnr_text;
@@ -21,8 +21,9 @@ use crate::present::metrics::psnr_text;
 pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileError> {
     let codec = report.codec_revision.clone();
     let command = report.command.clone();
-    let status = report.status;
-    super::check_status(status, report.result.status())?;
+    let worker_status = report.result.status();
+    super::check_status(report.status, worker_status)?;
+    let delivery_override = report.status != worker_status;
     Imported::new(report, |result| match result {
         MetricResult::Comparison { comparison } if command == "compare" => {
             let ComparisonSummary {
@@ -85,12 +86,11 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
                 return Err(FileError::Result("an inconsistent regression decision"));
             }
             let (mut text, sources, evidence) = measured(*measurement, rows, &codec)?;
-            let decision = match status {
-                TaskStatus::Cancelled => Regression::Cancelled,
-                TaskStatus::InfrastructureFailure => Regression::InfrastructureError,
-                _ => regression,
-            };
-            let _ = write!(text, "\n{}", describe_baseline(&baseline, decision));
+            let _ = write!(
+                text,
+                "\n{}",
+                describe_baseline(&baseline, regression, delivery_override)
+            );
             Ok((text, sources, evidence))
         }
         MetricResult::Failure { diagnostic } => {
@@ -242,7 +242,11 @@ fn describe_format(format: PictureFormat) -> String {
     )
 }
 
-fn describe_baseline(baseline: &Baseline, regression: Regression) -> String {
+fn describe_baseline(
+    baseline: &Baseline,
+    regression: Regression,
+    delivery_override: bool,
+) -> String {
     let decision = match regression {
         Regression::Pass => "Pass",
         Regression::MetricRegression => "Metric regression",
@@ -260,8 +264,13 @@ fn describe_baseline(baseline: &Baseline, regression: Regression) -> String {
         } => format!("Maximum MSE increase {squared_code_values} squared code values"),
         Threshold::MaxPsnrLoss { decibels } => format!("Maximum PSNR loss {decibels} dB"),
     };
+    let title = if delivery_override {
+        "Recorded baseline decision"
+    } else {
+        "Baseline"
+    };
     format!(
-        "Baseline: {decision}. {policy}. Reference SSE {}. {threshold}.",
+        "{title}: {decision}. {policy}. Reference SSE {}. {threshold}.",
         baseline.reference_sse(),
     )
 }
