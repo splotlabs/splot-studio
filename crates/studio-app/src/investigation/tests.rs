@@ -226,9 +226,26 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
         },
         4,
     );
+    let mut forged = result.clone();
+    if let ScanOutcome::FirstMismatch { sample } = &mut forged.outcome {
+        sample.a = 231;
+        sample.b = 232;
+    }
+    assert!(forged.applies(&ScanRequest::of(session(&compare))?));
+    let record = Record {
+        notes: String::new(),
+        bookmarks: vec![Bookmark {
+            note: String::new(),
+            target: Target::Mismatch {
+                name: "b.ivf".into(),
+                element: "Output 0, Y (1, 1)".into(),
+                result: Box::new(forged),
+            },
+        }],
+    };
     let report_with = |result: &ScanResult| {
         report(
-            &Record::default(),
+            &record,
             &analysis::Analysis::new(),
             &Decisions::default(),
             &compare,
@@ -247,6 +264,8 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
         assert!(text.contains(expected), "{text}");
     }
 
+    assert!(text.contains("Evidence: not verified. Open the comparison for this bookmark"));
+    assert!(!text.contains("A 231. B 232."));
     let mut changed = result.clone();
     changed.identity.a.digest = Some(digest("cd", 500));
     let text = report_with(&changed);

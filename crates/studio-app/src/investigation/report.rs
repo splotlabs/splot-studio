@@ -336,7 +336,7 @@ fn bookmark(
     text: &mut String,
     analysis: &Analysis,
     decisions: &Decisions,
-    scan: Option<&ScanRequest>,
+    verified: Option<&ScanResult>,
     bookmark: &Bookmark,
 ) {
     let (name, element) = bookmark.target.labels();
@@ -375,12 +375,11 @@ fn bookmark(
         }
         Target::Mismatch { result, .. } => {
             let _ = writeln!(text, "{name}, first difference, {element}");
-            if scan.is_some_and(|request| result.applies(request)) {
+            if verified == Some(result.as_ref()) {
                 first_difference(text, result);
-                "verified in this session. The comparison matches the media and policy of the bookmark."
-                    .to_owned()
+                "verified in this session. The current scan confirms this bookmark.".to_owned()
             } else {
-                "not verified. Open the comparison that matches the media and policy of the bookmark."
+                "not verified. Open the comparison for this bookmark and run Find First Difference."
                     .to_owned()
             }
         }
@@ -393,6 +392,7 @@ fn bookmark(
 }
 
 /// The report of the investigation as this session knows it.
+/// Supply `difference` only from a worker result verified in this session.
 #[must_use]
 pub fn report(
     record: &Record,
@@ -440,9 +440,9 @@ pub fn report(
         Status::Ready(session) => ScanRequest::of(session).ok(),
         _ => None,
     };
-    if let Some(result) =
-        difference.filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)))
-    {
+    let verified =
+        difference.filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)));
+    if let Some(result) = verified {
         first_difference(&mut text, result);
     } else {
         text.push_str("    First difference: no verified result.\n");
@@ -454,7 +454,7 @@ pub fn report(
     }
     for (at, mark) in record.bookmarks.iter().enumerate() {
         let _ = write!(text, "{}. ", at + 1);
-        bookmark(&mut text, analysis, decisions, scan.as_ref(), mark);
+        bookmark(&mut text, analysis, decisions, verified, mark);
     }
     text
 }

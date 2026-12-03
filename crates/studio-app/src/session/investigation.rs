@@ -76,7 +76,7 @@ impl Session {
                     return outcome;
                 };
                 if let Target::Mismatch { result, .. } = &mark.target {
-                    if self.first_difference_applies(result) {
+                    if self.first_difference() == Some(result.as_ref()) {
                         let result = result.clone();
                         outcome.merge(
                             self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now),
@@ -84,7 +84,7 @@ impl Session {
                         outcome.merge(self.jump_to_mismatch(&result));
                     } else {
                         self.investigation.say(
-                            "Studio cannot verify this bookmark. Open the comparison that matches its media and policy.",
+                            "Studio cannot verify this bookmark. Open its comparison and run Find First Difference.",
                             true,
                         );
                     }

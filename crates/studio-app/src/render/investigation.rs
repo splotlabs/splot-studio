@@ -59,14 +59,14 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                     )
                 }
                 Target::Mismatch { name, element, result } => {
-                    let usable = session.first_difference_applies(result);
+                    let usable = session.first_difference() == Some(result.as_ref());
                     (
                         format!("{name} \u{b7} first difference \u{b7} {element}"),
                         usable,
                         if usable {
-                            "Verified. The comparison matches the media and policy of this bookmark."
+                            "Verified. The current scan confirms this bookmark."
                         } else {
-                            "Open the comparison that matches the media and policy of this bookmark."
+                            "Open the comparison for this bookmark and run Find First Difference."
                         },
                     )
                 }
