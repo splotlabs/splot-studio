@@ -316,7 +316,6 @@ export component ExperimentPanel inherits Rectangle {
                         }
                         Caption {
                             text: Experiment.policy-name;
-                            wrap: char-wrap;
                         }
                         Caption {
                             text: Experiment.summary;
@@ -558,7 +557,6 @@ export component ExperimentPanel inherits Rectangle {
                         spacing: Tokens.space-2;
                         for line in Experiment.policy: Caption {
                             text: line;
-                            wrap: char-wrap;
                         }
                     }
                 }
