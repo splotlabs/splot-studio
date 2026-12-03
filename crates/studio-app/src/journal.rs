@@ -111,7 +111,7 @@ pub const FILE_NAME: &str = "queue.json";
 /// The whole journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
-    /// The stored format version. [`encode`] selects the version for each write.
+    /// The format version for the data in this journal.
     pub version: u32,
     /// The next item id; ids are never reused.
     pub next_id: ItemId,
@@ -1033,7 +1033,7 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
             track.height = track.height.filter(|&h| h > 0);
         }
     }
-    journal.version = VERSION;
+    journal.version = journal.write_version();
     journal
 }
 
@@ -1496,7 +1496,7 @@ mod tests {
             state,
         };
         Journal {
-            version: VERSION,
+            version: PRE_REFERENCE_VERSION,
             next_id: 9,
             exports: crate::export_jobs::ExportJobs::default(),
             earlier_metrics: vec![crate::metrics::tests::saved(
@@ -1656,7 +1656,7 @@ mod tests {
             let bytes = encode(&saved)?;
             assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, version);
             assert!(write_atomically(&path, &bytes).is_ok());
-            assert_eq!(load(&path), Loaded::Found(saved));
+            assert_eq!(load(&path), Loaded::Found(Journal { version, ..saved }));
         }
         Ok(())
     }
@@ -1752,7 +1752,7 @@ mod tests {
             let Loaded::Found(migrated) = load(&path) else {
                 unreachable!("{:?}", load(&path))
             };
-            assert_eq!(migrated.version, VERSION);
+            assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
             assert_eq!(migrated.view, view);
             assert_eq!(fs::read(&path).ok(), Some(original));
 
@@ -2255,7 +2255,7 @@ mod tests {
         let Loaded::Found(migrated) = load(&path) else {
             unreachable!("{:?}", load(&path))
         };
-        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
         assert_eq!(migrated.view.layout, Layout::default());
         let read = migrated.view.documents[1].read.clone();
         assert_eq!(
@@ -2289,7 +2289,7 @@ mod tests {
         let Loaded::Found(migrated) = load(&path) else {
             unreachable!("{:?}", load(&path))
         };
-        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
         assert_eq!(
             migrated.view.comparison.map(|saved| saved.view),
             Some(crate::compare::pictures::SavedView::default())
@@ -2347,7 +2347,7 @@ mod tests {
         let Loaded::Found(migrated) = load(&path) else {
             unreachable!("{:?}", load(&path))
         };
-        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
         assert!(matches!(
             &migrated.items[4].state,
             JournalState::Completed { report: r, .. } if r.published.is_none() && r.bytes == 82
@@ -2415,7 +2415,7 @@ mod tests {
         let Loaded::Found(migrated) = load(&path) else {
             unreachable!("{:?}", load(&path));
         };
-        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
         assert_eq!(migrated.workbench, None);
 
         let mut custom = migrated;
@@ -2479,7 +2479,7 @@ mod tests {
         let Loaded::Found(migrated) = loaded else {
             unreachable!("{loaded:?}");
         };
-        assert_eq!(migrated.version, VERSION);
+        assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
         let JournalState::Completed { report, .. } = &migrated.items[0].state else {
             unreachable!("{:?}", migrated.items[0].state);
         };
