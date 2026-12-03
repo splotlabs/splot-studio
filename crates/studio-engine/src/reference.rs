@@ -5,7 +5,7 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mReader};
@@ -30,7 +30,7 @@ const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Error {
-    #[error("The reference path is not a local file path.")]
+    #[error("Select an absolute path on a local disk for the reference file.")]
     Path,
     #[error("Select a regular reference file.")]
     FileType,
@@ -355,6 +355,23 @@ pub(crate) fn check_pair(
     }
 }
 
+fn local_path(path: &Path) -> bool {
+    if !path.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::path::{Component, Prefix};
+        matches!(
+            path.components().next(),
+            Some(Component::Prefix(prefix))
+                if matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+        )
+    }
+    #[cfg(not(windows))]
+    true
+}
+
 pub(crate) struct Reader {
     file: File,
     path: PathBuf,
@@ -380,6 +397,9 @@ impl Reader {
             return Err(Error::Cancelled);
         }
         let path = reference.path.to_path_buf().map_err(|_| Error::Path)?;
+        if !local_path(&path) {
+            return Err(Error::Path);
+        }
         let mut file = source::open_verified(&path).map_err(|error| {
             if expected.is_some() {
                 Error::Changed
@@ -552,6 +572,21 @@ mod tests {
     use studio_domain::job::WirePath;
 
     use super::*;
+
+    #[test]
+    fn refuses_nonlocal_reference_paths() {
+        for path in ["samples.yuv", "https://example.test/samples.yuv"] {
+            assert!(!local_path(Path::new(path)));
+        }
+        #[cfg(windows)]
+        for path in [
+            r"\\server\share\samples.yuv",
+            r"\\?\UNC\server\share\samples.yuv",
+            r"\\.\PhysicalDrive0",
+        ] {
+            assert!(!local_path(Path::new(path)));
+        }
+    }
 
     #[test]
     fn refuses_ambiguous_y4m_layouts() {
