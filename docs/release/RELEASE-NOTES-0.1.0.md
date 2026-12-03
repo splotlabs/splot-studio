@@ -133,11 +133,9 @@ checks and their evidence.
 
 ## Known limitations
 
-- Encoding is slow: about 0.8 frames per second at 720p on the fastest priority, on a
-  20-thread laptop processor, using under two cores. Quality and Priority mappings are
-  provisional and uncalibrated.
-- The encoder writes no colour description into the output, so players must guess
-  how to show it (splotlabs/splot#1777); the app says so per source.
+- Encoding can be slow. Quality and Priority mappings are provisional.
+- Studio leaves absent or unsupported source colour values unspecified in the output.
+  The source information identifies these cases.
 - Closing the window stops the current file; nothing runs in the background and
   nothing resumes by itself after a restart (Continue runs the rest).
 - Use the file picker to add files. Drag and drop from the file manager is unavailable.
