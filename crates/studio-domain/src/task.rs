@@ -44,6 +44,10 @@ pub enum TaskStatus {
     Partial,
     /// The engine cannot process this input or use the requested context.
     Unsupported,
+    /// The inputs or the baseline cannot be compared.
+    Incomparable,
+    /// The requested baseline file does not exist.
+    MissingBaseline,
     /// The user interrupted the task or its delivery.
     Cancelled,
     /// The environment, input reader or worker failed.
@@ -74,7 +78,8 @@ impl TaskStatus {
             Self::UsageError => 2,
             Self::PolicyFailed => 3,
             Self::Partial => 4,
-            Self::Unsupported => 5,
+            Self::Unsupported | Self::Incomparable => 5,
+            Self::MissingBaseline => 6,
             Self::Cancelled => 130,
         }
     }

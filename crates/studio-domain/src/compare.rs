@@ -29,10 +29,12 @@
 use std::fmt;
 
 mod align;
+pub mod baseline;
 mod config;
 pub mod metrics;
 mod pictures;
 mod position;
+pub mod task;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -394,7 +396,8 @@ pub struct InputIdentity {
 }
 
 /// A property that both sides must share for an exact sample comparison.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DomainProperty {
     /// Visible luma width.
     Width,
@@ -419,7 +422,8 @@ pub enum DomainProperty {
 }
 
 /// Why sample values cannot be compared.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum DomainMismatch {
     /// The sample format changes inside the stream of this side.
     FormatVaries(Side),
@@ -429,7 +433,8 @@ pub enum DomainMismatch {
 
 /// Whether sample values of matched outputs can be compared. No conversion,
 /// crop, scale or depth change is applied in either case.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Compatibility {
     /// Code values can be compared as they are.
     Exact {
