@@ -131,6 +131,24 @@ fn csv_scores(
     Ok(())
 }
 
+fn check_report_domain(metadata: &Value, request: &MetricRequest) -> TestResult {
+    assert_eq!(metadata["format"]["bit_depth"], request.format.bit_depth);
+    let domain = json!({
+        "width": 352, "height": 352, "bit_depth": request.format.bit_depth, "chroma": "yuv420",
+        "primaries": null, "transfer": null, "matrix": null,
+        "full_range": null, "chroma_position": null
+    });
+    assert_eq!(
+        metadata["comparison"]["native_domains"],
+        json!([domain, domain])
+    );
+    assert_eq!(
+        metadata["comparison"]["film_grain"],
+        serde_json::to_value(request.identity.grain)?
+    );
+    Ok(())
+}
+
 #[test]
 fn structural_reports_agree_with_the_engine_and_known_scores() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -204,20 +222,7 @@ fn structural_reports_agree_with_the_engine_and_known_scores() -> TestResult {
                     "inputs_verified": true, "scope": "whole_streams"
                 })
             );
-            assert_eq!(metadata["format"]["bit_depth"], depth);
-            let domain = json!({
-                "width": 352, "height": 352, "bit_depth": depth, "chroma": "yuv420",
-                "primaries": null, "transfer": null, "matrix": null,
-                "full_range": null, "chroma_position": null
-            });
-            assert_eq!(
-                metadata["comparison"]["native_domains"],
-                json!([domain, domain])
-            );
-            assert_eq!(
-                metadata["comparison"]["film_grain"],
-                serde_json::to_value(request.identity.grain)?
-            );
+            check_report_domain(metadata, &request)?;
 
             let frames = result["frames"].as_array().ok_or("Missing JSON frames.")?;
             assert_eq!(frames.len(), rows.len());
