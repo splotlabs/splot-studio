@@ -45,8 +45,12 @@ fn native_planes_match_the_independent_goldens() -> Result<(), String> {
             )
         } else {
             let unpack = |data: &[u8]| {
-                data.chunks_exact(2)
-                    .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                let (pairs, leftover) = data.as_chunks::<2>();
+                assert_eq!(leftover, []);
+                pairs
+                    .iter()
+                    .copied()
+                    .map(u16::from_le_bytes)
                     .collect::<Vec<_>>()
             };
             wide_a = unpack(a);
@@ -68,7 +72,7 @@ fn native_planes_match_the_independent_goldens() -> Result<(), String> {
             );
         }
     }
-    assert!(remaining.is_empty());
+    assert_eq!(remaining, []);
     Ok(())
 }
 
