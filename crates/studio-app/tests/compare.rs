@@ -1648,7 +1648,7 @@ fn mismatched_reference_stays_viewable(
         ],
     );
     assert!(view.panes.iter().all(|pane| pane.pixels.is_some()));
-    assert!(!view.modes.iter().any(|mode| mode == "Difference"));
+    assert!(!view.modes.contains(&"Difference"));
 
     studio_app::render_metrics(&rig.window, rig.session.compare(), rig.session.metrics());
     let metrics = rig.window.global::<studio_app::QualityMetrics>();
