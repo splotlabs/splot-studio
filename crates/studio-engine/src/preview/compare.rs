@@ -203,6 +203,24 @@ impl Previews {
         Ok(())
     }
 
+    /// Rechecks the reference after reading the other side of the pair.
+    fn check_references(&self, sides: &Sides) -> Outcome<()> {
+        for (side, output) in SIDES.into_iter().zip(sides) {
+            let Some(output) = output else {
+                continue;
+            };
+            if matches!(output.target, PictureTarget::Reference { .. }) {
+                let entry = self
+                    .targets
+                    .iter()
+                    .find(|entry| entry.key == output.target)
+                    .ok_or_else(|| unreadable(side, "Studio no longer has the reference open."))?;
+                of_side(side, entry.target.check())?;
+            }
+        }
+        Ok(())
+    }
+
     /// Drops the decoded frame of each side the row does not name.
     fn release_unnamed(&mut self, sides: &Sides) {
         for (held, side) in self.pair.0.iter_mut().zip(sides) {
@@ -320,6 +338,7 @@ impl Previews {
             }
         }
         context.check()?;
+        self.check_references(sides)?;
         context.pair(header, pixels);
         Ok(())
     }
@@ -369,6 +388,8 @@ impl Previews {
         } else {
             None
         };
+        context.check()?;
+        self.check_references(sides)?;
         context.event(Event::CompareSample {
             generation: context.generation,
             point,

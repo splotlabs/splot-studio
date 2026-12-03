@@ -168,7 +168,7 @@ impl Geometry {
                 } else if let Some(plane) = &mut out {
                     plane.extend(row.iter().copied().map(u16::from));
                 }
-                if pad != 0 && io::copy(&mut reader.take(pad), &mut io::sink())? != pad {
+                if pad != 0 && io::copy(&mut (&mut *reader).take(pad), &mut io::sink())? != pad {
                     return Err(Error::Layout("The reference file ends inside a plane."));
                 }
             }
@@ -544,5 +544,137 @@ impl Reader {
         self.unchanged()?;
         outcome?;
         Ok(planes)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::Cell;
+    use std::io::Cursor;
+
+    use studio_domain::job::WirePath;
+
+    use super::*;
+
+    #[test]
+    fn refuses_ambiguous_y4m_layouts() {
+        for header in [
+            "W2 H2 F24:1 Ip",
+            "W2 H2 F24:1 C420",
+            "W2 H2 F24:1 It C420",
+            "W2 H2 F24:1 Ip C420 C444",
+            "W2 H2 F24:1 Ip C420 XYSCSS=420P10",
+            "W2 H2 F24:1 Ip C420 XCOLORRANGE=FULL XCOLORRANGE=LIMITED",
+            "W2 H2 F24:1 Ip C420 XCOLORRANGE=UNKNOWN",
+            "W2 H2 F24:1 Ip C420paldv",
+        ] {
+            let bytes = format!("YUV4MPEG2 {header}\n");
+            let result = y4m(&mut Cursor::new(bytes), GrainPolicy::Skip);
+            assert!(result.is_err(), "{header}");
+        }
+    }
+
+    #[test]
+    fn y4m_preserves_undeclared_color_and_siting() -> Result<(), Error> {
+        let header = b"YUV4MPEG2 W2 H2 F30000:1001 Ip C420jpeg XYSCSS=420JPEG\n";
+        let (domain, _, rate) = y4m(&mut Cursor::new(header), GrainPolicy::Skip)?;
+        assert_eq!(domain.chroma_position, None);
+        assert_eq!(domain.matrix, None);
+        assert_eq!(domain.full_range, None);
+        assert_eq!(
+            rate,
+            Some(Rational {
+                num: 30_000,
+                den: 1001
+            })
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn raw_stride_cancellation_and_exact_words() -> Result<(), Box<dyn std::error::Error>> {
+        let json = r#"{
+            "width": 3, "height": 1,
+            "sample_format": {"bit_depth": 10, "chroma": "monochrome"},
+            "storage_bits": 16, "endianness": "little",
+            "planes": [{"name": "y", "width": 3, "height": 1, "row_bytes": 8}],
+            "frame_bytes": 8, "frames": 2, "frame_rate": null,
+            "primaries": null, "transfer": null, "matrix": null,
+            "full_range": null, "chroma_position": null
+        }"#;
+        assert!(
+            serde_json::from_str::<RawReferenceLayout>(&json.replace("\"full_range\": null, ", ""))
+                .is_err()
+        );
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("samples.yuv");
+        std::fs::write(
+            &path,
+            [1, 0, 0, 1, 255, 3, 255, 255, 7, 0, 1, 1, 1, 2, 255, 255],
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(serde_json::from_str(json)?),
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert_eq!(reader.facts().clock, Clock::Absent);
+        assert_eq!(
+            reader.read_at(1, &|| false)?,
+            [vec![7, 257, 513], vec![], vec![]]
+        );
+        assert_eq!(
+            reader.read_at(0, &|| false)?,
+            [vec![1, 256, 1023], vec![], vec![]]
+        );
+        assert!(matches!(
+            reader.read_at(2, &|| false),
+            Err(Error::Ordinal(2))
+        ));
+        assert!(matches!(reader.read_at(1, &|| true), Err(Error::Cancelled)));
+        drop(reader);
+
+        let ReferenceFormat::Raw(mut layout) = reference.format else {
+            return Err("The test requires a raw descriptor.".into());
+        };
+        let stride = 2 * 1024 * 1024;
+        layout.planes[0].row_bytes = stride;
+        layout.frame_bytes = stride;
+        layout.frames = 1;
+        File::options().write(true).open(&path)?.set_len(stride)?;
+        let reference = ExternalReference {
+            format: ReferenceFormat::Raw(layout),
+            ..reference
+        };
+        let checks = Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            checks.get() >= 5
+        };
+        assert!(matches!(
+            Reader::open(&reference, None, &cancelled, &mut |_, _| {}),
+            Err(Error::Cancelled)
+        ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacement_invalidates_named_reference() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04";
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let path_b = directory.path().join("replacement.y4m");
+        std::fs::write(&path_b, bytes)?;
+        std::fs::rename(&path_b, &path)?;
+        assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
+        Ok(())
     }
 }
