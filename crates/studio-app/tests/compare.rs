@@ -2017,6 +2017,7 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
 
 /// Reads the accepted selection against a raw reference with the same geometry.
 fn reference_for_operating_point(rig: &mut Rig, scratch: &Scratch) {
+    rig.session.compare_input(Input::Offset(0), Instant::now());
     let request = MetricRequest::of(rig.session(), MetricRange::All)
         .unwrap_or_else(|error| unreachable!("{error}"));
     let format = request.format;
