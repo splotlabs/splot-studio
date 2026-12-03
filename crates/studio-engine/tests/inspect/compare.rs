@@ -11,10 +11,11 @@ mod reference;
 
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::mpsc::{self, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
@@ -28,7 +29,7 @@ use studio_domain::protocol::{Command, ErrorCode, Event, read_event};
 use studio_domain::settings::OutputKind;
 
 use super::common::{run_job, spec};
-use super::{Clip, Inspect, TestResult};
+use super::{Child, ChildStdin, ChildStdout, Clip, Inspect, TestResult};
 
 /// Encodes `clip` and returns the job and what it recorded.
 pub(super) fn encoded(
@@ -269,8 +270,11 @@ fn a_replaced_source_is_refused_and_other_processes_do_not_describe() -> TestRes
 /// copies are one valid stream.
 const COPIES: usize = 8_000;
 
-/// How long the process can take to exit after its input closes.
+/// How long the process can take to close stdout after its input closes.
 const STOP_LIMIT: Duration = Duration::from_secs(10);
+/// How long the process can take to exit after it closes stdout.
+const EXIT_LIMIT: Duration = Duration::from_secs(10);
+const PROGRESS_LIMIT: Duration = Duration::from_secs(30);
 
 /// The read of a long stream sends progress as it reads. Closing the input
 /// during the read stops it: the process sends no facts and exits soon.
@@ -314,57 +318,102 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
     let [id] = inspect.send(vec![Command::CompareDescribe { input }])?[..] else {
         return Err("Send one request.".into());
     };
-    let mut progress = || -> Result<u64, Box<dyn std::error::Error>> {
-        let event = inspect.next()?;
-        assert_eq!(event.request_id, id);
-        let Event::CompareProgress { read, total } = event.body else {
-            return Err(format!("not a progress: {:?}", event.body).into());
+    let stdin = inspect.stdin.take().ok_or("inspect stdin is closed")?;
+    let (sender, received) = mpsc::channel();
+    thread::scope(|scope| {
+        let stdout = &mut inspect.stdout;
+        let reader = scope.spawn(move || {
+            let result = read_two_progress_then_close(stdout, stdin, sender.clone(), id, size);
+            let _ = sender.send(result);
+        });
+        let result = (|| -> TestResult {
+            received.recv_timeout(PROGRESS_LIMIT)??;
+            received.recv_timeout(STOP_LIMIT)??;
+            let status = wait_for_exit(&mut inspect.child, EXIT_LIMIT)?;
+            if !status.success() {
+                return Err("The process failed after its input closed.".into());
+            }
+            Ok(())
+        })();
+
+        if result.is_err() {
+            if inspect.child.try_wait().ok().flatten().is_none() {
+                let _ = inspect.child.kill();
+            }
+            let _ = inspect.child.wait();
+        }
+        let reader_result = reader.join();
+        match (result, reader_result) {
+            (Err(error), _) => Err(error),
+            (Ok(()), Err(_)) => Err("The inspect output reader stopped unexpectedly.".into()),
+            (Ok(()), Ok(())) => Ok(()),
+        }
+    })
+}
+
+fn read_two_progress_then_close(
+    stdout: &mut ChildStdout,
+    stdin: ChildStdin,
+    sender: Sender<Result<(), io::Error>>,
+    request_id: u64,
+    size: u64,
+) -> Result<(), io::Error> {
+    let read_progress = |stdout: &mut ChildStdout| -> io::Result<u64> {
+        let Some((envelope, _)) =
+            read_event(stdout).map_err(|error| io::Error::other(error.to_string()))?
+        else {
+            return Err(io::Error::other("stdout closed before progress"));
+        };
+        assert_eq!(envelope.request_id, request_id);
+        let Event::CompareProgress { read, total } = envelope.body else {
+            return Err(io::Error::other("expected progress event"));
         };
         assert_eq!(total, size);
         Ok(read)
     };
-    let first = progress()?;
-    let second = progress()?;
-    assert!(
-        first > 0 && second > first && size - second >= 4 * (second - first),
-        "read {first}, then {second} of {size} bytes"
-    );
+    let first = read_progress(stdout)?;
+    let second = read_progress(stdout)?;
+    assert!(first > 0 && second > first && second <= size);
+    assert!(size - second >= 4 * (second - first));
+    sender
+        .send(Ok(()))
+        .map_err(|_| io::Error::other("controller stopped reading progress"))?;
+    drop(stdin);
 
-    inspect.stdin = None;
-    let (sender, events) = mpsc::channel();
-    let ended = thread::scope(|scope| {
-        let stdout = &mut inspect.stdout;
-        scope.spawn(move || {
-            let mut after = Vec::new();
-            let end = loop {
-                match read_event(stdout) {
-                    Ok(Some((envelope, _))) => after.push(envelope),
-                    Ok(None) => break Ok(after),
-                    Err(error) => break Err(error.to_string()),
-                }
-            };
-            let _ = sender.send(end);
-        });
-        let ended = events.recv_timeout(STOP_LIMIT);
-        if ended.is_err() {
-            // The reader thread ends with the output of the killed process.
-            let _ = inspect.child.kill();
-        }
-        ended
-    });
-    let after = ended.map_err(|_| "the process did not exit after its input closed")??;
-    assert!(inspect.child.wait()?.success());
-    // More progress, at most a stop, and no facts.
-    for (at, envelope) in after.iter().enumerate() {
-        assert_eq!(envelope.request_id, id);
-        match &envelope.body {
-            Event::CompareProgress { read, total } => assert!(read < total),
+    let mut cancelled = false;
+    while let Some((envelope, _)) =
+        read_event(stdout).map_err(|error| io::Error::other(error.to_string()))?
+    {
+        assert_eq!(envelope.request_id, request_id);
+        assert!(!cancelled, "an event followed cancellation");
+        match envelope.body {
+            Event::CompareProgress { read, total } => {
+                assert_eq!(total, size);
+                assert!(read < total);
+            }
             Event::CompareFailed {
                 code: AnalysisFailure::Cancelled,
                 ..
-            } if at + 1 == after.len() => {}
-            other => return Err(format!("after the close: {other:?}").into()),
+            } => cancelled = true,
+            other => return Err(io::Error::other(format!("unexpected event: {other:?}"))),
         }
     }
     Ok(())
+}
+
+fn wait_for_exit(
+    child: &mut Child,
+    limit: Duration,
+) -> Result<std::process::ExitStatus, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err("The process did not exit before the deadline.".into());
+        }
+        thread::sleep(remaining.min(Duration::from_millis(20)));
+    }
 }
