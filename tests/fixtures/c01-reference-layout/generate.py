@@ -13,6 +13,32 @@ ROOT = Path(__file__).resolve().parent
 WIDTH = 64
 HEIGHT = 48
 FRAMES = 4
+EXPECTED_LAYOUTS = {
+    8: {
+        "frame_bytes": 4608,
+        "total_bytes_per_stream": 18432,
+        "plane_bytes_per_frame": {"y": 3072, "u": 768, "v": 768},
+        "samples": (
+            (0, "y", 0, 0, 0, 16),
+            (2, "y", 17, 9, 9809, 74),
+            (3, "y", 63, 47, 16895, 41),
+            (0, "u", 0, 0, 3072, 128),
+            (3, "v", 31, 23, 18431, 128),
+        ),
+    },
+    10: {
+        "frame_bytes": 9216,
+        "total_bytes_per_stream": 36864,
+        "plane_bytes_per_frame": {"y": 6144, "u": 1536, "v": 1536},
+        "samples": (
+            (0, "y", 0, 0, 0, 64),
+            (2, "y", 17, 9, 19618, 296),
+            (3, "y", 63, 47, 33790, 164),
+            (0, "u", 0, 0, 6144, 512),
+            (3, "v", 31, 23, 36862, 512),
+        ),
+    },
+}
 
 
 def sha256(data: bytes) -> str:
@@ -46,6 +72,22 @@ def make_stream(depth: int, endian: str = "little") -> bytes:
     return b"".join(frame_bytes(depth, endian, output) for output in range(FRAMES))
 
 
+def verify_expected_stream(data: bytes, depth: int) -> None:
+    expected = EXPECTED_LAYOUTS[depth]
+    if expected["total_bytes_per_stream"] != expected["frame_bytes"] * FRAMES:
+        raise ValueError(f"{depth}-bit fixed lengths do not match the frame count")
+    if len(data) != expected["total_bytes_per_stream"]:
+        raise ValueError(f"{depth}-bit stream length does not match the fixed expected length")
+    sample_bytes = 1 if depth == 8 else 2
+    for output, plane, x, y, offset, expected_value in expected["samples"]:
+        actual = int.from_bytes(data[offset : offset + sample_bytes], "little")
+        if actual != expected_value:
+            raise ValueError(
+                f"{depth}-bit output {output} {plane} ({x},{y}) has value {actual}, "
+                f"expected {expected_value}"
+            )
+
+
 def write(name: str, data: bytes) -> dict[str, object]:
     path = ROOT / name
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,13 +101,16 @@ def write_json(name: str, value: object) -> dict[str, object]:
 
 def main() -> None:
     generator_hash = sha256(Path(__file__).read_bytes())
+    streams = {depth: make_stream(depth) for depth in (8, 10)}
+    for depth, data in streams.items():
+        verify_expected_stream(data, depth)
     files = [
-        write("layout-8bit-a.yuv", make_stream(8)),
-        write("layout-10bit-le-a.yuv", make_stream(10)),
+        write("layout-8bit-a.yuv", streams[8]),
+        write("layout-10bit-le-a.yuv", streams[10]),
         write("layout-10bit-be-payload.yuv", make_stream(10, "big")),
-        write("layout-8bit-truncated.yuv", make_stream(8)[:-1]),
+        write("layout-8bit-truncated.yuv", streams[8][:-1]),
     ]
-    base_8 = make_stream(8)
+    base_8 = streams[8]
     replacement = bytearray(base_8)
     replacement[0] += 1
     files.extend(
@@ -76,11 +121,20 @@ def main() -> None:
     )
     records: list[dict[str, object]] = []
     for depth in (8, 10):
-        scale = 1 if depth == 8 else 4
         sample_bytes = 1 if depth == 8 else 2
         y_stride = WIDTH * sample_bytes
         c_stride = (WIDTH // 2) * sample_bytes
         frame_size = (WIDTH * HEIGHT + 2 * (WIDTH // 2) * (HEIGHT // 2)) * sample_bytes
+        expected = EXPECTED_LAYOUTS[depth]
+        if frame_size != expected["frame_bytes"]:
+            raise ValueError(f"{depth}-bit descriptor frame length does not match the fixed expected length")
+        plane_bytes = {
+            "y": y_stride * HEIGHT,
+            "u": c_stride * (HEIGHT // 2),
+            "v": c_stride * (HEIGHT // 2),
+        }
+        if plane_bytes != expected["plane_bytes_per_frame"]:
+            raise ValueError(f"{depth}-bit descriptor plane lengths do not match the fixed expected lengths")
         records.append(
             {
                 "id": f"layout-{depth}bit",
@@ -105,18 +159,12 @@ def main() -> None:
                     "chroma_position": [1, 1],
                 },
                 "expected": {
-                    "total_bytes_per_stream": frame_size * FRAMES,
-                    "plane_bytes_per_frame": {
-                        "y": y_stride * HEIGHT,
-                        "u": c_stride * (HEIGHT // 2),
-                        "v": c_stride * (HEIGHT // 2),
-                    },
+                    "frame_bytes": expected["frame_bytes"],
+                    "total_bytes_per_stream": expected["total_bytes_per_stream"],
+                    "plane_bytes_per_frame": expected["plane_bytes_per_frame"],
                     "samples": [
-                        {"output": 0, "plane": "y", "x": 0, "y": 0, "value": 16 * scale},
-                        {"output": 2, "plane": "y", "x": 17, "y": 9, "value": sample_y(17, 9, 2) * scale},
-                        {"output": 3, "plane": "y", "x": 63, "y": 47, "value": sample_y(63, 47, 3) * scale},
-                        {"output": 0, "plane": "u", "x": 0, "y": 0, "value": 128 * scale},
-                        {"output": 3, "plane": "v", "x": 31, "y": 23, "value": 128 * scale},
+                        {"output": output, "plane": plane, "x": x, "y": y, "value": value}
+                        for output, plane, x, y, _, value in expected["samples"]
                     ],
                 },
             }

@@ -5,7 +5,7 @@
     "source": "Generated synthetic planar samples. No third-party media or decoder output is used.",
     "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
     "generator": "generate.py, Python 3 standard library",
-    "generator_sha256": "c5bd93b7d1910d19f49bab52e42d6fb019910acf438c32f8a0103435af49c607",
+    "generator_sha256": "36bfa8d76bbeb5c6a626c793b41f2b149a1e83028c4efb133fea1ee5abee0141",
     "oracle": "Independent arithmetic in this generator. No AV2 decoder is used.",
     "parameters": {
       "width": 64,
@@ -142,6 +142,7 @@
         ]
       },
       "expected": {
+        "frame_bytes": 4608,
         "total_bytes_per_stream": 18432,
         "plane_bytes_per_frame": {
           "y": 3072,
@@ -234,6 +235,7 @@
         ]
       },
       "expected": {
+        "frame_bytes": 9216,
         "total_bytes_per_stream": 36864,
         "plane_bytes_per_frame": {
           "y": 6144,
