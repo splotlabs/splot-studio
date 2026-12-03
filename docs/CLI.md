@@ -29,9 +29,13 @@ of external objects.
 
 For scripted cancellation, add `--cancel-stdin`. Keep standard input open until
 the command finishes. Send one byte or close standard input to request a stop.
-The engine returns exit code 130 and does not publish a report. Standard output
-can contain evidence from the portion the engine checked. A terminal interrupt
-can end the process before it writes a result.
+If the engine receives the request before it commits delivery, it returns exit
+code 130 and skips report publication. Standard output can contain evidence
+from the work the engine completed. A request after report publication or
+after the first byte on standard output can leave the completed result in
+place. If standard output blocks, drain or close the pipe. To end the process
+while standard output is blocked, terminate the CLI. A terminal interrupt can
+end the process before it writes a result.
 
 ## Exit status
 

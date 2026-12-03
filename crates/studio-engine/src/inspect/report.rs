@@ -111,11 +111,11 @@ pub(crate) fn failure_reason(code: AnalysisFailure) -> &'static str {
     match code {
         AnalysisFailure::InvalidRequest => "The worker refused the request.",
         AnalysisFailure::UnknownDocument => "The source document is unavailable.",
-        AnalysisFailure::Unsupported => "The worker cannot validate this source.",
+        AnalysisFailure::Unsupported => "The worker cannot process this source.",
         AnalysisFailure::SourceChanged => "The source changed during processing.",
         AnalysisFailure::Io => "The worker could not read the source.",
         AnalysisFailure::Missing => "The source is missing.",
-        AnalysisFailure::Cancelled => "Validation was interrupted before a report was available.",
+        AnalysisFailure::Cancelled => "The task stopped before the worker could return a result.",
         AnalysisFailure::LimitReached => "The worker reached a resource limit.",
     }
 }

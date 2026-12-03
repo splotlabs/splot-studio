@@ -26,7 +26,7 @@ pub struct TaskReport<T> {
     pub codec_revision: String,
     /// The CLI subcommand that produced the result.
     pub command: String,
-    /// Completion and exit policy.
+    /// Completion, delivery and exit policy.
     pub status: TaskStatus,
     /// The evidence, in the schema for this command.
     pub result: T,
@@ -44,7 +44,7 @@ pub enum TaskStatus {
     Partial,
     /// The engine cannot process this input or use the requested context.
     Unsupported,
-    /// The user interrupted the task.
+    /// The user interrupted the task or its delivery.
     Cancelled,
     /// The environment, input reader or worker failed.
     InfrastructureFailure,

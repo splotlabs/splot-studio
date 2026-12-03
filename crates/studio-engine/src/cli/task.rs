@@ -264,8 +264,8 @@ pub enum OutputError {
     /// The result exceeded the report size limit or could not be serialized.
     #[error("Cannot encode the task report. {0}")]
     Encode(#[from] serde_json::Error),
-    /// The user requested cancellation before publication.
-    #[error("Report publication was cancelled.")]
+    /// The user requested cancellation before delivery.
+    #[error("The task stopped before result delivery.")]
     Cancelled,
     /// An error in the filesystem transaction.
     #[error("Cannot publish the task report. {0}")]
@@ -279,6 +279,15 @@ pub enum OutputError {
 }
 
 struct ReportBytes(Vec<u8>);
+
+impl ReportBytes {
+    fn encode(&mut self, report: &TaskReport<impl Serialize>) -> Result<(), OutputError> {
+        self.0.clear();
+        serde_json::to_writer(&mut *self, report)?;
+        self.write_all(b"\n").map_err(serde_json::Error::io)?;
+        Ok(())
+    }
+}
 
 impl Write for ReportBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
@@ -298,6 +307,8 @@ impl Write for ReportBytes {
 ///
 /// # Errors
 /// Returns an error if serialization, stdout, or report publication fails.
+/// If cancellation interrupts delivery, prints the cancellation result and returns
+/// [`OutputError::Cancelled`].
 pub fn finish<T: Serialize>(
     command: &str,
     status: TaskStatus,
@@ -307,37 +318,115 @@ pub fn finish<T: Serialize>(
     render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), OutputError> {
+    let mut interrupted = cancelled();
     let save = options.report.as_deref().filter(|_| {
-        !matches!(
-            status,
-            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
-        )
+        !interrupted
+            && !matches!(
+                status,
+                TaskStatus::Cancelled | TaskStatus::InfrastructureFailure | TaskStatus::UsageError
+            )
     });
+    let mut report = TaskReport {
+        schema: TASK_REPORT_SCHEMA,
+        engine_version: env!("CARGO_PKG_VERSION").into(),
+        codec_revision: env!("SPLOT_CODEC_REVISION").into(),
+        command: command.into(),
+        status,
+        result,
+    };
     let mut bytes = ReportBytes(Vec::new());
     if options.json || save.is_some() {
-        let report = TaskReport {
-            schema: TASK_REPORT_SCHEMA,
-            engine_version: env!("CARGO_PKG_VERSION").into(),
-            codec_revision: env!("SPLOT_CODEC_REVISION").into(),
-            command: command.into(),
-            status,
-            result,
-        };
-        serde_json::to_writer(&mut bytes, &report)?;
-        bytes.write_all(b"\n").map_err(serde_json::Error::io)?;
+        bytes.encode(&report)?;
     }
-    if let Some(path) = save {
-        publish(path, sources, &bytes.0, cancelled)?;
-    }
-    {
-        let mut stdout = io::stdout().lock();
-        if options.json {
-            stdout.write_all(&bytes.0)
-        } else {
-            render(&mut stdout)
+    let published = if let Some(path) = save {
+        match publish(path, sources, &bytes.0, cancelled) {
+            Ok(()) => true,
+            Err(OutputError::Cancelled) => {
+                interrupted = true;
+                false
+            }
+            Err(error) => return Err(error),
         }
-        .and_then(|()| stdout.flush())
-        .map_err(OutputError::Stdout)?;
+    } else {
+        false
+    };
+    deliver(
+        &mut io::stdout().lock(),
+        &mut report,
+        options.json.then_some(&mut bytes),
+        published,
+        render,
+        &|| interrupted || cancelled(),
+    )
+}
+
+fn deliver(
+    stdout: &mut impl Write,
+    report: &mut TaskReport<impl Serialize>,
+    json: Option<&mut ReportBytes>,
+    published: bool,
+    render: impl FnOnce(&mut dyn Write) -> io::Result<()>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), OutputError> {
+    let stopped = !published && report.status != TaskStatus::Cancelled && cancelled();
+    if stopped {
+        report.status = TaskStatus::Cancelled;
+    }
+    if let Some(bytes) = json {
+        if stopped {
+            bytes.encode(report)?;
+        }
+        stdout.write_all(&bytes.0)
+    } else if stopped {
+        writeln!(stdout, "{}", OutputError::Cancelled)
+    } else {
+        render(stdout)
+    }
+    .and_then(|()| stdout.flush())
+    .map_err(OutputError::Stdout)?;
+    if stopped {
+        return Err(OutputError::Cancelled);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cancellation_before_stdout_depends_on_publication() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for published in [false, true] {
+            let mut report = TaskReport {
+                schema: TASK_REPORT_SCHEMA,
+                engine_version: "test".into(),
+                codec_revision: "test".into(),
+                command: "analyze".into(),
+                status: TaskStatus::Complete,
+                result: "complete scan evidence",
+            };
+            let mut bytes = ReportBytes(Vec::new());
+            bytes.encode(&report)?;
+            let mut stdout = Vec::new();
+            let delivered = deliver(
+                &mut stdout,
+                &mut report,
+                Some(&mut bytes),
+                published,
+                |_| panic!("The JSON result must use the JSON writer."),
+                &|| true,
+            );
+            let decoded: TaskReport<String> = serde_json::from_slice(&stdout)?;
+            if published {
+                delivered?;
+                assert_eq!(decoded.status, TaskStatus::Complete);
+            } else {
+                assert!(matches!(delivered, Err(OutputError::Cancelled)));
+                assert_eq!(decoded.status, TaskStatus::Cancelled);
+            }
+            assert_eq!(decoded.result, "complete scan evidence");
+        }
+        Ok(())
+    }
 }
