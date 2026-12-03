@@ -865,6 +865,7 @@ pub fn job(compare: &Compare) -> (String, String) {
             .map_or_else(|| "No source".to_owned(), |e| name_text(&e.source.path)),
     };
     let detail = match status {
+        Status::Ready(_) if compare.selecting_reference_point() => reading_text(compare),
         Status::Ready(session) => format!(
             "Read {} of side A and {} of side B.",
             pictures(session.outputs(Side::A)),
@@ -956,6 +957,12 @@ pub fn view(compare: &Compare) -> View {
         Status::Ready(session) => {
             view.state = State::Ready;
             (view.a, view.b) = sides(&session.setup, Some(session));
+            if compare.selecting_reference_point() {
+                view.message = reading_text(compare);
+                view.b.can_choose_point = false;
+                "Choose an operating point when the read is done."
+                    .clone_into(&mut view.b.point_reason);
+            }
             // The check reads the files at their selections: a choice now
             // would not apply to the read that is under way.
             if compare.checking() {

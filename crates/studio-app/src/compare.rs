@@ -235,6 +235,12 @@ impl<'a> Status<'a> {
     }
 }
 
+#[derive(Debug)]
+enum PendingChange {
+    Import(Box<ComparisonSession>),
+    OperatingPoint(Box<ComparisonSession>),
+}
+
 /// The Compare workspace's model.
 #[derive(Debug, Default)]
 pub struct Compare {
@@ -243,8 +249,8 @@ pub struct Compare {
     reference_path: Option<WirePath>,
     reference_error: Option<String>,
     pair: Option<Pair>,
-    /// The verified session stays visible until Studio checks its replacement.
-    replacement: Option<Box<ComparisonSession>>,
+    /// The verified session stays visible until Studio accepts the change.
+    pending_change: Option<PendingChange>,
     /// The identity of the facts the journal recorded.
     expected: Option<EvidenceIdentity>,
     notice: Option<String>,
@@ -305,7 +311,9 @@ impl Compare {
     /// What the workspace shows.
     #[must_use]
     pub fn status(&self) -> Status<'_> {
-        if let Some(session) = &self.replacement {
+        if let Some(PendingChange::Import(session) | PendingChange::OperatingPoint(session)) =
+            &self.pending_change
+        {
             return Status::Ready(session);
         }
         match &self.pair {
@@ -446,6 +454,12 @@ impl Compare {
         matches!(&self.pair, Some(Pair::Reading(reading)) if reading.reference_import)
     }
 
+    /// Whether Studio reads a new operating point for an accepted reference pair.
+    #[must_use]
+    pub fn selecting_reference_point(&self) -> bool {
+        matches!(self.pending_change, Some(PendingChange::OperatingPoint(_)))
+    }
+
     pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
         let effects = if self.importing_reference() {
             self.stop_check()
@@ -465,7 +479,7 @@ impl Compare {
         let Some(path) = self
             .reference_path
             .clone()
-            .filter(|_| !self.importing_reference())
+            .filter(|_| !self.importing_reference() && !self.selecting_reference_point())
         else {
             return Vec::new();
         };
@@ -519,13 +533,13 @@ impl Compare {
             setup.basis = previous.setup.basis;
         }
         self.reference_error = None;
-        self.replacement = Some(previous);
+        self.pending_change = Some(PendingChange::Import(previous));
         self.read(setup, true)
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
     pub(crate) fn pick(&mut self, side: Side, input: StreamInput) -> Vec<Effect> {
-        if self.importing_reference() {
+        if self.importing_reference() || self.selecting_reference_point() {
             return Vec::new();
         }
         match side {
@@ -572,7 +586,7 @@ impl Compare {
     fn start(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
         self.picked = (None, None);
-        self.replacement = None;
+        self.pending_change = None;
         self.set_reference_draft(None);
         self.notice = None;
         self.notice_is_check = false;
@@ -662,6 +676,11 @@ impl Compare {
             reference_before_check: None,
             again: Some(side),
         };
+        if matches!(reading.setup.a, Reference::External(_))
+            && let Some(Pair::Ready(session)) = self.pair.take()
+        {
+            self.pending_change = Some(PendingChange::OperatingPoint(session));
+        }
         self.pair = Some(Pair::Reading(Box::new(reading)));
         self.expected = None;
         self.notice = None;
@@ -709,13 +728,24 @@ impl Compare {
     }
 
     fn reject_read(&mut self, setup: Option<ComparisonSetup>, message: String) -> Vec<Effect> {
-        if let Some(previous) = self.replacement.take() {
-            self.pair = Some(Pair::Ready(previous));
-            self.reference_error = Some(message);
-            self.dirty = true;
-        } else if let Some(setup) = setup {
-            self.pair = Some(Pair::Failed { setup, message });
-            self.dirty = true;
+        match self.pending_change.take() {
+            Some(PendingChange::Import(previous)) => {
+                self.pair = Some(Pair::Ready(previous));
+                self.reference_error = Some(message);
+                self.dirty = true;
+            }
+            Some(PendingChange::OperatingPoint(previous)) => {
+                self.pair = Some(Pair::Ready(previous));
+                self.notice = Some(message);
+                self.notice_is_check = false;
+                self.dirty = true;
+            }
+            None => {
+                if let Some(setup) = setup {
+                    self.pair = Some(Pair::Failed { setup, message });
+                    self.dirty = true;
+                }
+            }
         }
         vec![Effect::Stop]
     }
@@ -725,10 +755,13 @@ impl Compare {
         self.changed_during_check |= self.checking();
     }
 
-    /// Stops a recheck or reference import. Any verified pair stays visible.
+    /// Stops a check, reference import or verified pair's operating-point read.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
-        if self.replacement.is_some() {
+        if matches!(self.pending_change, Some(PendingChange::Import(_))) {
             return self.fail("You stopped the reference import.".into());
+        }
+        if self.selecting_reference_point() {
+            return self.fail("You stopped the read of the selected operating point.".into());
         }
         if let Some(Pair::Reading(reading)) = self
             .pair
@@ -768,6 +801,11 @@ impl Compare {
                 "The engine stopped during the reference import. {detail}"
             ));
         }
+        if self.selecting_reference_point() {
+            return self.fail(format!(
+                "The engine stopped before it read the selected operating point. {detail}"
+            ));
+        }
         if self.unchecked(&format!("The engine stopped. {detail}")) {
             Vec::new()
         } else if self.reading() {
@@ -782,6 +820,7 @@ impl Compare {
     /// One answer from the inspect process. An answer to a request of an
     /// older pair changes nothing.
     pub(crate) fn event(&mut self, request: u64, event: Event) -> Vec<Effect> {
+        let selecting_reference_point = self.selecting_reference_point();
         let Some(reading) = self.pair.as_mut().and_then(Pair::reading_mut) else {
             return Vec::new();
         };
@@ -794,6 +833,12 @@ impl Compare {
                 codec_revision,
                 facts,
             } => {
+                if selecting_reference_point
+                    && reading.codec_revision.as_ref() != Some(&codec_revision)
+                {
+                    return self
+                        .fail("The codec revision changed. Import the reference again.".into());
+                }
                 if reading.reference_before_check.is_some()
                     && reading.codec_revision.as_ref() != Some(&codec_revision)
                 {
@@ -883,7 +928,7 @@ impl Compare {
         a: SideFacts,
         b: SideFacts,
     ) -> Vec<Effect> {
-        let replacing = self.replacement.is_some();
+        let changing = self.pending_change.is_some();
         let mut job_notice = None;
         // The app attached the job of a picked file by its path. A file that
         // the job did not publish, or that Studio cannot check against the
@@ -935,16 +980,15 @@ impl Compare {
         match ComparisonSession::resolve(setup.clone(), codec_revision, a, b) {
             Ok(session) => {
                 let identity = session.identity();
-                if replacing || job_notice.is_some() {
+                if changing || job_notice.is_some() {
                     self.notice = job_notice;
                     self.notice_is_check = false;
                 }
-                if replacing {
-                    self.replacement = None;
+                if matches!(self.pending_change.take(), Some(PendingChange::Import(_))) {
                     self.set_reference_draft(None);
                 }
-                // A replacement has a new identity by choice. A dropped job already says what changed.
-                if !replacing
+                // A requested change has a new identity. A dropped job already says what changed.
+                if !changing
                     && self.expected.is_some()
                     && self.expected != identity
                     && self.notice.is_none()

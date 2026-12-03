@@ -97,6 +97,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
         .set_focus_viewer_available(reference.is_none() && !compare.importing_reference());
     global.set_reference_setup(reference.is_some());
     global.set_reference_importing(compare.importing_reference());
+    global.set_reference_selecting_point(compare.selecting_reference_point());
     if reference.is_some() {
         global.set_reference_example(REFERENCE_EXAMPLE.into());
     }
