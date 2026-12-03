@@ -87,6 +87,11 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                 title: title.into(),
                 state: state.into(),
                 note: mark.note.as_str().into(),
+                workspace: match mark.target {
+                    Target::Mismatch { .. } => "Compare",
+                    Target::Stream { .. } | Target::Decision { .. } => "Analyze",
+                }
+                .into(),
                 usable,
             }
         })

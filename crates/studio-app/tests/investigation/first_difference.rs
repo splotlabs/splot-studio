@@ -98,7 +98,7 @@ fn button(root: &ItemRc, label: &str) -> Option<ItemRc> {
     None
 }
 
-fn activate(rig: &Rig, label: &str) {
+fn accessible_button(rig: &Rig, label: &str) -> ItemRc {
     let native = rig.window.window();
     let size = native.size();
     let width = size.width as usize;
@@ -108,9 +108,22 @@ fn activate(rig: &Rig, label: &str) {
         renderer.render(&mut pixels, width);
     });
     let inner = WindowInner::from_pub(native);
-    let root = ItemRc::new_root(inner.try_component().unwrap_or_else(|| unreachable!()));
-    let item = button(&root, label).unwrap_or_else(|| unreachable!("No visible control: {label}"));
-    inner.set_focus_item(&item, true, FocusReason::TabNavigation);
+    inner
+        .active_popups()
+        .iter()
+        .rev()
+        .find_map(|popup| button(&ItemRc::new_root(popup.component.clone()), label))
+        .or_else(|| button(&ItemRc::new_root(inner.component()), label))
+        .unwrap_or_else(|| unreachable!("No visible control: {label}"))
+}
+
+fn activate(rig: &Rig, label: &str) {
+    let item = accessible_button(rig, label);
+    WindowInner::from_pub(rig.window.window()).set_focus_item(
+        &item,
+        true,
+        FocusReason::TabNavigation,
+    );
     rig.press(Key::Return);
 }
 
@@ -436,6 +449,13 @@ fn save_and_reopen(
     };
     assert!(
         matches!(&bookmark.target, Target::Mismatch { result: saved, .. } if saved.as_ref() == result)
+    );
+
+    assert_eq!(
+        accessible_button(rig, "Go to")
+            .accessible_string_property(AccessibleStringProperty::Description)
+            .as_deref(),
+        Some("Show bookmark 1 in Compare")
     );
 
     let file = scratch.0.join("mismatch.json");

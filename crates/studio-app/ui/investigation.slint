@@ -15,6 +15,7 @@ export struct BookmarkRow {
     title: string,
     state: string,
     note: string,
+    workspace: string,
     usable: bool,
 }
 
@@ -223,7 +224,7 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 text: "Go to";
                                 description: mark.usable
-                                    ? "Show bookmark " + (i + 1) + " in Analyze"
+                                    ? "Show bookmark " + (i + 1) + " in " + mark.workspace
                                     : mark.state;
                                 enabled: mark.usable;
                                 clicked => {
