@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use studio_domain::compare::metrics::PictureFormat;
+use studio_domain::compare::metrics::{PictureFormat, StructuralMetric};
 use studio_domain::compare::{ComparisonSetup, Reference, StreamInput};
 use studio_domain::job::{JobPurpose, JobSpec, SourceFacts, WirePath};
 use studio_domain::preview::SourceRef;
@@ -43,6 +43,8 @@ pub enum Input {
     Close,
     /// The matrix as typed: the rate factors, then the speed presets.
     Typed(String, String),
+    /// Select a quality policy for the next experiment.
+    ChooseStructural(Option<StructuralMetric>),
     /// Queue the previewed trials and run them.
     Queue,
     /// Stop the running trial and the trials that wait.
@@ -72,6 +74,8 @@ pub struct Plan {
     pub format: PictureFormat,
     /// The codec that checks and encodes the trials.
     pub codec: OptionsIdentity,
+    /// The structural policy that each trial will use, when selected.
+    pub structural: Option<StructuralMetric>,
     /// The jobs: each speed preset from the fastest, with each rate factor.
     pub jobs: Vec<JobSpec>,
     /// The upper storage estimate of all outputs.
@@ -168,6 +172,7 @@ impl Session {
             source,
             format,
             codec,
+            structural: self.lab.next_structural,
             jobs,
             omits: facts.omissions.any(),
         })
@@ -191,6 +196,7 @@ impl Session {
                 self.lab.typed = (crfs, presets);
                 self.lab.notice = None;
             }
+            Input::ChooseStructural(structural) => self.lab.next_structural = structural,
             Input::Queue => outcome = self.queue_experiment(now),
             Input::Stop => outcome = self.stop_experiment(now),
             Input::Continue => {
@@ -268,6 +274,7 @@ impl Session {
             source: plan.source,
             format: plan.format,
             codec: plan.codec,
+            structural: plan.structural,
             estimate: plan.estimate,
             trials,
         });
@@ -377,7 +384,7 @@ impl Session {
     }
 
     /// Compare: the pair of the trial with its source. A measured trial
-    /// opens with its measurement and at its pair with the largest error,
+    /// opens with its measurement and at its pair with the lowest quality,
     /// once a new read shows the same files.
     fn compare_trial(&mut self, now: Instant) -> Outcome {
         let Some((result, saved, position)) = self
@@ -388,7 +395,11 @@ impl Session {
         };
         self.lab.shown = false;
         let Some(saved) = saved else {
-            return self.pair_result(result, now);
+            let mut outcome = self.pair_result(result, now);
+            self.metrics
+                .choose_structural(self.lab.experiment.as_ref().and_then(|e| e.structural));
+            outcome.compare |= self.metrics.take_dirty();
+            return outcome;
         };
         let comparison = SavedComparison {
             setup: ComparisonSetup::new(Reference::EncodeSource, result),
@@ -412,7 +423,7 @@ impl Session {
     }
 
     /// Analyze: the output of the trial. A measured trial selects its
-    /// output with the largest error, once a read shows the same file.
+    /// output with the lowest quality, once a read shows the same file.
     fn analyze_trial(&mut self, now: Instant) -> Outcome {
         let Some((result, target)) = self.selected_trial().and_then(|trial| {
             let result = trial.result()?.clone();
@@ -480,13 +491,14 @@ impl Session {
         if idle && self.lab.measuring.is_none() {
             let next = self.lab.experiment.as_ref().and_then(|e| {
                 let trial = e.next_to_measure()?;
-                Some((trial, e.trials[trial].result()?.clone()))
+                Some((trial, e.trials[trial].result()?.clone(), e.structural))
             });
-            if let Some((trial, result)) = next {
+            if let Some((trial, result, structural)) = next {
                 let mut measuring = Measuring {
                     trial,
                     ..Measuring::default()
                 };
+                measuring.metrics.choose_structural(structural);
                 let effects = measuring.compare.pair_encode(result);
                 self.lab.measuring = Some(measuring);
                 self.run_trial_read(effects, now);
@@ -554,7 +566,13 @@ impl Session {
             return;
         };
         let effects = match measuring.compare.status() {
-            Status::Ready(session) => measuring.metrics.measure(Some(session)),
+            Status::Ready(session) => match measuring.metrics.measure_with(session) {
+                Ok(effects) => effects,
+                Err(refusal) => {
+                    self.end_measuring(Err(refusal.to_string()), now);
+                    return;
+                }
+            },
             Status::Failed { message, .. } => {
                 let message = message.to_owned();
                 self.end_measuring(Err(message), now);
@@ -603,7 +621,7 @@ impl Session {
                     trial.lowest = measuring
                         .metrics
                         .measurement()
-                        .and_then(|m| lowest(m.rows()));
+                        .and_then(|m| lowest(m.rows(), m.request()));
                     if trial.metrics.is_none() {
                         trial.unmeasured = Some("The measurement did not end.".into());
                     }
@@ -693,6 +711,7 @@ impl Session {
         // trial of a file has no queue item. They end as not run before the
         // copy that the file holds is kept, so the next Open does not ask.
         experiment.follow(&[], Instant::now());
+        self.lab.next_structural = experiment.structural;
         self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;
@@ -929,8 +948,10 @@ mod tests {
         assert!(session.experiment_opened(Some(experiment)).is_some());
         // Idle, with completed trials that have no measurement: nothing starts.
         let _ = session.settle_experiment(Instant::now());
-        let _ =
-            session.experiment_input(Input::Sort(crate::experiment::Sort::Psnr), Instant::now());
+        let _ = session.experiment_input(
+            Input::Sort(crate::experiment::Sort::Quality),
+            Instant::now(),
+        );
         assert!(session.experiment().measuring().is_none());
         assert!(!session.experimenting() && !session.comparing());
         assert!(matches!(session.compare().status(), Status::Empty(_)));

@@ -40,6 +40,8 @@
 //! [`JournalView`], so an investigation file does not change form.
 //! Version 21 removes retired third-party decode checks from completed job
 //! reports.
+//! Version 22 adds structural quality policies and measurements to Compare
+//! and experiments. It also adds them to earlier measurements.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -94,7 +96,7 @@ use crate::queue::{
 use crate::workspace::Workspace;
 
 /// The journal format this build writes.
-pub const VERSION: u32 = 21;
+pub const VERSION: u32 = 22;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -1851,6 +1853,34 @@ mod tests {
         assert_eq!(loaded, Loaded::TooNew { version });
         assert!(!loaded.may_save());
         assert_eq!(fs::read(&path).ok().as_deref(), Some(future));
+    }
+
+    #[test]
+    fn version_21_keeps_sample_error_and_version_22_keeps_structural_metrics()
+    -> serde_json::Result<()> {
+        let dir = Scratch::new("structural-journal");
+        let path = dir.path(FILE_NAME);
+        let mut current = journal();
+        current.view.experiment = Some(crate::experiment::tests::sample(&dir.0));
+        let old = Journal {
+            version: 21,
+            ..current.clone()
+        };
+        assert!(fs::write(&path, encode(&old)?).is_ok());
+        assert_eq!(load(&path), Loaded::Found(current.clone()));
+
+        current.view.metrics = current.view.metrics.map(crate::metrics::tests::with_ssim);
+        current.view.experiment = Some(crate::experiment::tests::ssim_sample(&dir.0));
+        current.earlier_metrics = current
+            .earlier_metrics
+            .into_iter()
+            .map(crate::metrics::tests::with_ssim)
+            .collect();
+        let bytes = encode(&current)?;
+        assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, 22);
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(current));
+        Ok(())
     }
 
     #[test]

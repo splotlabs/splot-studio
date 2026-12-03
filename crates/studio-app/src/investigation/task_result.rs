@@ -178,6 +178,7 @@ enum Evidence {
     Metrics {
         format: PictureFormat,
         rows: Vec<MetricRow>,
+        policy_details: String,
     },
 }
 
@@ -295,7 +296,7 @@ impl Imported {
         let (heading, description) = match &self.evidence {
             Evidence::None => return None,
             Evidence::Findings(findings) => show_finding(findings.get(self.selected)?),
-            Evidence::Metrics { format, rows } => {
+            Evidence::Metrics { format, rows, .. } => {
                 comparison::show_row(format, rows.get(self.selected)?)
             }
         };
@@ -304,6 +305,13 @@ impl Imported {
             description,
             position: format!("{} of {}", self.selected + 1, self.len()),
         })
+    }
+
+    pub(crate) fn policy_details(&self) -> &str {
+        match &self.evidence {
+            Evidence::Metrics { policy_details, .. } => policy_details,
+            Evidence::None | Evidence::Findings(_) => "",
+        }
     }
 
     fn len(&self) -> usize {

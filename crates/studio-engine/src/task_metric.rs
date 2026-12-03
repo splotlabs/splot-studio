@@ -35,7 +35,19 @@ pub(super) fn run(options: &MetricCommand) -> ExitCode {
     let mut sources = vec![options.reference.as_path(), options.candidate.as_path()];
     sources.extend(baseline);
     let baseline = match baseline.map(read_baseline) {
-        Some(Ok(Some(value))) => Some(value),
+        Some(Ok(Some(value))) if value.structural_metric() == options.structural => Some(value),
+        Some(Ok(Some(value))) => {
+            return finish(
+                command,
+                options,
+                &sources,
+                Err(MetricDiagnostic::BaselineMetric {
+                    expected: value.structural_metric(),
+                    requested: options.structural,
+                }),
+                &|| false,
+            );
+        }
         Some(Ok(None)) => {
             return finish(
                 command,
@@ -167,6 +179,19 @@ fn render(
                 "Measured pairs {}. Scope {:?}.",
                 measurement.measured, measurement.scope
             )?;
+            if let Some(structural) = measurement.structural {
+                writeln!(
+                    out,
+                    "{} {}.",
+                    structural.metric.id(),
+                    structural.all.value()
+                )?;
+                for (plane, score) in ["Y", "U", "V"].into_iter().zip(structural.planes) {
+                    if let Some(score) = score {
+                        writeln!(out, "Plane {plane} {}.", score.value())?;
+                    }
+                }
+            }
             let scores = &measurement.scores.all;
             writeln!(out, "Samples {}. SSE {}.", scores.samples, scores.sse)?;
             if let Some(mse) = scores.mse {
@@ -178,6 +203,18 @@ fn render(
                 }
             }
         }
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::BaselineMetric { .. },
+        } => writeln!(
+            out,
+            "Use the same --metric option that created the baseline."
+        )?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::StructuralSize { minimum },
+        } => writeln!(
+            out,
+            "The selected metric needs at least {minimum} samples on each side of each plane."
+        )?,
         MetricResult::Failure { diagnostic } => writeln!(out, "{diagnostic:?}")?,
     }
     Ok(())
@@ -216,14 +253,18 @@ fn inspect(worker: &mut Worker, options: &MetricCommand) -> Result<Evidence, Met
     if matches!(options.operation, MetricOperation::Compare) {
         return compare(&session);
     }
-    let request = MetricRequest::of(&session, options.range).map_err(|error| match error {
-        MetricRefusal::Unsupported => MetricDiagnostic::UnsupportedMeasurement,
-        MetricRefusal::TooManyPairs => MetricDiagnostic::MeasurementLimit,
-        MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
-            MetricDiagnostic::RangeIncomplete
-        }
-        _ => MetricDiagnostic::MeasurementRefused,
-    })?;
+    let request = MetricRequest::of_with_structural(&session, options.range, options.structural)
+        .map_err(|error| match error {
+            MetricRefusal::Unsupported => MetricDiagnostic::UnsupportedMeasurement,
+            MetricRefusal::StructuralSize { minimum } => {
+                MetricDiagnostic::StructuralSize { minimum }
+            }
+            MetricRefusal::TooManyPairs => MetricDiagnostic::MeasurementLimit,
+            MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
+                MetricDiagnostic::RangeIncomplete
+            }
+            _ => MetricDiagnostic::MeasurementRefused,
+        })?;
     if let MetricRange::Rows { first, last } = options.range
         && request.coverage.rows != last - first + 1
     {

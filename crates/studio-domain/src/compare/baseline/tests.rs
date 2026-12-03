@@ -38,9 +38,9 @@ fn request(depth: u8) -> MetricRequest {
             bit_depth: depth,
             chroma: ChromaLayout::Monochrome,
         },
+        range: MetricRange::All,
         structural: None,
         native_domains: None,
-        range: MetricRange::All,
         runs: vec![PairRun {
             a: 0,
             b: 0,
