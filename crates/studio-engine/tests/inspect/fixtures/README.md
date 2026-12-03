@@ -72,3 +72,44 @@ provides the expected mode, geometry, quantizer, and motion facts.
 - `syn-gdf-xtile-lr-512x256-q190.ivf` has four tiles and 1,288 partition tree
   nodes in its first coded frame. It exercises capture limits and point queries.
   SHA-256 `5dd6f512faa08c00a8594e33a94f7484082c99445fdeee484011af7c987e54aa`.
+
+## c02-cli-validation
+
+The CLI vector reuses two project-owned Splot conformance fixtures.
+Both use PolyForm Noncommercial 1.0.0. The sample layout is 64 × 64 I420.
+
+| Fixture | Native samples | SHA-256 of input | SHA-256 of AVM output |
+| --- | --- | --- | --- |
+| `syn-hrect-intra-64x64-q120.ivf` | One 8-bit picture | `0f85478c9dd5ad50bf4b5523be73b3213c8fd10e0d5b5f1c11997a46e9d21257` | `6d2e94d795d46cae62d1e2cf06cf4fe5b727b0917742745af998b002a7686142` |
+| [`syn-mlayer2-crossref-10bit.obu`][c02-annex-b] | Six 10-bit pictures across two embedded layers | `5e9110a00ed5c7cba80dc11dbc8af196ce8a0533054745e9b9e21a43539fcc8b` | `22240aff68d5f8bcdd886248862456ebdc731b0a978520badece7509961774a3` |
+
+The [Splot reference records][c02-reference] give the source patterns and encoder
+parameters. For the 8-bit IVF, AVM encodes a horizontal luma edge with flat
+chroma at QP 120. For the 10-bit Annex B stream, AVM
+`a1ec4594d97028ebc34083ec8346616d697c2fc9` encodes a moving pattern
+with two embedded layers across three temporal units. The AVM decoder from that
+revision produces the reference digests above. It disables film grain and
+returns all embedded layers for the Annex B stream. The Studio tests do not run
+AVM.
+
+| Input or recipe | Expected validation evidence | Exit |
+| --- | --- | --- |
+| Complete 8-bit IVF | Three OBUs through byte 73 (exclusive). Finalization runs. No findings. | 0 |
+| Complete 10-bit Annex B | Eleven OBUs through byte 2,034 (exclusive). Finalization runs. No findings. | 0 |
+| Remove the final byte from the IVF | The packet declares 29 payload bytes. Only 28 bytes remain. No OBU checks or finalization. One `ivf/truncated-frame-payload` error at byte 72. | 4 |
+| Remove the final byte from the Annex B stream | Ten OBUs through byte 1,999 (exclusive). The final OBU payload needs one more byte. No finalization. One `bitstream/parse-error` at byte 2,000. | 4 |
+| Append byte `00` to the complete IVF | Three OBUs through byte 73 (exclusive). No finalization. One `ivf/trailing-partial-frame-header` warning at byte 74. Strict policy fails. The exit code stays the same for both policies. | 4 |
+| Open a path that does not exist | The source cannot be read. No validation evidence or findings. | 1 |
+| Give the complete IVF with external context bytes `01 08` | Context contains a temporal delimiter instead of a supported object. No validation evidence or findings. | 5 |
+| Check `syn-lcr-64x64.ivf` with no external context | Ten OBUs through byte 259 (exclusive). Finalization runs. One `lcr/global-lcr-unavailable` error at byte 47. | 3 |
+
+The truncated IVF has SHA-256
+`400bc3ac2f5533f7e07bd0698771c82ba2bcdff22e70443192f183098944439a`.
+The external context has SHA-256
+`9e6282e4f25e370ce617e21d6fe265e88b9e7b8682cf00059b9d128d9381f09d`.
+The tests also check the [JSON result][c02-golden] for the complete 8-bit IVF
+with a fixed modification time and a Unicode file name.
+
+[c02-annex-b]: ../../preview/fixtures/syn-mlayer2-crossref-10bit.obu
+[c02-reference]: https://github.com/splotlabs/splot/blob/72e6c01b33cd52bbf6d62a3ae19a2400376faa35/docs/LOCAL-REFERENCE-EVIDENCE.toml
+[c02-golden]: c02-cli-validation.json

@@ -8,6 +8,8 @@
 mod batch;
 #[path = "inspect/blocks.rs"]
 mod blocks;
+#[path = "inspect/cli.rs"]
+mod cli;
 mod common;
 #[path = "inspect/compare.rs"]
 mod compare;
@@ -19,6 +21,9 @@ mod metrics;
 mod scan;
 #[path = "inspect/stages.rs"]
 mod stages;
+#[cfg(unix)]
+#[path = "common/task_process.rs"]
+mod task_process;
 #[path = "inspect/trace.rs"]
 mod trace;
 
