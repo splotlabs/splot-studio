@@ -73,6 +73,7 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
         ("/schema", 9.into()),
         ("/status", "complete".into()),
         ("/result/source", "../outside.ivf".into()),
+        ("/result/outcome/digest/bytes", 1.into()),
         ("/result/outcome/digest/bytes", 4.into()),
         ("/result/outcome/retained", 2.into()),
         ("/result/outcome/validation/checked_obus", 0.into()),
@@ -149,6 +150,48 @@ fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
             .detail()
             .ends_with("File byte 3.\nExtended layer ID 5.")
     );
+    Ok(())
+}
+
+#[test]
+fn validation_stops_show_the_recorded_limits() -> TestResult {
+    let scratch = Scratch::new("task-validation-stop");
+    let path = scratch.path("report.json");
+    let mut json = report();
+    json["result"]["findings"] = json!([]);
+    let outcome = &mut json["result"]["outcome"];
+    outcome["policy_failed"] = false.into();
+    outcome["retained"] = 0.into();
+    outcome["fingerprint"]["len"] = 1_000_000.into();
+    outcome["digest"]["bytes"] = 1_000_000.into();
+    outcome["validation"]["errors"] = 0.into();
+    outcome["validation"]["malformed_units"] = 0.into();
+    for (completion, count, end, expected) in [
+        (
+            json!({"kind": "unit_too_large", "offset": 72, "declared": 67_108_865, "cap": 67_108_864}),
+            1,
+            60,
+            "Unit at file byte 72 exceeds the size limit. Declared size 67108865 bytes. Limit 67108864 bytes.",
+        ),
+        (
+            json!({"kind": "obu_limit", "max_obus": 262_144}),
+            262_144,
+            1_000_000,
+            "Reached the limit of 262144 OBUs.",
+        ),
+    ] {
+        let validation = &mut json["result"]["outcome"]["validation"];
+        validation["completion"] = completion;
+        validation["checked_obus"] = count.into();
+        validation["last_checked_obu_end"] = end.into();
+        fs::write(&path, serde_json::to_vec(&json)?)?;
+        let OpenFile::Result(imported) = read_open(&path)? else {
+            return Err("not a task result".into());
+        };
+        let summary = imported.summary();
+        assert!(summary.starts_with("Validate · Partial"), "{summary}");
+        assert!(summary.contains(expected), "{summary}");
+    }
     Ok(())
 }
 

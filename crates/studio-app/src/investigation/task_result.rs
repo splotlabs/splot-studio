@@ -546,24 +546,33 @@ fn validate(report: TaskReport<ValidateResult>) -> Result<Imported, FileError> {
                 policy_failed,
                 retained,
             } => {
-                let source = Source::new(&result.source, Some(fingerprint.len), Some(digest))?;
                 if validation.engine_version != engine
                     || validation.codec_revision != codec
                     || validation.schema != VALIDATION_SCHEMA
                     || retained != findings.len() as u64
                     || policy_failed != validation.policy_failed()
-                    || !valid_findings(&findings, &validation, fingerprint.len)
+                    || !valid_findings(&findings, &validation, fingerprint.len, digest.bytes)
                 {
                     return Err(FileError::Result("inconsistent validation evidence"));
                 }
+                let source = Source::new(&result.source, Some(fingerprint.len), Some(digest))?;
                 let coverage = match &validation.completion {
-                    ValidationCompletion::EndOfInput => "Reached end of input.",
-                    ValidationCompletion::MalformedInput => "Malformed input.",
-                    ValidationCompletion::Cancelled => "Cancelled.",
-                    ValidationCompletion::Io { .. } => "Read error.",
-                    ValidationCompletion::UnitTooLarge { .. } => "Unit exceeds size limit.",
-                    ValidationCompletion::ObuLimit { .. } => "Reached the OBU limit.",
-                    ValidationCompletion::Unsupported => "Unsupported completion.",
+                    ValidationCompletion::EndOfInput => "Reached end of input.".into(),
+                    ValidationCompletion::MalformedInput => "Malformed input.".into(),
+                    ValidationCompletion::Cancelled => "Cancelled.".into(),
+                    ValidationCompletion::Io { .. } => "Read error.".into(),
+                    ValidationCompletion::UnitTooLarge {
+                        offset,
+                        declared,
+                        cap,
+                    } => format!(
+                        "Unit at file byte {offset} exceeds the size limit. \
+                         Declared size {declared} bytes. Limit {cap} bytes."
+                    ),
+                    ValidationCompletion::ObuLimit { max_obus } => {
+                        format!("Reached the limit of {max_obus} OBUs.")
+                    }
+                    ValidationCompletion::Unsupported => "Unsupported completion.".into(),
                 };
                 let policy = validation_policy(validation.strict, validation.context)?;
                 let checked_end = validation
@@ -631,7 +640,12 @@ fn validation_policy(strict: bool, context: Option<ContextIdentity>) -> Result<S
     }
 }
 
-fn valid_findings(findings: &[Finding], summary: &ValidationSummary, bytes: u64) -> bool {
+fn valid_findings(
+    findings: &[Finding],
+    summary: &ValidationSummary,
+    source_bytes: u64,
+    read_bytes: u64,
+) -> bool {
     let retained = findings.len() as u64;
     let counts = [summary.errors, summary.warnings, summary.info];
     let total = counts.into_iter().try_fold(0_u64, u64::checked_add);
@@ -639,7 +653,9 @@ fn valid_findings(findings: &[Finding], summary: &ValidationSummary, bytes: u64)
         || retained > u64::from(summary.finding_limit)
         || total.is_none_or(|total| total.checked_sub(retained) != Some(summary.omitted))
         || summary.last_checked_obu_end.is_some() != (summary.checked_obus > 0)
-        || summary.last_checked_obu_end.is_some_and(|end| end > bytes)
+        || summary
+            .last_checked_obu_end
+            .is_some_and(|end| end > read_bytes)
     {
         return false;
     }
@@ -658,8 +674,12 @@ fn valid_findings(findings: &[Finding], summary: &ValidationSummary, bytes: u64)
                 .as_ref()
                 .is_some_and(|section| section.chars().count() > MAX_LABEL)
             || finding.bit_offset.is_some_and(|bit| bit >= 8)
-            || finding.file_offset.is_some_and(|offset| offset > bytes)
-            || finding.stream_offset.is_some_and(|offset| offset > bytes)
+            || finding
+                .file_offset
+                .is_some_and(|offset| offset > source_bytes)
+            || finding
+                .stream_offset
+                .is_some_and(|offset| offset > source_bytes)
         {
             return false;
         }
