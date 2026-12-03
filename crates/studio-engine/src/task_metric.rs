@@ -209,6 +209,9 @@ fn inspect(worker: &mut Worker, options: &MetricCommand) -> Result<Evidence, Met
     let request = MetricRequest::of(&session, options.range).map_err(|error| match error {
         MetricRefusal::Unsupported => MetricDiagnostic::UnsupportedMeasurement,
         MetricRefusal::TooManyPairs => MetricDiagnostic::MeasurementLimit,
+        MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
+            MetricDiagnostic::RangeIncomplete
+        }
         _ => MetricDiagnostic::MeasurementRefused,
     })?;
     if let MetricRange::Rows { first, last } = options.range

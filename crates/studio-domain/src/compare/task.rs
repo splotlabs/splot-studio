@@ -46,7 +46,7 @@ pub enum MetricDiagnostic {
     MeasurementLimit,
     /// The measurement cannot use the sample format.
     UnsupportedMeasurement,
-    /// Some requested alignment rows do not exist.
+    /// The requested range extends past the alignment or contains no matched pair.
     RangeIncomplete,
     /// The file does not exist.
     MissingBaseline,
