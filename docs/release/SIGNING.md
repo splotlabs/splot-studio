@@ -1,9 +1,13 @@
 # Release signing
 
-Use `cargo xtask managed-package --signed` in the protected release job.
-The unsigned command remains available for local and pull request builds.
+Every stable release requires Ed25519 update manifest signatures for all targets.
+See [Update manifest and key rotation](#update-manifest-and-key-rotation).
 
-## Windows
+Platform signing is optional and requires an explicit `cargo xtask managed-package --signed`
+on a provisioned runner. The stable workflow uses `--release` for platform-unsigned
+packages. The optional signed build does not replace the required Ed25519 signatures.
+
+## Optional Windows Authenticode
 
 1. Provision an Authenticode certificate with a provider-backed private key.
 2. Install its certificate in the release account's `CurrentUser\My` store.
@@ -13,7 +17,7 @@ The unsigned command remains available for local and pull request builds.
 6. Install the Windows SDK. Set `SPLOT_SIGNTOOL` if SignTool is outside `PATH`.
 
 The protected release runner must have unattended access to the signing key.
-The release job checks the staged FFmpeg tools against their build manifest.
+The signed build checks the staged FFmpeg tools against their build manifest.
 It signs them before Velopack processes the payload. The package check compares
 the resulting signed files byte for byte with the staged copies.
 Velopack signs the other payload executables, DLLs and updater helpers before it creates the full package.
@@ -21,7 +25,7 @@ It signs Setup after it adds the full package. The release check compares Setup'
 It also checks the signer and timestamp on all applicable PE files.
 SmartScreen reputation can still affect the first launch. [Microsoft SignTool documentation](https://learn.microsoft.com/en-us/windows/win32/seccrypto/signtool)
 
-## macOS
+## Optional macOS Developer ID and notarization
 
 Provision a Developer ID Application certificate, a Developer ID Installer certificate and an App Store Connect team API key.
 Use both certificates from the same Apple team.
@@ -69,15 +73,16 @@ Set these variables only in the manifest signing process.
 Run `sign.py manifest <directory> <version> <channel> <target-triple>` after the platform checks.
 It signs the exact manifest bytes with the Studio update domain prefix.
 Use `sign.py verify-manifest` with the same arguments in the publisher. It needs only the public keys.
-Linux authenticates the update feed and full package through this manifest.
+Studio authenticates the update feed and full package through this manifest on every target.
 The installer alias uses the exact finalized installer bytes.
 
 To rotate the update key, first ship a build that trusts both public keys.
 Sign releases with both keys during the transition.
 Keep the old signature while supported clients still rely on its key.
 Remove the old key from new builds after those clients migrate.
-Rotate platform certificates in the protected runner and update the identity or thumbprint before the next release.
+For optional platform signing, update the identity or thumbprint after certificate rotation.
 
 Keep secrets out of pull requests, logs and release assets.
-Before the first release, install and update the signed distributions on clean Windows and macOS systems.
-On macOS, download through a browser to exercise quarantine and Gatekeeper.
+Before the first release, install and update the platform-unsigned distributions on clean Windows
+and macOS systems. On macOS, download through a browser to exercise quarantine and Gatekeeper.
+Verify the exact installer that the workflow will publish.

@@ -85,13 +85,18 @@ splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --o
 
 The update controls are for future managed installations. Studio has no public stable release.
 Source builds and unsigned test archives do not use managed updates.
+Stable Windows Setup files have no Authenticode signature. Stable macOS installers have no
+Developer ID signature or notarization. The installed Mac app has an ad-hoc signature.
+Verify the download against the published SHA-256 checksums before opening it.
+Windows or macOS can show a security warning. Studio verifies Ed25519-signed update metadata
+and the update package digest before handing an in-app update to the installer.
 
 In a supported, writable managed installation, open **Help → Software Updates…**.
 The panel shows the installed version, update status and download progress.
-On macOS, open the signed package in Installer. It installs Studio for your
+On macOS, open the verified package in Installer. It installs Studio for your
 account in `~/Applications`. Open that copy for in-app updates. If an administrator
 used `sudo installer` with an explicit `-target /` to install a system-wide copy,
-install the signed package in Installer for your account. Keep your per-user
+install the verified package in Installer for your account. Keep your per-user
 Studio data folder to retain your settings and queue.
 On Linux, Studio must identify the running AppImage before it can update it.
 If Studio cannot identify it in FUSE mode, launch it with
