@@ -29,7 +29,7 @@ const GOLDENS: &[(&str, usize, usize, u8, f64)] = &[
 
 #[test]
 fn native_planes_match_the_independent_goldens() -> Result<(), String> {
-    assert_eq!(format!("{:x}", Sha256::digest(FIXTURE)), SHA256);
+    assert_eq!(crate::artifact::hex(&Sha256::digest(FIXTURE)), SHA256);
     let mut remaining = FIXTURE;
     for &(name, width, height, depth, expected) in GOLDENS {
         let bytes = width * height * if depth == 8 { 1 } else { 2 };
