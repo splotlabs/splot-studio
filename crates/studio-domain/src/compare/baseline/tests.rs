@@ -5,6 +5,7 @@ use std::error::Error;
 use std::path::Path;
 
 use super::*;
+use crate::compare::metrics::{StructuralMetric, StructuralScore, StructuralScores};
 use crate::job::{ChromaLayout, SourceFingerprint, WirePath};
 
 type TestResult = Result<(), Box<dyn Error>>;
@@ -37,6 +38,8 @@ fn request(depth: u8) -> MetricRequest {
             bit_depth: depth,
             chroma: ChromaLayout::Monochrome,
         },
+        structural: None,
+        native_domains: None,
         range: MetricRange::All,
         runs: vec![PairRun {
             a: 0,
@@ -59,11 +62,13 @@ fn rows(error: u64) -> [MetricRow; 2] {
             a: 0,
             b: 0,
             sse: [0; 3],
+            structural: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [error, 0, 0],
+            structural: None,
         },
     ]
 }
@@ -264,6 +269,14 @@ fn malformed_and_incomplete_records_cannot_pass() -> TestResult {
         baseline.evaluate(&fake_score),
         Regression::InfrastructureError
     );
+    let mut extra = rows(0);
+    let perfect = StructuralScore::try_from(1.0)?;
+    extra[0].structural = Some(StructuralScores {
+        metric: StructuralMetric::SsimWang2004Gaussian11V1,
+        planes: [Some(perfect), None, None],
+        all: perfect,
+    });
+    assert_eq!(complete.validate_rows(&extra), Err(BaselineError::Scores));
     let mut rows = rows(0);
     rows[0].sse[1] = 1;
     assert_eq!(

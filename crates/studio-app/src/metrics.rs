@@ -676,11 +676,15 @@ impl Metrics {
             Event::CompareMetricRows { first, rows } => {
                 // The rows must be the next pairs of the request, in order.
                 let fits = first == measurement.rows.len() as u64
+                    && !rows.is_empty()
+                    && rows.len() <= measurement.request.rows_per_message()
                     && rows.len() as u64 <= measurement.request.coverage.pairs - first
                     && rows
                         .iter()
                         .zip(measurement.request.pairs_from(first))
-                        .all(|(row, pair)| (row.a, row.b) == pair);
+                        .all(|(row, pair)| {
+                            (row.a, row.b) == pair && measurement.request.accepts_row(row)
+                        });
                 if !fits {
                     return self.fail("The engine sent rows that the request does not hold.");
                 }

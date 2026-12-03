@@ -347,6 +347,27 @@ pub struct SampleDomain {
     pub film_grain: bool,
 }
 
+impl SampleDomain {
+    /// Whether the declared domains of two sides allow a native comparison.
+    fn compatibility(
+        self,
+        b: Self,
+        grain: GrainPolicy,
+        reference_grain: Option<GrainPolicy>,
+    ) -> Compatibility {
+        let grain_a = reference_grain
+            .map_or(self.film_grain && grain == GrainPolicy::Apply, |policy| {
+                policy == GrainPolicy::Apply
+            });
+        let grain_b = if reference_grain.is_some() && !b.film_grain {
+            grain_a
+        } else {
+            b.film_grain && grain == GrainPolicy::Apply
+        };
+        sample_compatibility(self, b, grain_a, grain_b)
+    }
+}
+
 /// What the engine read from one side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideFacts {
@@ -609,14 +630,11 @@ impl ComparisonSession {
                 .collect();
             return Compatibility::Refused { reasons };
         };
-        let grain_a = self.includes_grain(Side::A);
-        let grain_b = if matches!(self.setup.a, Reference::External(_)) && !b.film_grain {
-            // Neither grain policy changes the decoded samples of this stream.
-            grain_a
-        } else {
-            self.includes_grain(Side::B)
+        let reference_grain = match &self.setup.a {
+            Reference::External(reference) => Some(reference.grain),
+            _ => None,
         };
-        sample_compatibility(a, b, grain_a, grain_b)
+        a.compatibility(b, self.setup.grain, reference_grain)
     }
 
     fn track(&self, side: Side) -> Track<'_> {

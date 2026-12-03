@@ -118,25 +118,46 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
         fingerprint: facts.fingerprint,
         digest: None,
         outputs: facts.frame_count,
-        domain: Some(SampleDomain {
-            width: facts.width,
-            height: facts.height,
-            bit_depth: facts.bit_depth,
-            chroma: facts.chroma,
-            primaries: facts.color.primaries,
-            transfer: facts.color.transfer,
-            matrix: facts.color.matrix,
-            full_range: facts.color.full_range,
-            // The code the encoder signals for this siting, for both fields.
-            chroma_position: facts.color.chroma_siting.map(|siting| {
-                let code = chroma_position(siting) as u32;
-                (code, code)
-            }),
-            film_grain: false,
-        }),
+        domain: Some(source_domain(facts)),
         clock: Clock::constant(facts.frame_rate),
         operating_points: Vec::new(),
     }
+}
+
+pub(super) fn source_domain(facts: &SourceFacts) -> SampleDomain {
+    SampleDomain {
+        width: facts.width,
+        height: facts.height,
+        bit_depth: facts.bit_depth,
+        chroma: facts.chroma,
+        primaries: facts.color.primaries,
+        transfer: facts.color.transfer,
+        matrix: facts.color.matrix,
+        full_range: facts.color.full_range,
+        // The code the encoder signals for this siting, for both fields.
+        chroma_position: facts.color.chroma_siting.map(|siting| {
+            let code = chroma_position(siting) as u32;
+            (code, code)
+        }),
+        film_grain: false,
+    }
+}
+
+pub(super) fn picture_domain(picture: &Picture) -> Option<SampleDomain> {
+    let info = picture_info(picture)?;
+    let color = info.color;
+    Some(SampleDomain {
+        width: info.y.width,
+        height: info.y.height,
+        bit_depth: info.bit_depth,
+        chroma: info.chroma,
+        primaries: color.map(|c| c.primaries),
+        transfer: color.map(|c| c.transfer),
+        matrix: color.map(|c| c.matrix),
+        full_range: color.map(|c| c.full_range),
+        chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
+        film_grain: info.film_grain,
+    })
 }
 
 fn describe_stream(

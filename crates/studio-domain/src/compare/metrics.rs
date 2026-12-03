@@ -3,10 +3,10 @@
 
 //! Quality measurements of the matched pictures of a comparison.
 //!
-//! The measures are the sum of squared differences of code values (SSE),
-//! the mean squared error (MSE) and PSNR. The engine sends integers only: one
-//! SSE for each plane of each measured pair. Every other number is a pure
-//! function of those integers, the [`PictureFormat`] and the policy below.
+//! The engine sends the sum of squared differences (SSE) of each plane.
+//! MSE and PSNR follow from these integers, the [`PictureFormat`] and
+//! the policy below. The engine also sends structural scores when the
+//! request selects a structural metric.
 //!
 //! - The peak is `2^bit_depth - 1`. Full range and limited range use the
 //!   same peak: code values are compared as they are.
@@ -32,10 +32,18 @@ use super::{
 use crate::analysis::AnalysisFailure;
 use crate::job::ChromaLayout;
 
-/// The version of the metric implementation and of its request and result
-/// values. A change of a measure, of the policy or of the arithmetic
-/// increases it.
+mod structural;
+
+pub use structural::{
+    SSIM_K1, SSIM_K2, SSIM_SIGMA, SSIM_WINDOW_SIDE, StructuralMetric, StructuralPolicy,
+    StructuralScore, StructuralScoreError, StructuralScores,
+};
+
+/// The request and result schema for sample error alone.
 pub const METRICS_SCHEMA: u32 = 1;
+
+/// The request and result schema for sample error with a structural metric.
+pub const STRUCTURAL_METRICS_SCHEMA: u32 = 2;
 
 /// The name of the metric implementation, for reports.
 pub const METRICS_IMPLEMENTATION: &str = "splot-studio integer sample error";
@@ -47,8 +55,11 @@ pub const MAX_METRIC_PAIRS: u64 = 1 << 20;
 /// The largest width and height of a measured picture, the limit of AV2.
 pub const MAX_PICTURE_SIDE: u32 = 65_536;
 
-/// The most rows one protocol message carries.
+/// The most sample-error rows one protocol message carries.
 pub const MAX_METRIC_ROWS_PER_MESSAGE: usize = 256;
+
+/// The most rows with structural scores one protocol message carries.
+pub const MAX_STRUCTURAL_ROWS_PER_MESSAGE: usize = 192;
 
 /// The file format of a metric report.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -179,6 +190,12 @@ pub enum MetricRefusal {
     /// The pictures are not 8-bit or 10-bit, or their size is not valid.
     #[error("Studio measures 8-bit and 10-bit pictures only.")]
     Unsupported,
+    /// A visible plane is too small for the structural metric.
+    #[error("Each plane must be at least {minimum} × {minimum} samples for this metric.")]
+    StructuralSize {
+        /// The minimum visible width and height in samples.
+        minimum: u32,
+    },
     /// The first row is after the last row.
     #[error("The first row is after the last row.")]
     InvalidRange,
@@ -193,13 +210,19 @@ pub enum MetricRefusal {
 /// One immutable measurement request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricRequest {
-    /// [`METRICS_SCHEMA`].
+    /// [`METRICS_SCHEMA`] or [`STRUCTURAL_METRICS_SCHEMA`].
     pub schema: u32,
     /// The inputs, the codec revision, the film grain policy and the
     /// alignment policy of the session.
     pub identity: EvidenceIdentity,
     /// The format of each measured picture.
     pub format: PictureFormat,
+    /// An additional structural metric.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralMetric>,
+    /// The native domains of sides A and B for a structural measurement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_domains: Option<[SampleDomain; 2]>,
     /// The rows of the mapping to measure.
     pub range: MetricRange,
     /// The matched pairs in the range. The ordinals of each side increase.
@@ -215,9 +238,22 @@ impl MetricRequest {
     /// When the sample domains are not compatible, the pictures are not
     /// aligned, or the range holds no pair.
     pub fn of(session: &ComparisonSession, range: MetricRange) -> Result<Self, MetricRefusal> {
+        Self::of_with_structural(session, range, None)
+    }
+
+    /// The request for sample error and an optional structural metric.
+    ///
+    /// # Errors
+    /// When [`Self::of`] would refuse the request or a plane is too small
+    /// for the selected structural metric.
+    pub fn of_with_structural(
+        session: &ComparisonSession,
+        range: MetricRange,
+        structural: Option<StructuralMetric>,
+    ) -> Result<Self, MetricRefusal> {
         let identity = session.identity().ok_or(MetricRefusal::Unresolved)?;
-        let (Compatibility::Exact { .. }, Some(domain)) =
-            (session.compatibility(), session.a.domain)
+        let (Compatibility::Exact { .. }, Some(a), Some(b)) =
+            (session.compatibility(), session.a.domain, session.b.domain)
         else {
             return Err(MetricRefusal::Incompatible);
         };
@@ -271,10 +307,22 @@ impl MetricRequest {
         if coverage.pairs > MAX_METRIC_PAIRS {
             return Err(MetricRefusal::TooManyPairs);
         }
+        let format = PictureFormat::of(&a);
+        if let Some(metric) = structural.filter(|metric| !metric.supports(&format)) {
+            return Err(MetricRefusal::StructuralSize {
+                minimum: metric.minimum_plane_side(),
+            });
+        }
         let request = Self {
-            schema: METRICS_SCHEMA,
+            schema: if structural.is_some() {
+                STRUCTURAL_METRICS_SCHEMA
+            } else {
+                METRICS_SCHEMA
+            },
             identity,
-            format: PictureFormat::of(&domain),
+            format,
+            structural,
+            native_domains: structural.map(|_| [a, b]),
             range,
             runs,
             coverage,
@@ -289,13 +337,61 @@ impl MetricRequest {
     /// # Errors
     /// The reason, when a value is outside what a session can make.
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.schema != METRICS_SCHEMA || self.identity.schema != COMPARE_SCHEMA {
+        let expected = if self.structural.is_some() {
+            STRUCTURAL_METRICS_SCHEMA
+        } else {
+            METRICS_SCHEMA
+        };
+        if self.schema != expected || self.identity.schema != COMPARE_SCHEMA {
             return Err("The request has another metric or comparison schema.");
         }
         if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
             return Err("Side B must be an AV2 stream.");
         }
-        validate_shape(&self.format, &self.runs, self.coverage.pairs)
+        let format = self.format;
+        validate_shape(&format, &self.runs, self.coverage.pairs)?;
+        match (self.structural, self.native_domains) {
+            (None, None) => {}
+            (Some(metric), Some([a, b])) => {
+                if !metric.supports(&format) {
+                    return Err("A plane is too small for the structural metric.");
+                }
+                let reference_grain = match &self.identity.a.input {
+                    DescribeInput::Reference { reference } => Some(reference.grain),
+                    _ => None,
+                };
+                if PictureFormat::of(&a) != format
+                    || !matches!(
+                        a.compatibility(b, self.identity.grain, reference_grain),
+                        Compatibility::Exact { .. }
+                    )
+                {
+                    return Err("The native sample domains do not match the request.");
+                }
+            }
+            _ => return Err("The request has an invalid native sample domain."),
+        }
+        Ok(())
+    }
+
+    /// Checks the policy and plane layout of a result row.
+    #[must_use]
+    pub fn accepts_row(&self, row: &MetricRow) -> bool {
+        match (self.structural, row.structural) {
+            (None, None) => true,
+            (Some(metric), Some(scores)) => scores.valid_for(metric, &self.format),
+            _ => false,
+        }
+    }
+
+    /// The largest row batch that fits one protocol message for this request.
+    #[must_use]
+    pub const fn rows_per_message(&self) -> usize {
+        if self.structural.is_some() {
+            MAX_STRUCTURAL_ROWS_PER_MESSAGE
+        } else {
+            MAX_METRIC_ROWS_PER_MESSAGE
+        }
     }
 
     /// The pairs of the request in order: the output ordinals of side A and
@@ -352,7 +448,7 @@ pub(super) fn validate_shape(
     Ok(())
 }
 
-/// The sample error of one matched pair.
+/// The quality measurements of one matched pair.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricRow {
     /// The output ordinal of side A.
@@ -362,6 +458,9 @@ pub struct MetricRow {
     /// The sum of squared differences of each plane: Y, U and V. Zero for a
     /// plane that the format does not have.
     pub sse: [u64; 3],
+    /// The scores for the requested structural metric, when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralScores>,
 }
 
 /// How a measurement ended.

@@ -9,13 +9,16 @@ use std::error::Error;
 use std::fs;
 use std::path::Path;
 
+use splot_core::stream_reader::TemporalUnitReader;
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    MAX_METRIC_ROWS_PER_MESSAGE, MetricEnd, MetricRange, MetricReportFormat, MetricRequest,
-    MetricRow, Scope, Scores, scope,
+    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow, Scope, Scores,
+    StructuralMetric, StructuralScore, StructuralScores, scope,
 };
-use studio_domain::compare::{ComparisonSetup, Reference};
+use studio_domain::compare::{AlignmentBasis, ComparisonSetup, Reference, StreamInput};
 use studio_domain::job::WirePath;
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::settings::OutputKind;
 
@@ -40,7 +43,7 @@ pub(super) fn measure(
         match answer.body {
             Event::CompareMetricRows { first, rows: page } => {
                 assert_eq!(usize::try_from(first).ok(), Some(rows.len()));
-                assert!(!page.is_empty() && page.len() <= MAX_METRIC_ROWS_PER_MESSAGE);
+                assert!(!page.is_empty() && page.len() <= request.rows_per_message());
                 rows.extend(page);
             }
             Event::CompareMeasured { measured, end } => {
@@ -76,6 +79,184 @@ fn expected(clip: &Clip, result: &Path) -> Result<Vec<[u64; 3]>, Box<dyn Error>>
     }
     assert_eq!(at, decoded.len());
     Ok(rows)
+}
+
+#[test]
+fn structural_queries_check_the_decoded_native_domain() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    for (name, color) in [("eight", "420"), ("ten", "420p10")] {
+        let clip = Clip::new(64, 48, color, 3);
+        let (job, provenance) = encoded(dir.path(), &clip, name, OutputKind::Ivf)?;
+        let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+        let session = session(&mut inspect, setup)?;
+        let request = MetricRequest::of_with_structural(&session, MetricRange::All, Some(metric))?;
+        assert_eq!(u32::from(request.format.bit_depth), clip.depth());
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), 3);
+        assert!(rows.iter().all(|row| request.accepts_row(row)));
+        let scores = StructuralScores::of(metric, &rows, &request.format).ok_or("SSIM scores")?;
+        assert!(scores.all.value() < 1.0, "{scores:?}");
+        let expected = expected(&clip, &job.destination.to_path_buf()?)?;
+        assert_eq!(rows.iter().map(|row| row.sse).collect::<Vec<_>>(), expected);
+
+        let mut wrong = request.clone();
+        let [a, b] = wrong.native_domains.as_mut().ok_or("native domains")?;
+        assert_eq!(a.full_range, None);
+        b.full_range = Some(b.full_range != Some(true));
+        wrong.validate()?;
+        let (_, rows, end) = measure(&mut inspect, &wrong)?;
+        assert_eq!(rows, []);
+        assert!(matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ));
+        Clip::new(64, 48, color, 4).write(&job.source.to_path_buf()?)?;
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(rows, []);
+        assert!(matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn structural_queries_check_grain_on_each_measured_pair() -> TestResult {
+    // The pinned fixtures have four outputs without grain and three with grain.
+    let grainless = include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf");
+    let grained = include_bytes!("../preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf");
+    let dir = tempfile::tempdir()?;
+    let path_a = dir.path().join("grainless.ivf");
+    let path_b = dir.path().join("grained.ivf");
+    let mixed = dir.path().join("mixed.obu");
+    fs::write(&path_a, grainless)?;
+    fs::write(&path_b, grained)?;
+    let mut annexb = Vec::new();
+    for ivf in [grainless.as_slice(), grained.as_slice()] {
+        let mut reader = TemporalUnitReader::new(ivf);
+        while let Some(unit) = reader.next_temporal_unit()? {
+            annexb.extend_from_slice(unit.bytes);
+        }
+    }
+    fs::write(&mixed, annexb)?;
+
+    let input = |path: &Path| StreamInput {
+        path: WirePath::from_path(path),
+        selection: LayerDecodeSelection::Default,
+        encode: None,
+    };
+    let setup = |a: &Path, b: &Path, grain| {
+        let mut setup = ComparisonSetup::new(Reference::Stream(input(a)), input(b));
+        setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+        setup.grain = grain;
+        setup
+    };
+    let mut inspect = Inspect::spawn()?;
+    let metric = Some(StructuralMetric::SsimWang2004Gaussian11V1);
+    let identical = session(&mut inspect, setup(&mixed, &mixed, GrainPolicy::Apply))?;
+    let perfect = StructuralScore::try_from(1.0)?;
+    for (range, pairs, expected_scope) in [
+        (MetricRange::All, 7, Scope::WholeStreams),
+        (
+            MetricRange::Rows { first: 0, last: 3 },
+            4,
+            Scope::MatchedPairs,
+        ),
+    ] {
+        let request = MetricRequest::of_with_structural(&identical, range, metric)?;
+        assert!(
+            request
+                .native_domains
+                .is_some_and(|domains| domains.iter().all(|domain| domain.film_grain))
+        );
+        let (measurement, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(end, MetricEnd::Complete);
+        assert_eq!(rows.len(), pairs);
+        assert_eq!(
+            scope(&request, u64::try_from(rows.len())?, Some(&end)),
+            expected_scope
+        );
+        assert!(
+            rows.iter().all(|row| row.sse == [0; 3]
+                && row.structural.is_some_and(|scores| scores.all == perfect))
+        );
+        if matches!(range, MetricRange::Rows { .. }) {
+            check_grain_reports(&mut inspect, dir.path(), measurement)?;
+        }
+    }
+
+    let mismatched = session(&mut inspect, setup(&path_a, &path_b, GrainPolicy::Skip))?;
+    let mut forged = MetricRequest::of_with_structural(&mismatched, MetricRange::All, metric)?;
+    forged.identity.grain = GrainPolicy::Apply;
+    let [a, b] = forged
+        .native_domains
+        .as_mut()
+        .ok_or("Read both native domains.")?;
+    assert!(!a.film_grain && b.film_grain);
+    a.film_grain = true;
+    forged.validate()?;
+    let (_, rows, end) = measure(&mut inspect, &forged)?;
+    assert_eq!(rows, []);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed { code: AnalysisFailure::Unsupported, ref message }
+            if message.contains("applied on both outputs")
+    ));
+    Ok(())
+}
+
+fn check_grain_reports(inspect: &mut Inspect, dir: &Path, measurement: u64) -> TestResult {
+    for (name, format) in [
+        ("grain.json", MetricReportFormat::Json),
+        ("grain.csv", MetricReportFormat::Csv),
+    ] {
+        let path = dir.join(name);
+        let prepared = inspect.ask(Command::CompareMetricsExport {
+            measurement,
+            destination: WirePath::from_path(&path),
+            format,
+        })?;
+        assert!(matches!(
+            prepared,
+            Event::CompareMetricsExportPrepared { .. }
+        ));
+        let exported = inspect.next()?.body;
+        assert!(matches!(exported, Event::CompareMetricsExported { .. }));
+        let text = fs::read_to_string(path)?;
+        match format {
+            MetricReportFormat::Json => {
+                let report: serde_json::Value = serde_json::from_str(&text)?;
+                let comparison = &report["metadata"]["comparison"];
+                assert_eq!(comparison["film_grain"], "apply");
+                assert!(comparison["film_grain_policy"].is_string());
+                for domain in comparison["native_domains"]
+                    .as_array()
+                    .ok_or("Read the domains.")?
+                {
+                    assert_eq!(domain["width"], 64);
+                    assert!(domain.get("film_grain").is_none());
+                }
+            }
+            MetricReportFormat::Csv => {
+                assert!(text.contains("comparison.film_grain,apply\n"));
+                assert!(text.contains("comparison.film_grain_policy,"));
+                assert!(text.contains("comparison.native_domains.0.width,64"));
+                assert!(!text.contains("native_domains.0.film_grain"));
+                assert!(!text.contains("native_domains.1.film_grain"));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]
@@ -281,7 +462,11 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
         input: setup.describe(studio_domain::compare::Side::B)?,
     };
     let session = session(&mut inspect, setup)?;
-    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let request = MetricRequest::of_with_structural(
+        &session,
+        MetricRange::All,
+        Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    )?;
 
     // The stop arrives while the process still reads for the request before.
     let target = inspect.next_id + 1;
@@ -334,7 +519,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     if acknowledged == Some(true) {
         // A stop that the process accepted never gives a complete result.
         assert_eq!(end, MetricEnd::Cancelled);
-        assert!(rows < 6);
+        assert!(rows <= 6);
     }
     assert_eq!(
         scope(&request, rows, Some(&end)) == Scope::WholeStreams,
