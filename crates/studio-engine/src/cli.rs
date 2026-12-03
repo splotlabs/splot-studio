@@ -16,6 +16,9 @@ use thiserror::Error;
 use crate::ENGINE_NAME;
 use crate::media::SYSTEM_OPT_IN;
 
+pub mod task;
+pub mod validation;
+
 /// The preset `encode` uses without `--preset`: the codec's default.
 pub const DEFAULT_PRESET: SpeedPreset = match SpeedPreset::new(6) {
     Ok(preset) => preset,
@@ -29,6 +32,8 @@ pub const DEFAULT_CRF: Crf = match Crf::new(20) {
 
 // Leave space in the control message for the job identity and source paths.
 const MAX_OPTION_ARGUMENT_BYTES: usize = MAX_MESSAGE_BYTES as usize / 2;
+// Leave room for escaped path bytes and the validation context in one frame.
+const MAX_TASK_PATH_BYTES: usize = 32 * 1024;
 
 /// What the command line asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,6 +49,23 @@ pub enum Cli {
     /// Serve read-only analysis documents over the framed protocol on
     /// stdin/stdout.
     Inspect,
+    /// The private child that publishes one report.
+    #[doc(hidden)]
+    PublishTaskReport {
+        /// Publish the report at this path.
+        destination: PathBuf,
+        /// The publication must not occupy these directory entries.
+        sources: Vec<PathBuf>,
+    },
+    /// Run one framing analysis or validation task.
+    Task {
+        /// Source bitstream.
+        source: PathBuf,
+        /// Operation and its settings.
+        command: TaskCommand,
+        /// Output and cancellation options.
+        output: TaskOutput,
+    },
     /// Run one job in this process and print its events as text.
     Encode {
         /// The source: Y4M, or a media file `FFmpeg` reads.
@@ -57,6 +79,31 @@ pub enum Cli {
         /// Leave out the source's other streams and chapters.
         acknowledge_omissions: bool,
     },
+}
+
+/// The file-oriented operation and its settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TaskCommand {
+    /// Scan the source framing.
+    Analyze,
+    /// Run native AV2 validation.
+    Validate {
+        /// Treat warnings as a policy failure.
+        strict: bool,
+        /// File with external Annex B sequence headers or operating point sets.
+        external_hls: Option<PathBuf>,
+    },
+}
+
+/// Common options for file-oriented tasks.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TaskOutput {
+    /// Print one versioned JSON result.
+    pub json: bool,
+    /// Save a JSON result at a new path.
+    pub report: Option<PathBuf>,
+    /// Cancel on a byte or end of input on stdin.
+    pub cancel_stdin: bool,
 }
 
 /// The command line was not understood.
@@ -77,6 +124,12 @@ pub enum UsageError {
     /// The same option key was supplied more than once.
     #[error("Supply option {0:?} only once.")]
     DuplicateOption(String),
+    /// A task flag was supplied more than once.
+    #[error("Supply {0} only once.")]
+    DuplicateFlag(&'static str),
+    /// A path is empty or outside the task argument budget.
+    #[error("Supply a nonempty path of at most {MAX_TASK_PATH_BYTES} bytes for {0}.")]
+    TaskPath(&'static str),
     /// The option input exceeds the command-line budget.
     #[error("Use at most {MAX_OPTION_ARGUMENT_BYTES} bytes for option arguments.")]
     OptionSize,
@@ -109,13 +162,80 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, UsageError
         Some("worker") => Cli::Worker,
         Some("preview") => Cli::Preview,
         Some("inspect") => Cli::Inspect,
+        Some(task::PUBLISH_COMMAND) => {
+            let destination = args.next().ok_or(UsageError::MissingValue("destination"))?;
+            return Ok(Cli::PublishTaskReport {
+                destination: destination.into(),
+                sources: args.map(PathBuf::from).collect(),
+            });
+        }
+
         Some("encode") => return parse_encode(args),
+        Some("analyze" | "validate") => return parse_task(args, first == "validate"),
         _ => return Err(UsageError::Unknown(first)),
     };
     match args.next() {
         None => Ok(cli),
         Some(extra) => Err(UsageError::Unexpected(extra)),
     }
+}
+
+fn parse_task(mut args: impl Iterator<Item = OsString>, validate: bool) -> Result<Cli, UsageError> {
+    let source = args.next().ok_or(UsageError::MissingValue("source"))?;
+    if source == "--help" || source == "-h" {
+        return match args.next() {
+            None => Ok(Cli::Help),
+            Some(extra) => Err(UsageError::Unexpected(extra)),
+        };
+    }
+    let source = task_path("source", source)?;
+    let mut output = TaskOutput::default();
+    let mut strict = false;
+    let mut external_hls = None;
+    while let Some(flag) = args.next() {
+        let (name, present) = match flag.to_str() {
+            Some("--json") => ("--json", output.json),
+            Some("--report") => ("--report", output.report.is_some()),
+            Some("--cancel-stdin") => ("--cancel-stdin", output.cancel_stdin),
+            Some("--strict") if validate => ("--strict", strict),
+            Some("--external-hls") if validate => ("--external-hls", external_hls.is_some()),
+            _ => return Err(UsageError::Unknown(flag)),
+        };
+        if present {
+            return Err(UsageError::DuplicateFlag(name));
+        }
+        let mut path = || task_path(name, args.next().ok_or(UsageError::MissingValue(name))?);
+        match name {
+            "--json" => output.json = true,
+            "--report" => output.report = Some(path()?),
+            "--cancel-stdin" => output.cancel_stdin = true,
+            "--strict" => strict = true,
+            _ => external_hls = Some(path()?),
+        }
+    }
+    let command = if validate {
+        TaskCommand::Validate {
+            strict,
+            external_hls,
+        }
+    } else {
+        TaskCommand::Analyze
+    };
+    Ok(Cli::Task {
+        source,
+        command,
+        output,
+    })
+}
+
+fn task_path(argument: &'static str, path: OsString) -> Result<PathBuf, UsageError> {
+    if path.is_empty() || path.len() > MAX_TASK_PATH_BYTES {
+        return Err(UsageError::TaskPath(argument));
+    }
+    if path.as_encoded_bytes().starts_with(b"-") {
+        return Err(UsageError::Unknown(path));
+    }
+    Ok(path.into())
 }
 
 fn parse_encode(mut args: impl Iterator<Item = OsString>) -> Result<Cli, UsageError> {
@@ -226,6 +346,9 @@ USAGE:
     {ENGINE_NAME} worker       serve the framed control protocol on stdin/stdout
     {ENGINE_NAME} preview      serve pictures and playback on stdin/stdout
     {ENGINE_NAME} inspect      serve read-only OBU inspection on stdin/stdout
+    {ENGINE_NAME} analyze <source> [--json] [--report FILE] [--cancel-stdin]
+    {ENGINE_NAME} validate <source> [--strict] [--external-hls FILE]
+                       [--json] [--report FILE] [--cancel-stdin]
     {ENGINE_NAME} encode <source> <destination> [--output ivf|obu] [--preset 0-10] [--crf 1-63]
                        [--option KEY JSON]... [--stream N] [--acknowledge-omissions]
                               print the source's inventory, run one job here and
@@ -233,7 +356,15 @@ USAGE:
     {ENGINE_NAME} --version    print build and protocol identity
     {ENGINE_NAME} --help       print this help
 
-Input is one progressive, constant-frame-rate, 8-bit or 10-bit SDR video: a Y4M
+Analyze scans AV2 IVF or Annex B framing. Validate runs native AV2 checks.
+--strict treats warnings as policy failures and keeps their original severity.
+--external-hls accepts 1 to 8192 bytes of Annex B validation context.
+--json prints one JSON result. --report saves JSON at a new path.
+--cancel-stdin requests cancellation on a byte or end of input.
+Task exit codes: 0 complete, 1 infrastructure failure, 2 usage error,
+3 policy failure, 4 partial execution, 5 unsupported input, 130 cancelled.
+
+Encode input is one progressive, constant-frame-rate, 8-bit or 10-bit SDR video: a Y4M
 file, or an MP4, MOV, Matroska (MKV, WebM), MPEG-TS or AVI file decoded by FFmpeg.
 --stream picks the video stream (default: the first one that is not cover art).
 Output is AV2 IVF (ivf, the default) or an AV2 Annex B length-delimited OBU

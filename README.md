@@ -83,6 +83,9 @@ splot-studio-engine encode clip.mp4 clip.obu --output obu --crf 28 --preset 8 --
 splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --option preset.rdoq false
 ```
 
+Run file analysis and validation from the terminal. See [the CLI guide](docs/CLI.md)
+for examples, JSON results and exit codes.
+
 ## Software updates
 
 Source builds and unsigned test archives do not use managed updates.

@@ -24,10 +24,10 @@ mod identity;
 mod layers;
 mod metrics;
 mod references;
-mod report;
+pub(crate) mod report;
 mod syntax;
 mod trace;
-mod validation;
+pub(crate) mod validation;
 
 use std::collections::VecDeque;
 use std::fs::File;
