@@ -21,7 +21,7 @@ use studio_domain::compare::{
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::protocol::{Command, Event};
-use studio_domain::task::TaskStatus;
+use studio_domain::task::{PublicationFailure, TaskStatus};
 use studio_engine::cli::task::{self, Worker};
 use studio_engine::cli::{MetricCommand, MetricOperation};
 use studio_engine::regression::{encode_baseline, read_baseline};
@@ -98,7 +98,7 @@ pub(super) fn run(options: &MetricCommand) -> ExitCode {
 enum BaselineOutput {
     NotWritten,
     Published,
-    Failed,
+    Failed(PublicationFailure),
 }
 
 fn finish(
@@ -110,14 +110,14 @@ fn finish(
 ) -> ExitCode {
     let (result, baseline_output) =
         outcome.unwrap_or_else(|diagnostic| (diagnostic.into(), BaselineOutput::NotWritten));
-    let status = match baseline_output {
-        BaselineOutput::Failed => TaskStatus::InfrastructureFailure,
-        _ => result.status(),
+    let (status, publication_failure) = match baseline_output {
+        BaselineOutput::Failed(failure) => (TaskStatus::InfrastructureFailure, Some(failure)),
+        _ => (result.status(), None),
     };
     let render = |out: &mut dyn Write| render(out, command, status, &result);
     match task::finish(
         command,
-        status,
+        (status, publication_failure),
         &result,
         &options.output,
         sources,
@@ -381,7 +381,9 @@ fn publish_baseline(
         Ok(bytes) => bytes,
         Err(error) => {
             report_error(&error);
-            return Ok(BaselineOutput::Failed);
+            return Ok(BaselineOutput::Failed(
+                PublicationFailure::InstallationUnconfirmed,
+            ));
         }
     };
     match task::publish(path, sources, &bytes, cancelled) {
@@ -389,7 +391,7 @@ fn publish_baseline(
         Err(task::OutputError::Cancelled) => Err(MetricDiagnostic::Cancelled),
         Err(error) => {
             report_error(&error);
-            Ok(BaselineOutput::Failed)
+            Ok(BaselineOutput::Failed(error.publication_failure()))
         }
     }
 }
