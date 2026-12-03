@@ -25,6 +25,7 @@ fn snapshot() -> Box<Snapshot> {
             ..JournalView::default()
         },
         codec_revision: None,
+        first_difference: None,
     })
 }
 

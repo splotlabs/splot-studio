@@ -58,6 +58,18 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                         },
                     )
                 }
+                Target::Mismatch { name, element, result } => {
+                    let usable = session.first_difference_applies(result);
+                    (
+                        format!("{name} \u{b7} first difference \u{b7} {element}"),
+                        usable,
+                        if usable {
+                            "Verified. The comparison matches the media and policy of this bookmark."
+                        } else {
+                            "Open the comparison that matches the media and policy of this bookmark."
+                        },
+                    )
+                }
                 Target::Decision { name, element, .. } => {
                     let usable = trace_of(session.decisions(), &mark.target);
                     (

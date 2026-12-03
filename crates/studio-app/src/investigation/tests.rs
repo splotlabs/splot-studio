@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use studio_domain::analysis::{RowFilter, SourceDigest};
+use studio_domain::compare::metrics::MetricRequest;
+use studio_domain::compare::scan::{Mismatch, SCAN_SCHEMA, ScanOutcome, ScanRequest, ScanResult};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSetup, DifferenceDisplay, Reference, Side, StreamInput,
 };
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
-use studio_domain::preview::PictureSurface;
+use studio_domain::preview::{PictureSurface, SamplePlane, SamplePoint};
 
 use super::file::parse;
 use super::*;
@@ -134,6 +136,130 @@ fn saved_metrics(media: &Path) -> crate::metrics::SavedMetrics {
     crate::metrics::tests::saved(&media.join("a.ivf"), &media.join("b.ivf"))
 }
 
+fn mismatch(request: MetricRequest, sample: Mismatch, scanned_samples: u64) -> ScanResult {
+    ScanResult {
+        schema: SCAN_SCHEMA,
+        identity: request.identity,
+        format: request.format,
+        coverage: request.coverage,
+        scanned_pairs: 0,
+        scanned_samples,
+        outcome: ScanOutcome::FirstMismatch { sample },
+    }
+}
+
+#[test]
+fn first_difference_and_bookmark_survive_file_relocation() -> TestResult {
+    let dir = Scratch::new("relocated-first-difference");
+    let from = dir.path("old");
+    let to = dir.path("new");
+    fs::create_dir(&from)?;
+    fs::create_dir(&to)?;
+    for side in ["a", "b"] {
+        fs::write(to.join(format!("{side}.ivf")), side)?;
+    }
+    let mut snapshot = snapshot(&from);
+    let sample = Mismatch {
+        output_a: 2,
+        output_b: 0,
+        point: SamplePoint {
+            plane: SamplePlane::Y,
+            x: 17,
+            y: 9,
+        },
+        a: 64,
+        b: 65,
+        delta: 1,
+    };
+    let saved = mismatch(saved_metrics(&from).request, sample, 9 * 64 + 17 + 1);
+    snapshot.first_difference = Some(Box::new(saved.clone()));
+    snapshot.view.investigation.bookmarks.push(Bookmark {
+        note: "One code value".into(),
+        target: Target::Mismatch {
+            name: "b.ivf".into(),
+            element: "Output 0, Y (17, 9)".into(),
+            result: Box::new(saved),
+        },
+    });
+    let path = from.join("work.json");
+    save(&path, snapshot, None)?;
+    let bytes = fs::read(&path)?;
+    let loaded = parse(&bytes, &to)?;
+    let expected = mismatch(saved_metrics(&to).request, sample, 9 * 64 + 17 + 1);
+    assert_eq!(loaded.first_difference.as_deref(), Some(&expected));
+    assert!(matches!(&loaded.view.investigation.bookmarks[1].target,
+            Target::Mismatch { result, .. } if **result == expected));
+    let mut edited: Value = serde_json::from_slice(&bytes)?;
+    edited["version"] = json!(9);
+    assert!(matches!(
+        parse(&serde_json::to_vec(&edited)?, &to),
+        Err(FileError::Limit(_))
+    ));
+    edited["version"] = json!(VERSION);
+    edited["first_difference"]["outcome"]["sample"]["delta"] = json!(2);
+    assert!(matches!(
+        parse(&serde_json::to_vec(&edited)?, &to),
+        Err(FileError::Limit(_))
+    ));
+    Ok(())
+}
+
+#[test]
+fn report_requires_matching_media_and_policy_for_first_difference() -> TestResult {
+    use crate::metrics::tests::{compared, session};
+
+    let compare = compared((4, 10), (4, 10));
+    let ScanRequest { metrics, .. } = ScanRequest::of(session(&compare))?;
+    let result = mismatch(
+        metrics,
+        Mismatch {
+            output_a: 0,
+            output_b: 0,
+            point: SamplePoint {
+                plane: SamplePlane::Y,
+                x: 1,
+                y: 1,
+            },
+            a: 316,
+            b: 317,
+            delta: 1,
+        },
+        4,
+    );
+    let report_with = |result: &ScanResult| {
+        report(
+            &Record::default(),
+            &analysis::Analysis::new(),
+            &Decisions::default(),
+            &compare,
+            &crate::metrics::Metrics::default(),
+            Some(result),
+            &provenance(),
+        )
+    };
+    let text = report_with(&result);
+    for expected in [
+        "Output A 0, output B 0. Plane Y (1, 1).",
+        "A 316. B 317. Delta (B minus A) +1.",
+        "compared 4 sample pairs and completed 0 of 4 matched output pairs.",
+        "Scope includes 4 rows, 0 outputs only in A and 0 outputs only in B.",
+    ] {
+        assert!(text.contains(expected), "{text}");
+    }
+
+    let mut changed = result.clone();
+    changed.identity.a.digest = Some(digest("cd", 500));
+    let text = report_with(&changed);
+    assert!(text.contains("First difference: no verified result."));
+    assert!(!text.contains("A 316. B 317."));
+    changed = result.clone();
+    changed.identity.basis = AlignmentBasis::AssumedOffset { offset: 1 };
+    let text = report_with(&changed);
+    assert!(text.contains("First difference: no verified result."));
+    assert!(!text.contains("A 316. B 317."));
+    Ok(())
+}
+
 /// Two documents and a comparison under `media`, with notes, a bookmark
 /// and a measurement.
 fn snapshot(media: &Path) -> Snapshot {
@@ -160,6 +286,7 @@ fn snapshot(media: &Path) -> Snapshot {
             layout: layout(),
         },
         codec_revision: Some(CODEC.into()),
+        first_difference: None,
     }
 }
 
@@ -257,6 +384,7 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
                 layout: layout(),
             },
             codec_revision: Some(CODEC.into()),
+            first_difference: None,
             refused: 0,
             relocated: 0,
         }
@@ -859,6 +987,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &Decisions::default(),
         &compare,
         &crate::metrics::Metrics::default(),
+        None,
         &provenance(),
     );
 
@@ -901,6 +1030,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
+        None,
         &Provenance {
             codec_revision: None,
             ..provenance()
@@ -944,6 +1074,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
+        None,
         &provenance(),
     );
     assert_eq!(
@@ -1025,6 +1156,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
+        None,
         &provenance(),
     );
     assert!(
@@ -1235,6 +1367,7 @@ fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
             &Decisions::default(),
             compare,
             metrics,
+            None,
             &provenance(),
         )
     };
@@ -1562,6 +1695,7 @@ fn a_block_bookmark_keeps_its_block_and_its_decoder_revision() -> TestResult {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
+        None,
         &provenance(),
     );
     assert!(text.contains("2. a.ivf, byte 44 (0x2C), OBU 3"), "{text}");

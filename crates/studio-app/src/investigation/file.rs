@@ -39,6 +39,7 @@ use std::path::{Component, Path, PathBuf, Prefix};
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
+use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
 use studio_domain::job::WirePath;
 
@@ -59,8 +60,9 @@ use crate::recovery::{self, RestoredView};
 /// picture view of the comparison.
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
-/// native identity and digest. Format 9 adds external reference inputs to Compare.
-pub const VERSION: u32 = 9;
+/// native identity and digest. Format 9 adds external comparison references.
+/// Format 10 adds first-difference results and bookmarks.
+pub const VERSION: u32 = 10;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -168,6 +170,8 @@ struct InvestigationFile {
     /// The folder the file was saved in.
     root: WirePath,
     view: JournalView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_difference: Option<Box<ScanResult>>,
 }
 
 /// What a save writes.
@@ -177,6 +181,8 @@ pub struct Snapshot {
     pub view: JournalView,
     /// The Splot revision of the engine, when it has answered.
     pub codec_revision: Option<String>,
+    /// The first-difference result and its comparison policy.
+    pub first_difference: Option<Box<ScanResult>>,
 }
 
 /// An opened investigation file.
@@ -187,6 +193,8 @@ pub struct Loaded {
     pub view: RestoredView,
     /// The Splot revision of the engine that saved the file.
     pub codec_revision: Option<String>,
+    /// The first-difference result and its comparison policy.
+    pub first_difference: Option<Box<ScanResult>>,
     /// The documents and comparisons left out by the path policy.
     pub refused: usize,
     /// The files found under the folder of the investigation file.
@@ -214,6 +222,7 @@ pub fn save(
     let Snapshot {
         mut view,
         codec_revision,
+        first_difference,
     } = snapshot;
     let shown = view
         .documents
@@ -238,6 +247,7 @@ pub fn save(
         codec_revision,
         root: WirePath::from_path(root),
         view,
+        first_difference,
     };
     // The same limits as an open, so a saved file always opens.
     check(&file)?;
@@ -348,6 +358,16 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
             refused += 1;
         }
     }
+    for mark in &mut view.investigation.bookmarks {
+        if let Target::Mismatch { result, .. } = &mut mark.target {
+            settle_scan(result, &mut places);
+        }
+    }
+    if let Some(result) = &mut file.first_difference
+        && (view.comparison.is_none() || !settle_scan(result, &mut places))
+    {
+        file.first_difference = None;
+    }
     if let Some(experiment) = &mut view.experiment
         && !settle_experiment(experiment, &mut places)
     {
@@ -357,6 +377,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     Ok(Loaded {
         relocated: places.relocated,
         view: recovery::view(&file.view),
+        first_difference: file.first_difference,
         codec_revision: file
             .codec_revision
             .map(|revision| clean(&revision, MAX_REVISION, false)),
@@ -437,6 +458,16 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             ));
         }
     }
+    if version < 10
+        && (file.first_difference.is_some()
+            || marks
+                .iter()
+                .any(|mark| matches!(mark.target, Target::Mismatch { .. })))
+    {
+        return Err(FileError::Limit(
+            "a first-difference result or bookmark in a format that has none",
+        ));
+    }
     Ok(())
 }
 
@@ -513,10 +544,21 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         if long(note, MAX_BOOKMARK_NOTE) || long(name, MAX_LABEL) || long(element, MAX_LABEL) {
             return Err(FileError::Limit("a bookmark text that is too long"));
         }
-        if !digest(target.digest()) {
+        if target.digest().is_some_and(|value| !digest(value)) {
             return Err(malformed());
         }
         check_target(target)?;
+        if let Target::Mismatch { result, .. } = target {
+            check_scan(result)?;
+        }
+    }
+    if let Some(result) = &file.first_difference {
+        if view.comparison.is_none() {
+            return Err(FileError::Limit(
+                "a first-difference result without a comparison",
+            ));
+        }
+        check_scan(result)?;
     }
     if let Some(saved) = &view.comparison {
         let streams = match &saved.setup.a {
@@ -681,8 +723,37 @@ fn check_target(target: &Target) -> Result<(), FileError> {
                 "a block bookmark with a value outside its limits",
             ))
         }
+        Target::Mismatch { result, .. }
+            if !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }) =>
+        {
+            Err(FileError::Limit(
+                "a first-difference bookmark without a mismatch",
+            ))
+        }
         _ => Ok(()),
     }
+}
+
+fn check_scan(result: &ScanResult) -> Result<(), FileError> {
+    let revision = &result.identity.codec_revision;
+    if !result.is_valid() || clean(revision, MAX_REVISION, false) != *revision {
+        return Err(FileError::Limit(
+            "a first-difference result that is not valid",
+        ));
+    }
+    Ok(())
+}
+
+/// The comparison controls which files Studio reads. These paths only
+/// identify evidence, so a relocation does not count them again.
+fn settle_scan(result: &mut ScanResult, places: &mut Places<'_>) -> bool {
+    let found = places.relocated;
+    let identity = &mut result.identity;
+    let named = [&mut identity.a.input, &mut identity.b.input]
+        .into_iter()
+        .all(|input| places.settle(input_path(input)));
+    places.relocated = found;
+    named
 }
 
 /// The limits of a saved measurement, with the text and digest rules of [`check`].
