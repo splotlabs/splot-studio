@@ -45,11 +45,14 @@ use studio_app::{
     WorkspaceView,
 };
 use studio_app::{journal, present};
+use studio_domain::compare::metrics::{MetricRange, MetricRequest};
+use studio_domain::compare::reference::{RawReferenceLayout, ReferenceEndianness, ReferencePlane};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
     DomainProperty, Position, Side,
 };
-use studio_domain::preview::GrainPolicy;
+use studio_domain::export::ExportSampleFormat;
+use studio_domain::preview::{GrainPolicy, SamplePlane};
 use studio_domain::protocol::{BuildIdentity, Event};
 
 /// Long enough for a debug-build encode of a tiny clip.
@@ -2008,8 +2011,139 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
         1.0,
         "compare-operating-point-light.ppm",
     );
+    reference_operating_point_evidence(rig, scratch);
     rig.inputs.borrow_mut().push(Input::Close);
     rig.settle("the closed layered pair", ANSWER_TIMEOUT, |_| true);
+}
+
+/// Reads the accepted selection against a raw reference with the same geometry.
+fn reference_for_operating_point(rig: &mut Rig, scratch: &Scratch) {
+    let request = MetricRequest::of(rig.session(), MetricRange::All)
+        .unwrap_or_else(|error| unreachable!("{error}"));
+    let format = request.format;
+    let frames = rig.session().outputs(Side::B);
+    let sample_bytes = u64::from(format.bit_depth.div_ceil(8));
+    let layout = RawReferenceLayout {
+        width: format.width,
+        height: format.height,
+        sample_format: ExportSampleFormat {
+            bit_depth: format.bit_depth,
+            chroma: format.chroma,
+        },
+        storage_bits: format.bit_depth.div_ceil(8) * 8,
+        endianness: if sample_bytes == 1 {
+            ReferenceEndianness::None
+        } else {
+            ReferenceEndianness::Little
+        },
+        planes: [SamplePlane::Y, SamplePlane::U, SamplePlane::V]
+            .into_iter()
+            .zip(format.plane_sizes())
+            .filter(|(_, (width, height))| *width != 0 && *height != 0)
+            .map(|(name, (width, height))| ReferencePlane {
+                name,
+                width,
+                height,
+                row_bytes: u64::from(width) * sample_bytes,
+            })
+            .collect(),
+        frame_bytes: format.plane_samples().iter().sum::<u64>() * sample_bytes,
+        frames,
+        frame_rate: None,
+        primaries: None,
+        transfer: None,
+        matrix: None,
+        full_range: None,
+        chroma_position: None,
+    };
+    let bytes = usize::try_from(layout.frame_bytes * frames).unwrap_or_else(|_| unreachable!());
+    let path = scratch.media("reference-operating-point.yuv");
+    fs::write(&path, vec![0; bytes]).unwrap_or_else(|error| unreachable!("{error}"));
+    rig.picks.push_back(path);
+    rig.inputs.borrow_mut().extend([
+        Input::PickReference,
+        Input::ImportReference {
+            raw: true,
+            grain: GrainPolicy::Skip,
+            layout: serde_json::to_string(&layout).unwrap_or_else(|error| unreachable!("{error}")),
+        },
+    ]);
+    rig.compared("the reference for the selected operating point");
+    assert!(matches!(
+        rig.session().setup.a,
+        studio_domain::compare::Reference::External(_)
+    ));
+}
+
+/// Keeps accepted evidence during a pending read and ignores replies for an older selection.
+fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
+    reference_for_operating_point(rig, scratch);
+    rig.session
+        .metrics_input(studio_app::metrics::Input::Measure);
+    rig.session.find_first_difference();
+    rig.settle(
+        "the accepted measurement and mismatch",
+        ANSWER_TIMEOUT,
+        |session| session.metrics().saved().is_some() && session.first_difference().is_some(),
+    );
+    let old_sample = rig.sample(0, 0);
+    let old = rig.session.investigation_snapshot();
+    assert!(old.first_difference.is_some() && old.view.metrics.is_some());
+
+    let now = Instant::now();
+    let selection = Input::OperatingPoint(Side::B, 0);
+    rig.session.compare_input(selection.clone(), now);
+    assert!(rig.session.compare().selecting_reference_point());
+    let pending = rig.session.investigation_snapshot();
+    assert_eq!(pending.view.comparison, old.view.comparison);
+    assert_eq!(pending.first_difference, old.first_difference);
+    assert_eq!(pending.view.metrics, old.view.metrics);
+    assert_eq!(
+        pictures::view(rig.session.compare_pictures()).sample_copy,
+        old_sample
+    );
+    let compare_job = rig
+        .session
+        .jobs()
+        .iter()
+        .position(|job| matches!(job.work, Work::Compare(_)) && job.can_cancel())
+        .unwrap_or_else(|| unreachable!());
+    rig.session.cancel_job(compare_job, now);
+    assert_eq!(
+        rig.session.investigation_snapshot().first_difference,
+        old.first_difference
+    );
+    assert!(!rig.session.compare().selecting_reference_point());
+
+    // Keep the worker's real terminal reply until the new selection is accepted.
+    rig.session.find_first_difference();
+    let (route, terminal) = loop {
+        let (route, delivery) = rig
+            .rx
+            .recv_timeout(ANSWER_TIMEOUT)
+            .unwrap_or_else(|error| unreachable!("{error}"));
+        if matches!(route, Route::Difference(_))
+            && matches!(&delivery, Delivery::Event(event)
+                if matches!(event.body, Event::CompareScanned { .. }))
+        {
+            break (route, delivery);
+        }
+        rig.session.deliver(route, delivery, now);
+    };
+    rig.session.compare_input(selection, now);
+    assert!(rig.session.compare().selecting_reference_point());
+    rig.compared("the newly accepted operating point");
+    let accepted = rig.session.investigation_snapshot();
+    assert_ne!(accepted.view.comparison, old.view.comparison);
+    assert_eq!(accepted.view.metrics, None);
+    assert_eq!(accepted.first_difference, None);
+    assert!(
+        pictures::view(rig.session.compare_pictures())
+            .sample_copy
+            .is_empty()
+    );
+    rig.session.deliver(route, terminal, Instant::now());
+    assert!(rig.session.first_difference().is_none());
 }
 
 /// The AV2 conformance fixture with global and local operating points.
