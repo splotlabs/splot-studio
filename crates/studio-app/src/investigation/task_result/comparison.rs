@@ -85,10 +85,10 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
                 return Err(FileError::Result("an inconsistent regression decision"));
             }
             let (mut text, sources, evidence) = measured(*measurement, rows, &codec)?;
-            let decision = if status == TaskStatus::Cancelled {
-                Regression::Cancelled
-            } else {
-                regression
+            let decision = match status {
+                TaskStatus::Cancelled => Regression::Cancelled,
+                TaskStatus::InfrastructureFailure => Regression::InfrastructureError,
+                _ => regression,
             };
             let _ = write!(text, "\n{}", describe_baseline(&baseline, decision));
             Ok((text, sources, evidence))

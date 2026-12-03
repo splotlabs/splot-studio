@@ -449,8 +449,13 @@ pub fn verify_source(
 }
 
 fn check_status(found: TaskStatus, expected: TaskStatus) -> Result<(), FileError> {
-    // The supervisor can cancel delivery after the worker returns its evidence.
-    if found != expected && found != TaskStatus::Cancelled {
+    // Delivery can fail or stop after the worker returns its evidence.
+    if found != expected
+        && !matches!(
+            found,
+            TaskStatus::Cancelled | TaskStatus::InfrastructureFailure
+        )
+    {
         return Err(FileError::Result("an inconsistent task status"));
     }
     Ok(())

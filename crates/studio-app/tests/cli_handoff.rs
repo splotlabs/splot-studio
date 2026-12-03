@@ -252,6 +252,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
     assert_eq!(IVF.len(), 73);
     ok(fs::write(&truncated, &IVF[..72]));
     let (a, b, baseline) = regression_fixture(work, &engine);
+    let redirected = publication_failure(work, &engine);
     let reports = if let Some(path) = std::env::var_os("SPLOT_STUDIO_CLI_ARTIFACTS") {
         let reports = PathBuf::from(path);
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/cli/check.sh");
@@ -317,6 +318,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &truncated,
         &reports.join("validation.json"),
     );
+    check_publication_failure(&mut session, &window, &redirected);
     regression_panel(
         &mut session,
         &window,
@@ -326,6 +328,45 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
         &reports.join("regression.json"),
     );
     exercise_controls(&mut session, &window, &platform);
+}
+
+fn publication_failure(work: &Path, engine: &Path) -> PathBuf {
+    let source = work.join("complete.ivf");
+    ok(fs::write(&source, IVF));
+    let collision = work.join("occupied.json");
+    ok(fs::write(&collision, b"existing report"));
+    let output = run(
+        Command::new(engine)
+            .arg("validate")
+            .arg(source)
+            .args(["--json", "--report"])
+            .arg(&collision),
+        1,
+    );
+    assert_eq!(ok(fs::read(collision)), b"existing report");
+    let redirected = work.join("redirected.json");
+    ok(fs::write(&redirected, output.stdout));
+    redirected
+}
+
+fn check_publication_failure(session: &mut Session, window: &AppWindow, redirected: &Path) {
+    let report: TaskReport<ValidateResult> = ok(serde_json::from_slice(&ok(fs::read(redirected))));
+    assert_eq!(report.status, TaskStatus::InfrastructureFailure);
+    assert_eq!(report.result.status(), TaskStatus::Complete);
+
+    open(session, window, redirected);
+    let panel = window.global::<Investigation>();
+    assert!(!panel.get_status_problem());
+    let summary = panel.get_result_summary();
+    assert!(
+        summary.starts_with("Validate · Infrastructure failure"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("Reached end of input. Checked 3 OBUs."),
+        "{summary}"
+    );
+    assert_eq!(panel.get_notes(), NOTE);
 }
 
 fn regression_fixture(work: &Path, engine: &Path) -> (PathBuf, PathBuf, PathBuf) {
