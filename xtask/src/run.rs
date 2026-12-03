@@ -17,6 +17,11 @@ fn cargo_path() -> OsString {
     std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into())
 }
 
+/// The Python command on the host.
+pub const fn python() -> &'static str {
+    if cfg!(windows) { "python" } else { "python3" }
+}
+
 /// Runs `cargo <args>` with inherited output; a non-zero exit is an error.
 pub fn cargo(args: &[&str]) -> Result<(), String> {
     let shown = format!("cargo {}", args.join(" "));
