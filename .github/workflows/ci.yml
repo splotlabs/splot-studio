@@ -113,6 +113,7 @@ jobs:
           python3 -B .github/scripts/test_verify_stable_downloads.py
           python3 -B .github/scripts/test_stable_release.py
           python3 -B .github/scripts/test_release_trigger.py
+          python3 -B .github/scripts/test_release_pr.py
           python3 -B packaging/velopack/test_sign.py
 
       - name: Doctor

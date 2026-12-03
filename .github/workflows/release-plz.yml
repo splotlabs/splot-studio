@@ -1,0 +1,75 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+name: Release PR
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: studio-release-pr
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    if: github.repository == 'splotlabs/splot-studio' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment: studio-release-automation
+    steps:
+      # release-plz requires a branch. Use the latest main when this job starts.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the release baseline
+        id: baseline
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          if ! git merge-base --is-ancestor "refs/tags/v$version" HEAD 2>/dev/null; then
+            echo "Finish delivery of the current Studio version before preparing another release."
+            exit 0
+          fi
+          if ! gh api "repos/$GITHUB_REPOSITORY/releases/tags/v$version" --jq '.immutable and (.draft or .prerelease | not)' | grep -Fxq true; then
+            echo "Finish public delivery of v$version before preparing another release."
+            exit 0
+          fi
+          echo "run=true" >> "$GITHUB_OUTPUT"
+
+      - name: Install pinned Rust toolchain
+        if: steps.baseline.outputs.run == 'true'
+        run: rustup toolchain install
+
+      - name: Install release-plz
+        if: steps.baseline.outputs.run == 'true'
+        run: |
+          bash .github/scripts/install-release-plz.sh "$RUNNER_TEMP/release-plz"
+          echo "$RUNNER_TEMP/release-plz" >> "$GITHUB_PATH"
+
+      # App-created pull requests start the ordinary PR checks without workflow approval.
+      - name: Create the release App token
+        if: steps.baseline.outputs.run == 'true'
+        id: app
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PLZ_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLZ_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Maintain the release PR
+        if: steps.baseline.outputs.run == 'true'
+        env:
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          EXPECTED_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+        run: python3 -B .github/scripts/release_pr.py
