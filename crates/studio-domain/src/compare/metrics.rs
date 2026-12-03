@@ -31,6 +31,7 @@ use super::{
 };
 use crate::analysis::AnalysisFailure;
 use crate::job::ChromaLayout;
+use crate::preview::GrainPolicy;
 
 mod structural;
 
@@ -348,30 +349,18 @@ impl MetricRequest {
         if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
             return Err("Side B must be an AV2 stream.");
         }
-        let format = self.format;
-        validate_shape(&format, &self.runs, self.coverage.pairs)?;
-        match (self.structural, self.native_domains) {
-            (None, None) => {}
-            (Some(metric), Some([a, b])) => {
-                if !metric.supports(&format) {
-                    return Err("A plane is too small for the structural metric.");
-                }
-                let reference_grain = match &self.identity.a.input {
-                    DescribeInput::Reference { reference } => Some(reference.grain),
-                    _ => None,
-                };
-                if PictureFormat::of(&a) != format
-                    || !matches!(
-                        a.compatibility(b, self.identity.grain, reference_grain),
-                        Compatibility::Exact { .. }
-                    )
-                {
-                    return Err("The native sample domains do not match the request.");
-                }
-            }
-            _ => return Err("The request has an invalid native sample domain."),
-        }
-        Ok(())
+        validate_shape(&self.format, &self.runs, self.coverage.pairs)?;
+        let reference_grain = match &self.identity.a.input {
+            DescribeInput::Reference { reference } => Some(reference.grain),
+            _ => None,
+        };
+        validate_structural(
+            self.structural,
+            self.native_domains,
+            &self.format,
+            self.identity.grain,
+            reference_grain,
+        )
     }
 
     /// Checks the policy and plane layout of a result row.
@@ -444,6 +433,33 @@ pub(super) fn validate_shape(
     }
     if pairs != expected_pairs || pairs > MAX_METRIC_PAIRS {
         return Err("The number of pairs is not valid.");
+    }
+    Ok(())
+}
+
+pub(super) fn validate_structural(
+    structural: Option<StructuralMetric>,
+    native_domains: Option<[SampleDomain; 2]>,
+    format: &PictureFormat,
+    grain: GrainPolicy,
+    reference_grain: Option<GrainPolicy>,
+) -> Result<(), &'static str> {
+    match (structural, native_domains) {
+        (None, None) => {}
+        (Some(metric), Some([a, b])) => {
+            if !metric.supports(format) {
+                return Err("A plane is too small for the structural metric.");
+            }
+            if PictureFormat::of(&a) != *format
+                || !matches!(
+                    a.compatibility(b, grain, reference_grain),
+                    Compatibility::Exact { .. }
+                )
+            {
+                return Err("The native sample domains do not match the request.");
+            }
+        }
+        _ => return Err("The request has an invalid native sample domain."),
     }
     Ok(())
 }

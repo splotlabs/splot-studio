@@ -1101,7 +1101,7 @@ fn experiment(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         row.preset,
                         row.status,
                         row.size,
-                        row.psnr,
+                        row.quality,
                         row.coverage,
                         row.timing,
                         row.rank

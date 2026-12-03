@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    MetricEnd, MetricRange, MetricRefusal, MetricRequest, MetricRow, Scope, scope,
+    MetricEnd, MetricRange, MetricRefusal, MetricRequest, MetricRow, Scope, StructuralMetric,
+    StructuralScore, scope,
 };
 use studio_domain::compare::{
     AlignmentBasis, AlignmentRefusal, Clock, ComparisonSession, ComparisonSetup, Compatibility,
@@ -879,6 +880,8 @@ fn grain_free_streams_accept_both_opposite_reference_policies() -> TestResult {
     let mut preview = Inspect::spawn_mode("preview")?;
     let file = fixture("layout-8bit-a.yuv");
     let layout = ReferenceFormat::Raw(raw_layout("layout-8bit.json")?);
+    let metric = StructuralMetric::SsimWang2004Gaussian11V1;
+    let identical = StructuralScore::try_from(1.0)?;
     for (producer, decoder) in [
         (GrainPolicy::Apply, GrainPolicy::Skip),
         (GrainPolicy::Skip, GrainPolicy::Apply),
@@ -888,11 +891,25 @@ fn grain_free_streams_accept_both_opposite_reference_policies() -> TestResult {
         let mut setup = setup(reference, 8);
         setup.grain = decoder;
         let pair = session(&mut inspect, setup)?;
-        let request = MetricRequest::of(&pair, MetricRange::All)?;
+        let request = MetricRequest::of_with_structural(&pair, MetricRange::All, Some(metric))?;
+        let mut incompatible = request.clone();
+        let [_, b] = incompatible
+            .native_domains
+            .as_mut()
+            .ok_or("Read both native domains.")?;
+        b.film_grain = true;
+        assert_eq!(
+            incompatible.validate(),
+            Err("The native sample domains do not match the request.")
+        );
         let (_, rows, end) = measure(&mut inspect, &request)?;
         assert_eq!(end, MetricEnd::Complete);
         assert_eq!(rows.len(), 4);
         assert!(rows.iter().all(|row| row.sse == [0; 3]));
+        assert!(
+            rows.iter()
+                .all(|row| row.structural.is_some_and(|score| score.all == identical))
+        );
         let result = sample_with_grain(&mut preview, &outputs(&pair, 2)?, LUMA, decoder)?;
         assert_sample(&result, LUMA, 74);
     }

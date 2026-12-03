@@ -38,9 +38,11 @@
 //! the reader does not report as null, not as 0. Version 20 adds optional
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
-//! Version 21 removes retired third-party decode checks from completed job
-//! reports. Version 22 adds external reference inputs to Compare. Studio
-//! writes version 21 when the journal has no external references.
+//! Version 21 removes retired third-party decode checks from completed job reports.
+//! Version 22 adds structural quality policies and measurements to Compare
+//! and experiments. It also adds them to earlier measurements.
+//! Version 23 adds external reference inputs. Studio writes version 22
+//! when the journal has no external references.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -96,8 +98,8 @@ use crate::queue::{
 };
 use crate::workspace::Workspace;
 
-const PRE_REFERENCE_VERSION: u32 = 21;
-const EXTERNAL_REFERENCE_VERSION: u32 = 22;
+const PRE_REFERENCE_VERSION: u32 = 22;
+const EXTERNAL_REFERENCE_VERSION: u32 = 23;
 
 /// The newest journal format this build reads.
 pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
@@ -293,6 +295,18 @@ impl JournalView {
                     .any(external_metrics)
             })
     }
+
+    pub(crate) fn has_structural_metrics(&self) -> bool {
+        self.metrics.as_ref().is_some_and(structural_metrics)
+            || self.experiment.as_ref().is_some_and(|experiment| {
+                experiment.structural.is_some()
+                    || experiment
+                        .trials
+                        .iter()
+                        .filter_map(|trial| trial.metrics.as_ref())
+                        .any(structural_metrics)
+            })
+    }
 }
 
 fn external_identity(identity: &EvidenceIdentity) -> bool {
@@ -303,6 +317,10 @@ fn external_identity(identity: &EvidenceIdentity) -> bool {
 
 fn external_metrics(metrics: &SavedMetrics) -> bool {
     external_identity(&metrics.request.identity)
+}
+
+fn structural_metrics(metrics: &SavedMetrics) -> bool {
+    metrics.request.structural.is_some()
 }
 
 /// A [`Workspace`] that has a flow.
@@ -1628,7 +1646,7 @@ mod tests {
     }
 
     #[test]
-    fn only_a_journal_with_external_reference_data_requires_version_22() -> serde_json::Result<()> {
+    fn only_a_journal_with_external_reference_data_requires_version_23() -> serde_json::Result<()> {
         use studio_domain::compare::{ExternalReference, ReferenceFormat};
 
         let dir = Scratch::new("reference-version");
@@ -1649,10 +1667,14 @@ mod tests {
 
         // Closing the comparison leaves its saved measurement in history.
         let mut history = original.clone();
+        history.view.comparison = None;
+        history.view.metrics = None;
+        history.earlier_metrics[0] =
+            crate::metrics::tests::with_ssim(history.earlier_metrics[0].clone());
         history.earlier_metrics[0].request.identity.a.input =
             DescribeInput::Reference { reference };
 
-        for (saved, version) in [(comparison, 22), (history, 22), (original, 21)] {
+        for (saved, version) in [(comparison, 23), (history, 23), (original, 22)] {
             let bytes = encode(&saved)?;
             assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, version);
             assert!(write_atomically(&path, &bytes).is_ok());
@@ -1938,6 +1960,34 @@ mod tests {
         assert_eq!(loaded, Loaded::TooNew { version });
         assert!(!loaded.may_save());
         assert_eq!(fs::read(&path).ok().as_deref(), Some(future));
+    }
+
+    #[test]
+    fn version_21_keeps_sample_error_and_version_22_keeps_structural_metrics()
+    -> serde_json::Result<()> {
+        let dir = Scratch::new("structural-journal");
+        let path = dir.path(FILE_NAME);
+        let mut current = journal();
+        current.view.experiment = Some(crate::experiment::tests::sample(&dir.0));
+        let old = Journal {
+            version: 21,
+            ..current.clone()
+        };
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        assert_eq!(load(&path), Loaded::Found(current.clone()));
+
+        current.view.metrics = current.view.metrics.map(crate::metrics::tests::with_ssim);
+        current.view.experiment = Some(crate::experiment::tests::ssim_sample(&dir.0));
+        current.earlier_metrics = current
+            .earlier_metrics
+            .into_iter()
+            .map(crate::metrics::tests::with_ssim)
+            .collect();
+        let bytes = encode(&current)?;
+        assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, 22);
+        assert!(write_atomically(&path, &bytes).is_ok());
+        assert_eq!(load(&path), Loaded::Found(current));
+        Ok(())
     }
 
     #[test]

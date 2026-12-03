@@ -66,13 +66,14 @@ Pair a converted file with its verified source (**Compare with Source**), or ope
 - **Independent reference** — choose **Import Reference…** on side A and an AV2 stream on side B. Select Y4M or raw planes and declare whether the reference contains film grain. For raw planes, paste the layout supplied by the producer. These examples show the [8-bit layout](tests/fixtures/c01-reference-layout/layout-8bit.json) and the [10-bit little-endian layout](tests/fixtures/c01-reference-layout/layout-10bit.json). Y4M import requires a positive frame rate in the header. Studio accepts metadata tags such as `XNOTE` in stream headers and frame headers in progressive Y4M files. Each frame must use the timing and sample layout declared in the stream header. If the producer supplies raw planes without a clock, set `frame_rate` to `null` in the layout. Choose **Assumed index offset** when you know how the outputs correspond.
 - **Synchronized views** — step through aligned frames as A, B, side by side, interactive wipe, or amplified plane-level sample differences with shared zoom, pan and exact sample values.
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
+- **SSIM and MS-SSIM** measure structural similarity on native 8-bit or 10-bit planes. Select a metric before you measure. The graph links each point to the aligned outputs. JSON and CSV reports include the metric policy, coverage and per-plane scores. Each plane needs at least 11 × 11 samples for SSIM or 176 × 176 for five-scale MS-SSIM.
 - **One-click handoff** — jump from either side of any frame straight to **Open Output N in Analyze**, **Clone settings**, or **Re-encode**.
 
 For raw planes exported by Studio, copy the `compare_layout` object from the end of the JSON report into **Raw layout (JSON)**. Select the film grain variant recorded in the report's `grain` field. Studio includes the object when one layout can describe all exported outputs. If the object has no clock, use **Assumed index offset** when you know how the outputs correspond.
 
 ## Experiment. And keep notes.
 
-- **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Studio checks estimated disk use against free space, encodes one trial at a time, measures PSNR automatically, and plots comparable trials by size vs. quality without ranking noisy wall-clock times.
+- **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Choose PSNR, SSIM or MS-SSIM before you queue the trials. Studio checks free space, encodes one trial at a time, and plots size against quality for complete, comparable results.
 - **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state into a lightweight reference file that never embeds media, or export a standalone text report.
 
 ## Automate. From the terminal.
@@ -173,7 +174,7 @@ and [#33](https://github.com/splotlabs/splot-studio/issues/33) for the workbench
 
 - **Speed:** Encoding is slow today — the codec is young and moves fast.
 - **Accepted inputs:** Progressive, constant-frame-rate, limited-range 8-bit and 10-bit SDR with square pixels. Studio refuses VFR, interlaced video, HDR (PQ, HLG, Dolby Vision), full-range, RGB/alpha, rotation/crop metadata, encrypted streams and network/playlist URLs.
-- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, SSIM/VMAF metrics, target file size, mid-encode pause, and background conversion after closing the window.
+- **Current gaps:** Container output with audio ([#12](https://github.com/splotlabs/splot-studio/issues/12)), playback in Compare, VMAF, target file size, mid-encode pause, and background conversion after closing the window.
 
 The [stable release procedure](./docs/release/PUBLISHING.md) covers managed
 installers and updates. Studio processes local media offline. Managed builds
