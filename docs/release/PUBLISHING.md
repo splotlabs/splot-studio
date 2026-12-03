@@ -70,9 +70,11 @@ gh secret set RELEASE_PLZ_APP_PRIVATE_KEY --repo splotlabs/splot-studio \
 ```
 
 If **Create the release App token** reports `Invalid key type`, replace
-the environment secret with the complete App PEM. Rerun the failed job
-in its original **Release PR** or **Studio release tag** workflow run. A
-successful token step confirms that GitHub accepted the credential. [GitHub App key management](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
+the environment secret with the complete App PEM. The release owner reruns
+the failed job in its original **Release PR** or **Studio release tag** run.
+For a `reviewed-head` request, GitHub must identify the release owner as
+both the original actor and the actor who starts the retry. A successful
+token step confirms that GitHub accepted the credential. [GitHub App key management](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps)
 
 ## Normal release
 
