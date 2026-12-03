@@ -292,9 +292,15 @@ fn a_version_20_journal_drops_retired_report_checks_on_migration() -> serde_json
     assert!(fs::write(&path, duplicate.as_bytes()).is_ok());
     assert!(matches!(load(&path), Loaded::MovedAside { .. }));
 
-    // A current-version journal does not silently strip the retired check.
-    old["version"] = serde_json::json!(VERSION);
-    assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
-    assert!(matches!(load(&path), Loaded::MovedAside { .. }));
+    // Version 21 and the current format reject the retired check.
+    for version in [21, VERSION] {
+        old["version"] = serde_json::json!(version);
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
+        let loaded = load(&path);
+        assert!(
+            matches!(loaded, Loaded::MovedAside { .. }),
+            "{version}: {loaded:?}"
+        );
+    }
     Ok(())
 }
