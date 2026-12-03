@@ -147,10 +147,12 @@ class ReleaseTriggerTests(unittest.TestCase):
         env = {"RELEASE_PLZ": "release-plz", "APP_SLUG": APP, "RELEASE_APP_SLUG": APP, "GIT_TOKEN": "fixture"}
         with patch.dict(os.environ, env), patch.object(trigger, "check_main_commit"), \
              patch.object(trigger, "pages", return_value=[]), patch.object(trigger, "version_at", return_value=TAG[1:]), \
+             patch.object(trigger, "changelog_section") as validate_notes, \
              patch.object(trigger, "check_tag_only_config") as check_config, \
              patch.object(trigger, "command", side_effect=["", output]) as command, \
              patch.object(trigger, "check_commit", return_value=COMMIT) as check_remote:
             trigger.create_tag(TAG, COMMIT)
+            validate_notes.assert_called_once_with(TAG, COMMIT)
             check_config.assert_called_once_with()
             check_remote.assert_called_once_with(TAG)
             self.assertEqual(command.call_args.args, (
@@ -165,6 +167,13 @@ class ReleaseTriggerTests(unittest.TestCase):
                     command.side_effect = ["", result]
                     trigger.create_tag(TAG, COMMIT)
                 check_remote.assert_not_called()
+
+            command.reset_mock()
+            command.side_effect = [""]
+            validate_notes.side_effect = ValueError("Missing release notes")
+            with self.assertRaisesRegex(ValueError, "Missing release notes"):
+                trigger.create_tag(TAG, COMMIT)
+            command.assert_called_once_with("git", "ls-remote", "--refs", "origin", f"refs/tags/{TAG}", timeout=30)
 
     def test_dispatch_uses_the_verified_tag_and_handles_permission_errors(self):
         with patch.dict(os.environ, {"GITHUB_RUN_ID": RUN, "GITHUB_RUN_ATTEMPT": ATTEMPT}), \

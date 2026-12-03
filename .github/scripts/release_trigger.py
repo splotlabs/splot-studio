@@ -14,7 +14,7 @@ import time
 import tomllib
 
 from stable_release import (
-    API, COMMIT_PATTERN, GITHUB_ID_PATTERN, REPOSITORY, api, check_commit, check_main_commit,
+    API, COMMIT_PATTERN, GITHUB_ID_PATTERN, REPOSITORY, api, changelog_section, check_commit, check_main_commit,
     check_release_pr, command, head, pages, release_pr_matches, releases_for_tag, require, stable,
 )
 
@@ -120,6 +120,7 @@ def create_tag(tag, commit):
         raise ValueError(f"Dispatch the stable workflow at existing tag {tag} as the release owner.")
     require(release is None, "Use a version without a GitHub Release.")
     check_tag_only_config()
+    changelog_section(tag, commit)
     require(os.environ.get("GIT_TOKEN"), "Configure the release App token for tag creation.")
     require(os.environ.get("APP_SLUG") == os.environ["RELEASE_APP_SLUG"], "Use the configured release App.")
     try:
