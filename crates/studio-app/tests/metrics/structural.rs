@@ -209,6 +209,24 @@ fn verify_navigation(rig: &mut Rig) {
     assert_eq!(rig.session.compare_position(), Some(pair(1, 1)));
 }
 
+fn verify_policy(rig: &Rig, metric: StructuralMetric) {
+    let summary = rig.metrics().get_policy_summary();
+    assert!(summary.starts_with(metric.name()), "{summary}");
+    assert!(summary.contains("352 × 352 · 8-bit 4:2:0"), "{summary}");
+
+    // Tab from Go to Lowest Score to the policy control.
+    rig.press(Key::Tab);
+    let collapsed = animate_window(rig);
+    rig.press(Key::Return);
+    assert_ne!(animate_window(rig), collapsed);
+    rig.press(" ");
+    assert_eq!(animate_window(rig), collapsed);
+    assert!(rig.inputs.borrow().is_empty());
+    rig.press(Key::Backtab);
+    rig.press(Key::Return);
+    assert_eq!(sent(rig), [Sent::Metrics(Input::SelectLowest)]);
+}
+
 fn verify_reopen(rig: &mut Rig, scratch: &Scratch) {
     let path = scratch.report("structural.splot-investigation.json");
     investigation::save(&path, rig.session.investigation_snapshot(), None)
@@ -298,6 +316,7 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
             3
         );
         verify_navigation(rig);
+        verify_policy(rig, metric);
         if metric == MsSsim {
             rig.window
                 .global::<studio_app::Palette>()

@@ -47,6 +47,7 @@ export global QualityMetrics {
     in property <string> scope;
     in property <bool> partial;
     in property <[MetricValue]> aggregate;
+    in property <string> policy-summary;
     in property <[string]> policy;
 
     // SVG path commands in a box of `graph-width` by `graph-height` pixels.
@@ -129,6 +130,8 @@ component FrameCells inherits HorizontalLayout {
 }
 
 export component MetricsSection inherits VerticalLayout {
+    private property <bool> policy-shown;
+
     spacing: Tokens.space-2;
 
     SectionTitle {
@@ -254,6 +257,12 @@ export component MetricsSection inherits VerticalLayout {
         accessible-live-region: polite;
     }
 
+    if QualityMetrics.policy-summary != "": Caption {
+        text: QualityMetrics.policy-summary;
+        accessible-role: text;
+        accessible-label: self.text;
+    }
+
     if QualityMetrics.aggregate.length > 0: VerticalLayout {
         spacing: Tokens.space-1;
         accessible-role: list;
@@ -278,14 +287,9 @@ export component MetricsSection inherits VerticalLayout {
         }
     }
 
-    for line in QualityMetrics.policy: Caption {
-        text: line;
-    }
-
     // The graph. A click selects the pair under the pointer. The table
     // gives the same pairs to the keyboard and to a screen reader.
     if QualityMetrics.graph-commands != "": Rectangle {
-        width: min(parent.width, QualityMetrics.graph-width * 1px);
         height: QualityMetrics.graph-height * 1px;
         border-radius: Tokens.radius-small;
         background: Tokens.track;
@@ -297,6 +301,7 @@ export component MetricsSection inherits VerticalLayout {
             height: parent.height;
             viewbox-width: QualityMetrics.graph-width;
             viewbox-height: QualityMetrics.graph-height;
+            fit: fill;
             commands: QualityMetrics.graph-commands;
             stroke: Tokens.accent;
             stroke-width: 1.5px;
@@ -330,7 +335,7 @@ export component MetricsSection inherits VerticalLayout {
             y: QualityMetrics.result-metric == "" ? "Y (dB)" : "Y",
             u: QualityMetrics.result-metric == "" ? "U (dB)" : "U",
             v: QualityMetrics.result-metric == "" ? "V (dB)" : "V",
-            all: QualityMetrics.result-metric == "" ? "All (dB)" : "All",
+            all: QualityMetrics.result-metric == "" ? "All (dB)" : "All planes",
             mse: "MSE, all",
         };
     }
@@ -430,7 +435,7 @@ export component MetricsSection inherits VerticalLayout {
 
         if QualityMetrics.can-select-lowest: ActionButton {
             compact: true;
-            text: "Lowest Score";
+            text: "Go to Lowest Score";
             description: QualityMetrics.result-metric == ""
                 ? "Show the pair with the lowest PSNR."
                 : "Show the pair with the lowest " + QualityMetrics.result-metric + ".";
@@ -465,4 +470,29 @@ export component MetricsSection inherits VerticalLayout {
         color: Tokens.text;
         accessible-live-region: polite;
     }
+
+    if QualityMetrics.policy.length > 0: HorizontalLayout {
+        alignment: start;
+
+        ActionButton {
+            compact: true;
+            active: root.policy-shown;
+            text: root.policy-shown ? "Hide Measurement Policy" : "Show Measurement Policy";
+            description: "Calculation rules for the displayed scores";
+            accessible-expandable: true;
+            accessible-expanded: root.policy-shown;
+            clicked => { root.policy-shown = !root.policy-shown; }
+        }
+    }
+
+    if root.policy-shown: VerticalLayout {
+        spacing: Tokens.space-2;
+
+        for line in QualityMetrics.policy: Caption {
+            text: line;
+            accessible-role: text;
+            accessible-label: line;
+        }
+    }
+
 }

@@ -53,6 +53,7 @@ pub fn render_metrics(window: &AppWindow, compare: &Compare, metrics: &Metrics) 
     if let Some(aggregate) = refill(&global.get_aggregate(), aggregate) {
         global.set_aggregate(aggregate);
     }
+    global.set_policy_summary(view.policy_summary.into());
     global.set_policy(model(
         view.policy
             .iter()

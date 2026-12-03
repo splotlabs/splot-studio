@@ -98,6 +98,8 @@ pub struct View {
     pub can_select_lowest: bool,
     /// The aggregate of the measured rows.
     pub aggregate: Vec<ValueText>,
+    /// The variant and native format of the result.
+    pub policy_summary: String,
     /// The policy of the measures.
     pub policy: Vec<String>,
     /// The graph.
@@ -528,6 +530,20 @@ pub(crate) fn structural_policy_lines(
     lines
 }
 
+fn policy_summary(request: &MetricRequest) -> String {
+    let metric = request
+        .structural
+        .map_or("MSE / PSNR", StructuralMetric::name);
+    let format = request.format;
+    format!(
+        "{metric} · {} × {} · {}-bit {}",
+        format.width,
+        format.height,
+        format.bit_depth,
+        chroma(format.chroma)
+    )
+}
+
 pub(crate) fn policy_lines(request: &MetricRequest) -> Vec<String> {
     let format = &request.format;
     let policy = policy(format);
@@ -578,6 +594,7 @@ fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession)
         "Saved measurement. {status} Measure again to see each pair or to export a report."
     );
     view.problem = problem;
+    view.policy_summary = policy_summary(request);
     view.policy = policy_lines(request);
     view.structural = request.structural;
     if saved.measured > 0 {
@@ -666,6 +683,7 @@ pub fn view(compare: &Compare, metrics: &Metrics) -> View {
         view.progress = rows.len() as f32 / request.coverage.pairs.max(1) as f32;
     }
     view.can_export = metrics.can_export();
+    view.policy_summary = policy_summary(request);
     view.policy = policy_lines(request);
     view.structural = request.structural;
     if rows.is_empty() {
