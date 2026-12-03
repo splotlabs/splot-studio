@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(test)* wait for the journal file before blocking writes ([#359](https://github.com/splotlabs/splot-studio/pull/359))
 - *(release)* track shipped build notes and Cargo release profiles ([#243](https://github.com/splotlabs/splot-studio/pull/243)) ([#250](https://github.com/splotlabs/splot-studio/pull/250))
 
 ### Other
