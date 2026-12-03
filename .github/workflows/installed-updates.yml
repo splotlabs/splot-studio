@@ -4,25 +4,17 @@
 name: installed updates
 
 on:
+  push:
+    branches: [main]
   workflow_call:
+    inputs:
+      release-commit:
+        type: string
+        required: true
   workflow_dispatch:
-  pull_request:
-    paths:
-      - "crates/**"
-      - "Cargo.lock"
-      - "Cargo.toml"
-      - "global.json"
-      - "native/ffmpeg/**"
-      - "packaging/**"
-      - "xtask/**"
-      - ".github/workflows/installed-updates.yml"
 
 permissions:
   contents: read
-
-concurrency:
-  group: installed-updates-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
@@ -50,6 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+          ref: ${{ inputs.release-commit || github.sha }}
 
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install

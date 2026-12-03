@@ -19,6 +19,8 @@
 name: package
 
 on:
+  push:
+    branches: [main]
   workflow_call:
     inputs:
       release-commit:
@@ -36,25 +38,9 @@ on:
         description: Previous stable tag. Specify none for the first stable release.
         type: string
         required: false
-  pull_request:
-    paths:
-      - "Cargo.lock"
-      - "global.json"
-      - "**/Cargo.toml"
-      - ".cargo/config.toml"
-      - "crates/studio-app/build.rs"
-      - "crates/studio-app/src/update_trust.rs"
-      - "native/ffmpeg/**"
-      - "packaging/**"
-      - "xtask/**"
-      - ".github/workflows/package.yml"
 
 permissions:
   contents: read
-
-concurrency:
-  group: package-${{ inputs.release-commit && github.run_id || github.ref }}
-  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
@@ -279,7 +265,6 @@ jobs:
       # Use a public test anchor after the artifact uploads. The release fixture
       # stays on the runner and has no access to signing keys.
       - name: Verify release packaging without signing credentials
-        if: github.event_name == 'pull_request'
         env:
           SPLOT_STUDIO_UPDATE_KEYS: "ci-package 98d4ac3f92755805fc642d84bf90e179e6107f0d901209780d3600034a6d141c"
           PACKAGE_STAGE: target/package/splot-studio-${{ steps.contract.outputs.version }}-unsigned-test-${{ matrix.name }}

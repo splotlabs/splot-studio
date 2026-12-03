@@ -143,6 +143,12 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
+Pull requests run the fast Studio gate on Linux. Changes to Cargo dependencies,
+the Rust toolchain, or Cargo configuration also run the Linux archive smoke test
+in parallel. Both jobs have a 20-minute limit.
+After a merge to `main` and before publication, CI runs the full Studio gate,
+package checks, and installed-update tests on Linux, Windows, and macOS.
+
 Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
 
 > **System and CPU requirements.** The engine needs an **x86-64-v3** processor with AVX2 on 64-bit Linux and Windows 10 or 11. The macOS package needs macOS 15 or later and Apple silicon. See [system requirements](./docs/release/RELEASE-NOTES-0.1.0.md#system-requirements) for details.
