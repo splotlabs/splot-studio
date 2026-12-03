@@ -1401,13 +1401,14 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
 }
 
 /// The reference import runs through the compiled Compare workspace and its normal worker routes.
+#[allow(clippy::too_many_lines)]
 fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     let path = scratch.media("reference.yuv");
     let mut bytes = Vec::new();
-    for frame in 0..5 {
+    for frame in 0_u8..5 {
         for y in 0..36 {
             for x in 0..64 {
-                bytes.push(((x + 3 * y + 7 * frame) % 200 + 16) as u8);
+                bytes.push((x + 3 * y + 7 * frame) % 200 + 16);
             }
         }
         bytes.extend([128; 32 * 18 * 2]);
@@ -1428,23 +1429,18 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     }"#;
 
     // Reach Import Reference with the keyboard. Discard actions from other controls.
-    let mut opened = false;
-    for _ in 0..30 {
+    let pick = (0..30).find_map(|_| {
         rig.press(Key::Tab);
         rig.press(Key::Return);
-        if rig
-            .inputs
+        rig.inputs
             .borrow_mut()
             .drain(..)
-            .any(|input| input == Input::PickReference)
-        {
-            opened = true;
-            break;
-        }
-    }
-    assert!(opened, "Import Reference must be available by keyboard");
+            .find(|input| *input == Input::PickReference)
+    });
+    let pick =
+        pick.unwrap_or_else(|| unreachable!("Import Reference must be available by keyboard"));
     rig.picks.push_back(path.clone());
-    rig.global().invoke_pick_reference();
+    rig.inputs.borrow_mut().push(pick);
     rig.settle("reference setup", ANSWER_TIMEOUT, |_| true);
     assert!(rig.global().get_reference_setup());
     assert_eq!(rig.global().get_reference_name(), "reference.yuv");
@@ -1496,10 +1492,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     );
     let lines = rig.sample(17, 9);
     assert_eq!(lines[0], "Y luma (17, 9)");
-    assert!(
-        lines[1].contains("74") && lines[1].ends_with("(8 bits), output 2"),
-        "{lines:?}"
-    );
+    assert_eq!(lines[1], "A = 74 (8 bits), output 2");
 
     let before = rig.session().identity();
     rig.pictured("release the reference", &[PictureInput::Sample(None, None)]);
@@ -1527,7 +1520,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         &[PictureInput::Seek(2), PictureInput::Surface(1)],
     );
     let lines = rig.sample(17, 9);
-    assert!(lines[1].contains("75"), "{lines:?}");
+    assert_eq!(lines[1], "A = 75 (8 bits), output 2");
 
     // A valid JSON descriptor with an inconsistent stride must fail in the worker.
     let saved = rig.session.compare().saved();
@@ -1557,6 +1550,21 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     );
     assert_eq!(rig.session.compare().saved(), saved);
     assert_eq!(rig.session.compare_position(), position);
+
+    rig.global().invoke_cancel_reference();
+    let y4m = scratch.media("reference.y4m");
+    write_y4m(&y4m, 5);
+    rig.picks.push_back(y4m);
+    rig.global().invoke_pick_reference();
+    rig.settle("Y4M reference setup", ANSWER_TIMEOUT, |_| true);
+    rig.global().invoke_import_reference(false, 1, "".into());
+    rig.compared("Y4M reference replacement");
+    assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
+    assert_eq!(
+        rig.session().alignment().map(|mapping| mapping.matched()),
+        Ok(5)
+    );
+    assert_eq!(rig.global().get_a().name, "reference.y4m");
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze

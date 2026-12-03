@@ -81,6 +81,7 @@ impl Session {
             Input::Pick(side) => {
                 // One dialog at a time: its answer belongs to the side it was asked for.
                 if self.compare_dialog.is_none() {
+                    self.compare_dialog_generation = self.compare_dialog_generation.wrapping_add(1);
                     self.compare_dialog = Some(CompareDialog::Stream(side));
                     outcome.ui.push(UiEffect::ShowCompareDialog);
                 }
@@ -88,6 +89,7 @@ impl Session {
             }
             Input::PickReference => {
                 if self.compare_dialog.is_none() {
+                    self.compare_dialog_generation = self.compare_dialog_generation.wrapping_add(1);
                     self.compare_dialog = Some(CompareDialog::Reference);
                     outcome.ui.push(UiEffect::ShowReferenceDialog);
                 }
@@ -246,6 +248,18 @@ impl Session {
         match self.compare_actions(side).job {
             Ok(item) => self.dispatch(Intent::PrepareRelated { item, action }, now),
             Err(_) => Outcome::nothing(),
+        }
+    }
+
+    pub(crate) const fn compare_dialog_generation(&self) -> u64 {
+        self.compare_dialog_generation
+    }
+
+    pub(crate) fn compare_picked_for(&mut self, generation: u64, path: Option<PathBuf>) -> Outcome {
+        if generation == self.compare_dialog_generation {
+            self.compare_picked(path)
+        } else {
+            Outcome::nothing()
         }
     }
 

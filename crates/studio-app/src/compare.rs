@@ -438,7 +438,11 @@ impl Compare {
     }
 
     pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
-        let effects = self.stop_reference("You stopped the reference import.");
+        let effects = if self.importing_reference() {
+            self.stop_check()
+        } else {
+            Vec::new()
+        };
         self.set_reference_draft(None);
         effects
     }
@@ -699,18 +703,10 @@ impl Compare {
     /// its measurement stay as they were read.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
         if self.importing_reference() {
-            return self.stop_reference("You stopped the reference import.");
+            return self.fail("You stopped the reference import.".into());
         }
         if self.unchecked("You stopped the check.") {
             vec![Effect::Stop]
-        } else {
-            Vec::new()
-        }
-    }
-
-    fn stop_reference(&mut self, why: &str) -> Vec<Effect> {
-        if self.importing_reference() {
-            self.fail(why.into())
         } else {
             Vec::new()
         }

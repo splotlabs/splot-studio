@@ -83,16 +83,17 @@ impl Controller {
             dialog.add_filter("AV2 streams", &["ivf", "obu"])
         }
         .add_filter("All files", &["*"]);
+        let generation = self.session.borrow().compare_dialog_generation();
         let picked = dialog.pick_file();
         let weak = Rc::downgrade(self);
         let spawned = crate::file_task::spawn_local(async move {
             let path = picked.await.map(|file| file.path().to_path_buf());
             with(&weak, |ctl| {
-                ctl.compare(|session| session.compare_picked(path));
+                ctl.compare(|session| session.compare_picked_for(generation, path));
             });
         });
         if spawned.is_err() {
-            self.compare(|session| session.compare_picked(None));
+            self.compare(|session| session.compare_picked_for(generation, None));
         }
     }
 }

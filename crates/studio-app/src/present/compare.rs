@@ -436,11 +436,15 @@ fn reference_side(reference: &ExternalReference, facts: Option<(&SideFacts, u64)
     ];
     let mut exact = vec![path_text(&reference.path)];
     if let Some((facts, outputs)) = facts {
-        lines.extend(domain_lines(facts.domain.as_ref()));
+        let domain = facts.domain.map(|domain| SampleDomain {
+            film_grain: false,
+            ..domain
+        });
+        lines.extend(domain_lines(domain.as_ref()));
         lines.push(format!(
             "{} · {}",
             pictures(outputs),
-            clock_text(&facts.clock)
+            source_rate(&facts.clock)
         ));
         if let Some(digest) = &facts.digest {
             exact.push(format!("SHA-256 {}", digest.sha256));

@@ -274,6 +274,7 @@ pub struct Session {
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<compare::CompareDialog>,
+    compare_dialog_generation: u64,
     metrics: crate::metrics::Metrics,
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
@@ -379,6 +380,7 @@ impl Session {
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
+            compare_dialog_generation: 0,
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
