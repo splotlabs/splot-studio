@@ -86,13 +86,13 @@ impl Controller {
                 _ => return,
             };
             with(&weak, |ctl| {
-                ctl.compare(|session| session.analyze_mismatch(side, Instant::now()))
+                ctl.compare(|session| session.analyze_mismatch(side, Instant::now()));
             });
         });
         let weak = Rc::downgrade(self);
         controls.on_return_to_compare(move || {
             with(&weak, |ctl| {
-                ctl.compare(|session| session.return_to_mismatch_comparison(Instant::now()))
+                ctl.compare(|session| session.return_to_mismatch_comparison(Instant::now()));
             });
         });
     }

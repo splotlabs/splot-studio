@@ -1198,7 +1198,7 @@ mod tests {
             x: 17,
             y: 9,
         };
-        assert!(analysis.select_mismatch_block(None, point, None).is_empty());
+        assert_eq!(analysis.select_mismatch_block(None, point, None), []);
         assert_eq!(analysis.selected_block(), None);
         assert_eq!(
             analysis.overlay().notice.as_deref(),

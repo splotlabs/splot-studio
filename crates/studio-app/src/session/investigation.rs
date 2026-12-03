@@ -48,8 +48,7 @@ impl Session {
         if self.state.workspace() == Workspace::Compare {
             return self
                 .first_difference()
-                .filter(|result| matches!(result.outcome, ScanOutcome::FirstMismatch { .. }))
-                .is_none()
+                .is_none_or(|result| !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }))
                 .then_some("Find a difference in Compare before you add a bookmark.");
         }
         match self.analysis.shown() {

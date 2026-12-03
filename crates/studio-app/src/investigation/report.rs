@@ -281,7 +281,7 @@ fn first_difference(text: &mut String, result: &ScanResult) {
         DifferenceOutcome::FirstMismatch { sample } => {
             let _ = writeln!(
                 text,
-                "    First observed differing sample. Output A {}, output B {}. Plane {:?} ({}, {}).",
+                "    First observed differing sample. Output A {}, output B {} (zero-based). Plane {:?} ({}, {}).",
                 sample.output_a,
                 sample.output_b,
                 sample.point.plane,

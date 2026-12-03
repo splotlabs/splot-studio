@@ -125,6 +125,7 @@ enum Action {
 
 fn render(rig: &Rig) {
     rig.render();
+    studio_app::render_compare_actions(&rig.window, &rig.session);
     studio_app::render_compare_pictures(&rig.window, rig.session.compare_pictures());
     studio_app::render_first_difference(&rig.window, &rig.session);
     studio_app::render_preview(

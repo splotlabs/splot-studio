@@ -566,40 +566,48 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         check_scan(result)?;
     }
     if let Some(saved) = &view.comparison {
-        let streams = match &saved.setup.a {
-            Reference::Stream(a) => vec![a, &saved.setup.b],
-            Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
-        };
-        for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
-            if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
-                return Err(FileError::Limit("too many encoder options"));
-            }
-            // The Compare workspace shows these texts before it reads a file.
-            let shown = (&job.codec, &job.requested.values, &job.effective);
-            if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
-                return Err(FileError::Limit(
-                    "an encoder setting text that Studio cannot show",
-                ));
-            }
-        }
-        if saved
-            .position
-            .is_some_and(|position| position.a.is_none() && position.b.is_none())
-        {
-            return Err(FileError::Limit(
-                "a comparison position that names no picture",
-            ));
-        }
-        let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
-        if revision.is_some_and(|text| long(text, MAX_REVISION)) {
-            return Err(FileError::Limit("a version text that is too long"));
-        }
+        check_comparison(saved, &long)?;
     }
     if let Some(saved) = &view.metrics {
         check_metrics(saved, &long, &digest, &malformed)?;
     }
     if let Some(experiment) = &view.experiment {
         check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+fn check_comparison(
+    saved: &crate::compare::SavedComparison,
+    long: &dyn Fn(&str, usize) -> bool,
+) -> Result<(), FileError> {
+    let streams = match &saved.setup.a {
+        Reference::Stream(a) => vec![a, &saved.setup.b],
+        Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
+    };
+    for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
+        if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
+            return Err(FileError::Limit("too many encoder options"));
+        }
+        // The Compare workspace shows these texts before it reads a file.
+        let shown = (&job.codec, &job.requested.values, &job.effective);
+        if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
+            return Err(FileError::Limit(
+                "an encoder setting text that Studio cannot show",
+            ));
+        }
+    }
+    if saved
+        .position
+        .is_some_and(|position| position.a.is_none() && position.b.is_none())
+    {
+        return Err(FileError::Limit(
+            "a comparison position that names no picture",
+        ));
+    }
+    let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
+    if revision.is_some_and(|text| long(text, MAX_REVISION)) {
+        return Err(FileError::Limit("a version text that is too long"));
     }
     Ok(())
 }
