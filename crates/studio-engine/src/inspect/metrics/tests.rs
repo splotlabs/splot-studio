@@ -901,3 +901,39 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
     assert_eq!(entries(directory.path())?, 2);
     Ok(())
 }
+
+/// Replace a path when an early scan hit stops sample reads. The original
+/// handle still reads the expected bytes, but the result must be refused.
+#[cfg(unix)]
+#[test]
+fn an_early_hit_checks_the_current_input_paths() -> TestResult {
+    let a = copy("syn-frame-sef-families-64x64.ivf")?;
+    let b = copy("syn-mlayer2-derived-sef-8bit.obu")?;
+    let request = request(&a.path, &b.path)?;
+    let replacement = b.path.with_extension("replacement");
+    fs::copy(&b.path, &replacement)?;
+    let stamp = fs::metadata(&b.path)?.modified()?;
+    fs::File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(stamp)?;
+    let mut pairs = 0;
+    let outcome = read_pairs(
+        &request,
+        &|| false,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _, _| {
+            pairs += 1;
+            fs::rename(&replacement, &b.path)
+                .map_err(|error| Refusal::new(AnalysisFailure::Io, error.to_string()))?;
+            Ok(false)
+        },
+    );
+    assert_eq!(pairs, 1);
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}

@@ -8,7 +8,10 @@ use serde::{Deserialize, Serialize};
 use super::metrics::{
     Coverage, MAX_METRIC_PAIRS, MetricRange, MetricRefusal, MetricRequest, PictureFormat,
 };
-use super::{COMPARE_SCHEMA, ComparisonSession, ComparisonSetup, EvidenceIdentity, InputIdentity};
+use super::{
+    COMPARE_SCHEMA, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
+    InputIdentity, Side,
+};
 use crate::analysis::AnalysisFailure;
 use crate::preview::{SamplePlane, SamplePoint};
 
@@ -30,9 +33,19 @@ impl ScanRequest {
     /// # Errors
     /// The sample domains must be compatible and the outputs must be aligned.
     pub fn of(session: &ComparisonSession) -> Result<Self, MetricRefusal> {
+        if [Side::A, Side::B]
+            .into_iter()
+            .any(|side| session.outputs(side) > MAX_METRIC_PAIRS)
+        {
+            return Err(MetricRefusal::TooManyPairs);
+        }
+        let metrics = MetricRequest::of_mapping(session, MetricRange::All)?;
+        if !has_digest(&metrics.identity.a) || !has_digest(&metrics.identity.b) {
+            return Err(MetricRefusal::Unresolved);
+        }
         Ok(Self {
             setup: session.setup.clone(),
-            metrics: MetricRequest::of_mapping(session, MetricRange::All)?,
+            metrics,
         })
     }
 
@@ -50,8 +63,8 @@ impl ScanRequest {
             || !has_digest(&identity.b)
             || self.setup.grain != identity.grain
             || self.setup.basis != identity.basis
-            || self.setup.describe(super::Side::A).as_ref() != Ok(&identity.a.input)
-            || self.setup.describe(super::Side::B).as_ref() != Ok(&identity.b.input)
+            || self.setup.describe(Side::A).as_ref() != Ok(&identity.a.input)
+            || self.setup.describe(Side::B).as_ref() != Ok(&identity.b.input)
         {
             return Err("The comparison scan request does not match the setup.");
         }
@@ -118,6 +131,7 @@ impl ScanResult {
             || self.identity.schema != COMPARE_SCHEMA
             || !has_digest(&self.identity.a)
             || !has_digest(&self.identity.b)
+            || !matches!(self.identity.b.input, DescribeInput::Stream { .. })
             || !self.format.is_supported()
             || !valid_coverage(self.coverage)
         {
@@ -141,7 +155,9 @@ impl ScanResult {
                 };
                 let (w, h) = self.format.plane_sizes()[plane];
                 let peak = self.format.peak();
-                sample.point.x < w
+                sample.output_a < self.coverage.pairs + self.coverage.only_a
+                    && sample.output_b < self.coverage.pairs + self.coverage.only_b
+                    && sample.point.x < w
                     && sample.point.y < h
                     && u32::from(sample.a) <= peak
                     && u32::from(sample.b) <= peak
@@ -193,7 +209,8 @@ fn has_digest(input: &InputIdentity) -> bool {
 
 fn valid_coverage(coverage: Coverage) -> bool {
     coverage.outside == 0
-        && coverage.pairs <= MAX_METRIC_PAIRS
+        && coverage.pairs.saturating_add(coverage.only_a) <= MAX_METRIC_PAIRS
+        && coverage.pairs.saturating_add(coverage.only_b) <= MAX_METRIC_PAIRS
         && coverage.rows != 0
         && coverage
             .pairs
