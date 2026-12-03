@@ -143,23 +143,6 @@ pub(super) fn source_domain(facts: &SourceFacts) -> SampleDomain {
     }
 }
 
-pub(super) fn picture_domain(picture: &Picture) -> Option<SampleDomain> {
-    let info = picture_info(picture)?;
-    let color = info.color;
-    Some(SampleDomain {
-        width: info.y.width,
-        height: info.y.height,
-        bit_depth: info.bit_depth,
-        chroma: info.chroma,
-        primaries: color.map(|c| c.primaries),
-        transfer: color.map(|c| c.transfer),
-        matrix: color.map(|c| c.matrix),
-        full_range: color.map(|c| c.full_range),
-        chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
-        film_grain: info.film_grain,
-    })
-}
-
 fn describe_stream(
     path: &WirePath,
     selection: LayerDecodeSelection,

@@ -294,8 +294,8 @@ fn run(
             "Another codec revision read this comparison. Read both files again.",
         ));
     }
-    let mut file_a = StreamFile::open(Side::A, &identity.a)?;
-    let mut file_b = StreamFile::open(Side::B, &identity.b)?
+    let mut file_a = VerifiedFile::open(Side::A, &identity.a)?;
+    let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, cancelled)?;
@@ -495,7 +495,7 @@ fn rest(mut hashed: Hashed<'_>, cancelled: &dyn Fn() -> bool) -> Result<SourceDi
 }
 
 /// A stream file that still has the fingerprint of the comparison.
-struct StreamFile {
+struct VerifiedFile {
     side: Side,
     file: File,
     path: PathBuf,
@@ -505,7 +505,7 @@ struct StreamFile {
     digest: SourceDigest,
 }
 
-impl StreamFile {
+impl VerifiedFile {
     /// `None` for a source: its own reader checks it.
     fn open(side: Side, identity: &InputIdentity) -> Result<Option<Self>, Refusal> {
         let DescribeInput::Stream { path, .. } = &identity.input else {
