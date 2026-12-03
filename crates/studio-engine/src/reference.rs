@@ -4,7 +4,7 @@
 //! Reads native reference samples from one verified, read-only file.
 
 use std::fs::File;
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, BufRead, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,6 +27,9 @@ use crate::source::{self, FileChangeStamp};
 
 const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+// A measurement keeps at most one authenticated group in private memory.
+// Larger groups use the streaming reader.
+const MAX_SEQUENTIAL_GROUP_BYTES: usize = 128 * 1024 * 1024;
 // At most 2 MiB of record digests per open reference. Longer clips group records.
 const MAX_RECORD_GROUPS: u64 = 65_536;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
@@ -514,6 +517,12 @@ impl RecordDigests {
     }
 }
 
+struct SequentialGroup {
+    index: u64,
+    next: u64,
+    bytes: Cursor<Vec<u8>>,
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -524,6 +533,7 @@ pub(crate) struct Reader {
     domain: SampleDomain,
     geometry: Geometry,
     records: RecordDigests,
+    sequential: Option<SequentialGroup>,
     rate: Option<Rational>,
     frames: u64,
     row: Vec<u8>,
@@ -658,6 +668,7 @@ impl Reader {
             domain,
             geometry,
             records,
+            sequential: None,
             rate,
             frames,
             row,
@@ -829,12 +840,22 @@ impl Reader {
         self.unchanged()?;
         rest?;
         // A changed record can also fail parsing. Report the identity failure first.
+        self.check_group_digest(group, length, found)?;
+        parsed
+    }
+
+    fn check_group_digest(
+        &self,
+        group: u64,
+        length: u64,
+        found: ([u8; 32], u64),
+    ) -> Result<(), Error> {
         let index = usize::try_from(group).map_err(|_| Error::Changed)?;
         let hash = self.records.hashes.get(index).ok_or(Error::Changed)?;
         if found != (*hash, length) {
             return Err(Error::Changed);
         }
-        parsed
+        Ok(())
     }
 
     pub(crate) fn read_at(
@@ -847,8 +868,98 @@ impl Reader {
         Ok(planes)
     }
 
+    /// Reads a measurement output from its authenticated group. Keep private
+    /// bytes for sequential access, and stream groups that exceed the memory limit.
+    pub(crate) fn read_sequential_at(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<[Vec<u16>; 3], Error> {
+        self.read_sequential_at_bounded(ordinal, cancelled, MAX_SEQUENTIAL_GROUP_BYTES)
+    }
+
+    fn read_sequential_at_bounded(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+        maximum: usize,
+    ) -> Result<[Vec<u16>; 3], Error> {
+        if ordinal >= self.frames {
+            return Err(Error::Ordinal(ordinal));
+        }
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        self.unchanged()?;
+        let index = ordinal / self.records.records_per_group;
+        let span = self.group_span(index)?;
+        let length = span.end - span.start;
+        let cached = self.sequential.take().filter(|group| {
+            group.index == index && group.next <= ordinal && group.bytes.get_ref().len() <= maximum
+        });
+        let mut group = if let Some(group) = cached {
+            group
+        } else {
+            let Ok(size) = usize::try_from(length) else {
+                return self.read_at(ordinal, cancelled);
+            };
+            let mut bytes = Vec::new();
+            if size > maximum || bytes.try_reserve_exact(size).is_err() {
+                return self.read_at(ordinal, cancelled);
+            }
+            bytes.resize(size, 0);
+            self.verify_header(cancelled)?;
+            let file = self.file.as_mut().ok_or(Error::Changed)?;
+            file.seek(SeekFrom::Start(span.start))?;
+            let mut hashed = HashReader::new(Checked::new(file.take(length), cancelled));
+            let read = hashed.read_exact(&mut bytes);
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let found = hashed.finish_bytes();
+            self.unchanged()?;
+            read.map_err(|error| {
+                if error.kind() == io::ErrorKind::UnexpectedEof {
+                    Error::Changed
+                } else {
+                    Error::Read(error)
+                }
+            })?;
+            self.check_group_digest(index, length, found)?;
+            SequentialGroup {
+                index,
+                next: self.records.range(index, self.frames).start,
+                bytes: Cursor::new(bytes),
+            }
+        };
+        if self.records.offsets.is_some() {
+            for _ in group.next..ordinal {
+                if cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                self.geometry.skip_record(&mut group.bytes, &mut self.row)?;
+            }
+        } else {
+            let skip = (ordinal - group.next) * self.geometry.record_bytes();
+            group.bytes.set_position(group.bytes.position() + skip);
+        }
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        self.geometry.read_record(
+            &mut group.bytes,
+            ordinal,
+            &mut self.row,
+            Some(&mut planes),
+            cancelled,
+        )?;
+        self.unchanged()?;
+        group.next = ordinal + 1;
+        self.sequential = Some(group);
+        Ok(planes)
+    }
+
     /// Checks every byte before a measurement or scan publishes trusted evidence.
     pub(crate) fn verify_contents(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        self.sequential = None;
         self.unchanged()?;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
         file.seek(SeekFrom::Start(0))?;
@@ -871,7 +982,6 @@ impl Reader {
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
-    use std::io::Cursor;
 
     use studio_domain::job::WirePath;
 
@@ -1082,6 +1192,46 @@ mod tests {
     }
 
     #[test]
+    fn sequential_reads_reuse_authenticated_bytes_and_fall_back_for_large_groups()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("sequential.yuv");
+        let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        layout.frames = MAX_RECORD_GROUPS + 1;
+        File::create_new(&path)?.set_len(layout.frames * layout.frame_bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let span = reader.group_span(0)?;
+        let smaller_limit = usize::try_from(span.end - span.start)? - 1;
+        assert_eq!(
+            reader.read_sequential_at_bounded(0, &|| false, smaller_limit)?[0],
+            [0; 3]
+        );
+        assert!(reader.sequential.is_none());
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
+
+        // A later pair in this group must use the private authenticated bytes.
+        // Random access and final verification must still detect the write.
+        replace_bytes(&mut reader, 8, &[1])?;
+        reader.resume(&|| false)?;
+        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [0; 3]);
+        assert!(matches!(reader.read_at(1, &|| false), Err(Error::Changed)));
+        assert!(matches!(
+            reader.verify_contents(&|| false),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(
+            reader.read_sequential_at_bounded(1, &|| false, smaller_limit),
+            Err(Error::Changed)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn locates_and_authenticates_tagged_y4m_records() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("tagged.y4m");
@@ -1109,6 +1259,12 @@ mod tests {
         assert_eq!(reader.read_at(3, &|| false)?[0], [13, 14, 15, 16]);
         assert_eq!(reader.read_at(2, &|| false)?[0], [9, 10, 11, 12]);
         assert_eq!(reader.read_at(0, &|| false)?[0], [1, 2, 3, 4]);
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [1, 2, 3, 4]);
+        assert_eq!(reader.read_sequential_at(1, &|| false)?[0], [5, 6, 7, 8]);
+        assert_eq!(
+            reader.read_sequential_at(3, &|| false)?[0],
+            [13, 14, 15, 16]
+        );
 
         replace_bytes(&mut reader, tag_value as u64, b"no")?;
         reader.resume(&|| false)?;

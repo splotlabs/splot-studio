@@ -603,7 +603,7 @@ impl<R: Read> Pictures<'_, R> {
             let (at, held) = match self {
                 Self::Reference(reader) => {
                     return reader
-                        .read_at(ordinal, cancelled)
+                        .read_sequential_at(ordinal, cancelled)
                         .map(Held::Planes)
                         .map_err(|error| reference_refusal(&error));
                 }
