@@ -63,7 +63,7 @@ Open any AV2 `.ivf` or Annex B `.obu` stream read-only — directly from a finis
 
 Pair a converted file with its verified source (**Compare with Source**), or open any two AV2 streams side by side at a chosen operating point. Studio verifies sample-domain compatibility, frame alignment and recorded setting differences without hidden scaling, cropping, bit-depth changes or color conversion.
 
-- **Independent reference** — choose **Import Reference…** on side A and an AV2 stream on side B. Select Y4M or raw planes and declare whether the reference contains film grain. For raw planes, paste the layout supplied by the producer. These examples show the [8-bit layout](tests/fixtures/c01-reference-layout/layout-8bit.json) and the [10-bit little-endian layout](tests/fixtures/c01-reference-layout/layout-10bit.json). Y4M import requires a positive frame rate in the header. Studio accepts frame metadata tags such as `XNOTE` in progressive Y4M files. Each frame must use the timing and sample layout declared in the stream header. If the producer supplies raw planes without a clock, set `frame_rate` to `null` in the layout. Choose **Assumed index offset** when you know how the outputs correspond.
+- **Independent reference** — choose **Import Reference…** on side A and an AV2 stream on side B. Select Y4M or raw planes and declare whether the reference contains film grain. For raw planes, paste the layout supplied by the producer. These examples show the [8-bit layout](tests/fixtures/c01-reference-layout/layout-8bit.json) and the [10-bit little-endian layout](tests/fixtures/c01-reference-layout/layout-10bit.json). Y4M import requires a positive frame rate in the header. Studio accepts metadata tags such as `XNOTE` in stream headers and frame headers in progressive Y4M files. Each frame must use the timing and sample layout declared in the stream header. If the producer supplies raw planes without a clock, set `frame_rate` to `null` in the layout. Choose **Assumed index offset** when you know how the outputs correspond.
 - **Synchronized views** — step through aligned frames as A, B, side by side, interactive wipe, or amplified plane-level sample differences with shared zoom, pan and exact sample values.
 - **Verified scan in the engine** — scan two AV2 streams, an AV2 stream and an imported YUV or Y4M reference, or an encode and its native Y4M source. Compare and measure also work with container encode sources. Import a YUV or Y4M reference to use the verified scan with an encode from a container source.
 - **Exact PSNR & MSE** — **Measure** computes per-plane and combined MSE and PSNR from summed squared error across matched frames (peak `255` for 8-bit, `1023` for 10-bit), plotted per frame and exportable to JSON or CSV.
@@ -88,6 +88,8 @@ splot-studio-engine encode input.y4m half.ivf --option resize_denominator 16 --o
 
 For terminal workflows, see the [analysis and validation guide](docs/CLI.md)
 and the [comparison, measurement and regression guide](docs/cli-metrics.md).
+Use the [CI example](./examples/cli/README.md) to save validation and regression
+reports and open them in Studio.
 
 ## Software updates
 
@@ -150,9 +152,10 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
-Pull requests run the fast Studio gate on Linux. Changes to Cargo dependencies,
-the Rust toolchain, or Cargo configuration also run the Linux archive smoke test
-in parallel. Both jobs have a 20-minute limit.
+Pull requests run the fast Studio gate and the CLI investigation example in
+parallel on Linux. Changes to Cargo dependencies, the Rust toolchain, or Cargo
+configuration also run the Linux archive smoke test. Each pull request job
+has a 20-minute limit.
 After a merge to `main` and before publication, CI runs the full Studio gate,
 package checks, and installed-update tests on Linux, Windows, and macOS.
 

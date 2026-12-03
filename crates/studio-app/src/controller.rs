@@ -706,6 +706,8 @@ impl Controller {
         }
         if outcome.analysis {
             investigation::render_documents(window, session);
+        } else if outcome.changed == Changed::Phase && session.investigation().result().is_some() {
+            crate::render_investigation(window, session);
         }
         Self::draw_compare(window, session, outcome.compare, outcome.pictures);
         // Trial states follow their jobs.

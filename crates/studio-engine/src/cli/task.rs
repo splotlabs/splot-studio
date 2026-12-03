@@ -376,6 +376,7 @@ pub fn finish<T: Serialize>(
     let mut report = TaskReport {
         schema: TASK_REPORT_SCHEMA,
         engine_version: env!("CARGO_PKG_VERSION").into(),
+        studio_build_commit: option_env!("SPLOT_STUDIO_BUILD_COMMIT").map(str::to_owned),
         codec_revision: env!("SPLOT_CODEC_REVISION").into(),
         command: command.into(),
         status,
@@ -505,6 +506,7 @@ mod tests {
             let mut report = TaskReport {
                 schema: TASK_REPORT_SCHEMA,
                 engine_version: "test".into(),
+                studio_build_commit: None,
                 codec_revision: "test".into(),
                 command: "analyze".into(),
                 status,

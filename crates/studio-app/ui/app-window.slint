@@ -492,13 +492,18 @@ export component AppWindow inherits Window {
                     : false;
                 enabled: !root.modal-open && (
                     (root.workspace == WorkspaceView.analyze && Analysis.state == AnalysisState.open)
-                    || (root.workspace == WorkspaceView.compare && Comparison.state == CompareState.ready && ComparePictures.available)
+                    || (root.workspace == WorkspaceView.compare && Comparison.state == CompareState.ready
+                        && ComparePictures.available && ComparePictures.focus-viewer-available)
                 );
                 activated => {
                     if root.workspace == WorkspaceView.analyze {
                         Analysis.set-focus-viewer(!Analysis.focus-viewer);
                     } else if root.workspace == WorkspaceView.compare {
-                        ComparePictures.focus-viewer = !ComparePictures.focus-viewer;
+                        if ComparePictures.focus-viewer {
+                            ComparePictures.focus-viewer = false;
+                        } else if ComparePictures.focus-viewer-available {
+                            ComparePictures.focus-viewer = true;
+                        }
                     }
                 }
             }

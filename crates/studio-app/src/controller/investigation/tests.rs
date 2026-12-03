@@ -36,7 +36,7 @@ fn save_error(path: PathBuf) -> String {
 }
 
 fn open_error(path: PathBuf) -> String {
-    match work(Job::Open(path)) {
+    match work(Job::Open(path, Arc::default())) {
         Done::Opened(Err(text)) => text,
         other => unreachable!("{other:?}"),
     }
@@ -103,14 +103,15 @@ fn an_open_of_a_file_that_went_away_or_became_a_folder_says_why() -> TestResult 
 }
 
 #[test]
-fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> TestResult {
+fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one() -> TestResult {
     let mut tasks = FileTasks::default();
     assert!(!tasks.busy());
     tasks.choose(Task::Open)?;
     // The dialog is open: the buttons wait, and a second dialog is refused.
     assert!(tasks.busy());
     assert!(tasks.choose(Task::Save).is_err());
-    let Some((first, false)) = tasks.start(record()) else {
+    let cancelled = Arc::<AtomicBool>::default();
+    let Some((first, false)) = tasks.start(record(), Some(cancelled.clone())) else {
         unreachable!("the first open starts");
     };
 
@@ -118,10 +119,13 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
     let (release, held) = mpsc::channel::<()>();
     let (results, delivered) = mpsc::channel();
     let sent = results.clone();
+    let dir = Scratch::new("superseded-open");
+    let path = dir.path("work.json");
+    fs::write(&path, b"{}")?;
     spawn(
         move || {
             let _ = held.recv();
-            Done::Failed("the slow disk answered".into())
+            work(Job::Open(path, cancelled))
         },
         move |done| {
             let _ = sent.send((first, done));
@@ -145,23 +149,27 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
         );
     }
     tasks.choose(Task::Open)?;
-    let Some((second, true)) = tasks.start(record()) else {
+    let newer = Arc::<AtomicBool>::default();
+    let Some((second, true)) = tasks.start(record(), Some(newer.clone())) else {
         unreachable!("the second open leaves the first");
     };
     assert_ne!(first, second);
+    assert!(!tasks.relink_running());
+    assert!(!tasks.cancel_relink());
+    assert!(!newer.load(Ordering::Relaxed));
 
-    // The left read ends: its result is not used. The new one is.
+    // The superseded Open stops and its completion changes nothing.
     release.send(())?;
     let (id, done) = delivered.recv_timeout(Duration::from_secs(10))?;
     assert_eq!(id, first);
-    assert!(matches!(done, Done::Failed(_)));
+    assert!(matches!(done, Done::Opened(Err(text)) if text.contains("Studio stopped reading")));
     assert!(tasks.finish(first).is_none());
     assert!(tasks.finish(second).is_some_and(|r| r.task == Task::Open));
     assert!(tasks.finish(second).is_none());
 
     // A Save runs to its end before any other task.
     tasks.choose(Task::Save)?;
-    let Some((save, false)) = tasks.start(record()) else {
+    let Some((save, false)) = tasks.start(record(), None) else {
         unreachable!("the save starts");
     };
     assert!(tasks.busy());
@@ -176,8 +184,139 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_leaves_a_long_one() -> 
     // A closed dialog starts nothing.
     tasks.choose(Task::Report)?;
     tasks.cancel();
-    assert!(tasks.start(record()).is_none());
+    assert!(tasks.start(record(), None).is_none());
     assert!(!tasks.busy());
+    Ok(())
+}
+
+#[test]
+fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestResult {
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Platform, PlatformError, WindowAdapter};
+
+    struct Headless(Rc<MinimalSoftwareWindow>);
+
+    impl Platform for Headless {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let surface = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(surface)))?;
+    let window = crate::new_window()?;
+    window.show()?;
+    let session = Session::new(
+        crate::state::AppState::default(),
+        Err("No engine for this test.".into()),
+        super::super::post(),
+        None,
+    );
+    let ctl = Controller::start(&window, session, Vec::new(), None);
+    let panel = window.global::<Investigation>();
+
+    let dir = Scratch::new("edited-open");
+    let native = dir.path("investigation.json");
+    investigation::save(&native, *snapshot(), None)?;
+    let report = dir.path("report.json");
+    fs::write(
+        &report,
+        br#"{
+            "schema":1,"command":"analyze","engine_version":"0.2.0",
+            "codec_revision":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "status":"unsupported","result":{
+                "source":"work.ivf","analysis":null,
+                "failure":{"code":"unsupported","reason":"Unsupported input."}
+            },"notes":"Report notes."
+        }"#,
+    )?;
+
+    let complete_after_edit = |path, notes: &str| -> TestResult {
+        let when_started = ctl.session.borrow().investigation().record().clone();
+        let flag = Arc::default();
+        let id = {
+            let mut tasks = ctl.investigation_task.borrow_mut();
+            tasks.choose(Task::Open)?;
+            tasks
+                .start(when_started, Some(Arc::clone(&flag)))
+                .ok_or("Expected an Open task.")?
+                .0
+        };
+        let done = work(Job::Open(path, flag));
+        assert!(matches!(done, Done::Opened(Ok(_))));
+        panel.invoke_edit_notes(notes.into());
+        ctl.finish_investigation_file(id, done);
+        assert_eq!(ctl.session.borrow().investigation().record().notes, notes);
+        assert_eq!(panel.get_notes(), notes);
+        Ok(())
+    };
+
+    complete_after_edit(native, "Keep this native edit.")?;
+    assert!(panel.get_status_problem());
+    assert!(
+        panel
+            .get_status()
+            .contains("The notes or bookmarks changed")
+    );
+    assert_eq!(panel.get_result_verdict(), "");
+
+    complete_after_edit(report, "Keep this CLI edit.")?;
+    assert!(!panel.get_status_problem());
+    assert_eq!(panel.get_result_verdict(), "Analyze · Unsupported");
+    assert_eq!(panel.get_result_notes(), "Report notes.");
+    Ok(())
+}
+
+#[test]
+fn cancelling_a_relink_discards_its_queued_completion() -> TestResult {
+    let dir = Scratch::new("cancelled-relink");
+    let mut tasks = FileTasks::default();
+    let task = Task::Relink(0);
+    for (bytes, verification) in [(b"abc", Ok(())), (b"abd", Err(RelinkError::Changed))] {
+        let path = dir.path("source.ivf");
+        fs::write(&path, bytes)?;
+        let digest = SourceDigest {
+            sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into(),
+            bytes: 3,
+        };
+        let flag = Arc::default();
+        tasks.choose(task)?;
+        let (id, false) = tasks
+            .start(record(), Some(Arc::clone(&flag)))
+            .ok_or("Expected a Relink task.")?
+        else {
+            return Err("Relink replaced an active task.".into());
+        };
+        let job = Job::Relink(0, path, digest, Arc::clone(&flag));
+        let (send, results) = mpsc::channel();
+        let (queued, ready) = mpsc::channel();
+        spawn(
+            move || work(job),
+            move |done| {
+                if send.send(done).is_ok() {
+                    let _ = queued.send(());
+                }
+            },
+        )?;
+        ready.recv_timeout(Duration::from_secs(10))?;
+        assert!(tasks.cancel_relink());
+        assert!(flag.load(Ordering::Relaxed));
+        assert!(!tasks.busy());
+        assert!(!tasks.relink_running());
+
+        tasks.choose(task)?;
+        let (next, false) = tasks
+            .start(record(), Some(Arc::default()))
+            .ok_or("Expected a new Relink task.")?
+        else {
+            return Err("The cancelled Relink stayed active.".into());
+        };
+        let done = results.recv_timeout(Duration::from_secs(10))?;
+        assert!(matches!(done, Done::Relinked(0, outcome) if outcome == verification));
+        assert!(tasks.finish(id).is_none());
+        assert!(tasks.relink_running());
+        assert!(tasks.finish(next).is_some());
+    }
     Ok(())
 }
 
