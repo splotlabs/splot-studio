@@ -3,6 +3,7 @@
 
 //! Reads native reference samples from one verified, read-only file.
 
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
@@ -29,6 +30,9 @@ const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
 // Random access keeps at most 2 MiB of group digests.
 const MAX_RECORD_GROUPS: u64 = 65_536;
+// Keep two pages so stepping back across a group boundary can reuse proofs.
+const PROOF_PAGES: usize = 2;
+const RECORDS_PER_PAGE: usize = 128;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
 const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
@@ -126,7 +130,11 @@ impl Geometry {
     }
 
     fn skip_record(&self, reader: &mut impl Read, row: &mut Vec<u8>) -> Result<u64, Error> {
-        let header_bytes = read_frame_header(reader, row)?;
+        let header_bytes = if self.marker {
+            read_frame_header(reader, row)?
+        } else {
+            0
+        };
         if io::copy(&mut reader.take(self.frame_bytes), &mut io::sink())? != self.frame_bytes {
             return Err(INCOMPLETE_FRAME);
         }
@@ -541,7 +549,7 @@ enum RecordIndex {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SelectedRecord {
+struct SelectedRecord {
     ordinal: u64,
     offset: u64,
     bytes: u64,
@@ -688,6 +696,7 @@ pub(crate) struct Reader {
     domain: SampleDomain,
     geometry: Geometry,
     records: RecordIndex,
+    proof_pages: VecDeque<Vec<SelectedRecord>>,
     rate: Option<Rational>,
     frames: u64,
     row: Vec<u8>,
@@ -811,6 +820,7 @@ impl Reader {
             domain,
             geometry,
             records,
+            proof_pages: VecDeque::new(),
             rate,
             frames,
             row,
@@ -864,6 +874,12 @@ impl Reader {
 
     /// Reopens the file for a request. Each used record still needs authentication.
     pub(crate) fn resume(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        let result = self.reopen(cancelled);
+        self.discard_changed_proofs(&result);
+        result
+    }
+
+    fn reopen(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         if cancelled() {
             return Err(Error::Cancelled);
         }
@@ -920,8 +936,7 @@ impl Reader {
         ordinal: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<(), Error> {
-        self.read_group(ordinal, None, false, cancelled)?;
-        Ok(())
+        self.read_picture_record(ordinal, None, cancelled)
     }
 
     fn groups(&self) -> Result<&RecordDigests, Error> {
@@ -947,92 +962,120 @@ impl Reader {
         }
     }
 
-    fn read_group(
+    fn read_picture_record(
         &mut self,
         ordinal: u64,
         output: Option<&mut [Vec<u16>; 3]>,
-        keep_record: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Option<SelectedRecord>, Error> {
+    ) -> Result<(), Error> {
+        let result = self.authenticate_picture_record(ordinal, output, cancelled);
+        self.discard_changed_proofs(&result);
+        result
+    }
+
+    fn discard_changed_proofs(&mut self, result: &Result<(), Error>) {
+        if matches!(result, Err(Error::Changed)) {
+            self.proof_pages.clear();
+        }
+    }
+
+    fn authenticate_picture_record(
+        &mut self,
+        ordinal: u64,
+        mut output: Option<&mut [Vec<u16>; 3]>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
         if ordinal >= self.frames {
             return Err(Error::Ordinal(ordinal));
         }
         self.unchanged()?;
         self.verify_header(cancelled)?;
+        if let Some(record) = self.proof_pages.iter().rev().find_map(|page| {
+            let at = usize::try_from(ordinal.checked_sub(page.first()?.ordinal)?).ok()?;
+            page.get(at).copied()
+        }) {
+            return self.read_selected_record(record, output, cancelled);
+        }
+
         let groups = self.groups()?;
         let tagged = groups.offsets.is_some();
         let group = ordinal / groups.records_per_group;
         let range = groups.range(group, self.frames);
         let span = self.group_span(group)?;
         let length = span.end - span.start;
+        let group_index = usize::try_from(group).map_err(|_| Error::Changed)?;
+        let hash = *groups.hashes.get(group_index).ok_or(Error::Changed)?;
+        if range.end - range.start == 1 {
+            let record = SelectedRecord {
+                ordinal,
+                offset: span.start,
+                bytes: length,
+                digest: hash,
+            };
+            return self.read_selected_record(record, output, cancelled);
+        }
+
         let file = self.file.as_mut().ok_or(Error::Changed)?;
         file.seek(SeekFrom::Start(span.start))?;
-        let mut hashed =
-            HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
-        let parsed = if let Some(output) = output {
-            (|| -> Result<Option<SelectedRecord>, Error> {
-                let mut offset = span.start;
-                if tagged {
-                    for _ in range.start..ordinal {
-                        offset += self.geometry.skip_record(&mut hashed, &mut self.row)?;
-                    }
-                } else {
-                    let prefix = self.geometry.record_bytes() * (ordinal - range.start);
-                    offset += io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())?;
+        let mut group = HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
+        // A page miss must still authenticate the coarse group. For large
+        // groups keep only the page that contains the requested ordinal.
+        let cap = RECORDS_PER_PAGE as u64;
+        let start = range.start + (ordinal - range.start) / cap * cap;
+        let count = (range.end - start).min(cap);
+        let mut records = Vec::with_capacity(usize::try_from(count).map_err(|_| Error::Changed)?);
+        let parsed = (|| {
+            let mut offset = span.start;
+            if tagged {
+                for _ in range.start..start {
+                    offset += self.geometry.skip_record(&mut group, &mut self.row)?;
                 }
-                if keep_record {
-                    // The record digest and group digest see the same bytes.
-                    let mut record = HashReader::new(&mut hashed);
-                    let bytes = self.geometry.read_record(
-                        &mut record,
-                        ordinal,
-                        &mut self.row,
-                        Some(output),
-                        cancelled,
-                    )?;
-                    Ok(Some(SelectedRecord {
-                        ordinal,
-                        offset,
-                        bytes,
-                        digest: record.finish_bytes().0,
-                    }))
-                } else {
+            } else {
+                let prefix = self.geometry.record_bytes() * (start - range.start);
+                offset += io::copy(&mut (&mut group).take(prefix), &mut io::sink())?;
+            }
+            for at in start..start + count {
+                let mut record = HashReader::new(&mut group);
+                let bytes = if at == ordinal && output.is_some() {
                     self.geometry.read_record(
-                        &mut hashed,
-                        ordinal,
+                        &mut record,
+                        at,
                         &mut self.row,
-                        Some(output),
+                        output.take(),
                         cancelled,
-                    )?;
-                    Ok(None)
-                }
-            })()
-        } else {
-            Ok(None)
-        };
-        let rest = io::copy(&mut hashed, &mut io::sink());
+                    )?
+                } else {
+                    self.geometry.skip_record(&mut record, &mut self.row)?
+                };
+                records.push(SelectedRecord {
+                    ordinal: at,
+                    offset,
+                    bytes,
+                    digest: record.finish_bytes().0,
+                });
+                offset += bytes;
+            }
+            Ok::<(), Error>(())
+        })();
+        let rest = io::copy(&mut group, &mut io::sink());
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        let found = hashed.finish_bytes();
+        let found = group.finish_bytes();
         self.unchanged()?;
         rest?;
-        // A changed record can also fail parsing. Report the identity failure first.
-        self.check_group_digest(group, length, found)?;
-        parsed
-    }
-
-    fn check_group_digest(
-        &self,
-        group: u64,
-        length: u64,
-        found: ([u8; 32], u64),
-    ) -> Result<(), Error> {
-        let index = usize::try_from(group).map_err(|_| Error::Changed)?;
-        let hash = self.groups()?.hashes.get(index).ok_or(Error::Changed)?;
-        if found != (*hash, length) {
+        // Never keep record proofs from a group with different bytes.
+        if found != (hash, length) {
             return Err(Error::Changed);
         }
+        parsed?;
+        if self.proof_pages.len() == PROOF_PAGES {
+            self.proof_pages.pop_front();
+        }
+        self.proof_pages.push_back(records);
         Ok(())
     }
 
@@ -1042,46 +1085,8 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<[Vec<u16>; 3], Error> {
         let mut planes = std::array::from_fn(|_| Vec::new());
-        self.read_group(ordinal, Some(&mut planes), false, cancelled)?;
+        self.read_picture_record(ordinal, Some(&mut planes), cancelled)?;
         Ok(planes)
-    }
-
-    /// Reads a picture and keeps the authenticated record for sample queries.
-    pub(crate) fn read_pair_at(
-        &mut self,
-        ordinal: u64,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<([Vec<u16>; 3], SelectedRecord), Error> {
-        let mut planes = std::array::from_fn(|_| Vec::new());
-        let record = self
-            .read_group(ordinal, Some(&mut planes), true, cancelled)?
-            .ok_or(Error::Changed)?;
-        Ok((planes, record))
-    }
-
-    /// Authenticates the held picture's frame record at its verified offset.
-    /// The frame is at most 64 MiB with at most 4097 more bytes for its Y4M marker.
-    pub(crate) fn verify_pair_record(
-        &mut self,
-        record: SelectedRecord,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(), Error> {
-        self.unchanged()?;
-        self.verify_header(cancelled)?;
-        let file = self.file.as_mut().ok_or(Error::Changed)?;
-        file.seek(SeekFrom::Start(record.offset))?;
-        let mut hashed = HashReader::new(Checked::new(file.take(record.bytes), cancelled));
-        let read = io::copy(&mut hashed, &mut io::sink());
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        let found = hashed.finish_bytes();
-        self.unchanged()?;
-        read?;
-        if found != (record.digest, record.bytes) {
-            return Err(Error::Changed);
-        }
-        Ok(())
     }
 
     /// Reads a selected record and verifies the exact bytes used for samples.
@@ -1101,20 +1106,36 @@ impl Reader {
             .map_err(|_| Error::Ordinal(ordinal))?;
         let record = records[index];
         self.unchanged()?;
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        self.read_selected_record(record, Some(&mut planes), cancelled)?;
+        Ok(planes)
+    }
+
+    fn read_selected_record(
+        &mut self,
+        record: SelectedRecord,
+        output: Option<&mut [Vec<u16>; 3]>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
         let file = self.file.as_mut().ok_or(Error::Changed)?;
         file.seek(SeekFrom::Start(record.offset))?;
         let mut hashed = HashReader::new(BufReader::new(Checked::new(
             file.take(record.bytes),
             cancelled,
         )));
-        let mut planes = std::array::from_fn(|_| Vec::new());
-        let parsed = self.geometry.read_record(
-            &mut hashed,
-            ordinal,
-            &mut self.row,
-            Some(&mut planes),
-            cancelled,
-        );
+        let parsed = if output.is_some() {
+            self.geometry
+                .read_record(
+                    &mut hashed,
+                    record.ordinal,
+                    &mut self.row,
+                    output,
+                    cancelled,
+                )
+                .map(|_| ())
+        } else {
+            Ok(())
+        };
         // A changed frame can fail parsing. Authenticate its complete bytes
         // before reporting a layout or sample error.
         let rest = io::copy(&mut hashed, &mut io::sink());
@@ -1127,8 +1148,7 @@ impl Reader {
         if found != (record.digest, record.bytes) {
             return Err(Error::Changed);
         }
-        parsed?;
-        Ok(planes)
+        parsed
     }
 
     /// Checks every byte before a measurement or scan publishes trusted evidence.
@@ -1332,7 +1352,7 @@ mod tests {
     }
 
     #[test]
-    fn authenticates_the_selected_group_and_checks_the_full_file_on_request()
+    fn preview_authenticates_the_requested_record_and_can_check_the_full_file()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("grouped.yuv");
@@ -1348,11 +1368,9 @@ mod tests {
         assert_eq!(reader.groups()?.records_per_group, 2);
         assert!(reader.groups()?.hashes.len() as u64 <= MAX_RECORD_GROUPS);
         assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
-        let (_, held) = reader.read_pair_at(0, &|| false)?;
-
         replace_bytes(&mut reader, 16, &[1])?;
         reader.resume(&|| false)?;
-        // Frame 2 belongs to another group. A warm frame 0 uses only its own group.
+        // Frame 2 is outside the active proof page.
         reader.verify_record(0, &|| false)?;
         assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
         assert!(matches!(
@@ -1360,29 +1378,31 @@ mod tests {
             Err(Error::Changed)
         ));
 
-        // Frame 1 is in the same group as frame 0. Both cache and decode checks must fail.
+        // The page can authorize either frame. The warm check reads only the named frame.
         replace_bytes(&mut reader, 8, &[1])?;
         reader.resume(&|| false)?;
-        assert!(matches!(
-            reader.verify_record(0, &|| false),
-            Err(Error::Changed)
-        ));
-        assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
-        reader.verify_pair_record(held, &|| false)?;
+        reader.verify_record(0, &|| false)?;
+        assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
+        assert!(matches!(reader.read_at(1, &|| false), Err(Error::Changed)));
+        assert!(reader.proof_pages.is_empty());
 
-        // The last two bytes of this frame are raw row padding.
+        // Restore the neighbor so the first frame can populate the page again.
+        replace_bytes(&mut reader, 8, &[0])?;
+        reader.resume(&|| false)?;
+        reader.verify_record(1, &|| false)?;
+        // The last two bytes of the first frame are raw row padding.
         replace_bytes(&mut reader, 7, &[1])?;
         reader.resume(&|| false)?;
         assert!(matches!(
-            reader.verify_pair_record(held, &|| false),
+            reader.verify_record(0, &|| false),
             Err(Error::Changed)
         ));
         Ok(())
     }
 
     #[test]
-    fn warm_pair_authenticates_only_its_exact_tagged_frame()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn adjacent_and_cached_tagged_frames_use_exact_proofs() -> Result<(), Box<dyn std::error::Error>>
+    {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("grouped.y4m");
         let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
@@ -1402,19 +1422,16 @@ mod tests {
             format: ReferenceFormat::Y4m,
         };
         let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
-        let (planes, record) = reader.read_pair_at(1, &|| false)?;
-        assert_eq!(planes[0], [1, 2, 3, 4]);
+        assert_eq!(reader.read_at(0, &|| false)?[0], [0; 4]);
+        let record = reader.proof_pages[0][1];
         assert_eq!((record.offset, record.bytes), (offset, second.len() as u64));
 
         replace_bytes(&mut reader, offset - 1, &[1])?;
         reader.resume(&|| false)?;
-        reader.verify_pair_record(record, &|| false)?;
+        assert_eq!(reader.read_at(1, &|| false)?[0], [1, 2, 3, 4]);
+        reader.verify_record(1, &|| false)?;
         assert!(matches!(
-            reader.verify_record(1, &|| false),
-            Err(Error::Changed)
-        ));
-        assert!(matches!(
-            reader.verify_pair_record(record, &|| true),
+            reader.verify_record(1, &|| true),
             Err(Error::Cancelled)
         ));
 
@@ -1422,16 +1439,74 @@ mod tests {
         replace_bytes(&mut reader, offset + 12, b"S")?;
         reader.resume(&|| false)?;
         assert!(matches!(
-            reader.verify_pair_record(record, &|| false),
+            reader.verify_record(1, &|| false),
             Err(Error::Changed)
         ));
+        assert!(reader.proof_pages.is_empty());
         replace_bytes(&mut reader, offset + 12, b"s")?;
+        replace_bytes(&mut reader, offset - 1, &[0])?;
+        reader.resume(&|| false)?;
+        reader.verify_record(1, &|| false)?;
         replace_bytes(&mut reader, offset + record.bytes - 1, &[5])?;
         reader.resume(&|| false)?;
+        assert!(matches!(reader.read_at(1, &|| false), Err(Error::Changed)));
+        Ok(())
+    }
+
+    #[test]
+    fn large_groups_keep_only_bounded_pages_from_authenticated_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("grouped.yuv");
+        let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        layout.frames = (3 * RECORDS_PER_PAGE) as u64;
+        let bytes = vec![0; usize::try_from(layout.frames * layout.frame_bytes)?];
+        std::fs::write(&path, &bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        reader.records = RecordIndex::Groups(RecordDigests {
+            records_per_group: reader.frames(),
+            hashes: vec![Sha256::digest(&bytes).into()],
+            offsets: None,
+        });
+        let page = RECORDS_PER_PAGE as u64;
+        reader.verify_record(0, &|| false)?;
+        reader.release();
+        reader.resume(&|| false)?;
+        reader.verify_record(page + 1, &|| false)?;
+        assert_eq!(reader.proof_pages.len(), PROOF_PAGES);
+        assert!(
+            reader
+                .proof_pages
+                .iter()
+                .all(|proof| proof.len() == RECORDS_PER_PAGE)
+        );
+        reader.verify_record(page * 2, &|| false)?;
+        assert_eq!(reader.proof_pages[0][0].ordinal, page);
+        assert_eq!(reader.proof_pages[1][0].ordinal, page * 2);
+
+        let cancelled = Cell::new(0);
+        let stop = || {
+            cancelled.set(cancelled.get() + 1);
+            cancelled.get() >= 4
+        };
         assert!(matches!(
-            reader.verify_pair_record(record, &|| false),
-            Err(Error::Changed)
+            reader.verify_record(0, &stop),
+            Err(Error::Cancelled)
         ));
+        assert_eq!(reader.proof_pages[0][0].ordinal, page);
+        assert_eq!(reader.proof_pages[1][0].ordinal, page * 2);
+
+        // A replacement with identical bytes cannot inherit the proof pages.
+        reader.release();
+        std::fs::rename(&path, directory.path().join("original.yuv"))?;
+        std::fs::write(&path, &bytes)?;
+        assert!(matches!(reader.resume(&|| false), Err(Error::Changed)));
+        assert!(reader.proof_pages.is_empty());
         Ok(())
     }
 
@@ -1593,10 +1668,12 @@ mod tests {
         replace_bytes(&mut reader, tag_value as u64, b"no")?;
         reader.resume(&|| false)?;
         assert_eq!(reader.read_at(1, &|| false)?[0], [5, 6, 7, 8]);
+        reader.verify_record(3, &|| false)?;
         assert!(matches!(
-            reader.verify_record(3, &|| false),
+            reader.verify_record(2, &|| false),
             Err(Error::Changed)
         ));
+        // A fresh page cannot authenticate a changed group.
         assert!(matches!(reader.read_at(3, &|| false), Err(Error::Changed)));
         let stream_note = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono XNOTE=".len();
         replace_bytes(&mut reader, stream_note as u64, b"new")?;
