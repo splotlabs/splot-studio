@@ -1150,6 +1150,11 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     assert_eq!(opened, expected);
 
     let value: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let mut legacy = value.clone();
+    legacy["version"] = json!(8);
+    let legacy = parse_value(&legacy, &dir.0)?;
+    assert_eq!(legacy.view.experiment.as_ref(), Some(&expected));
+    assert_eq!(legacy.view.metrics, Some(saved_metrics(&media)));
     // A format without experiments cannot hold one.
     let mut old = value.clone();
     old["version"] = json!(6);
@@ -1219,6 +1224,61 @@ fn an_experiment_opens_with_its_results_and_without_queue_items() -> TestResult 
     Ok(())
 }
 
+#[test]
+fn structural_quality_metrics_need_format_9() -> TestResult {
+    let dir = Scratch::new("investigation-structural");
+    let media = dir.path("media");
+    let mut snapshot = snapshot(&media);
+    let mut experiment = crate::experiment::tests::ssim_sample(&media);
+    for trial in &mut experiment.trials {
+        trial.item = None;
+    }
+    let metrics = crate::metrics::tests::with_ssim(saved_metrics(&media));
+    snapshot.view.metrics = Some(metrics.clone());
+    snapshot.view.experiment = Some(experiment.clone());
+    let path = dir.path("work.json");
+    save(&path, snapshot, None)?;
+
+    let loaded = load(&path)?;
+    assert_eq!(loaded.view.metrics, Some(metrics));
+    assert_eq!(loaded.view.experiment, Some(experiment));
+
+    let mut old: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    assert_eq!(old["version"], json!(9));
+    old["version"] = json!(8);
+    let refused = |file: &Value| {
+        assert!(matches!(
+            parse_value(file, &dir.0),
+            Err(FileError::Limit(
+                "a structural quality metric in a format that has none"
+            ))
+        ));
+    };
+    let mut comparison = old.clone();
+    comparison["view"]
+        .as_object_mut()
+        .ok_or("the view")?
+        .remove("experiment");
+    refused(&comparison);
+    old["view"]
+        .as_object_mut()
+        .ok_or("the view")?
+        .remove("metrics");
+    let mut policy_only = old.clone();
+    for trial in policy_only["view"]["experiment"]["trials"]
+        .as_array_mut()
+        .ok_or("the trials")?
+    {
+        trial.as_object_mut().ok_or("a trial")?.remove("metrics");
+    }
+    refused(&policy_only);
+    old["view"]["experiment"]
+        .as_object_mut()
+        .ok_or("the experiment")?
+        .remove("structural");
+    refused(&old);
+    Ok(())
+}
 #[test]
 #[allow(clippy::too_many_lines)] // One report for each state of a measurement.
 fn a_report_states_the_measurement_of_the_comparison_as_it_is() {

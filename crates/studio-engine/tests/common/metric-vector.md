@@ -34,3 +34,35 @@ threshold boundary for the changed clip. Use expected SSE 0 and threshold 0 to
 fail. A changed ordered input digest, grain policy, metric version or frame
 range makes that baseline incomparable. The short clip can pass only the
 explicit matched-pairs policy and still reports partial measurement coverage.
+
+## Structural scores in the CLI
+
+The structural fixture uses one 352 × 352 4:2:0 picture. The reference has the
+same plane values as the smaller fixture. The candidate uses luma 48 at 8 bits
+or 192 at 10 bits. Both chroma planes are identical. The generator and encoder
+settings are the same as above.
+
+| Depth | Clip | SHA-256 of the generated Y4M |
+| --- | --- | --- |
+| 8 | Reference | `82ce334b87b48bf4dbad0d9a2a503409e2f4d0d5fc895637593f301d4faabff0` |
+| 8 | Changed | `e864393d3866d50f5f7a332aab17fccd1296c5358411401cc29508fafc19597b` |
+| 10 | Reference | `5d3b00b67bff6840e74357d76bf18d61c42ccbe9addff1d87772416ede304c2c` |
+| 10 | Changed | `305f0b7bd6a16bcf458e4a34e9e3a99b6e0ba377c6d76902dd2c00869f57f44e` |
+
+For constant luma values `a` and `b`, variance and covariance are zero.
+The SSIM luma score is `(2ab + C1) / (a² + b² + C1)`, where
+`C1 = (0.01 × (2^depth - 1))²`. Downsampling preserves the constant values.
+Only the luminance term at scale 5 differs from 1. The MS-SSIM luma score is
+the SSIM score to the power 0.1333. Both chroma scores equal 1. The combined
+score is `(2 × luma_score + 1) / 3`.
+
+| Depth | Luma SSIM | Luma MS-SSIM |
+| --- | --- | --- |
+| 8 | 0.9600405993754002 | 0.9945788133610757 |
+| 10 | 0.9600408383022777 | 0.9945788463558159 |
+
+The oracle evaluates these formulas with Python Decimal at 45 digits.
+The test uses an absolute tolerance of 10⁻¹⁰.
+The 64 × 64 vector fails the five-scale minimum size check.
+A baseline that records SSIM is incomparable with a request for MS-SSIM or a
+request with no structural metric.

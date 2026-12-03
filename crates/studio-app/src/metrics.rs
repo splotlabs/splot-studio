@@ -23,8 +23,10 @@
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    MetricEnd, MetricRange, MetricReportFormat, MetricRequest, MetricRow, SampleError, Scores,
+    MetricEnd, MetricRange, MetricRefusal, MetricReportFormat, MetricRequest, MetricRow,
+    SampleError, Scores, StructuralMetric, StructuralScores,
 };
 use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position};
 use studio_domain::job::WirePath;
@@ -32,6 +34,12 @@ use studio_domain::protocol::{Command, Event};
 
 /// The rows the table shows at one time.
 pub const TABLE_ROWS: usize = 8;
+
+pub(crate) const STRUCTURAL_CHOICES: [Option<StructuralMetric>; 3] = [
+    None,
+    Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    Some(StructuralMetric::MsSsimWang2003Gaussian11V1),
+];
 
 /// The most ended measurements of other pairs that Studio keeps. The oldest
 /// is dropped first.
@@ -57,6 +65,8 @@ pub enum Step {
 /// Something the user did in the metrics section.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
+    /// Select the structural metric for the next measurement.
+    ChooseStructural(Option<StructuralMetric>),
     /// Measure all matched pairs of the comparison.
     Measure,
     /// Stop the measurement. The rows before the stop are kept.
@@ -65,6 +75,8 @@ pub enum Input {
     Select(usize),
     /// Select the row that the graph shows at this share of its width.
     SelectAt(f32),
+    /// Select the aligned pair with the lowest score.
+    SelectLowest,
     /// Move the selection.
     Step(Step),
     /// Export a report in this format. The window asks for the file.
@@ -126,6 +138,12 @@ impl Measurement {
         &self.rows
     }
 
+    /// The structural aggregate of the measured pairs.
+    #[must_use]
+    pub fn structural_scores(&self) -> Option<StructuralScores> {
+        StructuralScores::of(self.request.structural?, &self.rows, &self.request.format)
+    }
+
     /// Where the measurement is.
     #[must_use]
     pub const fn phase(&self) -> &Phase {
@@ -161,6 +179,9 @@ pub struct SavedMetrics {
     pub end: MetricEnd,
     /// The sum of squared differences of Y, U and V over the measured pairs.
     pub sse: [u128; 3],
+    /// The structural aggregate of the measured pairs, when requested and available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralScores>,
 }
 
 impl SavedMetrics {
@@ -171,6 +192,7 @@ impl SavedMetrics {
             measured: scores.pairs,
             end: measurement.end()?.clone(),
             sse: scores.planes.map(|plane| plane.sse),
+            structural: measurement.structural_scores(),
         })
     }
 
@@ -204,6 +226,16 @@ impl SavedMetrics {
         if self.measured > pairs || (self.end == MetricEnd::Complete && self.measured != pairs) {
             return Err("The measured pair count does not fit the request.");
         }
+        if matches!(
+            self.end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ) && self.measured != 0
+        {
+            return Err("A source changed. Its measurement must contain no scores.");
+        }
         // 2^20 pairs of 2^32 samples of at most 2^20 each fit 128 bits.
         let peak = u128::from(format.peak());
         let fits = (0..3).all(|plane| {
@@ -217,6 +249,12 @@ impl SavedMetrics {
         });
         if !fits {
             return Err("A sum of squared differences is larger than the samples allow.");
+        }
+        match (self.request.structural, self.structural) {
+            (Some(metric), Some(scores))
+                if self.measured > 0 && scores.valid_for(metric, format) => {}
+            (_, None) if self.measured == 0 || self.request.structural.is_none() => {}
+            _ => return Err("The structural scores do not fit the request."),
         }
         Ok(())
     }
@@ -240,6 +278,7 @@ struct Export {
 /// The model of the metrics section.
 #[derive(Debug, Default)]
 pub struct Metrics {
+    structural: Option<StructuralMetric>,
     measurement: Option<Measurement>,
     /// The last ended measurement, or the one the journal or an
     /// investigation file kept.
@@ -285,6 +324,7 @@ impl Metrics {
     #[must_use]
     pub fn restored(saved: Option<SavedMetrics>, earlier: Vec<SavedMetrics>) -> Self {
         let mut metrics = Self {
+            structural: saved.as_ref().and_then(|saved| saved.request.structural),
             saved,
             ..Self::default()
         };
@@ -314,6 +354,7 @@ impl Metrics {
         if let Some(earlier) = self.saved.take() {
             self.keep(earlier);
         }
+        self.structural = saved.as_ref().and_then(|saved| saved.request.structural);
         self.saved = saved;
         self.selected = None;
         self.asking = None;
@@ -374,15 +415,46 @@ impl Metrics {
         self.next_id
     }
 
+    /// The structural metric selected for the next measurement.
+    #[must_use]
+    pub const fn structural(&self) -> Option<StructuralMetric> {
+        self.structural
+    }
+
+    /// Selects the structural metric for the next measurement.
+    pub(crate) fn choose_structural(&mut self, metric: Option<StructuralMetric>) {
+        if !self.measurement.as_ref().is_some_and(Measurement::active) && self.structural != metric
+        {
+            self.structural = metric;
+            self.dirty = true;
+        }
+    }
+
+    /// Builds the request for the next measurement.
+    pub(crate) fn request(
+        &self,
+        session: &ComparisonSession,
+    ) -> Result<MetricRequest, MetricRefusal> {
+        MetricRequest::of_with_structural(session, MetricRange::All, self.structural)
+    }
+
     /// Starts a measurement of all matched pairs of `session`.
     pub(crate) fn measure(&mut self, session: Option<&ComparisonSession>) -> Vec<Effect> {
+        // The section shows why a pair cannot be measured.
+        session
+            .and_then(|session| self.measure_with(session).ok())
+            .unwrap_or_default()
+    }
+
+    /// Starts a measurement or returns the reason the pair cannot be measured.
+    pub(crate) fn measure_with(
+        &mut self,
+        session: &ComparisonSession,
+    ) -> Result<Vec<Effect>, MetricRefusal> {
         if self.measurement.as_ref().is_some_and(Measurement::active) {
-            return Vec::new();
+            return Ok(Vec::new());
         }
-        // The section states why a pair cannot be measured. No notice repeats it.
-        let Some(Ok(request)) = session.map(|s| MetricRequest::of(s, MetricRange::All)) else {
-            return Vec::new();
-        };
+        let request = self.request(session)?;
         self.dirty = true;
         let id = self.next();
         self.notice = None;
@@ -395,7 +467,7 @@ impl Metrics {
             phase: Phase::Running,
             held: true,
         });
-        vec![Effect::Start(id, Box::new(request))]
+        Ok(vec![Effect::Start(id, Box::new(request))])
     }
 
     /// Stops the running measurement.

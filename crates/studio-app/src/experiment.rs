@@ -30,10 +30,12 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use studio_domain::compare::metrics::{
-    MAX_PICTURE_SIDE, METRICS_SCHEMA, MetricEnd, MetricRow, PictureFormat, Psnr,
+    Coverage, MAX_PICTURE_SIDE, MetricEnd, MetricRange, MetricRequest, MetricRow, PictureFormat,
+    Psnr, StructuralMetric,
 };
 use studio_domain::compare::{
-    AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, StreamInput,
+    AlignmentBasis, DescribeInput, EncodeProvenance, InputIdentity, Position, SampleDomain,
+    StreamInput,
 };
 use studio_domain::job::{JobPurpose, JobSpec, JobTiming};
 use studio_domain::layers::LayerDecodeSelection;
@@ -42,6 +44,7 @@ use studio_domain::protocol::OptionsIdentity;
 
 use crate::compare::Compare;
 use crate::metrics::{Metrics, SavedMetrics};
+use crate::present::metrics::worst_row;
 use crate::queue::{Ending, Item, ItemId};
 
 /// The most rate factors of one experiment.
@@ -111,7 +114,7 @@ pub struct Trial {
     /// The measurement of the output against the source.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metrics: Option<SavedMetrics>,
-    /// The measured pair with the largest error.
+    /// The measured pair with the lowest quality under its metric policy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lowest: Option<Position>,
     /// Why the output has no measurement.
@@ -146,6 +149,9 @@ pub struct Experiment {
     pub format: PictureFormat,
     /// The option schema and codec revision that checked the source.
     pub codec: OptionsIdentity,
+    /// The structural policy selected at queue time. Old experiments use MSE and PSNR.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structural: Option<StructuralMetric>,
     /// The upper storage estimate of all outputs, in bytes. See [`estimate`].
     pub estimate: Option<u64>,
     /// The trials: each speed preset from the fastest, with each rate factor.
@@ -253,15 +259,20 @@ fn outcome_of(item: &Item, ending: &Ending, now: Instant) -> TrialOutcome {
     }
 }
 
-/// The measured pair with the largest summed error of all planes.
+/// The measured pair with the lowest quality of all planes.
 #[must_use]
-pub fn lowest(rows: &[MetricRow]) -> Option<Position> {
-    rows.iter()
-        .max_by_key(|row| row.sse.iter().map(|&sse| u128::from(sse)).sum::<u128>())
-        .map(|row| Position {
-            a: Some(row.a),
-            b: Some(row.b),
-        })
+pub(crate) fn lowest(rows: &[MetricRow], request: &MetricRequest) -> Option<Position> {
+    let row = if request.structural.is_some() {
+        rows.get(worst_row(0..rows.len(), rows, request)?)
+    } else {
+        // Legacy experiments select the last pair when the error is the same.
+        rows.iter()
+            .max_by_key(|row| row.sse.iter().map(|&sse| u128::from(sse)).sum::<u128>())
+    }?;
+    Some(Position {
+        a: Some(row.a),
+        b: Some(row.b),
+    })
 }
 
 /// The most characters of a message that an experiment keeps.
@@ -351,10 +362,11 @@ impl Experiment {
             }
             if let Some(metrics) = &trial.metrics {
                 let identity = &metrics.request.identity;
-                let output = matches!(&identity.b.input,
-                    DescribeInput::Stream { path, .. } if Some(path) == trial.result().map(|r| &r.path));
+                let output = matches!(&identity.b.input, DescribeInput::Stream { path, selection }
+                    if trial.result().is_some_and(|result| path == &result.path && selection == &result.selection));
                 let source = matches!(&identity.a.input,
-                    DescribeInput::Source { source } if source.path == self.source.path);
+                    DescribeInput::Source { source } if source == &self.source)
+                    && identity.a.fingerprint == self.source.fingerprint;
                 if !output || !source {
                     return Err("a measurement that is not of its trial and source");
                 }
@@ -362,7 +374,7 @@ impl Experiment {
             }
             if trial
                 .lowest
-                .is_some_and(|p| trial.metrics.is_none() || p.a.is_none() || p.b.is_none())
+                .is_some_and(|p| trial.metrics.as_ref().is_none_or(|m| !measured_pair(m, p)))
             {
                 return Err("a trial pair that names no measured picture");
             }
@@ -461,11 +473,13 @@ impl Experiment {
 
     /// Why trial `trial` cannot be ranked by itself, or its measurement.
     fn measured<'a>(&self, trial: &'a Trial) -> Result<&'a SavedMetrics, String> {
-        match &trial.outcome {
+        let frames = match &trial.outcome {
             None => return Err("The trial has not ended.".into()),
-            Some(TrialOutcome::Completed { .. }) => {}
+            Some(TrialOutcome::Completed { result, .. }) => {
+                result.encode.as_ref().map(|encode| encode.frames)
+            }
             Some(_) => return Err("The trial did not complete.".into()),
-        }
+        };
         let Some(metrics) = &trial.metrics else {
             return Err(trial.unmeasured.clone().unwrap_or_else(|| {
                 if trial.item.is_some() {
@@ -477,8 +491,9 @@ impl Experiment {
             }));
         };
         let coverage = &metrics.request.coverage;
-        if metrics.request.schema != METRICS_SCHEMA {
-            Err("Another metric version measured it.".into())
+        metrics.request.validate()?;
+        if metrics.request.structural != self.structural {
+            Err("Another metric policy measured it.".into())
         } else if trial.job.identity.as_ref() != Some(&self.codec) {
             Err("Another encoder revision encoded it.".into())
         } else if trial.job.fingerprint != self.source.fingerprint
@@ -487,12 +502,20 @@ impl Experiment {
             Err("It encoded another source.".into())
         } else if let MetricEnd::Failed { message, .. } = &metrics.end {
             Err(format!("The measurement failed. {message}"))
+        } else if metrics.end == MetricEnd::Cancelled {
+            Err(format!(
+                "The measurement stopped after {} of {} pairs.",
+                metrics.measured, coverage.pairs
+            ))
         } else if metrics.end != MetricEnd::Complete || metrics.measured != coverage.pairs {
             Err(format!(
                 "The measurement covers {} of {} pairs.",
                 metrics.measured, coverage.pairs
             ))
         } else if coverage.pairs == 0
+            || frames != Some(coverage.pairs)
+            || metrics.request.range != MetricRange::All
+            || coverage.rows != coverage.pairs
             || coverage.only_a > 0
             || coverage.only_b > 0
             || coverage.outside > 0
@@ -514,6 +537,8 @@ impl Experiment {
             .enumerate()
             .map(|(index, trial)| {
                 let rank = self.measured(trial).and_then(|metrics| {
+                    let quality = quality_value(metrics)
+                        .ok_or("The measurement has no score for its metric policy.")?;
                     let key = comparable(metrics);
                     match reference {
                         None => reference = Some(metrics),
@@ -525,10 +550,9 @@ impl Experiment {
                         }
                         Some(_) => {}
                     }
-                    let scores = metrics.scores();
                     Ok(Ranked {
                         bytes: trial.bytes().unwrap_or_default(),
-                        psnr: scores.all.psnr(metrics.request.format.peak()),
+                        quality,
                     })
                 });
                 Row { index, rank }
@@ -544,6 +568,36 @@ impl Experiment {
     }
 }
 
+/// Whether the saved position names a pair in the measured prefix.
+fn measured_pair(metrics: &SavedMetrics, position: Position) -> bool {
+    let Some((a, b)) = position.a.zip(position.b) else {
+        return false;
+    };
+    let mut remaining = metrics.measured;
+    metrics.request.runs.iter().any(|run| {
+        let count = remaining.min(run.count);
+        remaining -= count;
+        a.checked_sub(run.a)
+            .zip(b.checked_sub(run.b))
+            .is_some_and(|(x, y)| x == y && x < count)
+    })
+}
+
+/// The saved aggregate of all planes under the recorded metric policy.
+pub(crate) fn quality_value(metrics: &SavedMetrics) -> Option<f64> {
+    if let Some(metric) = metrics.request.structural {
+        return metrics
+            .structural
+            .filter(|score| score.metric == metric)
+            .map(|score| score.all.value());
+    }
+    match metrics.scores().all.psnr(metrics.request.format.peak()) {
+        Psnr::Infinite => Some(f64::INFINITY),
+        Psnr::Decibels(value) => Some(value),
+        Psnr::Unavailable => None,
+    }
+}
+
 /// What two measurements must share to be ranked together.
 fn comparable(metrics: &SavedMetrics) -> Comparable<'_> {
     let identity = &metrics.request.identity;
@@ -553,17 +607,23 @@ fn comparable(metrics: &SavedMetrics) -> Comparable<'_> {
         &metrics.request.format,
         (identity.grain, identity.basis),
         identity.codec_revision.as_str(),
+        metrics.request.structural,
+        &metrics.request.native_domains,
+        metrics.request.coverage,
     )
 }
 
-/// The metric version, the source side, the picture format, the policy and
-/// the measuring codec.
+/// The metric version, the source, the picture format, the policies,
+/// the measuring codec and the coverage.
 type Comparable<'a> = (
     u32,
     &'a InputIdentity,
     &'a PictureFormat,
     (GrainPolicy, AlignmentBasis),
     &'a str,
+    Option<StructuralMetric>,
+    &'a Option<[SampleDomain; 2]>,
+    Coverage,
 );
 
 /// The order of the ranked trials.
@@ -574,21 +634,16 @@ pub enum Sort {
     Trial,
     /// The smallest output first.
     Size,
-    /// The highest PSNR of all planes first.
-    Psnr,
+    /// The highest quality of all planes first.
+    Quality,
 }
 
 impl Sort {
     fn order(self, a: &Ranked, b: &Ranked) -> Ordering {
-        let db = |psnr: Psnr| match psnr {
-            Psnr::Infinite => f64::INFINITY,
-            Psnr::Decibels(value) => value,
-            Psnr::Unavailable => f64::NEG_INFINITY,
-        };
         match self {
             Self::Trial => Ordering::Equal,
             Self::Size => a.bytes.cmp(&b.bytes),
-            Self::Psnr => db(b.psnr).total_cmp(&db(a.psnr)),
+            Self::Quality => b.quality.total_cmp(&a.quality),
         }
     }
 }
@@ -598,8 +653,8 @@ impl Sort {
 pub struct Ranked {
     /// The size of the output.
     pub bytes: u64,
-    /// The PSNR of all planes.
-    pub psnr: Psnr,
+    /// The aggregate quality of all planes. PSNR is in dB and can be infinite.
+    pub quality: f64,
 }
 
 /// One row of the results table.
@@ -628,6 +683,8 @@ pub struct Lab {
     pub(crate) measuring: Option<Measuring>,
     /// The matrix as typed: rate factors, then speed presets.
     pub(crate) typed: (String, String),
+    /// The selected policy for the next experiment.
+    pub(crate) next_structural: Option<StructuralMetric>,
     pub(crate) shown: bool,
     pub(crate) sort: Sort,
     /// The index of the selected trial.
@@ -653,6 +710,7 @@ impl Lab {
     #[must_use]
     pub fn restored(experiment: Option<Experiment>) -> Self {
         Self {
+            next_structural: experiment.as_ref().and_then(|e| e.structural),
             experiment,
             typed: ("24, 32, 40".into(), "10".into()),
             ..Self::default()

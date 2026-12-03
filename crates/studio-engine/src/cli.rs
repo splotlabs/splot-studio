@@ -365,11 +365,12 @@ USAGE:
                               print its events
     {ENGINE_NAME} compare <reference> <candidate> [--report FILE]
     {ENGINE_NAME} measure <reference> <candidate> [--range FIRST:LAST]
+                       [--metric ssim|ms-ssim]
                        [--report FILE | --write-baseline FILE
                         (--max-mse-increase N | --max-psnr-loss N)
                         [--coverage whole-streams|matched-pairs] [--expected-sse N]]
     {ENGINE_NAME} regress <reference> <candidate> --baseline FILE
-                       [--range FIRST:LAST] [--report FILE]
+                       [--range FIRST:LAST] [--metric ssim|ms-ssim] [--report FILE]
     {ENGINE_NAME} --version    print build and protocol identity
     {ENGINE_NAME} --help       print this help
 
@@ -412,8 +413,9 @@ All three commands accept --offset N, --grain apply|skip, --json and --cancel-st
 By default the engine uses exact timestamps and applies film grain. Supply
 --offset N to pair reference output n with candidate output n + N.
 --range selects inclusive, zero-based alignment rows.
-'measure' computes MSE and PSNR from native samples. When creating a baseline,
-supply one threshold. Use squared code values for MSE increase or dB for PSNR loss.
+'measure' computes MSE and PSNR from native samples. Use --metric ssim or
+--metric ms-ssim to also compute a structural score. Supply the same metric
+option to 'regress'. When creating a baseline, supply one threshold. Use squared code values for MSE increase or dB for PSNR loss.
 The baseline uses both whole streams and the measured SSE by default.
 'regress' uses the baseline to check the same stream pair and measurement policy.
 

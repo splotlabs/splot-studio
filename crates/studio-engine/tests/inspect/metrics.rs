@@ -29,6 +29,9 @@ use super::common::decode;
 use super::compare::{encoded, session, stream};
 use super::{Clip, Inspect, TestResult};
 
+#[path = "metrics/qualification.rs"]
+mod qualification;
+
 /// Runs one measurement to its end. Returns the rows and how it ended.
 fn measure(
     inspect: &mut Inspect,
@@ -318,6 +321,34 @@ fn an_encode_is_measured_against_its_source_at_both_depths() -> TestResult {
     Ok(())
 }
 
+/// Exports one measurement. Returns the prepared path and the terminal event.
+fn export(
+    inspect: &mut Inspect,
+    measurement: u64,
+    destination: &Path,
+    format: MetricReportFormat,
+) -> Result<(Option<std::path::PathBuf>, Event), Box<dyn Error>> {
+    let [id] = inspect.send(vec![Command::CompareMetricsExport {
+        measurement,
+        destination: WirePath::from_path(destination),
+        format,
+    }])?[..] else {
+        return Err("one id".into());
+    };
+    let mut partial = None;
+    loop {
+        let answer = inspect.next()?;
+        assert_eq!(answer.request_id, id);
+        match answer.body {
+            Event::CompareMetricsExportPrepared {
+                measurement: m,
+                partial: path,
+            } if m == measurement => partial = Some(path.to_path_buf()?),
+            other => return Ok((partial, other)),
+        }
+    }
+}
+
 #[test]
 #[allow(clippy::too_many_lines)]
 fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
@@ -328,31 +359,14 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
     let session = session(&mut inspect, setup)?;
     let request = MetricRequest::of(&session, MetricRange::All)?;
-    let export = |inspect: &mut Inspect, measurement, name: &str, format| {
-        let destination = dir.path().join(name);
-        let [id] = inspect.send(vec![Command::CompareMetricsExport {
-            measurement,
-            destination: WirePath::from_path(&destination),
-            format,
-        }])?[..] else {
-            return Err::<_, Box<dyn Error>>("one id".into());
-        };
-        let mut partial = None;
-        loop {
-            let answer = inspect.next()?;
-            assert_eq!(answer.request_id, id);
-            match answer.body {
-                Event::CompareMetricsExportPrepared {
-                    measurement: m,
-                    partial: path,
-                } if m == measurement => partial = Some(path.to_path_buf()?),
-                other => return Ok((destination, partial, other)),
-            }
-        }
-    };
 
     // Nothing is measured yet.
-    let (_, _, refused) = export(&mut inspect, 99, "none.json", MetricReportFormat::Json)?;
+    let (_, refused) = export(
+        &mut inspect,
+        99,
+        &dir.path().join("none.json"),
+        MetricReportFormat::Json,
+    )?;
     assert!(matches!(
         refused,
         Event::Error {
@@ -362,12 +376,8 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     ));
 
     let (first, rows, _) = measure(&mut inspect, &request)?;
-    let (json, partial, done) = export(
-        &mut inspect,
-        first,
-        "metrics.json",
-        MetricReportFormat::Json,
-    )?;
+    let json = dir.path().join("metrics.json");
+    let (partial, done) = export(&mut inspect, first, &json, MetricReportFormat::Json)?;
     let Event::CompareMetricsExported { bytes, .. } = done else {
         return Err(format!("{done:?}").into());
     };
@@ -393,7 +403,7 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     }
     // The same destination again: the report stays as it is.
     let before = fs::read(&json)?;
-    let (_, _, again) = export(&mut inspect, first, "metrics.json", MetricReportFormat::Csv)?;
+    let (_, again) = export(&mut inspect, first, &json, MetricReportFormat::Csv)?;
     assert!(matches!(
         again,
         Event::Error {
@@ -404,11 +414,7 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     assert_eq!(fs::read(&json)?, before);
     // The result is never the destination.
     let result = job.destination.to_path_buf()?;
-    let name = result
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or("a name")?;
-    let (_, _, over) = export(&mut inspect, first, name, MetricReportFormat::Csv)?;
+    let (_, over) = export(&mut inspect, first, &result, MetricReportFormat::Csv)?;
     assert!(matches!(
         over,
         Event::Error {
@@ -420,7 +426,12 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
     // A second measurement replaces the first. The process holds one result.
     let part = MetricRequest::of(&session, MetricRange::Rows { first: 0, last: 1 })?;
     let (second, _, _) = measure(&mut inspect, &part)?;
-    let (_, _, old) = export(&mut inspect, first, "old.csv", MetricReportFormat::Csv)?;
+    let (_, old) = export(
+        &mut inspect,
+        first,
+        &dir.path().join("old.csv"),
+        MetricReportFormat::Csv,
+    )?;
     assert!(matches!(
         old,
         Event::Error {
@@ -428,7 +439,8 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
             ..
         }
     ));
-    let (csv, _, done) = export(&mut inspect, second, "part.csv", MetricReportFormat::Csv)?;
+    let csv = dir.path().join("part.csv");
+    let (_, done) = export(&mut inspect, second, &csv, MetricReportFormat::Csv)?;
     assert!(
         matches!(done, Event::CompareMetricsExported { .. }),
         "{done:?}"

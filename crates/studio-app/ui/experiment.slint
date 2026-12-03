@@ -6,8 +6,8 @@
 // trial. Rust owns every value, every string and the path of the plot.
 // This view computes no number.
 
-import { LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, LinkButton } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -20,7 +20,7 @@ export struct TrialRow {
     preset: string,
     status: string,
     size: string,
-    psnr: string,
+    quality: string,
     coverage: string,
     timing: string,
     rank: string,
@@ -33,6 +33,9 @@ export global Experiment {
     in property <bool> shown;
     in-out property <string> crfs;
     in-out property <string> presets;
+    in property <[string]> metric-choices;
+    in-out property <int> metric-choice;
+    in property <string> quality-name: "PSNR";
     in property <string> source;
     // The preview of the matrix, or why there is none.
     in property <[string]> plan;
@@ -45,11 +48,12 @@ export global Experiment {
     in property <string> notice;
     in property <bool> notice-problem;
     in property <string> summary;
+    in property <string> policy-name;
     in property <[string]> policy;
     in property <[TrialRow]> rows;
     // The index in `rows` of the selected trial. Negative: none.
     in property <int> selected: -1;
-    // 0 trial order, 1 size, 2 PSNR.
+    // 0 trial order, 1 size, 2 quality.
     in property <int> sort;
     in property <bool> can-stop;
     in property <bool> can-continue;
@@ -69,6 +73,7 @@ export global Experiment {
 
     callback close();
     callback edited(string, string);
+    callback choose-structural(int);
     callback queue();
     callback stop();
     callback continue-run();
@@ -95,20 +100,27 @@ component Cell inherits Caption {
 component TrialCells inherits HorizontalLayout {
     in property <TrialRow> trial;
     in property <bool> header;
+    in property <bool> compact;
     padding-left: Tokens.space-2;
     padding-right: Tokens.space-2;
     spacing: Tokens.space-2;
 
-    for cell[i] in [root.trial.trial, root.trial.crf, root.trial.preset, root.trial.status, root.trial.size, root.trial.psnr, root.trial.coverage, root.trial.timing]: Cell {
-        width: root.width * [0.06, 0.06, 0.07, 0.2, 0.1, 0.1, 0.13, 0.22][i];
-        horizontal-alignment: i == 3 || i == 7 ? left : right;
+    for cell[i] in root.compact
+        ? [root.trial.crf + " / " + root.trial.preset, root.trial.status, root.trial.size, root.trial.quality, root.trial.coverage]
+        : [root.trial.trial, root.trial.crf, root.trial.preset, root.trial.status, root.trial.size, root.trial.quality, root.trial.coverage, root.trial.timing]: Cell {
+        min-width: 0px;
+        preferred-width: 0px;
+        horizontal-stretch: root.compact ? [22, 22, 17, 19, 20][i] : [6, 6, 7, 18, 11, 13, 15, 24][i];
+        horizontal-alignment: (root.compact ? i == 0 || i == 1 : i == 3 || i == 7) ? left : right;
         text: cell;
-        strong: root.header || i == 5;
+        strong: root.header || i == (root.compact ? 3 : 5);
     }
 }
 
 export component ExperimentPanel inherits Rectangle {
     callback close();
+    private property <bool> policy-shown;
+    private property <bool> compact-table: body.width < 640px;
 
     public function focus-start() {
         crf-edit.focus();
@@ -174,10 +186,6 @@ export component ExperimentPanel inherits Rectangle {
                     spacing: Tokens.space-2;
                     padding-right: Tokens.space-4;
 
-                    Caption {
-                        text: "Encode one checked source with each speed preset and each rate factor. Each trial is a job in the list. Studio runs one job at a time, verifies each output, and then measures each output against the source.";
-                    }
-
                     Label {
                         text: Experiment.source;
                         wrap: word-wrap;
@@ -185,6 +193,7 @@ export component ExperimentPanel inherits Rectangle {
 
                     HorizontalLayout {
                         spacing: Tokens.space-3;
+                        max-width: 520px;
 
                         VerticalLayout {
                             spacing: Tokens.space-1;
@@ -221,6 +230,24 @@ export component ExperimentPanel inherits Rectangle {
                                         Experiment.queue();
                                     }
                                 }
+                            }
+                        }
+                    }
+
+                    HorizontalLayout {
+                        spacing: Tokens.space-3;
+                        alignment: start;
+
+                        Caption {
+                            text: "Quality measure for next trials";
+                            vertical-alignment: center;
+                        }
+                        ComboBox {
+                            model: Experiment.metric-choices;
+                            current-index <=> Experiment.metric-choice;
+                            accessible-label: "Quality measure for the next trials";
+                            selected => {
+                                Experiment.choose-structural(self.current-index);
                             }
                         }
                     }
@@ -279,21 +306,26 @@ export component ExperimentPanel inherits Rectangle {
                         accessible-live-region: polite;
                     }
 
-                    if Experiment.summary != "": SectionTitle {
-                        text: "Results";
-                    }
+                    if Experiment.summary != "": VerticalLayout {
+                        padding-top: Tokens.space-2;
+                        spacing: Tokens.space-1;
 
-                    if Experiment.summary != "": Text {
-                        text: Experiment.summary;
-                        color: Tokens.text;
-                        font-size: Tokens.type-body * 1rem;
-                        wrap: word-wrap;
-                        accessible-role: text;
-                        accessible-live-region: polite;
-                    }
-
-                    for line in Experiment.policy: Caption {
-                        text: line;
+                        Label {
+                            text: "Results";
+                            font-size: Tokens.type-subtitle * 1rem;
+                        }
+                        Caption {
+                            text: Experiment.policy-name;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                        }
+                        Caption {
+                            text: Experiment.summary;
+                            accessible-role: text;
+                            accessible-label: self.text;
+                            color: Tokens.text;
+                            accessible-live-region: polite;
+                        }
                     }
 
                     if Experiment.rows.length > 0: HorizontalLayout {
@@ -301,59 +333,25 @@ export component ExperimentPanel inherits Rectangle {
                         spacing: Tokens.space-4;
 
                         Caption {
-                            text: "Order the ranked trials by";
+                            text: "Sort ranked trials by";
                             vertical-alignment: center;
                         }
 
-                        for title[i] in ["Trial", "Size", "PSNR"]: LinkButton {
+                        for title[i] in ["Trial", "Size", Experiment.quality-name]: LinkButton {
                             text: title;
                             quiet: Experiment.sort != i;
                             highlighted: Experiment.sort == i;
                             description: Experiment.sort == i
                                 ? "The ranked trials are in this order"
-                                : ["Order the ranked trials as they were queued", "Order the ranked trials by output size, the smallest first", "Order the ranked trials by PSNR of all planes, the highest first"][i];
+                                : ["Order the ranked trials as they were queued", "Order the ranked trials by output size, the smallest first", "Order the ranked trials by " + Experiment.quality-name + " of all planes, the highest first"][i];
                             clicked => {
                                 Experiment.sort-by(i);
                             }
                         }
                     }
 
-                    // The plot shows ranked trials only. The table gives the
-                    // same values to the keyboard and to a screen reader.
-                    if Experiment.plot-commands != "": Rectangle {
-                        width: Experiment.plot-width * 1px;
-                        height: Experiment.plot-height * 1px;
-                        border-radius: Tokens.radius-small;
-                        background: Tokens.track;
-                        accessible-role: none;
-
-                        Path {
-                            width: parent.width;
-                            height: parent.height;
-                            viewbox-width: Experiment.plot-width;
-                            viewbox-height: Experiment.plot-height;
-                            commands: Experiment.plot-commands;
-                            stroke: Tokens.accent;
-                            stroke-width: 1.5px;
-                            accessible-role: none;
-                        }
-
-                        if Experiment.plot-x >= 0: Rectangle {
-                            x: parent.width * Experiment.plot-x - 5px;
-                            y: parent.height * Experiment.plot-y - 5px;
-                            width: 10px;
-                            height: 10px;
-                            border-radius: 5px;
-                            border-width: 2px;
-                            border-color: Tokens.text;
-                        }
-                    }
-
-                    if Experiment.plot-caption != "": Caption {
-                        text: Experiment.plot-caption;
-                    }
-
                     if Experiment.rows.length > 0: TrialCells {
+                        compact: root.compact-table;
                         header: true;
                         trial: {
                             trial: "Trial",
@@ -361,7 +359,7 @@ export component ExperimentPanel inherits Rectangle {
                             preset: "Preset",
                             status: "Status",
                             size: "Size",
-                            psnr: "PSNR (dB)",
+                            quality: Experiment.quality-name == "PSNR" ? "PSNR (dB)" : Experiment.quality-name,
                             coverage: "Measured",
                             timing: "Time",
                         };
@@ -438,6 +436,7 @@ export component ExperimentPanel inherits Rectangle {
 
                                     line := VerticalLayout {
                                         TrialCells {
+                                            compact: root.compact-table;
                                             trial: row;
                                         }
 
@@ -469,7 +468,7 @@ export component ExperimentPanel inherits Rectangle {
                         ActionButton {
                             compact: true;
                             text: "Open in Compare";
-                            description: "Compare the output of the selected trial with its source, at its pair with the largest error";
+                            description: "Compare the selected trial with its source. Open at the measured pair with the lowest quality.";
                             enabled: Experiment.can-open;
                             clicked => {
                                 Experiment.open-compare();
@@ -479,7 +478,7 @@ export component ExperimentPanel inherits Rectangle {
                         ActionButton {
                             compact: true;
                             text: "Open in Analyze";
-                            description: "Inspect the output of the selected trial, at its picture with the largest error";
+                            description: "Inspect the selected trial. Open at the measured picture with the lowest quality.";
                             enabled: Experiment.can-open;
                             clicked => {
                                 Experiment.open-analyze();
@@ -500,6 +499,7 @@ export component ExperimentPanel inherits Rectangle {
                     if Experiment.detail != "": Caption {
                         text: Experiment.detail;
                         color: Tokens.text;
+                        wrap: char-wrap;
                         accessible-live-region: polite;
                     }
 
@@ -511,6 +511,60 @@ export component ExperimentPanel inherits Rectangle {
                     if Experiment.rows.length > 0 && Experiment.can-open && Experiment.clone-reason != "": Caption {
                         text: Experiment.clone-reason;
                         accessible-live-region: polite;
+                    }
+
+                    // The table gives the same values to the keyboard and to a screen reader.
+                    if Experiment.plot-commands != "": Rectangle {
+                        width: min(parent.width, Experiment.plot-width * 1px);
+                        height: self.width * (Experiment.plot-height / Experiment.plot-width);
+                        border-radius: Tokens.radius-small;
+                        background: Tokens.track;
+                        accessible-role: none;
+
+                        Path {
+                            width: parent.width;
+                            height: parent.height;
+                            viewbox-width: Experiment.plot-width;
+                            viewbox-height: Experiment.plot-height;
+                            commands: Experiment.plot-commands;
+                            stroke: Tokens.accent;
+                            stroke-width: 1.5px;
+                            accessible-role: none;
+                        }
+
+                        if Experiment.plot-x >= 0: Rectangle {
+                            x: parent.width * Experiment.plot-x - 5px;
+                            y: parent.height * Experiment.plot-y - 5px;
+                            width: 10px;
+                            height: 10px;
+                            border-radius: 5px;
+                            border-width: 2px;
+                            border-color: Tokens.text;
+                        }
+                    }
+
+                    if Experiment.plot-caption != "": Caption {
+                        text: Experiment.plot-caption;
+                    }
+
+                    if Experiment.policy.length > 0: HorizontalLayout {
+                        alignment: start;
+                        ActionButton {
+                            compact: true;
+                            text: root.policy-shown ? "Hide Measurement Policy" : "Show Measurement Policy";
+                            accessible-expandable: true;
+                            accessible-expanded: root.policy-shown;
+                            clicked => { root.policy-shown = !root.policy-shown; }
+                        }
+                    }
+
+                    if root.policy-shown: VerticalLayout {
+                        spacing: Tokens.space-2;
+                        for line in Experiment.policy: Caption {
+                            text: line;
+                            accessible-role: text;
+                            accessible-label: line;
+                        }
                     }
                 }
             }
