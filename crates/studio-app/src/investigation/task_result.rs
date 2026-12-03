@@ -196,6 +196,12 @@ pub struct Imported {
     selected: usize,
 }
 
+pub(crate) struct SelectedRecord {
+    pub(crate) heading: String,
+    pub(crate) description: String,
+    pub(crate) position: String,
+}
+
 impl Imported {
     fn new<T>(
         report: TaskReport<T>,
@@ -249,7 +255,7 @@ impl Imported {
             && codec_revision == Some(self.codec_revision.as_str())
     }
 
-    pub(crate) fn summary(&self) -> String {
+    pub(crate) fn verdict(&self) -> String {
         let command = match self.command.as_str() {
             "analyze" => "Analyze",
             "validate" => "Validate",
@@ -268,25 +274,34 @@ impl Imported {
             TaskStatus::Incomparable => "Incomparable",
             TaskStatus::MissingBaseline => "Missing baseline",
         };
+        format!("{command} · {status}")
+    }
+
+    pub(crate) fn summary(&self) -> &str {
+        &self.summary
+    }
+
+    pub(crate) fn build_identity(&self) -> String {
         format!(
-            "{command} · {status}\n{}\nEngine {} · Studio build {} · Codec {}",
-            self.summary,
+            "Engine {} · Studio build {} · Codec {}",
             self.engine_version,
             self.studio_build_commit.as_deref().unwrap_or("unknown"),
             self.codec_revision
         )
     }
 
-    pub(crate) fn detail(&self) -> String {
-        let detail = match &self.evidence {
-            Evidence::None => None,
-            Evidence::Findings(findings) => findings.get(self.selected).map(show_finding),
-            Evidence::Metrics { format, rows } => rows
-                .get(self.selected)
-                .map(|row| comparison::show_row(format, row)),
+    pub(crate) fn detail(&self) -> Option<SelectedRecord> {
+        let (heading, description) = match &self.evidence {
+            Evidence::None => return None,
+            Evidence::Findings(findings) => show_finding(findings.get(self.selected)?),
+            Evidence::Metrics { format, rows } => {
+                comparison::show_row(format, rows.get(self.selected)?)
+            }
         };
-        detail.map_or_else(String::new, |detail| {
-            format!("{} of {}\n{detail}", self.selected + 1, self.len())
+        Some(SelectedRecord {
+            heading,
+            description,
+            position: format!("{} of {}", self.selected + 1, self.len()),
         })
     }
 
@@ -711,14 +726,14 @@ fn valid_findings(
     got.into_iter().zip(counts).all(|(got, count)| got <= count)
 }
 
-fn show_finding(finding: &Finding) -> String {
+fn show_finding(finding: &Finding) -> (String, String) {
     use std::fmt::Write as _;
-    let mut text = format!(
-        "{:?} · {}\n{}",
+    let heading = format!(
+        "{:?} · {}",
         finding.severity,
-        clean(&finding.rule_id, MAX_LABEL, false),
-        clean(&finding.message, MAX_NOTES, true),
+        clean(&finding.rule_id, MAX_LABEL, false)
     );
+    let mut text = clean(&finding.message, MAX_NOTES, true);
     if let Some(byte) = finding.file_offset {
         let _ = write!(text, "\nFile byte {byte}");
         if let Some(bit) = finding.bit_offset {
@@ -735,5 +750,5 @@ fn show_finding(finding: &Finding) -> String {
     if let Some(section) = &finding.spec_section {
         let _ = write!(text, "\n{}", clean(section, MAX_LABEL, false));
     }
-    text
+    (heading, text)
 }

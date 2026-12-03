@@ -104,10 +104,18 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
         } else {
             "Studio could not match the build listed in the report. The report's origin is unverified."
         };
+        global.set_result_verdict(result.verdict().into());
         global.set_result_summary(result.summary().into());
+        global.set_result_build(result.build_identity().into());
         global.set_result_trust(trust.into());
         global.set_result_notes(result.report_notes().into());
-        global.set_result_detail(result.detail().into());
+        if let Some(record) = result.detail() {
+            global.set_result_record(record.heading.into());
+            global.set_result_detail(record.description.into());
+            global.set_result_position(record.position.into());
+        } else {
+            clear_record(global);
+        }
         global.set_result_previous(result.can_step(false));
         global.set_result_next(result.can_step(true));
         let sources = result
@@ -124,12 +132,20 @@ fn render_result(global: &Investigation<'_>, session: &Session) {
             global.set_result_sources(model);
         }
     } else {
+        global.set_result_verdict("".into());
         global.set_result_summary("".into());
-        global.set_result_detail("".into());
+        global.set_result_build("".into());
+        clear_record(global);
         global.set_result_trust("".into());
         global.set_result_notes("".into());
         global.set_result_sources(model(Vec::new()));
         global.set_result_next(false);
         global.set_result_previous(false);
     }
+}
+
+fn clear_record(global: &Investigation<'_>) {
+    global.set_result_record("".into());
+    global.set_result_detail("".into());
+    global.set_result_position("".into());
 }

@@ -344,16 +344,19 @@ fn describe_baseline(
     )
 }
 
-pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> String {
-    let mut text = format!("Output A {} · Output B {}", row.a, row.b);
+pub(super) fn show_row(format: &PictureFormat, row: &MetricRow) -> (String, String) {
+    let mut text = String::new();
     for ((plane, errors), samples) in ["Y", "U", "V"]
         .into_iter()
         .zip(row.sse)
         .zip(format.plane_samples())
     {
         if samples > 0 {
-            let _ = write!(text, "\n{plane} · SSE {errors} · {samples} samples");
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            let _ = write!(text, "{plane} · SSE {errors} · {samples} samples");
         }
     }
-    text
+    (format!("Output A {} · Output B {}", row.a, row.b), text)
 }

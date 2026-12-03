@@ -58,12 +58,24 @@ fn saved_comparison_names_each_incompatibility() -> Result<(), FileError> {
             },
         ))
     };
-    let varying = comparison(None)?.summary();
-    assert!(varying.contains("The sample format changes inside the stream of side A."));
+    let varying = comparison(None)?;
+    assert!(
+        varying
+            .summary()
+            .contains("The sample format changes inside the stream of side A.")
+    );
 
-    let unequal = comparison(Some(a))?.summary();
-    assert!(unequal.contains("The width differs: side A has 64, side B has 80."));
-    assert!(unequal.contains("The height differs: side A has 48, side B has 56."));
+    let unequal = comparison(Some(a))?;
+    assert!(
+        unequal
+            .summary()
+            .contains("The width differs: side A has 64, side B has 80.")
+    );
+    assert!(
+        unequal
+            .summary()
+            .contains("The height differs: side A has 48, side B has 56.")
+    );
     Ok(())
 }
 
@@ -129,7 +141,8 @@ fn saved_failures_match_the_command_that_can_produce_them() {
 fn saved_encoding_failure_can_include_unconfirmed_delivery() -> Result<(), FileError> {
     let mut failed = report("measure", MetricDiagnostic::ResultEncoding.into());
     failed.publication_failure = Some(PublicationFailure::InstallationUnconfirmed);
-    let summary = import(failed)?.summary();
+    let imported = import(failed)?;
+    let summary = imported.summary();
     assert!(summary.contains("The CLI could not confirm that it installed the file."));
     assert!(summary.contains("The CLI could not encode the result within the JSON size limit."));
     Ok(())

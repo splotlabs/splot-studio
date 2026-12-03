@@ -171,19 +171,30 @@ fn check_relink(session: &mut Session, window: &AppWindow, input: &Path) {
 fn validation_panel(
     session: &mut Session,
     window: &AppWindow,
+    platform: &MinimalSoftwareWindow,
     work: &Path,
     input: &Path,
     report: &Path,
 ) {
     let panel = window.global::<Investigation>();
+    window
+        .global::<Palette>()
+        .set_color_scheme(ColorScheme::Light);
     open(session, window, report);
+    snapshot(
+        window,
+        "cli-validation-on-open.ppm",
+        &pixels(window, platform),
+    );
     assert_source(window, 0, "Choose a file");
-    let selection = panel.get_result_detail();
+    assert_eq!(panel.get_result_verdict(), "Validate · Partial");
+    assert_eq!(panel.get_result_position(), "1 of 1");
+    let selection = panel.get_result_record();
     assert!(
         selection.contains("ivf/truncated-frame-payload"),
         "{selection}"
     );
-    assert!(selection.contains("File byte 72."), "{selection}");
+    assert!(panel.get_result_detail().contains("File byte 72."));
     let coverage = panel.get_result_summary();
     assert!(
         coverage.contains("Strict. Warnings fail validation."),
@@ -323,6 +334,7 @@ fn cli_results_open_in_the_compiled_investigation_panel() {
     validation_panel(
         &mut session,
         &window,
+        &platform,
         work,
         &truncated,
         &reports.join("validation.json"),
@@ -393,9 +405,9 @@ fn check_publication_failures(
     let panel = window.global::<Investigation>();
     assert!(!panel.get_status_problem());
     let summary = panel.get_result_summary();
-    assert!(
-        summary.starts_with("Validate · Infrastructure failure"),
-        "{summary}"
+    assert_eq!(
+        panel.get_result_verdict(),
+        "Validate · Infrastructure failure"
     );
     assert!(
         summary.contains("The CLI could not confirm that it installed the file."),
@@ -416,8 +428,11 @@ fn check_publication_failures(
     open(session, window, regression);
     assert!(!panel.get_status_problem());
     let summary = panel.get_result_summary();
+    assert_eq!(
+        panel.get_result_verdict(),
+        "Regress · Infrastructure failure"
+    );
     for text in [
-        "Regress · Infrastructure failure",
         "The CLI could not confirm that it installed the file.",
         "Recorded baseline decision: Metric regression.",
         "All · SSE 1 · 12288 samples",
@@ -426,7 +441,7 @@ fn check_publication_failures(
     }
     assert!(
         panel
-            .get_result_detail()
+            .get_result_record()
             .contains("Output A 1 · Output B 1")
     );
     assert_eq!(panel.get_result_notes().as_str(), "");
@@ -488,8 +503,8 @@ fn regression_panel(
     assert_source(window, 0, "Choose a file");
     assert_source(window, 1, "Choose a file");
     let policy = panel.get_result_summary();
+    assert_eq!(panel.get_result_verdict(), "Regress · Policy failed");
     for text in [
-        "Regress · Policy failed",
         "All rows. Whole streams. 2 measured. 2 rows, 2 pairs, 0 only A, 0 only B, 0 outside range.",
         "All · SSE 1 · 12288 samples",
         "PSNR 89.03 dB",
@@ -498,7 +513,8 @@ fn regression_panel(
         assert!(policy.contains(text), "{policy}");
     }
     let row = panel.get_result_detail();
-    assert!(row.contains("Output A 1 · Output B 1"), "{row}");
+    assert_eq!(panel.get_result_record(), "Output A 1 · Output B 1");
+    assert_eq!(panel.get_result_position(), "2 of 2");
     assert!(row.contains("Y · SSE 1 · 4096 samples"), "{row}");
 
     let evidence: TaskReport<MetricResult> = ok(serde_json::from_slice(&ok(fs::read(report))));
@@ -660,7 +676,7 @@ fn exercise_controls(session: &mut Session, window: &AppWindow, platform: &Minim
             session.investigation_input(input, Instant::now());
         }
         studio_app::render_investigation(window, session);
-        assert!(panel.get_result_detail().contains(expected));
+        assert_eq!(panel.get_result_record(), expected);
     }
 
     // Escape closes the popup from a result control. On reopen, typing

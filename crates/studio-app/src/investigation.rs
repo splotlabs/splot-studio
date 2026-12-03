@@ -286,7 +286,7 @@ impl Investigation {
     pub(crate) fn import(&mut self, result: Box<Imported>) {
         self.result = Some(result);
         self.generation = self.generation.wrapping_add(1);
-        self.say("Studio opened the CLI result.", false);
+        self.status = None;
     }
 
     /// The notes and bookmarks.

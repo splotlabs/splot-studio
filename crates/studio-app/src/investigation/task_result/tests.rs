@@ -162,7 +162,13 @@ fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
     let OpenFile::Result(imported) = read_open(&path)? else {
         return Err("not a task result".into());
     };
-    assert!(imported.detail().ends_with("File byte 3."));
+    assert!(
+        imported
+            .detail()
+            .ok_or("no selected record")?
+            .description
+            .ends_with("File byte 3.")
+    );
 
     json["result"]["outcome"]["validation"]["checked_obus"] = 1.into();
     json["result"]["outcome"]["validation"]["last_checked_obu_end"] = 3.into();
@@ -174,6 +180,8 @@ fn zero_checked_obus_without_an_end_keep_the_saved_finding() -> TestResult {
     assert!(
         imported
             .detail()
+            .ok_or("no selected record")?
+            .description
             .ends_with("File byte 3.\nExtended layer ID 5.")
     );
     Ok(())
@@ -215,7 +223,7 @@ fn validation_stops_show_the_recorded_limits() -> TestResult {
             return Err("not a task result".into());
         };
         let summary = imported.summary();
-        assert!(summary.starts_with("Validate · Partial"), "{summary}");
+        assert_eq!(imported.verdict(), "Validate · Partial");
         assert!(summary.contains(expected), "{summary}");
     }
     Ok(())
@@ -233,7 +241,13 @@ fn a_prefix_cannot_authorize_relink_and_a_copy_keeps_its_identity() -> TestResul
         return Err("not a task result".into());
     };
     assert!(imported.reference(0).is_none());
-    assert!(imported.detail().contains("File byte 3"));
+    assert!(
+        imported
+            .detail()
+            .ok_or("no selected record")?
+            .description
+            .contains("File byte 3")
+    );
 
     let expected = SourceDigest {
         sha256: SHA_ABC.into(),
@@ -279,7 +293,7 @@ fn cancelled_delivery_preserves_completed_coverage_without_a_pass() -> TestResul
         return Err("not a task result".into());
     };
     let summary = imported.summary();
-    assert!(summary.starts_with("Validate · Cancelled"), "{summary}");
+    assert_eq!(imported.verdict(), "Validate · Cancelled");
     assert!(
         summary.contains("Reached end of input. Checked 1 OBUs."),
         "{summary}"
@@ -350,16 +364,19 @@ fn publication_failure_keeps_historical_evidence_and_explains_installation() -> 
         };
 
         let summary = imported.summary();
-        assert!(
-            summary.starts_with("Validate · Infrastructure failure"),
-            "{summary}"
-        );
+        assert_eq!(imported.verdict(), "Validate · Infrastructure failure");
         assert!(summary.contains(message), "{summary}");
         assert!(
             summary.contains("Malformed input. Checked 1 OBUs."),
             "{summary}"
         );
-        assert!(imported.detail().contains("File byte 3."));
+        assert!(
+            imported
+                .detail()
+                .ok_or("no selected record")?
+                .description
+                .contains("File byte 3.")
+        );
 
         json["status"] = "partial".into();
         fs::write(&path, serde_json::to_vec(&json)?)?;
