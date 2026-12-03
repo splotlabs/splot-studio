@@ -854,6 +854,11 @@ impl Reader {
         self.file = None;
     }
 
+    #[cfg(test)]
+    pub(crate) const fn has_open_file(&self) -> bool {
+        self.file.is_some()
+    }
+
     /// Reopens the file for a request. Each used record still needs authentication.
     pub(crate) fn resume(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         if cancelled() {
