@@ -316,9 +316,13 @@ export component ExperimentPanel inherits Rectangle {
                         }
                         Caption {
                             text: Experiment.policy-name;
+                            accessible-role: text;
+                            accessible-label: self.text;
                         }
                         Caption {
                             text: Experiment.summary;
+                            accessible-role: text;
+                            accessible-label: self.text;
                             color: Tokens.text;
                             accessible-live-region: polite;
                         }
@@ -558,6 +562,8 @@ export component ExperimentPanel inherits Rectangle {
                         spacing: Tokens.space-2;
                         for line in Experiment.policy: Caption {
                             text: line;
+                            accessible-role: text;
+                            accessible-label: line;
                         }
                     }
                 }
