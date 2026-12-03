@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! The two repository checks that run inside `ci`.
+//! Source headers and dependency boundaries checked by `ci`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::run::{capture, capture_cargo, root};
+use crate::run::{capture, root};
 
 const HEADER: [&str; 2] = [
     "// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0",
@@ -74,8 +74,7 @@ struct Graph {
 }
 
 impl Graph {
-    fn parse(json: &str) -> Result<Self, String> {
-        let meta: Value = serde_json::from_str(json).map_err(|e| format!("bad metadata: {e}"))?;
+    fn parse(meta: &Value) -> Result<Self, String> {
         let strings =
             |value: &Value, key: &str| value.get(key).and_then(Value::as_str).map(str::to_owned);
         let mut names = HashMap::new();
@@ -132,10 +131,9 @@ impl Graph {
 }
 
 /// Enforces the crate boundaries from AGENTS.md on the resolved graph.
-pub fn dependency_direction() -> Result<(), String> {
+pub fn dependency_direction(metadata: &Value) -> Result<(), String> {
     println!("\n==> check: dependency direction");
-    let json = capture_cargo(&["metadata", "--format-version", "1", "--locked"])?;
-    let violations = violations(&Graph::parse(&json)?)?;
+    let violations = violations(&Graph::parse(metadata)?)?;
     if violations.is_empty() {
         println!("ok: dependency direction holds");
         Ok(())

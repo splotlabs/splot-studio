@@ -57,3 +57,9 @@ pub fn capture(program: impl Into<OsString>, args: &[&str]) -> Result<String, St
 pub fn capture_cargo(args: &[&str]) -> Result<String, String> {
     capture(cargo_path(), args)
 }
+
+/// Reads the workspace resolution without updating Cargo.lock.
+pub fn cargo_metadata() -> Result<serde_json::Value, String> {
+    let json = capture_cargo(&["metadata", "--format-version", "1", "--locked"])?;
+    serde_json::from_str(&json).map_err(|error| format!("Cannot read Cargo metadata. {error}"))
+}

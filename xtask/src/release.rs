@@ -9,15 +9,13 @@ use serde_json::{Value, json};
 
 use crate::package::{self, TARGETS, Target};
 pub(crate) use crate::release_contract::{MACOS_BUNDLE_ID, PACKAGE_ID};
-use crate::run::{capture, capture_cargo};
+use crate::run::{capture, cargo_metadata};
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// Confirm the workspace versions and require Cargo.lock to resolve as written.
 pub fn check_workspace() -> Result<(), String> {
     stable_version(VERSION)?;
-    let metadata = capture_cargo(&["metadata", "--format-version", "1", "--locked"])?;
-    let metadata: Value = serde_json::from_str(&metadata).map_err(|error| error.to_string())?;
-    check_versions(&metadata, VERSION)
+    check_versions(&cargo_metadata()?, VERSION)
 }
 
 fn check_versions(metadata: &Value, version: &str) -> Result<(), String> {
