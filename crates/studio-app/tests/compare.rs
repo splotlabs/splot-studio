@@ -1820,9 +1820,13 @@ fn changed_reference_during_import(
     let accepted = rig.session.compare().saved();
     let position = rig.session.compare_position();
 
+    rig.area().set_focus_viewer(true);
+    assert!(rig.area().get_focus_viewer());
     rig.picks.push_back(path.clone());
     rig.global().invoke_pick_reference();
     rig.settle("setup for the candidate", ANSWER_TIMEOUT, |_| true);
+    assert!(!rig.area().get_focus_viewer());
+    assert!(!rig.area().get_focus_viewer_available());
     rig.global().invoke_import_reference(true, 1, layout.into());
     for input in rig.inputs.borrow_mut().drain(..) {
         rig.session.compare_input(input, Instant::now());
@@ -1847,6 +1851,11 @@ fn changed_reference_during_import(
     }
     assert!(rig.session.compare().importing_reference());
     assert_eq!(rig.session.compare().saved(), accepted);
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.global().get_reference_importing());
+    assert!(!rig.area().get_focus_viewer());
+    assert_eq!(rig.global().get_state(), CompareState::Ready);
 
     bytes[0] ^= 1;
     fs::write(&path, &*bytes).unwrap_or_else(|e| unreachable!("{e}"));
@@ -1869,9 +1878,11 @@ fn changed_reference_during_import(
     rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
-/// Enters a layout in the compiled setup and submits it after Focus Viewer.
+/// Enters a layout in the compiled setup and checks that Focus Viewer stays unavailable.
 fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     assert!(rig.global().get_reference_setup() && rig.area().get_available());
+    assert!(!rig.area().get_focus_viewer());
+    assert!(!rig.area().get_focus_viewer_available());
     // Setup focuses the format. Select Raw planes and Before film grain.
     rig.press(Key::DownArrow);
     rig.press(Key::DownArrow);
@@ -1884,43 +1895,18 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
         grain: GrainPolicy::Skip,
         layout: layout.to_owned(),
     };
-    let mut before = None;
-
-    // Reach the toolbar toggle. Discard actions from intervening controls.
-    let entered = (0..30).any(|_| {
+    // Tab through the controls. The disabled Focus Viewer control must not enter focus mode.
+    for _ in 0..30 {
         rig.press(Key::Tab);
         rig.press(" ");
-        before = rig
-            .inputs
-            .borrow_mut()
-            .drain(..)
-            .find(|input| matches!(input, Input::ImportReference { .. }))
-            .or(before.take());
-        rig.area().get_focus_viewer()
-    });
-    assert!(entered, "Focus Viewer must be available by keyboard");
-    assert_eq!(before.as_ref(), Some(&expected), "before Focus Viewer");
-    rig.animate();
-    rig.press(Key::Escape);
-    rig.animate();
-    assert!(!rig.area().get_focus_viewer());
+        rig.inputs.borrow_mut().clear();
+        assert!(
+            !rig.area().get_focus_viewer(),
+            "Focus Viewer is disabled during setup"
+        );
+    }
     assert!(rig.global().get_reference_setup());
-
-    // Find View, the first toolbar control. Down Arrow leaves the Focus toggle alone.
-    let at_view = (0..30).any(|_| {
-        rig.back_to_pictures(Key::DownArrow)
-            .into_iter()
-            .any(|input| matches!(input, PictureInput::Mode(_)))
-    });
-    assert!(at_view, "The viewer toolbar must be available after Escape");
-
-    // Import follows View in keyboard order after the actions move right.
-    let submitted = rig.back(" ");
-    assert_eq!(submitted, [expected]);
-    submitted
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| unreachable!())
+    expected
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze
