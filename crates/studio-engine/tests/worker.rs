@@ -208,10 +208,10 @@ fn hello_round_trip() -> TestResult {
         .ok_or("missing encoder option identity")?;
     assert_eq!(identity.schema, OPTIONS_SCHEMA_VERSION);
     assert_eq!(identity.codec_revision, env!("SPLOT_CODEC_REVISION"));
-    assert!(include_str!("../../../Cargo.lock").contains(&format!(
-        "git+https://github.com/splotlabs/splot?branch=main#{}",
-        identity.codec_revision
-    )));
+    assert!(include_str!("../../../Cargo.lock").lines().any(|line| {
+        line.starts_with(r#"source = "git+https://github.com/splotlabs/splot?tag="#)
+            && line.ends_with(&format!("#{}\"", identity.codec_revision))
+    }));
     Ok(())
 }
 

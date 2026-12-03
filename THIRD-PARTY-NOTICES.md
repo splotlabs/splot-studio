@@ -28,7 +28,7 @@ is missing or not among the reviewed identifiers in `xtask/src/notices.rs`.
 | `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | studio-app (Windows) |
 | `tempfile` | 3.27.0 | MIT OR Apache-2.0 | studio-engine |
 | `directories` | 6.0.0 | MIT OR Apache-2.0 | studio-app |
-| `splot-encode`, `splot-decode`, `splot-validate`, `splot-core` | git `main`, commit in `Cargo.lock` | PolyForm-Noncommercial-1.0.0 (same owner) | studio-engine |
+| `splot-encode`, `splot-decode`, `splot-validate`, `splot-core`, `splot-recon` | Git release tag in `Cargo.toml`, commit in `Cargo.lock` | PolyForm-Noncommercial-1.0.0 (same owner) | studio-engine |
 
 ## Slint
 

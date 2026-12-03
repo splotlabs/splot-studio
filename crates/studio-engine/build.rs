@@ -4,6 +4,8 @@
 //! Records the exact encoder revision from the workspace lockfile, and
 //! limits where Windows looks for the DLLs that the executable imports.
 
+mod splot_source;
+
 use std::{env, fs, io};
 
 fn main() -> io::Result<()> {
@@ -24,18 +26,12 @@ fn main() -> io::Result<()> {
                 .any(|line| line == r#"name = "splot-encode""#)
         })
         .map(|package| {
-            package
-                .lines()
-                .find_map(|line| {
-                    line.strip_prefix(
-                        r#"source = "git+https://github.com/splotlabs/splot?branch=main#"#,
-                    )
-                })
-                .and_then(|source| source.strip_suffix('"'))
+            package.lines().find_map(|line| {
+                let source = line.strip_prefix("source = \"")?.strip_suffix('"')?;
+                splot_source::release(source).map(|(_, commit)| commit)
+            })
         });
-    let revision = revisions.next().flatten().filter(|revision| {
-        revision.len() == 40 && revision.bytes().all(|byte| byte.is_ascii_hexdigit())
-    });
+    let revision = revisions.next().flatten();
     match (revision, revisions.next()) {
         (Some(revision), None) => {
             println!("cargo:rustc-env=SPLOT_CODEC_REVISION={revision}");

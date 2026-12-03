@@ -1,7 +1,7 @@
 {
   "files": {
     "LICENSE.md": "32239086f11e4180f12eb068a033ce1ccd33be31c6a1a225cb4e6d14d48e223f",
-    "THIRD-PARTY-NOTICES.md": "b6853e177ba8c62071de730d231e7d9f17295558755b548e5177a3b0811246ee",
+    "THIRD-PARTY-NOTICES.md": "3af40ed6f24fbaa4af40969c762c913bcaa2c904178349e5e226c6c522859fbb",
     "global.json": "fb21e5c3c690bb880374ed4ec8517639d8e73fd887022142ae60897fa73e1893",
     "native/ffmpeg/build.sh": "f99ce8a237e73e1395c5cc45b5d9e14f79ee1361c546383d146d3f5ef12da195",
     "native/ffmpeg/versions.env": "a76fb6bfd02c4116ee4c12b06899f7f0162d15cfe8e78dca87ab5745ce0d4bc7",
@@ -33,5 +33,5 @@
     "xtask/src/notices.rs": "72cfad0ce0883dbae7e7ad58ee87926b91b5c210c8701cbcf63c731a2a0868bd",
     "xtask/src/package.rs": "388961c70abe300e9a7793e9554d5235b24962c097353c597a8010bfe09fcca8"
   },
-  "splot_revision": "baca5c1b57203b002f78c7c8f7519ead2a5ae783"
+  "splot_revision": "5ea5d95deb492aa632a39aecb81ce6be2b6c3f9c"
 }
