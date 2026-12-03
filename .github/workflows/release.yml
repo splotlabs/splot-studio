@@ -4,14 +4,18 @@
 name: stable release
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       verify-only:
         description: Check public delivery of the published tag.
         type: boolean
         default: false
+      producer-run-id:
+        description: Run ID of the Studio release tag workflow.
+        type: string
+      release-pr-number:
+        description: Pull request number from the Studio release tag workflow.
+        type: string
 
 permissions:
   contents: read
@@ -23,9 +27,13 @@ concurrency:
 
 jobs:
   identity:
-    if: ${{ github.event_name != 'workflow_dispatch' || !inputs.verify-only }}
+    if: ${{ !inputs.verify-only }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
     outputs:
       commit: ${{ steps.identity.outputs.commit }}
       previous: ${{ steps.identity.outputs.previous }}
@@ -43,8 +51,10 @@ jobs:
           RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
+          RELEASE_PRODUCER_RUN_ID: ${{ inputs.producer-run-id }}
+          RELEASE_PR_NUMBER: ${{ inputs.release-pr-number }}
           SPLOT_STUDIO_UPDATE_KEYS: ${{ vars.SPLOT_STUDIO_UPDATE_KEYS }}
-          RELEASE_TAG_DELETED: ${{ github.event.deleted == true }}
         run: python3 -B .github/scripts/stable_release.py identity
 
   full-ci:
@@ -187,13 +197,16 @@ jobs:
     timeout-minutes: 45
     environment: studio-publish-stable
     permissions:
+      actions: read
       contents: write
       issues: read
+      pull-requests: read
     steps:
       # actions/checkout v7.0.1
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.identity.outputs.commit }}
+          fetch-depth: 2
           persist-credentials: false
       # actions/download-artifact v8.0.1
       - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
@@ -208,12 +221,15 @@ jobs:
           RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}
+          RELEASE_PRODUCER_RUN_ID: ${{ inputs.producer-run-id }}
+          RELEASE_PR_NUMBER: ${{ inputs.release-pr-number }}
           SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
         run: python3 -B .github/scripts/stable_release.py publish
 
   public-delivery:
     needs: [identity, publish]
-    if: ${{ !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.verify-only) || needs.publish.result == 'success') }}
+    if: ${{ !cancelled() && (inputs.verify-only || needs.publish.result == 'success') }}
     runs-on: ubuntu-24.04
     # Five batches of three assets can use 730 seconds per batch.
     timeout-minutes: 90

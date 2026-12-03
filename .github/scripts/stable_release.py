@@ -28,6 +28,10 @@ INPUTS = TARGET / "release-inputs"
 SOURCES = TARGET / "release-sources"
 CANDIDATE = TARGET / "release-candidate"
 TAG_PATTERN = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+COMMIT_PATTERN = re.compile(r"[a-f0-9]{40}")
+GITHUB_ID_PATTERN = re.compile(r"[1-9][0-9]*")
+RELEASE_PRODUCER = ".github/workflows/release-plz-tag.yml"
+DISPATCH_JOB = "Dispatch stable release"
 ASSET_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 INSTALLER_SUFFIXES = {
     "linux-x86_64": ".AppImage",
@@ -104,12 +108,83 @@ def release_ref():
 
 def check_operator():
     owner = os.environ["RELEASE_OWNER"]
-    require(owner and owner == os.environ["RELEASE_ACTOR"] == os.environ["RELEASE_TRIGGERING_ACTOR"],
-            "The configured release owner must start this run.")
+    actor = os.environ["RELEASE_ACTOR"]
+    triggering_actor = os.environ["RELEASE_TRIGGERING_ACTOR"]
+    producer = os.environ.get("RELEASE_PRODUCER_RUN_ID", "")
+    pull_request = os.environ.get("RELEASE_PR_NUMBER", "")
+    require(owner, "Set the release owner.")
+    if owner == actor == triggering_actor and not producer and not pull_request:
+        return
+    require(
+        actor == "github-actions[bot]" and triggering_actor in (actor, owner)
+        and os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch",
+        "Use the release producer or start the workflow as the release owner.",
+    )
+    check_producer(producer, pull_request, head())
+
+
+def release_pr_matches(pull_request, commit):
+    app = os.environ.get("RELEASE_APP_SLUG", "")
+    return (
+        bool(app)
+        and pull_request["user"]["login"] == f"{app}[bot]"
+        and pull_request["user"]["type"] == "Bot"
+        and (pull_request["head"]["repo"] or {}).get("full_name") == REPOSITORY
+        and pull_request["head"]["ref"].startswith("release-plz-")
+        and pull_request["base"]["repo"]["full_name"] == REPOSITORY
+        and pull_request["base"]["ref"] == "main"
+        and pull_request["merge_commit_sha"] == commit
+        and bool(pull_request["merged_at"])
+    )
+
+
+def check_release_pr(number, commit):
+    require(GITHUB_ID_PATTERN.fullmatch(number), "Use a merged release PR number.")
+    require(COMMIT_PATTERN.fullmatch(commit), "Use the full release commit SHA.")
+    pull_request = api(f"{API}/pulls/{number}")
+    require(
+        pull_request["number"] == int(number)
+        and release_pr_matches(pull_request, commit)
+        and pull_request["merged"]
+        and (pull_request["merged_by"] or {}).get("login") == os.environ["RELEASE_OWNER"],
+        "Use a release PR from the configured App that the release owner squash-merged into main.",
+    )
+    parents = command("git", "show", "-s", "--format=%P", commit, timeout=20).split()
+    require(len(parents) == 1 and commit != pull_request["head"]["sha"],
+            "Use the squash commit from the merged release PR.")
+    return parents[0]
+
+
+def check_producer(run_id, pull_request, commit):
+    require(GITHUB_ID_PATTERN.fullmatch(run_id), "Supply the release producer run ID.")
+    run = api(f"{API}/actions/runs/{run_id}")
+    require(
+        run["id"] == int(run_id) and run["path"] == RELEASE_PRODUCER
+        and run["event"] == "push" and run["head_branch"] == "main"
+        and run["head_sha"] == commit
+        and (run["head_repository"] or {}).get("full_name") == REPOSITORY
+        and (run["status"] == "in_progress" or run["conclusion"] == "success"),
+        "Select the release producer run for this commit on main.",
+    )
+    job = api(f"{API}/actions/runs/{run_id}/jobs?filter=latest")["jobs"]
+    require(
+        any(record["name"] == DISPATCH_JOB
+            and (record["status"] == "in_progress" or record["conclusion"] == "success")
+            for record in job),
+        "Wait for the release producer to dispatch this commit.",
+    )
+    check_release_pr(pull_request, commit)
 
 
 def head():
     return command("git", "rev-parse", "HEAD", timeout=20)
+
+
+def check_main_commit(commit):
+    main = api(f"{API}/commits/main")["sha"]
+    relation = api(f"{API}/compare/{commit}...{main}")["status"]
+    require(relation in ("identical", "ahead"), "The release commit must be on main.")
+    require(not command("git", "status", "--porcelain", timeout=30), "Use a clean Studio checkout.")
 
 
 def check_commit(tag):
@@ -121,18 +196,14 @@ def check_commit(tag):
         tagged = api(f"{API}/git/tags/{tagged['sha']}")["object"]
     require(tagged["type"] == "commit" and commit == tagged["sha"],
             "The remote tag does not point to this commit.")
-    main = api(f"{API}/commits/main")["sha"]
-    relation = api(f"{API}/compare/{commit}...{main}")["status"]
-    require(relation in ("identical", "ahead"), "The release commit must be on main.")
-    require(not command("git", "status", "--porcelain", timeout=30), "Use a clean Studio checkout.")
+    check_main_commit(commit)
     return commit
 
 
 def identity():
-    check_operator()
-    require(os.environ["RELEASE_TAG_DELETED"] != "true", "The tag was deleted.")
     tag = release_ref()
     commit = check_commit(tag)
+    check_operator()
     release, previous = releases_for_tag(pages(f"{API}/releases"), tag)
     if release is not None:
         require(release["draft"] is True, "The tag already has a public release.")
