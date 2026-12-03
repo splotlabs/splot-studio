@@ -111,7 +111,9 @@ fn describe_failure(diagnostic: MetricDiagnostic) -> String {
         MetricDiagnostic::UnsupportedMeasurement => {
             "The measurement does not support this sample format.".into()
         }
-        MetricDiagnostic::RangeIncomplete => "Some requested rows are absent.".into(),
+        MetricDiagnostic::RangeIncomplete => {
+            "The engine could not measure the requested range.".into()
+        }
         MetricDiagnostic::MissingBaseline => "The baseline file is missing.".into(),
         MetricDiagnostic::InvalidBaseline => "Studio cannot read the baseline.".into(),
         MetricDiagnostic::BaselineCoverage => {
