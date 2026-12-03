@@ -44,6 +44,8 @@ export global Investigation {
     in property <bool> confirm-open;
     in property <string> result-verdict;
     in property <string> result-summary;
+    in property <string> result-policy;
+    in-out property <bool> result-policy-open;
     in property <string> result-build;
     in property <string> result-trust;
     in property <string> result-record;
@@ -78,6 +80,7 @@ export component InvestigationPanel inherits Rectangle {
 
     private property <int> open-generation: Investigation.generation;
     changed open-generation => {
+        Investigation.result-policy-open = false;
         if Investigation.result-verdict != "" {
             panel-focus.focus();
             viewport.content-y = 0px;
@@ -260,6 +263,29 @@ export component InvestigationPanel inherits Rectangle {
                                 text: Investigation.result-summary;
                                 font-weight: Tokens.weight-regular;
                                 wrap: word-wrap;
+                            }
+
+                            if Investigation.result-policy != "": HorizontalLayout {
+                                alignment: start;
+
+                                ActionButton {
+                                    compact: true;
+                                    text: Investigation.result-policy-open ? "Hide metric details" : "Show metric details";
+                                    description: "Native sample errors, domains and structural metric policy";
+                                    accessible-expandable: true;
+                                    accessible-expanded: Investigation.result-policy-open;
+                                    clicked => {
+                                        Investigation.result-policy-open = !Investigation.result-policy-open;
+                                    }
+                                }
+                            }
+
+                            if Investigation.result-policy-open && Investigation.result-policy != "": Label {
+                                text: Investigation.result-policy;
+                                accessible-role: text;
+                                accessible-label: self.text;
+                                font-weight: Tokens.weight-regular;
+                                wrap: char-wrap;
                             }
                         }
 
