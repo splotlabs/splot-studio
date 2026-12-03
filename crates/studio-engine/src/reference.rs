@@ -5,10 +5,12 @@
 
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mReader};
+use sha2::{Digest, Sha256};
+use splot_encode::y4m::{Y4mChromaSiting, Y4mColorRange, Y4mHeader, Y4mReader};
 use splot_encode::{ChromaSamplePosition, MAX_FRAME_DIMENSION};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::PictureFormat;
@@ -25,6 +27,8 @@ use crate::source::{self, FileChangeStamp};
 
 const MAX_HEADER_BYTES: u64 = 4097;
 const MAX_FRAME_BYTES: u64 = 64 * 1024 * 1024;
+// At most 2 MiB of record digests per open reference. Longer clips group records.
+const MAX_RECORD_GROUPS: u64 = 65_536;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
 
@@ -57,6 +61,7 @@ struct Geometry {
     row_bytes: [u64; 3],
     frame_bytes: u64,
     header_bytes: u64,
+    header_sha256: [u8; 32],
     marker: bool,
 }
 
@@ -99,6 +104,7 @@ impl Geometry {
             row_bytes,
             frame_bytes,
             header_bytes,
+            header_sha256: [0; 32],
             marker,
         })
     }
@@ -290,6 +296,30 @@ fn raw(
     Ok((domain, geometry, layout.frame_rate, size))
 }
 
+fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
+    // Y4mReader prefers C. Omit C from this parse to read the XYSCSS declaration.
+    let mut extension = line
+        .strip_suffix(b"\n")
+        .unwrap_or(line)
+        .split(|&byte| byte == b' ')
+        .filter(|tag| !tag.starts_with(b"C"))
+        .collect::<Vec<_>>()
+        .join(&b' ');
+    extension.push(b'\n');
+    let parsed = Y4mReader::new(extension.as_slice())?;
+    let alternative = parsed.header();
+    if (header.format, header.bit_depth, header.chroma_siting)
+        != (
+            alternative.format,
+            alternative.bit_depth,
+            alternative.chroma_siting,
+        )
+    {
+        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+    }
+    Ok(())
+}
+
 fn y4m(
     reader: &mut impl BufRead,
     grain: GrainPolicy,
@@ -332,7 +362,7 @@ fn y4m(
         .zip(extended)
         .is_some_and(|(c, x)| !c.eq_ignore_ascii_case(x))
     {
-        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+        check_y4m_extension(&line, header)?;
     }
     if header.interlace != 'p' {
         return Err(Error::Layout(
@@ -342,6 +372,9 @@ fn y4m(
     let (aspect_num, aspect_den) = header.aspect;
     if (aspect_num == 0) != (aspect_den == 0) {
         return Err(Error::Layout("The Y4M pixel aspect ratio is invalid."));
+    }
+    if aspect_num != aspect_den {
+        return Err(Error::Layout("Use a Y4M reference with square pixels."));
     }
     if range.is_some() && header.color_range.is_none() {
         return Err(Error::Layout(
@@ -371,11 +404,9 @@ fn y4m(
         film_grain: grain == GrainPolicy::Apply,
     };
     let (num, den) = header.frame_rate;
-    Ok((
-        domain,
-        Geometry::new(&domain, line.len() as u64, true, None)?,
-        Some(Rational { num, den }),
-    ))
+    let mut geometry = Geometry::new(&domain, line.len() as u64, true, None)?;
+    geometry.header_sha256 = Sha256::digest(&line).into();
+    Ok((domain, geometry, Some(Rational { num, den })))
 }
 
 /// Compares the producer's grain policy with the decoder output variant.
@@ -417,6 +448,27 @@ fn local_path(path: &Path) -> bool {
     path.is_absolute()
 }
 
+struct RecordDigests {
+    records_per_group: u64,
+    hashes: Vec<[u8; 32]>,
+}
+
+impl RecordDigests {
+    fn new(frames: u64) -> Self {
+        let records_per_group = frames.div_ceil(MAX_RECORD_GROUPS);
+        Self {
+            records_per_group,
+            hashes: Vec::new(),
+        }
+    }
+
+    fn range(&self, group: u64, frames: u64) -> Range<u64> {
+        let first = group * self.records_per_group;
+        let last = first + (frames - first).min(self.records_per_group);
+        first..last
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -426,6 +478,7 @@ pub(crate) struct Reader {
     digest: SourceDigest,
     domain: SampleDomain,
     geometry: Geometry,
+    records: RecordDigests,
     rate: Option<Rational>,
     frames: u64,
     row: Vec<u8>,
@@ -451,7 +504,7 @@ impl Reader {
             ReferenceFormat::Y4m => None,
         };
         let mut file = source::open_verified(&path).map_err(|error| {
-            if expected.is_some() {
+            if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
                 Error::Changed
             } else {
                 Error::Read(error)
@@ -484,15 +537,21 @@ impl Reader {
                 None => y4m(&mut buffer, reference.grain)?,
             };
             let frames = geometry.frames(fingerprint.len)?;
+            let mut records = RecordDigests::new(frames);
             let mut sent = Instant::now();
-            for ordinal in 0..frames {
-                geometry.read_record(&mut buffer, ordinal, &mut row, None, cancelled)?;
-                if sent.elapsed() >= Duration::from_millis(200) {
-                    progress(geometry.offset(ordinal + 1), fingerprint.len);
-                    sent = Instant::now();
+            for group in 0..frames.div_ceil(records.records_per_group) {
+                // This hash sees the same bytes as the full-file hash, after buffering.
+                let mut record = HashReader::new(&mut buffer);
+                for ordinal in records.range(group, frames) {
+                    geometry.read_record(&mut record, ordinal, &mut row, None, cancelled)?;
+                    if sent.elapsed() >= Duration::from_millis(200) {
+                        progress(geometry.offset(ordinal + 1), fingerprint.len);
+                        sent = Instant::now();
+                    }
                 }
+                records.hashes.push(record.finish_bytes().0);
             }
-            Ok((domain, geometry, rate, frames))
+            Ok((domain, geometry, records, rate, frames))
         })();
         let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
@@ -510,7 +569,7 @@ impl Reader {
         if expected.is_some_and(|(_, want)| *want != digest) {
             return Err(Error::Changed);
         }
-        let (domain, geometry, rate, frames) = parsed?;
+        let (domain, geometry, records, rate, frames) = parsed?;
         if digest.bytes != fingerprint.len {
             return Err(Error::Changed);
         }
@@ -523,6 +582,7 @@ impl Reader {
             digest,
             domain,
             geometry,
+            records,
             rate,
             frames,
             row,
@@ -569,37 +629,26 @@ impl Reader {
         self.file = None;
     }
 
-    /// Verifies the reopened file before the worker uses cached samples.
-    pub(crate) fn resume(
-        &mut self,
-        reference: &ExternalReference,
-        cancelled: &dyn Fn() -> bool,
-        progress: &mut dyn FnMut(u64, u64),
-    ) -> Result<(), Error> {
-        if self.file.is_some() {
-            return self.unchanged();
-        }
+    /// Reopens the file for a request. Each used record still needs authentication.
+    pub(crate) fn resume(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        // Unix supplies a change time independent of the modification time.
-        // Use the full digest when the file system cannot prove continuity.
-        #[cfg(unix)]
-        if let Ok(file) = source::open_verified(&self.path)
-            && FileId::of_file(&file, &self.path).is_ok_and(|id| id == self.id)
-            && source::still_verified(&self.path, &self.id, self.fingerprint, &file, self.stamp)
-                .is_ok()
-        {
+        if self.file.is_none() {
+            let file = source::open_verified(&self.path).map_err(|error| {
+                if error.kind() == io::ErrorKind::NotFound {
+                    Error::Changed
+                } else {
+                    Error::Read(error)
+                }
+            })?;
+            if FileId::of_file(&file, &self.path)? != self.id {
+                return Err(Error::Changed);
+            }
             self.file = Some(file);
-            return Ok(());
         }
-        *self = Self::open(
-            reference,
-            Some((self.fingerprint, &self.digest)),
-            cancelled,
-            progress,
-        )?;
-        Ok(())
+        self.unchanged()?;
+        self.verify_header(cancelled)
     }
 
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
@@ -613,32 +662,113 @@ impl Reader {
         .map_err(|_| Error::Changed)
     }
 
+    fn verify_header(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
+        let len = self.geometry.header_bytes;
+        if len == 0 {
+            return Ok(());
+        }
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(0))?;
+        let mut hashed = HashReader::new(Checked::new(file.take(len), cancelled));
+        let read = io::copy(&mut hashed, &mut io::sink());
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        read?;
+        if hashed.finish_bytes() != (self.geometry.header_sha256, len) {
+            return Err(Error::Changed);
+        }
+        Ok(())
+    }
+
+    /// Checks the byte range that authorizes a cached picture or sample.
+    pub(crate) fn verify_record(
+        &mut self,
+        ordinal: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        self.read_group(ordinal, None, cancelled)
+    }
+
+    fn read_group(
+        &mut self,
+        ordinal: u64,
+        output: Option<&mut [Vec<u16>; 3]>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), Error> {
+        if ordinal >= self.frames {
+            return Err(Error::Ordinal(ordinal));
+        }
+        self.unchanged()?;
+        self.verify_header(cancelled)?;
+        let group = ordinal / self.records.records_per_group;
+        let range = self.records.range(group, self.frames);
+        let width = self.geometry.record_bytes();
+        let length = width * (range.end - range.start);
+        let file = self.file.as_mut().ok_or(Error::Changed)?;
+        file.seek(SeekFrom::Start(self.geometry.offset(range.start)))?;
+        let mut hashed =
+            HashReader::new(BufReader::new(Checked::new(file.take(length), cancelled)));
+        let parsed = if let Some(output) = output {
+            let prefix = width * (ordinal - range.start);
+            io::copy(&mut (&mut hashed).take(prefix), &mut io::sink())
+                .map_err(Error::Read)
+                .and_then(|_| {
+                    self.geometry.read_record(
+                        &mut hashed,
+                        ordinal,
+                        &mut self.row,
+                        Some(output),
+                        cancelled,
+                    )
+                })
+        } else {
+            Ok(())
+        };
+        let rest = io::copy(&mut hashed, &mut io::sink());
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        let found = hashed.finish_bytes();
+        self.unchanged()?;
+        rest?;
+        // A changed record can also fail parsing. Report the identity failure first.
+        let index = usize::try_from(group).map_err(|_| Error::Changed)?;
+        let hash = self.records.hashes.get(index).ok_or(Error::Changed)?;
+        if found != (*hash, length) {
+            return Err(Error::Changed);
+        }
+        parsed
+    }
+
     pub(crate) fn read_at(
         &mut self,
         ordinal: u64,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<[Vec<u16>; 3], Error> {
-        if ordinal >= self.frames {
-            return Err(Error::Ordinal(ordinal));
-        }
+        let mut planes = std::array::from_fn(|_| Vec::new());
+        self.read_group(ordinal, Some(&mut planes), cancelled)?;
+        Ok(planes)
+    }
+
+    /// Checks every byte before a measurement or scan publishes trusted evidence.
+    pub(crate) fn verify_contents(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
         self.unchanged()?;
         let file = self.file.as_mut().ok_or(Error::Changed)?;
-        file.seek(SeekFrom::Start(self.geometry.offset(ordinal)))?;
-        let mut reader = BufReader::new(Checked::new(file, cancelled));
-        let mut planes = std::array::from_fn(|_| Vec::new());
-        let outcome = self.geometry.read_record(
-            &mut reader,
-            ordinal,
-            &mut self.row,
-            Some(&mut planes),
-            cancelled,
-        );
+        file.seek(SeekFrom::Start(0))?;
+        let length = self.fingerprint.len;
+        let mut hashed = HashReader::new(Checked::new(file.take(length), cancelled));
+        let read = io::copy(&mut hashed, &mut io::sink());
         if cancelled() {
             return Err(Error::Cancelled);
         }
+        let digest = hashed.finish();
         self.unchanged()?;
-        outcome?;
-        Ok(planes)
+        read?;
+        if digest != self.digest {
+            return Err(Error::Changed);
+        }
+        Ok(())
     }
 }
 
@@ -674,6 +804,11 @@ mod tests {
             "W2 H2 F24:1 It C420",
             "W2 H2 F24:1 Ip C420 C444",
             "W2 H2 F24:1 Ip C420 XYSCSS=420P10",
+            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420P8",
+            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420MPEG2",
+            "W2 H2 F24:1 Ip C420 XYSCSS=422P8",
+            "W2 H2 F24:1 Ip A8:9 C420",
+            "W2 H2 F24:1 Ip A0:1 C420",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=FULL XCOLORRANGE=LIMITED",
             "W2 H2 F24:1 Ip C420 XCOLORRANGE=UNKNOWN",
             "W2 H2 F24:1 Ip C420paldv",
@@ -691,6 +826,9 @@ mod tests {
             ("XYSCSS=420JPEG", Some((1, 1))),
             ("C420mpeg2", Some((0, 0))),
             ("C420", None),
+            ("A0:0 C420 XYSCSS=420P8", None),
+            ("A2:2 XYSCSS=420P8 C420", None),
+            ("Cmono XYSCSS=MONO8", None),
             ("C420p10", None),
         ] {
             let header = format!("YUV4MPEG2 W2 H2 F30000:1001 Ip {tags}\n");
@@ -788,6 +926,87 @@ mod tests {
         Ok(())
     }
 
+    // Refresh the metadata guard to model a write that the operating system did
+    // not report. Keep the digests of the original bytes.
+    fn replace_bytes(
+        reader: &mut Reader,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+
+        reader.release();
+        let before = std::fs::metadata(&reader.path)?.modified()?;
+        let mut writer = File::options().write(true).open(&reader.path)?;
+        writer.seek(SeekFrom::Start(offset))?;
+        writer.write_all(bytes)?;
+        writer.set_modified(before)?;
+        drop(writer);
+        reader.stamp = FileChangeStamp::of(&std::fs::metadata(&reader.path)?);
+        Ok(())
+    }
+
+    #[test]
+    fn authenticates_the_selected_group_and_checks_the_full_file_on_request()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("grouped.yuv");
+        let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        layout.frames = MAX_RECORD_GROUPS + 1;
+        File::create_new(&path)?.set_len(layout.frames * layout.frame_bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert_eq!(reader.records.records_per_group, 2);
+        assert!(reader.records.hashes.len() as u64 <= MAX_RECORD_GROUPS);
+        assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
+
+        replace_bytes(&mut reader, 16, &[1])?;
+        reader.resume(&|| false)?;
+        // Frame 2 belongs to another group. A warm frame 0 uses only its own group.
+        reader.verify_record(0, &|| false)?;
+        assert_eq!(reader.read_at(0, &|| false)?[0], [0; 3]);
+        assert!(matches!(
+            reader.verify_contents(&|| false),
+            Err(Error::Changed)
+        ));
+
+        // Frame 1 is in the same group as frame 0. Both cache and decode checks must fail.
+        replace_bytes(&mut reader, 8, &[1])?;
+        reader.resume(&|| false)?;
+        assert!(matches!(
+            reader.verify_record(0, &|| false),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(reader.read_at(0, &|| false), Err(Error::Changed)));
+        Ok(())
+    }
+
+    #[test]
+    fn changed_y4m_header_rejects_reuse_with_unchanged_frame_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let before = b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\x00\x00\x00\x00\x00\x00";
+        std::fs::write(&path, before)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let rate = before
+            .windows(5)
+            .position(|bytes| bytes == b"F24:1")
+            .ok_or("Find the F tag.")?;
+        replace_bytes(&mut reader, u64::try_from(rate)?, b"F25:1")?;
+        assert!(matches!(reader.resume(&|| false), Err(Error::Changed)));
+        Ok(())
+    }
+
     #[test]
     fn rejects_raw_descriptor_errors_without_hashing_an_expected_file()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -847,6 +1066,40 @@ mod tests {
             SourceFingerprint::of(&std::fs::metadata(&path)?),
             facts.fingerprint
         );
+        assert!(matches!(
+            Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
+            Err(Error::Changed)
+        ));
+        Ok(())
+    }
+
+    #[test]
+    fn an_expected_reference_distinguishes_unreadable_from_missing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let expected = Some((facts.fingerprint, digest));
+        #[cfg(windows)]
+        {
+            let producer = File::options().write(true).open(&path)?;
+            let refused = Reader::open(&reference, expected, &|| false, &mut |_, _| {});
+            assert!(matches!(refused, Err(Error::Read(_))));
+            drop(producer);
+            let actual = Reader::open(&reference, expected, &|| false, &mut |_, _| {})?.facts();
+            assert_eq!(actual, facts);
+        }
+        std::fs::remove_file(&path)?;
         assert!(matches!(
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)

@@ -556,10 +556,15 @@ impl<R> HashReader<R> {
     }
 
     pub(crate) fn finish(self) -> SourceDigest {
+        let (hash, bytes) = self.finish_bytes();
         SourceDigest {
-            sha256: crate::artifact::hex(&self.hash.finalize()),
-            bytes: self.bytes,
+            sha256: crate::artifact::hex(&hash),
+            bytes,
         }
+    }
+
+    pub(crate) fn finish_bytes(self) -> ([u8; 32], u64) {
+        (self.hash.finalize().into(), self.bytes)
     }
 }
 

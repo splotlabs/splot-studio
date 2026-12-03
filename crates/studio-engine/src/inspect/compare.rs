@@ -21,7 +21,9 @@ use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::{
     Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
 };
-use studio_domain::job::{FailureCode, Rational, SourceFacts, SourceFingerprint, WirePath};
+use studio_domain::job::{
+    FailureCode, Rational, SourceFacts, SourceFingerprint, SourceReader, WirePath,
+};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::Event;
@@ -32,10 +34,9 @@ use super::identity::multiple_temporal_units;
 use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
-use crate::output::FileId;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
-use crate::source::{self, FileChangeStamp, Selection};
+use crate::source::{self, Selection, Source};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -96,6 +97,9 @@ fn describe_source(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
+    if cancelled() {
+        return Err(cancelled_read());
+    }
     let path = source
         .path
         .to_path_buf()
@@ -104,71 +108,59 @@ fn describe_source(
         fingerprint: Some(source.fingerprint),
         video_stream: Some(source.video_stream),
     };
-    match source::open(&path, selection) {
-        Ok(opened) => {
-            let mut facts = source_facts(&opened.facts);
-            facts.digest = Some(source_digest(
-                &path,
-                facts.fingerprint,
-                cancelled,
-                progress,
-            )?);
-            opened.unchanged().map_err(|_| source_changed())?;
-            Ok(facts)
-        }
-        Err(Stop::Cancelled) => Err(cancelled_read()),
-        Err(Stop::Failed(failure)) => Err(Refusal::new(
+    let opened = source::open_comparison(&path, selection, None).map_err(source_refusal)?;
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    let mut facts = source_facts(&opened.facts);
+    // The media adapter opens by path. Its decoded frames cannot carry the
+    // digest of a different native file handle.
+    if opened.facts.reader == SourceReader::Y4m {
+        facts.digest = Some(source_digest(&opened, cancelled, progress)?);
+    }
+    Ok(facts)
+}
+
+fn source_refusal(stop: Stop) -> Refusal {
+    match stop {
+        Stop::Cancelled => cancelled_read(),
+        Stop::Failed(failure) => Refusal::new(
             match failure.code {
                 FailureCode::SourceChanged => AnalysisFailure::SourceChanged,
                 FailureCode::InvalidSource => AnalysisFailure::Io,
                 _ => AnalysisFailure::Unsupported,
             },
             failure.message,
-        )),
+        ),
     }
-}
-
-fn source_changed() -> Refusal {
-    Refusal::new(
-        AnalysisFailure::SourceChanged,
-        "The source changed while Studio read it.",
-    )
 }
 
 fn source_digest(
-    path: &std::path::Path,
-    expected: SourceFingerprint,
+    source: &Source,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SourceDigest, Refusal> {
-    let file = source::open_verified(path).map_err(|_| source_changed())?;
-    let metadata = file.metadata().map_err(|_| source_changed())?;
-    if !metadata.is_file() || SourceFingerprint::of(&metadata) != expected {
-        return Err(source_changed());
-    }
-    let id = FileId::of_file(&file, path).map_err(|_| source_changed())?;
-    let stamp = FileChangeStamp::of(&metadata);
-    let mut hashed = HashReader::new(Reported {
-        inner: Checked::new((&file).take(expected.len), cancelled),
-        read: 0,
-        total: expected.len,
-        sent: Instant::now(),
-        progress,
+    let len = source.facts.fingerprint.len;
+    let digest = source.read_verified(|file| {
+        let mut hashed = HashReader::new(Reported {
+            inner: Checked::new(file.take(len), cancelled),
+            read: 0,
+            total: len,
+            sent: Instant::now(),
+            progress,
+        });
+        io::copy(&mut hashed, &mut io::sink())?;
+        Ok(hashed.finish())
     });
-    let copied = std::io::copy(&mut hashed, &mut std::io::sink());
     if cancelled() {
         return Err(cancelled_read());
     }
-    let digest = hashed.finish();
-    source::still_verified(path, &id, expected, &file, stamp).map_err(|_| source_changed())?;
-    copied.map_err(|error| {
-        Refusal::new(
-            AnalysisFailure::Io,
-            format!("Cannot read the source. {error}"),
-        )
-    })?;
-    if digest.bytes != expected.len {
-        return Err(source_changed());
+    let digest = digest.map_err(source_refusal)?;
+    if digest.bytes != len {
+        return Err(Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "The source changed while Studio read it.",
+        ));
     }
     Ok(digest)
 }
@@ -179,24 +171,28 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
         fingerprint: facts.fingerprint,
         digest: None,
         outputs: facts.frame_count,
-        domain: Some(SampleDomain {
-            width: facts.width,
-            height: facts.height,
-            bit_depth: facts.bit_depth,
-            chroma: facts.chroma,
-            primaries: facts.color.primaries,
-            transfer: facts.color.transfer,
-            matrix: facts.color.matrix,
-            full_range: facts.color.full_range,
-            // The code the encoder signals for this siting, for both fields.
-            chroma_position: facts.color.chroma_siting.map(|siting| {
-                let code = chroma_position(siting) as u32;
-                (code, code)
-            }),
-            film_grain: false,
-        }),
+        domain: Some(source_domain(facts)),
         clock: Clock::constant(facts.frame_rate),
         operating_points: Vec::new(),
+    }
+}
+
+pub(super) fn source_domain(facts: &SourceFacts) -> SampleDomain {
+    SampleDomain {
+        width: facts.width,
+        height: facts.height,
+        bit_depth: facts.bit_depth,
+        chroma: facts.chroma,
+        primaries: facts.color.primaries,
+        transfer: facts.color.transfer,
+        matrix: facts.color.matrix,
+        full_range: facts.color.full_range,
+        // The code the encoder signals for this siting, for both fields.
+        chroma_position: facts.color.chroma_siting.map(|siting| {
+            let code = chroma_position(siting) as u32;
+            (code, code)
+        }),
+        film_grain: false,
     }
 }
 

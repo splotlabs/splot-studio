@@ -101,6 +101,7 @@ pub struct Source {
     pub content: ContentDescription,
     path: PathBuf,
     identity_file: File,
+    stamp: FileChangeStamp,
     frames: Frames,
     /// The index of the frame [`Self::read_frame`] returns next.
     position: u64,
@@ -109,7 +110,13 @@ pub struct Source {
 }
 
 /// The source of a probed media file, before decoding starts.
-fn media_source(probed: Probed, id: FileId, path: &Path, identity_file: File) -> Source {
+fn media_source(
+    probed: Probed,
+    id: FileId,
+    path: &Path,
+    identity_file: File,
+    stamp: FileChangeStamp,
+) -> Source {
     Source {
         header: probed.header,
         facts: probed.facts.clone(),
@@ -118,6 +125,7 @@ fn media_source(probed: Probed, id: FileId, path: &Path, identity_file: File) ->
         content: probed.content,
         path: path.to_path_buf(),
         identity_file,
+        stamp,
         frames: Frames::Media {
             probed: Box::new(probed),
             decoding: None,
@@ -167,20 +175,54 @@ struct Decoding {
 /// [`FailureCode::UnsupportedSource`], [`FailureCode::TooLarge`],
 /// [`FailureCode::SourceChanged`] or [`FailureCode::MediaToolMissing`].
 pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
-    let inspect_error = |e| invalid(format!("cannot inspect the source: {e}"));
-    let not_a_file = || invalid("the source is not a regular file");
-    // Before opening: opening a FIFO waits for a writer.
-    if !std::fs::metadata(path).map_err(inspect_error)?.is_file() {
-        return Err(not_a_file());
-    }
+    check_regular_path(path)?;
     let file = read_options()
         .open(path)
-        .map_err(|e| invalid(format!("cannot open the source: {e}")))?;
-    // The file opened, in case the path changed after the check.
-    let metadata = file.metadata().map_err(inspect_error)?;
+        .map_err(|e| invalid(format!("Cannot open the source. {e}")))?;
+    open_file(path, selection, file, false)
+}
+
+fn check_regular_path(path: &Path) -> Result<(), Stop> {
+    // Check before opening because some file types can wait for a writer.
+    let metadata = std::fs::metadata(path)
+        .map_err(|error| invalid(format!("Cannot inspect the source. {error}")))?;
     if !metadata.is_file() {
-        return Err(not_a_file());
+        return Err(invalid("Select a regular source file."));
     }
+    Ok(())
+}
+
+/// Opens a comparison source. For a verified sample read, reuse the file
+/// already held for hashing and restrict the reader to native Y4M.
+pub(crate) fn open_comparison(
+    path: &Path,
+    selection: Selection,
+    verified: Option<&File>,
+) -> Result<Source, Stop> {
+    if verified.is_none() {
+        check_regular_path(path)?;
+    }
+    let file = verified
+        .map_or_else(|| open_verified(path), File::try_clone)
+        .map_err(|e| invalid(format!("Cannot open the source. {e}")))?;
+    let source = open_file(path, selection, file, verified.is_some())?;
+    source.check_verified()?;
+    Ok(source)
+}
+
+fn open_file(
+    path: &Path,
+    selection: Selection,
+    mut file: File,
+    native_only: bool,
+) -> Result<Source, Stop> {
+    let metadata = file
+        .metadata()
+        .map_err(|e| invalid(format!("Cannot inspect the source. {e}")))?;
+    if !metadata.is_file() {
+        return Err(invalid("Select a regular source file."));
+    }
+    let stamp = FileChangeStamp::of(&metadata);
     let id = FileId::of_file(&file, path)
         .map_err(|e| invalid(format!("cannot identify the source: {e}")))?;
     let fingerprint = SourceFingerprint::of(&metadata);
@@ -193,6 +235,10 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
     if metadata.len() == 0 {
         return Err(invalid("the source is empty"));
     }
+    if native_only {
+        file.rewind()
+            .map_err(|error| invalid(format!("Cannot read the source. {error}")))?;
+    }
     // A second handle for reopening at any frame (it shares the cursor,
     // which every reopening sets).
     let identity_file = file
@@ -204,9 +250,14 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
         .map_err(|e| invalid(format!("cannot read the source: {e}")))?
         .starts_with(SIGNATURE);
     if !starts_y4m {
+        if native_only {
+            return Err(unsupported(
+                "A verified compare scan requires a native Y4M encode source.",
+            ));
+        }
         let tool = media::tool()?;
         let probed = media::probe::probe(tool, path, fingerprint, selection.video_stream)?;
-        return Ok(media_source(probed, id, path, identity_file));
+        return Ok(media_source(probed, id, path, identity_file, stamp));
     }
     if selection.video_stream.is_some_and(|stream| stream != 0) {
         return Err(unsupported("a Y4M file has one video stream, stream 0"));
@@ -261,6 +312,7 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
         content,
         path: path.to_path_buf(),
         identity_file,
+        stamp,
         frames: Frames::Y4m(reader),
         position: 0,
         seek: Some(seek),
@@ -466,6 +518,33 @@ impl Source {
     /// [`FailureCode::SourceChanged`].
     pub fn unchanged(&self) -> Result<(), Stop> {
         still_the_same(&self.path, &self.id, self.facts.fingerprint)
+    }
+
+    pub(crate) fn check_verified(&self) -> Result<(), Stop> {
+        still_verified(
+            &self.path,
+            &self.id,
+            self.facts.fingerprint,
+            &self.identity_file,
+            self.stamp,
+        )
+    }
+
+    /// Reads the actual native source file from its first byte, then restores
+    /// the cursor shared with the frame reader.
+    pub(crate) fn read_verified<T>(
+        &self,
+        read: impl FnOnce(&File) -> io::Result<T>,
+    ) -> Result<T, Stop> {
+        self.check_verified()?;
+        let read_error = |e| invalid(format!("Cannot read the source. {e}"));
+        let mut file = &self.identity_file;
+        let position = file.stream_position().map_err(read_error)?;
+        file.rewind().map_err(read_error)?;
+        let result = read(file);
+        file.seek(SeekFrom::Start(position)).map_err(read_error)?;
+        self.check_verified()?;
+        result.map_err(read_error)
     }
 
     /// Hash the file already opened. Restore the shared cursor before the

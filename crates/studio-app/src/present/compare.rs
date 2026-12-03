@@ -13,7 +13,7 @@ use studio_domain::compare::{
     EncodeProvenance, ExternalReference, MAX_OPERATING_POINTS, Mapping, Reference, ReferenceFormat,
     SampleDomain, Segment, Side, SideFacts, StreamInput,
 };
-use studio_domain::job::{Rational, WirePath};
+use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 
@@ -442,6 +442,12 @@ fn reference_side(reference: &ExternalReference, facts: Option<(&SideFacts, u64)
             ..domain
         });
         lines.extend(domain_lines(domain.as_ref()));
+        if domain.is_some_and(|domain| {
+            matches!(domain.chroma, ChromaLayout::Yuv420 | ChromaLayout::Yuv422)
+                && domain.chroma_position.is_none()
+        }) {
+            lines.push("Chroma sample position: not declared".into());
+        }
         lines.push(format!(
             "{} · {}",
             pictures(outputs),

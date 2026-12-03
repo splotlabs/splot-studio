@@ -1596,6 +1596,66 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    mismatched_reference_stays_viewable(rig, scratch, layout, &bytes);
+}
+
+/// A valid raw file with another bit depth remains available for visual inspection.
+fn mismatched_reference_stays_viewable(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    layout: &str,
+    bytes: &[u8],
+) {
+    use studio_domain::compare::{RawReferenceLayout, ReferenceEndianness};
+    use studio_domain::job::Rational;
+
+    let path = scratch.media("reference-10bit.yuv");
+    let samples: Vec<_> = bytes
+        .iter()
+        .flat_map(|&sample| (u16::from(sample) * 4).to_le_bytes())
+        .collect();
+    fs::write(&path, samples).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut layout: RawReferenceLayout =
+        serde_json::from_str(layout).unwrap_or_else(|e| unreachable!("{e}"));
+    layout.sample_format.bit_depth = 10;
+    layout.storage_bits = 16;
+    layout.endianness = ReferenceEndianness::Little;
+    layout.frame_bytes *= 2;
+    layout.frame_rate = Some(Rational { num: 25, den: 1 });
+    for plane in &mut layout.planes {
+        plane.row_bytes *= 2;
+    }
+    let layout = serde_json::to_string(&layout).unwrap_or_else(|e| unreachable!("{e}"));
+
+    rig.picks.push_back(path);
+    rig.global().invoke_pick_reference();
+    rig.settle("10-bit reference setup", ANSWER_TIMEOUT, |_| true);
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    rig.compared("10-bit reference with an 8-bit result");
+    assert_eq!(
+        rig.session().compatibility(),
+        Compatibility::Refused {
+            reasons: vec![DomainMismatch::Differs(DomainProperty::BitDepth)]
+        }
+    );
+
+    let view = rig.pictured(
+        "side-by-side pictures with different depths",
+        &[
+            PictureInput::Mode(1),
+            PictureInput::Zoom(0),
+            PictureInput::Surface(1),
+        ],
+    );
+    assert!(view.panes.iter().all(|pane| pane.pixels.is_some()));
+    assert!(!view.modes.contains(&"Difference"));
+
+    studio_app::render_metrics(&rig.window, rig.session.compare(), rig.session.metrics());
+    let metrics = rig.window.global::<studio_app::QualityMetrics>();
+    assert!(!metrics.get_can_measure());
+    rig.session
+        .metrics_input(studio_app::metrics::Input::Measure);
+    assert!(!rig.session.measuring() && rig.session.metrics().measurement().is_none());
 }
 
 /// Stops the first import through its compiled control before delivering worker answers.

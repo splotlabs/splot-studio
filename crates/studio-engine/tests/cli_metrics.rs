@@ -128,6 +128,7 @@ fn native_mse_psnr_and_unmatched_coverage_at_both_depths() -> TestResult {
                 a: 1,
                 b: 1,
                 sse: [u64::from(sse != 0), 0, 0],
+                structural: None,
             };
             assert_eq!(
                 rows,
@@ -135,7 +136,8 @@ fn native_mse_psnr_and_unmatched_coverage_at_both_depths() -> TestResult {
                     MetricRow {
                         a: 0,
                         b: 0,
-                        sse: [0; 3]
+                        sse: [0; 3],
+                        structural: None,
                     },
                     last
                 ]

@@ -87,6 +87,15 @@ fn scan(
         cancelled,
         &mut verifying,
     )?;
+    if matches!(
+        identity.a.input,
+        studio_domain::compare::DescribeInput::Source { .. }
+    ) && a.digest.is_none()
+    {
+        return Err(refused(
+            studio_domain::compare::metrics::MetricRefusal::UnverifiedSource,
+        ));
+    }
     let b = if identity.b.input == identity.a.input {
         a.clone()
     } else {
@@ -128,7 +137,7 @@ fn scan(
             }
             Ok(first.is_none())
         },
-    )?;
+    )??;
     let outcome = match first {
         Some(sample) => ScanOutcome::FirstMismatch { sample },
         None if metrics.coverage.only_a != 0 || metrics.coverage.only_b != 0 => {

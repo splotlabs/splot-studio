@@ -39,7 +39,12 @@ impl ScanRequest {
         {
             return Err(MetricRefusal::TooManyPairs);
         }
-        let metrics = MetricRequest::of_mapping(session, MetricRange::All)?;
+        let metrics = MetricRequest::of_mapping(session, MetricRange::All, None)?;
+        if matches!(metrics.identity.a.input, DescribeInput::Source { .. })
+            && !has_digest(&metrics.identity.a)
+        {
+            return Err(MetricRefusal::UnverifiedSource);
+        }
         if !has_digest(&metrics.identity.a) || !has_digest(&metrics.identity.b) {
             return Err(MetricRefusal::Unresolved);
         }
@@ -59,6 +64,8 @@ impl ScanRequest {
         let identity = &metrics.identity;
         let coverage = metrics.coverage;
         if metrics.range != MetricRange::All
+            || metrics.structural.is_some()
+            || metrics.structural.is_some()
             || !valid_coverage(coverage)
             || !has_digest(&identity.a)
             || !has_digest(&identity.b)
