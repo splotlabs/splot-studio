@@ -175,16 +175,22 @@ impl FileId {
 /// cannot be created.
 pub fn prepare(destination: &Path, source: &FileId) -> Result<NamedTempFile, Stop> {
     check_destination(destination, source)?;
-    temporary(destination)
+    temporary(destination, false)
 }
 
 /// Starts a no-clobber transaction when there is no verified source identity.
 pub(crate) fn prepare_new(destination: &Path) -> Result<NamedTempFile, Stop> {
     check_absent(destination)?;
-    temporary(destination)
+    temporary(destination, false)
 }
 
-fn temporary(destination: &Path) -> Result<NamedTempFile, Stop> {
+/// Starts a no-clobber transaction with owner-only permissions on Unix.
+pub(crate) fn prepare_private(destination: &Path) -> Result<NamedTempFile, Stop> {
+    check_absent(destination)?;
+    temporary(destination, true)
+}
+
+fn temporary(destination: &Path, owner_only: bool) -> Result<NamedTempFile, Stop> {
     let name = destination
         .file_name()
         .ok_or_else(|| output("the destination has no file name"))?;
@@ -195,12 +201,14 @@ fn temporary(destination: &Path) -> Result<NamedTempFile, Stop> {
     let prefix = studio_domain::job::partial_prefix(name);
     let mut builder = tempfile::Builder::new();
     builder.prefix(&prefix).suffix(".partial");
-    // The published file gets the usual umask-limited mode, not 0600.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        builder.permissions(fs::Permissions::from_mode(0o666));
+        let mode = if owner_only { 0o600 } else { 0o666 };
+        builder.permissions(fs::Permissions::from_mode(mode));
     }
+    #[cfg(not(unix))]
+    let _ = owner_only;
     builder.tempfile_in(&dir).map_err(|e| {
         output(format!(
             "cannot create a temporary file in {}: {e}",
