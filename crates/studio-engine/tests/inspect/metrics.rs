@@ -105,7 +105,7 @@ fn structural_queries_check_the_decoded_native_domain() -> TestResult {
         b.full_range = Some(b.full_range != Some(true));
         wrong.validate()?;
         let (_, rows, end) = measure(&mut inspect, &wrong)?;
-        assert!(rows.is_empty());
+        assert_eq!(rows, []);
         assert!(matches!(
             end,
             MetricEnd::Failed {
@@ -115,7 +115,7 @@ fn structural_queries_check_the_decoded_native_domain() -> TestResult {
         ));
         Clip::new(64, 48, color, 4).write(&job.source.to_path_buf()?)?;
         let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert!(rows.is_empty());
+        assert_eq!(rows, []);
         assert!(matches!(
             end,
             MetricEnd::Failed {
