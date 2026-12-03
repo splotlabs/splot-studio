@@ -587,6 +587,59 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
     );
 }
 
+#[test]
+fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() {
+    let mut compare = Compare::default();
+    let result = stream("clip.ivf", Some(job(5, 700)));
+    let [a, b] = requests(&compare.pair_encode(result));
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    let accepted = compare.saved();
+
+    for confirm in [false, true] {
+        for cancel in [false, true] {
+            compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+            let request = compare.import_reference(false, GrainPolicy::Skip, "");
+            let [a, b] = requests(&request);
+            assert_eq!(compare.event(a, facts(500, 5, "cc")), []);
+            let last_request = if confirm {
+                let confirmation = compare.event(b, facts(700, 5, "bb"));
+                let [Effect::Read(next)] = confirmation.as_slice() else {
+                    unreachable!("{confirmation:?}");
+                };
+                let [(request, DescribeInput::Reference { .. })] = next.as_slice() else {
+                    unreachable!("{next:?}");
+                };
+                // The old batch cannot change the pending confirmation.
+                assert_eq!(compare.event(a, facts(500, 5, "dd")), []);
+                assert_eq!(compare.event(b, facts(700, 5, "dd")), []);
+                *request
+            } else {
+                b
+            };
+            assert!(compare.reading() && compare.importing_reference());
+            assert_eq!(compare.saved(), accepted);
+            let (effects, error) = if cancel {
+                (compare.stop_check(), "You stopped the reference import.")
+            } else {
+                (
+                    compare.interrupted("exit status: 1"),
+                    "The engine stopped during the reference import. exit status: 1",
+                )
+            };
+            assert_eq!(effects, [Effect::Stop]);
+            assert_eq!(
+                compare.reference_draft().map(|(_, error)| error),
+                Some(error)
+            );
+            assert!(!compare.reading() && !compare.importing_reference());
+            assert_eq!(compare.event(last_request, facts(500, 5, "cc")), []);
+            assert_eq!(compare.saved(), accepted);
+        }
+    }
+}
+
 /// The facts of a stream that declares `points`.
 fn layered(len: u64, outputs: u64, sha: &str, points: &[LayerDecodeSelection]) -> Event {
     let Event::CompareDescribed {
