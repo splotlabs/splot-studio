@@ -192,6 +192,59 @@ fn the_first_mismatch_and_equality_use_native_values_at_both_depths() -> TestRes
 }
 
 #[test]
+fn the_first_mismatch_uses_native_samples_after_variable_y4m_frame_tags() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("tagged.y4m");
+    let mut setup = setup(8, true)?;
+    let Reference::External(reference) = &mut setup.a else {
+        return Err("Expected an external reference.".into());
+    };
+    let ReferenceFormat::Raw(layout) = &reference.format else {
+        return Err("Expected a raw reference layout.".into());
+    };
+    let raw = fs::read(reference.path.to_path_buf()?)?;
+    let mut y4m = b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg XCOLORRANGE=LIMITED\n".to_vec();
+    for (ordinal, frame) in raw
+        .chunks_exact(usize::try_from(layout.frame_bytes)?)
+        .enumerate()
+    {
+        let marker = match ordinal {
+            1 => b"FRAME XNOTE=second\n".as_slice(),
+            2 => b"FRAME XNOTE=first-mismatch XTAKE=2\n",
+            _ => b"FRAME\n",
+        };
+        y4m.extend_from_slice(marker);
+        y4m.extend_from_slice(frame);
+    }
+    fs::write(&path, y4m)?;
+    reference.path = WirePath::from_path(&path);
+    reference.format = ReferenceFormat::Y4m;
+
+    let mut inspect = Inspect::spawn()?;
+    let request = ScanRequest::of(&session(&mut inspect, setup)?)?;
+    let result = verified(&mut inspect, &request)?;
+    assert_eq!((result.scanned_pairs, result.scanned_samples), (2, 9810));
+    assert_eq!(
+        result.outcome,
+        ScanOutcome::FirstMismatch {
+            sample: Mismatch {
+                output_a: 2,
+                output_b: 2,
+                point: SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 17,
+                    y: 9,
+                },
+                a: 74,
+                b: 75,
+                delta: 1,
+            },
+        }
+    );
+    Ok(())
+}
+
+#[test]
 fn swapped_sides_reverse_the_delta() -> TestResult {
     let mut inspect = Inspect::spawn()?;
     let setup = ComparisonSetup::new(

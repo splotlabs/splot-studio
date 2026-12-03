@@ -301,7 +301,7 @@ component Section inherits PanelCard {
             text: root.title;
         }
 
-        Text {
+        if root.status != "": Text {
             text: root.status;
             color: root.problem ? Tokens.error : Tokens.text;
             font-size: Tokens.type-body * 1rem;
@@ -317,43 +317,89 @@ component Section inherits PanelCard {
 
 component ReferenceSetup inherits Section {
     title: "Reference setup";
-    status: Comparison.reference-importing ? "Studio checks " + Comparison.reference-name + "." : Comparison.reference-name;
+    status: Comparison.reference-importing ? "Studio checks " + Comparison.reference-name + "." : "";
     private property <int> format-index;
     private property <int> grain-index;
     private property <string> layout;
     callback copy(string);
 
+    VerticalLayout {
+        spacing: Tokens.space-1;
+
+        Caption {
+            text: "Input file";
+            font-weight: Tokens.weight-semibold;
+        }
+
+        Label {
+            text: Comparison.reference-name;
+            width: 100%;
+            horizontal-stretch: 1;
+            overflow: elide;
+            accessible-label: "Input file: " + Comparison.reference-name;
+        }
+    }
+
     HorizontalLayout {
         spacing: Tokens.space-2;
 
-        ComboBox {
-            model: ["Choose format", "Y4M", "Raw planes"];
-            current-index <=> root.format-index;
-            accessible-label: "Reference file format";
-            enabled: !Comparison.reference-importing;
-            init => { self.focus(); }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Tokens.space-1;
+
+            Caption {
+                text: "Format";
+                font-weight: Tokens.weight-semibold;
+            }
+
+            ComboBox {
+                model: ["Choose format", "Y4M", "Raw planes"];
+                current-index <=> root.format-index;
+                accessible-label: "Reference file format";
+                enabled: !Comparison.reference-importing;
+                init => { self.focus(); }
+            }
         }
 
-        ComboBox {
-            model: ["Choose film grain variant", "Before film grain", "With film grain"];
-            current-index <=> root.grain-index;
-            accessible-label: "Reference producer treatment of signaled film grain";
-            enabled: !Comparison.reference-importing;
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Tokens.space-1;
+
+            Caption {
+                text: "Film grain";
+                font-weight: Tokens.weight-semibold;
+            }
+
+            ComboBox {
+                model: ["Choose film grain variant", "Before film grain", "With film grain"];
+                current-index <=> root.grain-index;
+                accessible-label: "Reference producer treatment of signaled film grain";
+                enabled: !Comparison.reference-importing;
+            }
         }
     }
 
-    if root.format-index == 2: Caption {
-        text: "Paste the complete raw layout as JSON. Use null for metadata that the producer did not declare.";
-        wrap: word-wrap;
-    }
+    if root.format-index == 2: VerticalLayout {
+        spacing: Tokens.space-1;
 
-    if root.format-index == 2: TextEdit {
-        height: 128px;
-        text <=> root.layout;
-        placeholder-text: "Raw layout JSON";
-        wrap: word-wrap;
-        accessible-label: "Raw layout JSON";
-        enabled: !Comparison.reference-importing;
+        Caption {
+            text: "Raw layout (JSON)";
+            font-weight: Tokens.weight-semibold;
+        }
+
+        Caption {
+            text: "Paste a raw layout as JSON. For a Studio export, use the compare_layout object. Use null for metadata the producer did not declare.";
+            wrap: word-wrap;
+        }
+
+        TextEdit {
+            height: 128px;
+            text <=> root.layout;
+            placeholder-text: "Raw layout JSON";
+            wrap: word-wrap;
+            accessible-label: "Raw layout JSON";
+            enabled: !Comparison.reference-importing;
+        }
     }
 
     if Comparison.reference-error != "": Text {
@@ -366,17 +412,11 @@ component ReferenceSetup inherits Section {
     }
 
     HorizontalLayout {
-        alignment: start;
+        alignment: end;
         spacing: Tokens.space-2;
 
-        ActionButton {
-            text: "Import";
-            primary: true;
-            enabled: !Comparison.reference-importing && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
-            description: "Read the reference with the selected format and film grain variant.";
-            clicked => {
-                Comparison.import-reference(root.format-index == 2, root.grain-index, root.layout);
-            }
+        Rectangle {
+            horizontal-stretch: 1;
         }
 
         if root.format-index == 2: ActionButton {
@@ -392,6 +432,16 @@ component ReferenceSetup inherits Section {
             description: "Close the reference setup.";
             clicked => {
                 Comparison.cancel-reference();
+            }
+        }
+
+        ActionButton {
+            text: "Import";
+            primary: true;
+            enabled: !Comparison.reference-importing && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
+            description: "Read the reference with the selected format and film grain variant.";
+            clicked => {
+                Comparison.import-reference(root.format-index == 2, root.grain-index, root.layout);
             }
         }
     }

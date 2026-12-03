@@ -35,8 +35,8 @@ use crate::job::ChromaLayout;
 mod structural;
 
 pub use structural::{
-    SSIM_K1, SSIM_K2, SSIM_SIGMA, SSIM_WINDOW_SIDE, StructuralMetric, StructuralPolicy,
-    StructuralScore, StructuralScoreError, StructuralScores,
+    MS_SSIM_WEIGHTS, MultiscalePolicy, SSIM_K1, SSIM_K2, SSIM_SIGMA, SSIM_WINDOW_SIDE,
+    StructuralMetric, StructuralPolicy, StructuralScore, StructuralScoreError, StructuralScores,
 };
 
 /// The request and result schema for sample error alone.
