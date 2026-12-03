@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! SSIM on native sample planes.
+//! Structural quality measures on native sample planes.
+
+mod multiscale;
+
+pub(super) use multiscale::MsSsim;
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
@@ -28,22 +32,23 @@ pub(super) fn ssim(
             "The SSIM planes must have the same size.",
         ));
     }
-    local_mean(
+    local_means(
         a.size(),
         bit_depth,
         |x, y| Some((f64::from(a.sample(x, y)?), f64::from(b.sample(x, y)?))),
         cancelled,
     )
+    .map(|(ssim, _)| ssim)
 }
 
 // Filter the five raw moments in two passes. Keep only the horizontal
 // results needed for the next vertical window, for one tile at a time.
-fn local_mean(
+fn local_means(
     (width, height): (usize, usize),
     bit_depth: u8,
     sample: impl Fn(u32, u32) -> Option<(f64, f64)>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<f64, Refusal> {
+) -> Result<(f64, f64), Refusal> {
     let unsupported = |message| Refusal::new(AnalysisFailure::Unsupported, message);
     let allowed = WINDOW..=MAX_PICTURE_SIDE as usize;
     if !allowed.contains(&width) || !allowed.contains(&height) {
@@ -65,7 +70,7 @@ fn local_mean(
     let tile_width = TILE_WIDTH.min(valid_width);
     let mut row = vec![Moments::default(); tile_width + HALO];
     let mut ring = vec![Moments::default(); WINDOW * tile_width];
-    let mut sum = 0.0;
+    let (mut sum_ssim, mut sum_cs) = (0.0, 0.0);
 
     for start in (0..valid_width).step_by(tile_width) {
         let span = tile_width.min(valid_width - start);
@@ -90,12 +95,15 @@ fn local_mean(
                 ring[slot + x] = Moments::weighted(window.iter().copied(), &kernel);
             }
             if y >= HALO {
-                let mut row_sum = 0.0;
+                let (mut row_ssim, mut row_cs) = (0.0, 0.0);
                 for x in 0..span {
                     let column = (0..WINDOW).map(|k| ring[((y + 1 + k) % WINDOW) * tile_width + x]);
-                    row_sum += Moments::weighted(column, &kernel).ssim(c1, c2);
+                    let (ssim, cs) = Moments::weighted(column, &kernel).ssim_terms(c1, c2);
+                    row_ssim += ssim;
+                    row_cs += cs;
                 }
-                sum += row_sum;
+                sum_ssim += row_ssim;
+                sum_cs += row_cs;
             }
         }
     }
@@ -106,14 +114,14 @@ fn local_mean(
     // Both factors fit u32. Convert before the product to support 32-bit usize.
     #[allow(clippy::cast_possible_truncation)]
     let windows = f64::from(valid_width as u32) * f64::from((height - HALO) as u32);
-    let mean = sum / windows;
-    if !mean.is_finite() {
+    let (mean_ssim, mean_cs) = (sum_ssim / windows, sum_cs / windows);
+    if !mean_ssim.is_finite() || !mean_cs.is_finite() {
         return Err(unsupported(
             "The SSIM calculation returned a nonfinite value.",
         ));
     }
     // Limit only the floating-point error at the ends of the signed range.
-    Ok(mean.clamp(-1.0, 1.0))
+    Ok((mean_ssim.clamp(-1.0, 1.0), mean_cs.clamp(-1.0, 1.0)))
 }
 
 fn gaussian() -> [f64; WINDOW] {
@@ -140,12 +148,12 @@ impl Moments {
         moments
     }
 
-    fn ssim(self, c1: f64, c2: f64) -> f64 {
+    fn ssim_terms(self, c1: f64, c2: f64) -> (f64, f64) {
         let [a, b, aa, bb, ab] = self.0;
         let (var_a, var_b, covariance) = (aa - a * a, bb - b * b, ab - a * b);
         let luminance = (2.0 * (a * b) + c1) / (a * a + b * b + c1);
         let contrast_structure = (2.0 * covariance + c2) / (var_a + var_b + c2);
-        luminance * contrast_structure
+        (luminance * contrast_structure, contrast_structure)
     }
 }
 
