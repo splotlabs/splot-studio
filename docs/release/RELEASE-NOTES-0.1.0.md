@@ -1,7 +1,7 @@
 # Splot Studio 0.1.0
 
 Splot Studio 0.1.0 is pre-alpha. The stable channel distributes complete, verified
-installers and updates. Studio on this channel remains pre-alpha.
+installers and updates.
 
 ## What it does
 
@@ -140,7 +140,10 @@ checks and their evidence.
   how to show it (splotlabs/splot#1777); the app says so per source.
 - Closing the window stops the current file; nothing runs in the background and
   nothing resumes by itself after a restart (Continue runs the rest).
-- No drag and drop from the file manager; no audio, subtitles, resize or target size.
+- Use the file picker to add files. Drag and drop from the file manager is unavailable.
+- Use **Output resize** in Advanced or `--option resize_denominator` in the engine
+  CLI to reduce the output dimensions. Bitrate modes target a data rate. Studio
+  has no direct target-file-size control.
 - The release checks cover specific system configurations. See the
   [installer verification record](https://github.com/splotlabs/splot-studio/issues/23).
   Windows crash recovery, screen readers, keyboard-only use of the list, disk-full

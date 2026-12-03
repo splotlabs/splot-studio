@@ -38,6 +38,7 @@ Convert local video (`MP4`, `MOV`, `MKV`, `WebM`, `MPEG-TS`, `AVI`) and `Y4M` in
 | --- | --- |
 | Control over every encoder knob | **Advanced** — search options by name or key, inspect effective values and origins, edit per-frame contexts, and return to Simple with overrides intact |
 | Reusable configurations | **Custom presets** — save portable presets pinned to the codec revision and schema; preview exact diffs before importing |
+| Reduce output dimensions | Search for **Output resize** in Advanced |
 | Target bitrate with two passes | **Generate first pass** in Advanced, then **Encode with pass** on the completed analysis in Jobs |
 | Visibility into encoder search | **Capture encoder decisions** (Expert) — writes a `.splot-trace` sidecar of partition/mode trials and RDO costs without changing a single output byte |
 | Fast A/B iteration | **Clone settings** or **Re-encode** from any completed job while leaving previous files untouched |
@@ -149,7 +150,7 @@ Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worke
 ## Where it stands.
 
 Version `0.1.0` is pre-alpha. The stable channel distributes verified installers and updates.
-The product remains pre-alpha on that channel. Find published installers on
+Find published installers on
 [GitHub Releases](https://github.com/splotlabs/splot-studio/releases). See the
 [0.1.0 release notes](./docs/release/RELEASE-NOTES-0.1.0.md) for install instructions and
 limitations, [#30](https://github.com/splotlabs/splot-studio/issues/30) for release evidence,
