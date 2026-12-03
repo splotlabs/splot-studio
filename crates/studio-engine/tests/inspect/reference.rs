@@ -938,22 +938,6 @@ fn reference_playback_releases_the_file_at_normal_end() -> TestResult {
     Ok(())
 }
 
-#[cfg(unix)]
-#[test]
-fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestResult {
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("long.yuv");
-    // Use sparse zero-filled planes so the reader has work without storing a large fixture.
-    let mut layout = raw_layout("layout-10bit.json")?;
-    layout.frames = (4 * 1024 * 1024 * 1024_u64) / layout.frame_bytes;
-    let size = layout.frame_bytes * layout.frames;
-    File::create_new(&path)?.set_len(size)?;
-    let input = DescribeInput::Reference {
-        reference: external(&path, ReferenceFormat::Raw(layout)),
-    };
-    super::assert_stops_after_progress(input, size)
-}
-
 #[test]
 fn grain_free_streams_accept_both_opposite_reference_policies() -> TestResult {
     let mut inspect = Inspect::spawn()?;

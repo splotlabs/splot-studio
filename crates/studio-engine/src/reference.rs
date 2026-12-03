@@ -556,6 +556,13 @@ struct SelectedRecord {
     digest: [u8; 32],
 }
 
+#[cfg(test)]
+std::thread_local! {
+    pub(crate) static REPORT_FIRST_REFERENCE_RECORD: std::cell::Cell<bool> = const {
+        std::cell::Cell::new(false)
+    };
+}
+
 fn index_records(
     geometry: &Geometry,
     file_bytes: u64,
@@ -580,7 +587,11 @@ fn index_records(
             let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
             offset += bytes;
             frames += 1;
-            if sent.elapsed() >= Duration::from_millis(200) {
+            #[cfg(test)]
+            let report_first = REPORT_FIRST_REFERENCE_RECORD.replace(false);
+            #[cfg(not(test))]
+            let report_first = false;
+            if report_first || sent.elapsed() >= Duration::from_millis(200) {
                 progress(offset, file_bytes);
                 sent = Instant::now();
             }
