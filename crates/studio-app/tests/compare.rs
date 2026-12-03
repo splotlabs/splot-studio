@@ -1540,13 +1540,9 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         ANSWER_TIMEOUT,
         |_| true,
     );
-    rig.global().invoke_import_reference(
-        true,
-        1,
-        layout
-            .replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#)
-            .into(),
-    );
+    let invalid_layout = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
+    let submit = reference_draft_after_focus(rig, &invalid_layout);
+    rig.inputs.borrow_mut().push(submit);
     rig.settle("invalid raw reference stride", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
@@ -1598,6 +1594,47 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// Enters a layout in the compiled setup and submits it after Focus Viewer.
+fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
+    assert!(rig.global().get_reference_setup() && rig.area().get_available());
+    // Setup focuses the format. Select Raw planes and Before film grain.
+    rig.press(Key::DownArrow);
+    rig.press(Key::DownArrow);
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    rig.press(Key::Tab);
+    rig.press(layout);
+
+    // Reach the toolbar toggle. Discard actions from intervening controls.
+    let entered = (0..30).any(|_| {
+        rig.press(Key::Tab);
+        rig.press(" ");
+        rig.inputs.borrow_mut().clear();
+        rig.area().get_focus_viewer()
+    });
+    assert!(entered, "Focus Viewer must be available by keyboard");
+    rig.animate();
+    rig.press(Key::Escape);
+    rig.animate();
+    assert!(!rig.area().get_focus_viewer());
+    assert!(rig.global().get_reference_setup());
+
+    // Escape returns to the Focus toggle. Move back to Import above the toolbar.
+    let submit = (0..40).find_map(|_| {
+        rig.back(" ")
+            .into_iter()
+            .find(|input| matches!(input, Input::ImportReference { .. }))
+    });
+    let expected = Input::ImportReference {
+        raw: true,
+        grain: GrainPolicy::Skip,
+        layout: layout.to_owned(),
+    };
+    let submit = submit.unwrap_or_else(|| unreachable!("The draft must still be ready to submit"));
+    assert_eq!(submit, expected);
+    submit
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze
