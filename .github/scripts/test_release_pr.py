@@ -98,6 +98,23 @@ class ReleasePrTests(unittest.TestCase):
                         require_pushed_pr_state(REPOSITORY, APP, PR, ref, "pushed")
                 sleep.assert_not_called()
 
+    def test_post_push_check_detects_branch_change_during_pr_read(self):
+        ref = f"refs/heads/{PR['head']['ref']}"
+        tip = "pushed"
+        pushed = {**PR, "head": {**PR["head"], "sha": tip}}
+
+        def read_draft(*_):
+            nonlocal tip
+            tip = "competing"
+            return pushed
+
+        with (patch("release_pr.open_release_pr", side_effect=read_draft),
+              patch("release_pr.output", side_effect=lambda *_: f"{tip}\t{ref}"),
+              patch("release_pr.time.sleep") as sleep):
+            with self.assertRaisesRegex(SystemExit, "release branch changed"):
+                require_pushed_pr_state(REPOSITORY, APP, PR, ref, "pushed")
+        sleep.assert_not_called()
+
     def test_post_push_wait_is_bounded(self):
         ref = f"refs/heads/{PR['head']['ref']}"
         with (patch("release_pr.open_release_pr", return_value=PR) as current,

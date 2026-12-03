@@ -75,13 +75,13 @@ def require_pushed_pr_state(repository, app_login, pr, ref, commit):
     previous = pr_state(pr)
     expected = (pr["number"], True, commit)
     for check in range(6):
+        actual = pr_state(open_release_pr(repository, app_login))
         head = output("git", "ls-remote", "origin", ref).partition("\t")[0]
         if head != commit:
             raise SystemExit(
                 f"The release branch changed. Expected {commit}, found {head or 'no ref'}."
                 " Run the workflow again."
             )
-        actual = pr_state(open_release_pr(repository, app_login))
         if actual == expected:
             return
         if actual != previous:
