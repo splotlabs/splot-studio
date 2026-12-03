@@ -443,3 +443,62 @@ fn cli_guide_examples_execute() -> TestResult {
     assert_eq!(saved, validated);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_distinguishes_directory_sync_failure_from_a_report_collision() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("clip.ivf");
+    write_fixture(&source, IVF)?;
+    let reports = dir.path().join("reports");
+    fs::create_dir(&reports)?;
+    let report = reports.join("scan.json");
+
+    let analyze = || {
+        Process::new(BIN)
+            .arg("analyze")
+            .arg(&source)
+            .args(["--json", "--report"])
+            .arg(&report)
+            .output()
+    };
+    // A write-and-search directory allows installation. Opening it for
+    // synchronization requires read access on Unix.
+    let permissions = reports.metadata()?.permissions();
+    fs::set_permissions(&reports, fs::Permissions::from_mode(0o300))?;
+    if fs::File::open(&reports).is_ok() {
+        // Privileged users can open the directory without read permission.
+        fs::set_permissions(&reports, permissions)?;
+        return Ok(());
+    }
+    let unsynced = analyze();
+    fs::set_permissions(&reports, permissions)?;
+    let unsynced = unsynced?;
+    exit(&unsynced, 1);
+    let diagnostic = String::from_utf8_lossy(&unsynced.stderr);
+    assert!(
+        diagnostic.contains("The file was published, but its folder sync failed."),
+        "{diagnostic}"
+    );
+    let installed = fs::read(&report)?;
+    let result: Value = serde_json::from_slice(&installed)?;
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["result"]["analysis"]["digest"]["sha256"], IVF_SHA256);
+
+    let collision = analyze()?;
+    exit(&collision, 1);
+    let diagnostic = String::from_utf8_lossy(&collision.stderr);
+    assert!(
+        diagnostic.contains("the destination already exists"),
+        "{diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("its folder sync failed"),
+        "{diagnostic}"
+    );
+    assert_eq!(fs::read(report)?, installed);
+    assert_eq!(reports.read_dir()?.count(), 1);
+    Ok(())
+}
