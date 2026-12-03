@@ -150,7 +150,7 @@ Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worke
 ## Where it stands.
 
 Version `0.1.0` is pre-alpha. The stable release workflow publishes installers and
-updates after the release checks pass. Find any published installers on
+updates after the prepublication checks pass. Find any published installers on
 [GitHub Releases](https://github.com/splotlabs/splot-studio/releases). See the
 [0.1.0 release notes](./docs/release/RELEASE-NOTES-0.1.0.md) for install instructions and
 limitations, [#30](https://github.com/splotlabs/splot-studio/issues/30) for release evidence,

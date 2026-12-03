@@ -1,7 +1,7 @@
 # Splot Studio 0.1.0
 
 Splot Studio 0.1.0 is pre-alpha. The stable release workflow publishes installers
-and updates after the release checks pass.
+and updates after the prepublication checks pass.
 
 ## What it does
 
