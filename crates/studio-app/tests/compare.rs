@@ -2168,10 +2168,9 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     assert_ne!(accepted.view.comparison, old.view.comparison);
     assert_eq!(accepted.view.metrics, None);
     assert_eq!(accepted.first_difference, None);
-    assert!(
-        pictures::view(rig.session.compare_pictures())
-            .sample_copy
-            .is_empty()
+    assert_eq!(
+        pictures::view(rig.session.compare_pictures()).sample_copy,
+        ""
     );
     rig.session.deliver(route, terminal, Instant::now());
     assert!(rig.session.first_difference().is_none());
