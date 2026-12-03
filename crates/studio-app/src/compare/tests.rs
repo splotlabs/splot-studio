@@ -524,6 +524,69 @@ fn the_progress_is_that_of_the_stream_under_way() {
     assert_eq!(compare.progress(), None);
 }
 
+#[test]
+fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failure() {
+    let mut compare = Compare::default();
+    let result = stream("clip.ivf", Some(job(5, 700)));
+    let [a, b] = requests(&compare.pair_encode(result.clone()));
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    compare.set_grain(GrainPolicy::Skip);
+    let verified = ready(&compare).clone();
+    let saved = compare.saved();
+
+    let [stale_a, stale_b] = requests(&compare.pair_encode(result));
+    assert!(compare.checking());
+    assert_eq!(compare.event(stale_a, facts(9_000, 5, "aa")), []);
+
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert!(compare.importing_reference() && !compare.checking());
+    // The superseded recheck would have rejected this changed result.
+    assert_eq!(compare.event(stale_b, facts(700, 5, "cc")), []);
+    assert_eq!(ready(&compare), &verified);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(
+        compare.event(
+            a,
+            Event::CompareProgress {
+                read: 100,
+                total: 400,
+            },
+        ),
+        []
+    );
+    let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+    assert_eq!(
+        line.as_ref()
+            .map(|line| (line.detail.as_str(), line.fraction)),
+        Some((
+            "Reading the reference to import it. Side A: 100 bytes of 400 bytes read.",
+            Some(0.25)
+        ))
+    );
+
+    assert_eq!(
+        compare.event(
+            a,
+            Event::CompareFailed {
+                code: AnalysisFailure::Unsupported,
+                message: "The reference is truncated.".into(),
+            },
+        ),
+        [Effect::Stop]
+    );
+    assert!(!compare.reading());
+    assert_eq!(ready(&compare), &verified);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(compare.notice(), None);
+    assert_eq!(
+        compare.reference_draft().map(|(_, error)| error),
+        Some("Studio cannot read side A. The reference is truncated.")
+    );
+}
+
 /// The facts of a stream that declares `points`.
 fn layered(len: u64, outputs: u64, sha: &str, points: &[LayerDecodeSelection]) -> Event {
     let Event::CompareDescribed {

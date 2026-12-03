@@ -46,7 +46,7 @@ use studio_app::{
 use studio_app::{journal, present};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
-    DomainProperty, Side,
+    DomainProperty, Position, Side,
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::BuildIdentity;
@@ -1518,6 +1518,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("the replaced reference");
     assert_ne!(rig.session().identity(), before);
+    assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(
         rig.session().setup.basis,
         AlignmentBasis::AssumedOffset { offset: -1 }
@@ -1566,12 +1567,37 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     rig.settle("Y4M reference setup", ANSWER_TIMEOUT, |_| true);
     rig.global().invoke_import_reference(false, 1, "".into());
     rig.compared("Y4M reference replacement");
+    assert_eq!(rig.session.compare().notice(), None);
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
     assert_eq!(
         rig.session().alignment().map(|mapping| mapping.matched()),
         Ok(5)
     );
     assert_eq!(rig.global().get_a().name, "reference.y4m");
+
+    // The new alignment keeps output 1 of side B. Its former partner was output 2.
+    let selected = Some(Position {
+        a: Some(1),
+        b: Some(1),
+    });
+    assert_eq!(rig.session.compare_position(), selected);
+    let identity = rig.session().identity();
+    let journal = scratch.0.join("data").join(journal::FILE_NAME);
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        if let journal::Loaded::Found(saved) = journal::load(&journal)
+            && let Some(comparison) = saved.view.comparison
+            && comparison.identity == identity
+        {
+            assert_eq!(comparison.position, selected);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "The replacement journal was not written."
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze

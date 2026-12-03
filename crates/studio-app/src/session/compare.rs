@@ -41,12 +41,6 @@ impl Session {
     /// The user did something in the Compare workspace. Nothing in the
     /// queue changes.
     pub fn compare_input(&mut self, input: Input, now: Instant) -> Outcome {
-        let mut outcome = self.compare_edit(input, now);
-        outcome.merge(self.sync_compare_pictures());
-        outcome
-    }
-
-    fn compare_edit(&mut self, input: Input, now: Instant) -> Outcome {
         let mut outcome = Outcome::nothing();
         if self.shut_down {
             return outcome;
@@ -105,16 +99,12 @@ impl Session {
                 if let Some(basis) = basis_at(&self.compare, index) {
                     self.compare.set_basis(basis);
                 }
-                self.sync_metrics();
-                outcome.compare = self.compare.take_dirty();
-                return outcome;
+                return self.sync_comparison();
             }
             Input::Offset(offset) => {
                 self.compare
                     .set_basis(AlignmentBasis::AssumedOffset { offset });
-                self.sync_metrics();
-                outcome.compare = self.compare.take_dirty();
-                return outcome;
+                return self.sync_comparison();
             }
             Input::Grain(apply) => {
                 self.compare.set_grain(if apply {
@@ -122,9 +112,7 @@ impl Session {
                 } else {
                     GrainPolicy::Skip
                 });
-                self.sync_metrics();
-                outcome.compare = self.compare.take_dirty();
-                return outcome;
+                return self.sync_comparison();
             }
             Input::OperatingPoint(side, index) => {
                 match crate::present::compare::point_at(&self.compare, side, index) {
@@ -314,9 +302,7 @@ impl Session {
             encode: None,
         });
         let effects = self.compare.pick(side, input);
-        let mut outcome = self.perform_compare(effects);
-        outcome.merge(self.sync_compare_pictures());
-        outcome
+        self.perform_compare(effects)
     }
 
     /// Reads a restored comparison once Compare is shown.
@@ -343,18 +329,14 @@ impl Session {
             }
             _ => return Outcome::nothing(),
         };
-        let mut outcome = self.perform_compare(effects);
-        outcome.merge(self.sync_compare_pictures());
-        outcome
+        self.perform_compare(effects)
     }
 
     /// Cancel of the check in Jobs: stops the check only. The pair, its
     /// position and its measurement stay.
     pub(super) fn stop_compare_check(&mut self) -> Outcome {
         let effects = self.compare.stop_check();
-        let mut outcome = self.perform_compare(effects);
-        outcome.merge(self.sync_compare_pictures());
-        outcome
+        self.perform_compare(effects)
     }
 
     /// A check found the files of the shown session as they were read. A
@@ -368,14 +350,19 @@ impl Session {
         }
     }
 
+    fn sync_comparison(&mut self) -> Outcome {
+        let mut outcome = self.sync_compare_pictures();
+        self.sync_metrics();
+        outcome.compare |= self.compare.take_dirty();
+        outcome
+    }
+
     fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {
         self.run_compare(effects);
-        self.sync_metrics();
+        // Save the row selected under the new pair's alignment.
+        let outcome = self.sync_comparison();
         self.persist_view();
-        Outcome {
-            compare: self.compare.take_dirty(),
-            ..Outcome::nothing()
-        }
+        outcome
     }
 
     pub(super) fn run_compare(&mut self, effects: Vec<Effect>) {

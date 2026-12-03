@@ -52,9 +52,9 @@ pub fn line(job: &Job<'_>) -> Line {
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
         Work::Compare(compare) => {
             let (name, mut detail) = super::compare::job(compare);
-            if job.state == State::Running
-                && matches!(compare.status(), crate::compare::Status::Ready(_))
-            {
+            if job.state == State::Running && compare.importing_reference() {
+                "Reading the reference to import it.".clone_into(&mut detail);
+            } else if job.state == State::Running && compare.checking() {
                 "Reading both files again to check them.".clone_into(&mut detail);
             }
             let progress = compare.progress();

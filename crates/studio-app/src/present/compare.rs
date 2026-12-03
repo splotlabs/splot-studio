@@ -496,7 +496,7 @@ fn property_name(property: DomainProperty) -> &'static str {
     }
 }
 
-fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainPolicy) -> String {
+fn property_value(property: DomainProperty, domain: &SampleDomain, includes_grain: bool) -> String {
     match property {
         DomainProperty::Width => domain.width.to_string(),
         DomainProperty::Height => domain.height.to_string(),
@@ -511,12 +511,25 @@ fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainP
             None => "not declared".to_owned(),
         },
         DomainProperty::ChromaPosition => position(domain.chroma_position),
-        DomainProperty::Grain => if domain.film_grain && grain == GrainPolicy::Apply {
+        DomainProperty::Grain => if includes_grain {
             "synthesized grain"
         } else {
             "no synthesized grain"
         }
         .to_owned(),
+    }
+}
+
+fn grain_recovery(session: &ComparisonSession) -> &'static str {
+    match &session.setup.a {
+        Reference::External(reference) if reference.grain == GrainPolicy::Skip => {
+            "Clear Apply film grain to match side A."
+        }
+        Reference::External(_) if session.b.domain.is_some_and(|domain| domain.film_grain) => {
+            "Select Apply film grain to match side A."
+        }
+        Reference::External(_) => "Import a reference before film grain to match side B.",
+        _ => "Clear Apply film grain to compare the pictures before grain.",
     }
 }
 
@@ -546,22 +559,26 @@ fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
                         format!("The sample format changes inside the stream of side {side}.")
                     }
                     DomainMismatch::Differs(property) => {
-                        let value = |facts: &SideFacts| {
-                            facts.domain.as_ref().map_or_else(String::new, |domain| {
-                                property_value(property, domain, session.setup.grain)
-                            })
+                        let value = |side| {
+                            session
+                                .facts(side)
+                                .domain
+                                .as_ref()
+                                .map_or_else(String::new, |domain| {
+                                    property_value(property, domain, session.includes_grain(side))
+                                })
                         };
                         format!(
                             "The {} differs: side A has {}, side B has {}.",
                             property_name(property),
-                            value(&session.a),
-                            value(&session.b)
+                            value(Side::A),
+                            value(Side::B)
                         )
                     }
                 })
                 .collect();
             if reasons.contains(&DomainMismatch::Differs(DomainProperty::Grain)) {
-                details.push("Clear Apply film grain to compare the pictures before grain.".into());
+                details.push(grain_recovery(session).into());
             }
             details.push(NO_CONVERSION.to_owned());
             (

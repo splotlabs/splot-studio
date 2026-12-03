@@ -206,6 +206,63 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
 }
 
 #[test]
+fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
+    for (reference_grain, decoded_grain, signals, expected, recovery) in [
+        (
+            GrainPolicy::Apply,
+            GrainPolicy::Skip,
+            true,
+            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
+            "Select Apply film grain to match side A.",
+        ),
+        (
+            GrainPolicy::Apply,
+            GrainPolicy::Skip,
+            false,
+            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
+            "Import a reference before film grain to match side B.",
+        ),
+        (
+            GrainPolicy::Apply,
+            GrainPolicy::Apply,
+            false,
+            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
+            "Import a reference before film grain to match side B.",
+        ),
+        (
+            GrainPolicy::Skip,
+            GrainPolicy::Apply,
+            true,
+            "The film grain differs: side A has no synthesized grain, side B has synthesized grain.",
+            "Clear Apply film grain to match side A.",
+        ),
+    ] {
+        let grain_facts = |len, film_grain| {
+            let mut answer = facts(len, 5, ticks(25, 5));
+            if let Event::CompareDescribed { facts, .. } = &mut answer
+                && let Some(domain) = &mut facts.domain
+            {
+                domain.film_grain = film_grain;
+            }
+            answer
+        };
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, reference_grain, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        compare.set_grain(decoded_grain);
+        let view = read(
+            &mut compare,
+            &effects,
+            grain_facts(9000, reference_grain == GrainPolicy::Apply),
+            grain_facts(700, signals),
+        );
+        assert!(view.verdict_problem);
+        assert_eq!(view.verdict_details, [expected, recovery, NO_CONVERSION]);
+    }
+}
+
+#[test]
 fn refusals_faults_and_segments_are_said_in_words() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("one.ivf", None));
