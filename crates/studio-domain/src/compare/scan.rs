@@ -57,8 +57,9 @@ impl ScanRequest {
         let metrics = &self.metrics;
         metrics.validate_mapping()?;
         let identity = &metrics.identity;
+        let coverage = metrics.coverage;
         if metrics.range != MetricRange::All
-            || !valid_coverage(metrics.coverage)
+            || !valid_coverage(coverage)
             || !has_digest(&identity.a)
             || !has_digest(&identity.b)
             || self.setup.grain != identity.grain
@@ -67,6 +68,12 @@ impl ScanRequest {
             || self.setup.describe(Side::B).as_ref() != Ok(&identity.b.input)
         {
             return Err("The comparison scan request does not match the setup.");
+        }
+        if let Some(last) = metrics.runs.last()
+            && (last.a + last.count > coverage.pairs + coverage.only_a
+                || last.b + last.count > coverage.pairs + coverage.only_b)
+        {
+            return Err("A pair run exceeds the scan coverage.");
         }
         Ok(())
     }
@@ -124,6 +131,17 @@ pub struct ScanResult {
 }
 
 impl ScanResult {
+    /// The causal limitation to show with a first mismatch.
+    #[must_use]
+    pub const fn causal_note(&self) -> Option<&'static str> {
+        match self.outcome {
+            ScanOutcome::FirstMismatch { .. } => Some(
+                "The first differing output sample is not necessarily the first causal decoder error.",
+            ),
+            ScanOutcome::NoMismatch | ScanOutcome::Unmatched => None,
+        }
+    }
+
     /// Checks the schema, native samples and coverage of a received result.
     #[must_use]
     pub fn is_valid(&self) -> bool {

@@ -105,6 +105,12 @@ fn the_first_mismatch_and_equality_use_native_values_at_both_depths() -> TestRes
         assert_eq!((result.scanned_pairs, result.scanned_samples), (2, 9810));
         assert_eq!(result.coverage.pairs, 4);
         assert_eq!(
+            result.causal_note(),
+            Some(
+                "The first differing output sample is not necessarily the first causal decoder error."
+            )
+        );
+        assert_eq!(
             result.outcome,
             ScanOutcome::FirstMismatch {
                 sample: Mismatch {
@@ -170,6 +176,12 @@ fn unmatched_tails_and_unverified_mappings_cannot_report_equality() -> TestResul
     let result = verified(&mut inspect, &request)?;
     assert_eq!((result.scanned_pairs, result.coverage.only_b), (3, 1));
     assert_eq!(result.outcome, ScanOutcome::Unmatched);
+    let mut beyond_coverage = request.clone();
+    beyond_coverage.metrics.runs[0].a = 1;
+    assert_eq!(
+        beyond_coverage.validate(),
+        Err("A pair run exceeds the scan coverage.")
+    );
     let mut altered = request;
     altered.metrics.format.width -= 1;
     assert!(matches!(

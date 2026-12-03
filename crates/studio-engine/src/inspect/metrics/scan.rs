@@ -18,6 +18,7 @@ use studio_domain::protocol::Event;
 use super::super::{PROGRESS_INTERVAL, Pending, Shared, compare::read_facts};
 use super::{Refusal, changed, read_pairs};
 use crate::picture::Frame;
+use crate::stream::document_limits;
 
 pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest) {
     let operation = Pending::CompareScan(id);
@@ -80,11 +81,21 @@ fn scan(
     // Rebuild the mapping from the files. A structurally valid mapping from
     // the caller could still omit outputs or select the wrong pairs.
     let mut verifying = |_, _| progress(0, 0);
-    let a = read_facts(&identity.a.input, cancelled, &mut verifying)?;
+    let a = read_facts(
+        &identity.a.input,
+        document_limits(),
+        cancelled,
+        &mut verifying,
+    )?;
     let b = if identity.b.input == identity.a.input {
         a.clone()
     } else {
-        read_facts(&identity.b.input, cancelled, &mut verifying)?
+        read_facts(
+            &identity.b.input,
+            document_limits(),
+            cancelled,
+            &mut verifying,
+        )?
     };
     for (side, expected, found) in [(Side::A, &identity.a, &a), (Side::B, &identity.b, &b)] {
         if expected.fingerprint != found.fingerprint || expected.digest != found.digest {

@@ -47,7 +47,7 @@ pub(super) fn describe(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
-    match read_facts(input, cancelled, progress) {
+    match read_facts(input, DecodeLimits::DEFAULT, cancelled, progress) {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             facts: Box::new(facts),
@@ -61,13 +61,14 @@ pub(super) fn describe(
 
 pub(super) fn read_facts(
     input: &DescribeInput,
+    stream_limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     match input {
         DescribeInput::Source { source } => describe_source(source, cancelled, progress),
         DescribeInput::Stream { path, selection } => {
-            describe_stream(path, *selection, cancelled, progress)
+            describe_stream(path, *selection, stream_limits, cancelled, progress)
         }
         DescribeInput::Reference { reference } => {
             Reader::open(reference, None, cancelled, progress)
@@ -202,6 +203,7 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
 fn describe_stream(
     path: &WirePath,
     selection: LayerDecodeSelection,
+    limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
@@ -229,7 +231,7 @@ fn describe_stream(
         sent: Instant::now(),
         progress,
     });
-    let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, cancelled);
+    let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, limits, cancelled);
     if cancelled() {
         return Err(cancelled_read());
     }
@@ -304,20 +306,22 @@ impl Pass {
         mut self,
         reader: impl Read,
         selection: LayerDecodeSelection,
+        limits: DecodeLimits,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, Refusal> {
         let unsupported = |message: String| Refusal::new(AnalysisFailure::Unsupported, message);
         let decode_failed = |error: &splot_decode::DecodeError| {
-            unsupported(format!("Cannot decode the stream. {error}"))
+            let code = if matches!(error, splot_decode::DecodeError::Limit { .. }) {
+                AnalysisFailure::LimitReached
+            } else {
+                AnalysisFailure::Unsupported
+            };
+            Refusal::new(code, format!("Cannot decode the stream. {error}"))
         };
         let selection = operating_point_selection(selection).map_err(|e| decode_failed(&e))?;
         // Timing and format do not depend on film grain synthesis.
-        let settings = preview_decoder_settings(
-            PREVIEW_DECODE_THREADS,
-            DecodeLimits::DEFAULT,
-            GrainPolicy::Skip,
-        )
-        .with_operating_point_selection(selection);
+        let settings = preview_decoder_settings(PREVIEW_DECODE_THREADS, limits, GrainPolicy::Skip)
+            .with_operating_point_selection(selection);
         let mut decoder = Decoder::new(settings)
             .map_err(|error| unsupported(format!("Cannot start the decoder. {error}")))?;
         let mut reader = TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
@@ -461,6 +465,7 @@ mod tests {
         describe_stream(
             &WirePath::from_path(&path),
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         )
@@ -513,6 +518,7 @@ mod tests {
         let facts = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         )
@@ -743,7 +749,14 @@ mod tests {
         ))?;
         let wire = WirePath::from_path(&path);
         let read = |selection| {
-            describe_stream(&wire, selection, &|| false, &mut |_, _| {}).map_err(|e| e.message)
+            describe_stream(
+                &wire,
+                selection,
+                DecodeLimits::DEFAULT,
+                &|| false,
+                &mut |_, _| {},
+            )
+            .map_err(|e| e.message)
         };
         let point = |scope, set, point| LayerDecodeSelection::OperatingPoint { scope, set, point };
         let declared = [
@@ -772,6 +785,28 @@ mod tests {
     }
 
     #[test]
+    fn preflight_refuses_outputs_above_the_decode_limit() -> TestResult {
+        let (_directory, path) = fixture(include_bytes!(
+            "../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"
+        ))?;
+        let limit = splot_decode::DecodeLimitThreshold::max(3);
+        let facts = read_facts(
+            &DescribeInput::Stream {
+                path: WirePath::from_path(&path),
+                selection: LayerDecodeSelection::Default,
+            },
+            DecodeLimits::DEFAULT.with_max_output_frames(limit),
+            &|| false,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            facts.err().map(|error| error.code),
+            Some(AnalysisFailure::LimitReached)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn truncation_cancellation_and_other_files_are_refused() -> TestResult {
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
         let (_directory, path) = fixture(&bytes[..bytes.len() - 7])?;
@@ -779,6 +814,7 @@ mod tests {
         let truncated = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         );
@@ -789,6 +825,7 @@ mod tests {
         let stopped = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| true,
             &mut |_, _| {},
         );
@@ -800,6 +837,7 @@ mod tests {
         let refused = describe_stream(
             &WirePath::from_path(&text),
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         );
