@@ -574,32 +574,32 @@ fn clear(global: &Panel<'_>) {
     global.set_detail(SharedString::new());
 }
 
+fn render_metric_choices(global: &Panel<'_>, selected: Option<StructuralMetric>) {
+    if global.get_metric_choices().row_count() == 0 {
+        global.set_metric_choices(model(
+            STRUCTURAL_CHOICES
+                .iter()
+                .map(|choice| choice.map_or("MSE and PSNR", structural_label).into())
+                .collect(),
+        ));
+    }
+    let choice = STRUCTURAL_CHOICES
+        .iter()
+        .position(|&choice| choice == selected)
+        .and_then(|index| i32::try_from(index).ok())
+        .unwrap_or_default();
+    if global.get_metric_choice() != choice {
+        global.set_metric_choice(choice);
+    }
+}
+
 /// Pushes the whole panel.
 pub fn render_experiment(window: &AppWindow, session: &Session) {
     let lab = session.experiment();
     let state = session.state();
     let global = window.global::<Panel>();
     global.set_shown(lab.shown());
-    if global.get_metric_choices().row_count() == 0 {
-        global.set_metric_choices(model(
-            STRUCTURAL_CHOICES
-                .iter()
-                .map(|choice| {
-                    choice
-                        .map_or("MSE and PSNR", |_| quality_name(*choice))
-                        .into()
-                })
-                .collect(),
-        ));
-    }
-    let choice = STRUCTURAL_CHOICES
-        .iter()
-        .position(|&choice| choice == lab.next_structural)
-        .and_then(|index| i32::try_from(index).ok())
-        .unwrap_or_default();
-    if global.get_metric_choice() != choice {
-        global.set_metric_choice(choice);
-    }
+    render_metric_choices(&global, lab.next_structural);
     let (crfs, presets) = lab.typed();
     if global.get_crfs() != crfs {
         global.set_crfs(crfs.into());
