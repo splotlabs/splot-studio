@@ -27,6 +27,12 @@ its native severity. Use `--external-hls FILE` to supply up to 8,192 bytes of
 Annex B sequence headers and operating point sets. Studio rejects other types
 of external objects.
 
+For scripted cancellation, add `--cancel-stdin`. Keep standard input open until
+the command finishes. Send one byte or close standard input to request a stop.
+The engine returns exit code 130 and does not publish a report. Standard output
+can contain evidence from the portion the engine checked. A terminal interrupt
+can end the process before it writes a result.
+
 ## Exit status
 
 Handle the process exit code in scripts.

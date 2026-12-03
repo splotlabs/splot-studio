@@ -4,7 +4,7 @@
 //! File commands through the engine executable.
 
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 use std::process::{Output, Stdio};
 use std::time::{Duration, UNIX_EPOCH};
@@ -22,7 +22,6 @@ const IVF_SHA256: &str = "0f85478c9dd5ad50bf4b5523be73b3213c8fd10e0d5b5f1c11997a
 const OBU_SHA256: &str = "5e9110a00ed5c7cba80dc11dbc8af196ce8a0533054745e9b9e21a43539fcc8b";
 
 fn write_fixture(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::io::Write;
     let mut file = fs::File::create(path)?;
     file.write_all(bytes)?;
     file.set_times(fs::FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(946_684_800)))
@@ -323,6 +322,35 @@ fn cli_broken_stdout_returns_failure() -> TestResult {
     exit(&output, 1);
     assert!(!output.stderr.is_empty());
     assert_eq!(fs::read(source)?, IVF);
+    Ok(())
+}
+
+#[test]
+fn cli_cancellation_keeps_json_and_skips_report_publication() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("long.obu");
+    let report = dir.path().join("report.json");
+    // Run enough framed OBUs to exercise cancellation without a timer or
+    // a race with a tiny scan.
+    write_fixture(&source, &[1, 8].repeat(200_000))?;
+    let (reader, mut writer) = io::pipe()?;
+    writer.write_all(b"c")?;
+    for (command, stdin) in [
+        ("analyze", Stdio::null()),
+        ("validate", Stdio::from(reader)),
+    ] {
+        let output = Process::new(BIN)
+            .arg(command)
+            .arg(&source)
+            .args(["--json", "--cancel-stdin", "--report"])
+            .arg(&report)
+            .stdin(stdin)
+            .output()?;
+        evidence(&output, command, 130, "cancelled")?;
+        assert!(!report.exists());
+    }
+    drop(writer);
+    assert_eq!(fs::read_dir(dir.path())?.count(), 1);
     Ok(())
 }
 
