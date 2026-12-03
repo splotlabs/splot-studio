@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
-    MetricEnd, MetricRange, MetricRefusal, MetricRequest, Scope, scope,
+    MetricEnd, MetricRange, MetricRefusal, MetricRequest, MetricRow, Scope, scope,
 };
 use studio_domain::compare::{
     AlignmentBasis, AlignmentRefusal, Clock, ComparisonSession, ComparisonSetup, Compatibility,
@@ -23,7 +23,7 @@ use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureFailure, PictureSurface, PictureTarget, PictureView,
     SamplePlane, SamplePoint,
 };
-use studio_domain::protocol::{Command, Event, read_event};
+use studio_domain::protocol::{Command, Event, EventFrame, read_event};
 
 use super::super::{Inspect, TestResult, metrics::measure};
 use super::session;
@@ -42,7 +42,11 @@ const LUMA: SamplePoint = SamplePoint {
 
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/c01-reference-layout")
+        .join("..")
+        .join("..")
+        .join("tests")
+        .join("fixtures")
+        .join("c01-reference-layout")
         .join(name)
 }
 
@@ -105,7 +109,7 @@ fn outputs(pair: &ComparisonSession, ordinal: u64) -> Result<[PairedOutput; 2], 
 fn preview_request(
     preview: &mut Inspect,
     command: impl FnOnce(u64) -> Command,
-) -> Result<(Event, Option<Vec<u8>>), Box<dyn Error>> {
+) -> Result<EventFrame, Box<dyn Error>> {
     let generation = preview.next_id;
     preview.send(vec![command(generation)])?;
     loop {
@@ -119,7 +123,7 @@ fn preview_request(
             assert_eq!(progress, generation);
             assert!(pixels.is_none());
         } else {
-            return Ok((answer.body, pixels));
+            return Ok((answer, pixels));
         }
     }
 }
@@ -139,7 +143,7 @@ fn sample(
         difference: true,
     })?;
     assert!(pixels.is_none());
-    Ok(event)
+    Ok(event.body)
 }
 
 fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
@@ -159,8 +163,8 @@ fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u
         view: PictureView::Native { x: 0, y: 0 },
         size: SIZE,
     })?;
-    let Event::ComparePictures { pictures } = event else {
-        return Err(format!("Expected a difference picture. Received {event:?}.").into());
+    let Event::ComparePictures { pictures } = event.body else {
+        return Err(format!("Expected a difference picture. Received {:?}.", event.body).into());
     };
     assert!(pictures.a.is_none() && pictures.b.is_none());
     let header = pictures.difference.ok_or("Read the difference header.")?;
@@ -173,12 +177,12 @@ fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u
     Ok(())
 }
 
-fn assert_sample(event: Event, point: SamplePoint, expected: u16) {
+fn assert_sample(event: &Event, point: SamplePoint, expected: u16) {
     assert!(
         matches!(
             event,
             Event::CompareSample { point: answered, a: Some(a), b: Some(b), difference: Some(0), .. }
-                if answered == point && a == expected && b == expected
+                if *answered == point && *a == expected && *b == expected
         ),
         "{event:?}"
     );
@@ -239,7 +243,7 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
 
         let middle = outputs(&pair, 2)?;
         difference_picture(&mut preview, &middle, depth)?;
-        assert_sample(sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
+        assert_sample(&sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
         for (ordinal, point, expected) in [
             (
                 3,
@@ -279,7 +283,7 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
             ),
         ] {
             let sides = outputs(&pair, ordinal)?;
-            assert_sample(sample(&mut preview, &sides, point)?, point, expected);
+            assert_sample(&sample(&mut preview, &sides, point)?, point, expected);
         }
     }
     Ok(())
@@ -327,7 +331,7 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         assert_eq!(pair.alignment()?.matched(), 4);
         let sides = outputs(&pair, 2)?;
         difference_picture(&mut preview, &sides, depth)?;
-        assert_sample(sample(&mut preview, &sides, LUMA)?, LUMA, expected);
+        assert_sample(&sample(&mut preview, &sides, LUMA)?, LUMA, expected);
     }
     Ok(())
 }
@@ -477,11 +481,11 @@ fn explicit_offset_maps_untimed_references_without_claiming_provenance() -> Test
     Ok(())
 }
 
-fn assert_sample_refused(event: Event, expected: PictureFailure) {
+fn assert_sample_refused(event: &Event, expected: PictureFailure) {
     assert!(
         matches!(
             event,
-            Event::PictureUnavailable { code, ref message, .. } if code == expected && !message.is_empty()
+            Event::PictureUnavailable { code, message, .. } if *code == expected && !message.is_empty()
         ),
         "{event:?}"
     );
@@ -500,7 +504,7 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
     let mut request = MetricRequest::of(&pair, MetricRange::All)?;
     let sides = outputs(&pair, 2)?;
     assert_sample_refused(
-        sample(
+        &sample(
             &mut preview,
             &sides,
             SamplePoint {
@@ -514,7 +518,7 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
     let [mut a, b] = sides;
     a.ordinal = u64::MAX;
     assert_sample_refused(
-        sample(&mut preview, &[a, b], LUMA)?,
+        &sample(&mut preview, &[a, b], LUMA)?,
         PictureFailure::OutOfRange,
     );
 
@@ -543,14 +547,14 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
             Err(MetricRefusal::Incompatible)
         );
         assert_sample_refused(
-            sample(&mut preview, &outputs(&pair, 2)?, LUMA)?,
+            &sample(&mut preview, &outputs(&pair, 2)?, LUMA)?,
             PictureFailure::Unsupported,
         );
 
         // The worker must also refuse a request sent without the session check.
         request.identity = pair.identity().ok_or("Read the refused pair identity.")?;
         let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert!(rows.is_empty());
+        assert_eq!(rows, [] as [MetricRow; 0]);
         assert!(
             matches!(
                 end,
@@ -584,10 +588,10 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
         y: 0,
     };
     let mut warm = Inspect::spawn_mode("preview")?;
-    assert_sample(sample(&mut warm, &old_row, point)?, point, 16);
+    assert_sample(&sample(&mut warm, &old_row, point)?, point, 16);
 
     // A verified handle prevents writes while it is open on Windows.
-    #[cfg(windows)]
+    #[cfg(not(unix))]
     drop(warm);
 
     let modified = fs::metadata(&path)?.modified()?;
@@ -608,7 +612,7 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     let previews = [&mut cold];
     for preview in previews {
         assert_sample_refused(
-            sample(preview, &old_row, point)?,
+            &sample(preview, &old_row, point)?,
             PictureFailure::SourceChanged,
         );
         let event = sample(preview, &outputs(&new, 0)?, point)?;
