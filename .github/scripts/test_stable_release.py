@@ -67,6 +67,14 @@ class ChangelogTests(unittest.TestCase):
         with patch.object(release, "command", return_value=notes):
             self.assertEqual(release.changelog_section(TAG, COMMIT), notes)
 
+    def test_preserves_examples_with_markdown_headings(self):
+        for fence in ("````", "~~~"):
+            notes = f"{NOTES}\n\n{fence}markdown\n## [1.10.0]\n```\n## Example\n{fence}\nAfter the example."
+            with self.subTest(fence=fence), patch.object(
+                release, "command", return_value=f"{notes}\n\n## [1.9.9]\nEarlier notes."
+            ):
+                self.assertEqual(release.changelog_section(TAG, COMMIT), notes)
+
     def test_rejects_missing_duplicate_or_empty_notes(self):
         for changelog, error in (
             (NOTES.replace("[1.10.0]", "[1.10.01]"), "Use one"),

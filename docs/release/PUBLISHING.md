@@ -23,10 +23,10 @@ latest in one request. The same workflow then checks public downloads.
 
 1. Set the repository variable `STUDIO_RELEASE_OWNER` to the release owner's
    GitHub login.
-2. Install a release GitHub App on the Studio repository only. Give it
+2. Add Studio to the selected repositories for the SplotLabs release App. Give it
    repository Contents and Pull requests write permissions. Set repository
    variables `RELEASE_PLZ_APP_CLIENT_ID` and `RELEASE_PLZ_APP_SLUG`.
-   Use the App slug without the `[bot]` suffix.
+   Use the App slug without the `[bot]` suffix. Each Studio job requests a token scoped to Studio.
 3. Create the `studio-release-automation` environment. Permit the `main`
    branch only. Store `RELEASE_PLZ_APP_PRIVATE_KEY` as a secret in that
    environment. Use the environment for the proposal and tag jobs.
@@ -82,7 +82,7 @@ commit. Installer aliases remain the same for later releases.
 
 ### Override the version or release notes
 
-Mark the App's release PR ready for review. Make the changes on its existing
+Wait for the current Release PR job to finish. Mark the App's release PR ready for review. Make the changes on its existing
 branch. Use the pinned release-plz tool if the workspace version must change.
 Use the version in the [workflow installer script](../../.github/scripts/install-release-plz.sh).
 The script installs the Linux x64 binary.
@@ -123,7 +123,8 @@ and [website activation #6](https://github.com/splotlabs/website/issues/6).
   tag creation rule. If the approved tag is absent, fix the cause. Rerun the
   failed tag job in the original run.
 - **Tag exists and dispatch failed.** Check that the tag resolves to the
-  approved squash commit. As the configured release owner, run
+  approved squash commit. Check the stable workflow runs for that commit. If
+  a delivery already started, use that run. Otherwise, as the release owner, run
   `gh workflow run release.yml --ref vX.Y.Z`. Leave producer inputs blank.
   Reuse the same tag and version.
 - **Delivery failed after dispatch.** Rerun the failed jobs in the original

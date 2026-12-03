@@ -427,10 +427,24 @@ def changelog_section(tag, commit):
         raise ValueError(f"Cannot read CHANGELOG.md at {commit}.") from None
 
     heading = re.compile(rf"^##[ \t]+\[{re.escape(tag[1:])}\](?:[ \t(]|$)")
-    sections = re.split(r"(?m)(?=^##[ \t]+)", changelog)
-    matches = [section for section in sections if heading.match(section.partition("\n")[0])]
+    # A fenced example can contain text that looks like a release heading.
+    starts = []
+    fence = ""
+    for line in changelog.splitlines(keepends=True):
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line.rstrip("\r\n"))
+        if marker:
+            run, info = marker.groups()
+            if fence and run.startswith(fence) and not info.strip():
+                fence = ""
+            elif not fence and (run[0] == "~" or "`" not in info):
+                fence = run
+        if not fence and re.match(r"^##[ \t]+", line):
+            starts.append([])
+        if starts:
+            starts[-1].append(line)
+    matches = [lines for lines in starts if heading.match(lines[0].rstrip("\r\n"))]
     require(len(matches) == 1, f"Use one CHANGELOG.md section for {tag} at {commit}.")
-    section = matches[0].rstrip()
+    section = "".join(matches[0]).rstrip()
     require(section.partition("\n")[2].strip(), f"Add changelog notes for {tag} at {commit}.")
     return section
 
