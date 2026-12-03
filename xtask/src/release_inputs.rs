@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::run::{capture_cargo, cargo_metadata, root};
+use crate::run::{capture, capture_cargo, cargo_metadata, python, root};
 use crate::{package, sha256};
 
 const MANIFEST: &str = "crates/studio-app/release-inputs.json";
@@ -21,6 +21,7 @@ const FILES: &[&str] = &[
     "LICENSE.md",
     "THIRD-PARTY-NOTICES.md",
     "global.json",
+    "native/ffmpeg/README.md",
     "native/ffmpeg/build.sh",
     "native/ffmpeg/versions.env",
     "packaging/icons/splot-studio.png",
@@ -35,6 +36,7 @@ const FILES: &[&str] = &[
     "packaging/velopack/unsigned-test.entitlements",
     "packaging/windows/splot-studio.ico",
     "rust-toolchain.toml",
+    "xtask/src/inspect.rs",
     "xtask/src/managed_package.rs",
     "xtask/src/notices.rs",
     "xtask/src/package.rs",
@@ -98,7 +100,11 @@ fn manifest(root: &Path, metadata: &Value) -> Result<String, String> {
             files.insert(format!("{dir}/{file}"), hash);
         }
     }
-    let manifest = json!({"files": files, "splot_revision": splot});
+    let profiles = capture(python(), &["-B", ".github/scripts/release_profiles.py"])?;
+    let profiles: Value = serde_json::from_str(&profiles)
+        .map_err(|error| format!("Cannot read Cargo profiles. {error}"))?;
+    let manifest =
+        json!({"cargo_release_profiles": profiles, "files": files, "splot_revision": splot});
     let mut text = serde_json::to_string_pretty(&manifest).map_err(|error| error.to_string())?;
     text.push('\n');
     Ok(text)
