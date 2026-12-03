@@ -29,7 +29,6 @@ jobs:
     outputs:
       commit: ${{ steps.identity.outputs.commit }}
       previous: ${{ steps.identity.outputs.previous }}
-      windows-runner: ${{ steps.identity.outputs.windows-runner }}
       update-keys: ${{ steps.identity.outputs.update-keys }}
     steps:
       # actions/checkout v7.0.1
@@ -44,7 +43,6 @@ jobs:
           RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
           RELEASE_ACTOR: ${{ github.actor }}
           RELEASE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-          RELEASE_WINDOWS_RUNNER: ${{ vars.STUDIO_WINDOWS_SIGNING_RUNNER }}
           SPLOT_STUDIO_UPDATE_KEYS: ${{ vars.SPLOT_STUDIO_UPDATE_KEYS }}
           RELEASE_TAG_DELETED: ${{ github.event.deleted == true }}
         run: python3 -B .github/scripts/stable_release.py identity
@@ -71,17 +69,15 @@ jobs:
     name: Finalize ${{ matrix.lane }}
     needs: [identity, full-ci, package, installed-upgrades]
     environment: studio-sign-${{ matrix.lane }}
-    runs-on: ${{ fromJSON(matrix.runs-on || needs.identity.outputs.windows-runner) }}
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         include:
-          - lane: linux-x86_64
-            runs-on: '"ubuntu-24.04"'
-          - lane: macos-arm64
-            runs-on: '"macos-15"'
-          - lane: windows-x86_64
+          - { lane: linux-x86_64, runner: ubuntu-24.04 }
+          - { lane: macos-arm64, runner: macos-15 }
+          - { lane: windows-x86_64, runner: windows-2025 }
     env:
       LANE: ${{ matrix.lane }}
       SPLOT_STUDIO_UPDATE_KEYS: ${{ fromJSON(needs.identity.outputs.update-keys) }}
@@ -107,39 +103,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends squashfs-tools
-      - name: Finalize Linux
-        if: runner.os == 'Linux'
+      - name: Finalize Linux or macOS
+        if: runner.os != 'Windows'
         shell: bash
         run: |
           stage=$(python3 -B .github/scripts/stable_release.py extract "$LANE")
-          cargo xtask managed-package --stage "$stage" --signed
-      - name: Sign and notarize macOS
-        if: runner.os == 'macOS'
-        env:
-          SPLOT_MAC_APP_IDENTITY: ${{ vars.SPLOT_MAC_APP_IDENTITY }}
-          SPLOT_MAC_INSTALLER_IDENTITY: ${{ vars.SPLOT_MAC_INSTALLER_IDENTITY }}
-          SPLOT_MAC_APP_P12_BASE64: ${{ secrets.SPLOT_MAC_APP_P12_BASE64 }}
-          SPLOT_MAC_INSTALLER_P12_BASE64: ${{ secrets.SPLOT_MAC_INSTALLER_P12_BASE64 }}
-          SPLOT_MAC_APP_P12_PASSWORD: ${{ secrets.SPLOT_MAC_APP_P12_PASSWORD }}
-          SPLOT_MAC_INSTALLER_P12_PASSWORD: ${{ secrets.SPLOT_MAC_INSTALLER_P12_PASSWORD }}
-          SPLOT_MAC_NOTARY_KEY_BASE64: ${{ secrets.SPLOT_MAC_NOTARY_KEY_BASE64 }}
-          SPLOT_MAC_NOTARY_KEY_ID: ${{ secrets.SPLOT_MAC_NOTARY_KEY_ID }}
-          SPLOT_MAC_NOTARY_ISSUER: ${{ secrets.SPLOT_MAC_NOTARY_ISSUER }}
-        shell: bash
-        run: |
-          stage=$(python3 -B .github/scripts/stable_release.py extract "$LANE")
-          python3 -B packaging/velopack/sign.py mac-ci --stage "$stage"
-      - name: Sign Windows
+          cargo xtask managed-package --stage "$stage" --release
+      - name: Finalize Windows
         if: runner.os == 'Windows'
-        env:
-          SPLOT_WINDOWS_CERT_SHA1: ${{ vars.SPLOT_WINDOWS_CERT_SHA1 }}
-          SPLOT_WINDOWS_TIMESTAMP_URL: ${{ vars.SPLOT_WINDOWS_TIMESTAMP_URL }}
-          SPLOT_SIGNTOOL: ${{ vars.SPLOT_SIGNTOOL }}
         shell: pwsh
         run: |
           $stage = python -B .github/scripts/stable_release.py extract $env:LANE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo xtask managed-package --stage "$stage" --signed
+          cargo xtask managed-package --stage "$stage" --release
       - name: Select the finalized files (Linux, macOS)
         if: runner.os != 'Windows'
         run: python3 -B .github/scripts/stable_release.py collect "$LANE"

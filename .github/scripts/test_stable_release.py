@@ -63,15 +63,39 @@ class StableReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Select"):
                 release.release_ref()
 
-    def test_checks_every_first_release_gate(self):
+    def test_identity_accepts_no_native_signing_configuration_and_requires_update_keys(self):
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / "output"
+            env = {
+                "RELEASE_TAG_DELETED": "false",
+                "SPLOT_STUDIO_UPDATE_KEYS": "release-key\nbridge-key",
+                "GITHUB_OUTPUT": str(output),
+            }
+            with patch.dict(os.environ, env, clear=True), \
+                 patch.object(release, "check_operator"), \
+                 patch.object(release, "release_ref", return_value=TAG), \
+                 patch.object(release, "check_commit", return_value=COMMIT), \
+                 patch.object(release, "pages", return_value=[]), \
+                 patch.object(release, "command") as command, \
+                 patch.object(release, "summarize"):
+                release.identity()
+                self.assertEqual(output.read_text().splitlines(), [
+                    f"commit={COMMIT}", "previous=", 'update-keys="release-key\\nbridge-key"',
+                ])
+                command.assert_any_call(release.sys.executable, "-B", "packaging/velopack/sign.py", "check-keys")
+                os.environ["SPLOT_STUDIO_UPDATE_KEYS"] = ""
+                with self.assertRaisesRegex(ValueError, "Configure the public verification keys"):
+                    release.identity()
+
+    def test_checks_release_gates_with_native_signing_deferred(self):
         checklist = "## Prepublication blockers\n" + "".join(
             f"- [x] #{issue}\n" for issue in (*release.ISSUES, 107)
-        ) + "## Release and rollout\n- [ ] Publish.\n"
+        ) + "- [ ] #22 Native signing.\n## Release and rollout\n- [ ] Publish.\n"
 
         def api(endpoint):
             if endpoint.endswith("/issues/30"):
                 return {"body": checklist}
-            return {"state": "closed"}
+            return {"state": "open" if endpoint.endswith("/issues/22") else "closed"}
 
         with patch.object(release, "api", side_effect=api):
             release.check_gates()
@@ -81,6 +105,35 @@ class StableReleaseTests(unittest.TestCase):
         with patch.object(release, "api", return_value={"state": "open"}):
             with self.assertRaisesRegex(ValueError, "Complete release issue"):
                 release.check_gates()
+
+    def test_build_requires_managed_release_and_correct_signing_status(self):
+        contract = {
+            "version": "0.1.0", "target": "target", "channel": "stable",
+            "download_alias": "installer", "package_id": "SplotLabs.SplotStudio",
+            "bundle_id": "com.splotlabs.splot-studio",
+        }
+        for lane, signing, invalid in (
+            ("linux-x86_64", "platform signing not available", "unsigned"),
+            ("macos-arm64", "ad-hoc app signature; unsigned installer", {
+                "application": "Developer ID Application: Publisher",
+                "installer": "Developer ID Installer: Publisher",
+            }),
+            ("windows-x86_64", "unsigned", "A" * 40),
+        ):
+            with self.subTest(lane=lane):
+                contract["package_target"] = lane
+                build = {
+                    **contract, "commit": COMMIT, "dirty": False,
+                    "ffmpeg": {"placeholder": False}, "label": "managed release build", "signing": signing,
+                }
+                release.check_build(build, contract, COMMIT)
+                with self.assertRaisesRegex(ValueError, "wrong signing status"):
+                    release.check_build({**build, "signing": invalid}, contract, COMMIT)
+                with self.assertRaisesRegex(ValueError, "Use a managed release build"):
+                    release.check_build({**build, "label": "unsigned managed test build"}, contract, COMMIT)
+                if lane == "macos-arm64":
+                    with self.assertRaisesRegex(ValueError, "different bundle ID"):
+                        release.check_build({**build, "bundle_id": "changed"}, contract, COMMIT)
 
     def test_checks_remote_asset_list_state_size_and_digest(self):
         for expected in [[], [REMOTE, REMOTE], [{**REMOTE, "size": 7}],

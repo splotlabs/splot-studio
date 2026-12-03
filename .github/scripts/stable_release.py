@@ -34,7 +34,17 @@ INSTALLER_SUFFIXES = {
     "windows-x86_64": "-Setup.exe",
 }
 CHECKSUM = "SHA256SUMS.txt"
-ISSUES = (28, 21, 22, 103, 104, 105, 106, 23, 24, 25, 26, 27, 29)
+ISSUES = (28, 21, 103, 104, 105, 106, 23, 24, 25, 26, 27, 29)
+SIGNING_STATUS = {
+    "linux-x86_64": "platform signing not available",
+    "macos-arm64": "ad-hoc app signature; unsigned installer",
+    "windows-x86_64": "unsigned",
+}
+SIGNING_NOTICE = (
+    "The Windows installer is unsigned. SmartScreen can warn or block installation.\n\n"
+    "macOS uses an ad-hoc app signature. The installer is unsigned. "
+    "The distribution has no Apple notarization. Gatekeeper can warn or block installation."
+)
 NOTICES = {
     "LICENSE.md": Path("LICENSE.md"),
     "THIRD-PARTY-NOTICES.md": Path("THIRD-PARTY-NOTICES.md"),
@@ -126,11 +136,6 @@ def identity():
     if release is not None:
         require(release["draft"] is True, "The tag already has a public release.")
         check_release_owner(release, tag, commit)
-    runner_setting = os.environ["RELEASE_WINDOWS_RUNNER"]
-    require(runner_setting, "Configure the protected Windows signing runner.")
-    runner = json.loads(runner_setting)
-    require(isinstance(runner, (str, list, dict)) and runner, "Use a Windows runner name, labels, or group.")
-    windows_runner = json.dumps(runner, separators=(",", ":"))
     update_keys = os.environ["SPLOT_STUDIO_UPDATE_KEYS"]
     require(update_keys.strip(), "Configure the public verification keys before release packaging.")
     command(sys.executable, "-B", "packaging/velopack/sign.py", "check-keys")
@@ -138,7 +143,7 @@ def identity():
     command("rustup", "toolchain", "install")
     command("cargo", "xtask", "release-contract", "--tag", tag, *args)
     with Path(os.environ["GITHUB_OUTPUT"]).open("a") as out:
-        print(f"commit={commit}\nprevious={previous}\nwindows-runner={windows_runner}", file=out)
+        print(f"commit={commit}\nprevious={previous}", file=out)
         print(f"update-keys={json.dumps(update_keys)}", file=out)
     summarize(f"Release candidate `{tag}` at `{commit}`.")
 
@@ -220,19 +225,11 @@ def check_build(build, contract, commit):
     require(build["commit"] == commit and build["dirty"] is False, "BUILD.json has a different commit.")
     require(build["ffmpeg"]["placeholder"] is False, "BUILD.json records placeholder FFmpeg.")
     require(build["package_id"] == contract["package_id"], "BUILD.json has a different package ID.")
-    require(build["label"] == "managed release build", "Use a signed-mode managed build.")
-    signing = build["signing"]
     lane = contract["package_target"]
-    if lane == "windows-x86_64":
-        require(isinstance(signing, str) and re.fullmatch(r"[A-F0-9]{40}", signing),
-                "BUILD.json has no Windows signing identity.")
-    elif lane == "macos-arm64":
+    require(build["label"] == "managed release build", "Use a managed release build.")
+    require(build["signing"] == SIGNING_STATUS[lane], f"BUILD.json has the wrong signing status for {lane}.")
+    if lane == "macos-arm64":
         require(build["bundle_id"] == contract["bundle_id"], "BUILD.json has a different bundle ID.")
-        require(isinstance(signing, dict) and signing.get("application", "").startswith("Developer ID Application: ")
-                and signing.get("installer", "").startswith("Developer ID Installer: "),
-                "BUILD.json has no macOS signing identities.")
-    else:
-        require(signing == "platform signing not available", "BUILD.json has the wrong Linux signing status.")
 
 
 def asset_fingerprints(directory):
@@ -332,6 +329,7 @@ def assemble():
     for contract in lane_contracts:
         lane = contract["package_target"]
         summarize(f"- `{lane}` passed packaging and authenticated update checks.")
+    summarize(f"\n{SIGNING_NOTICE}")
 
 
 def check_gates():
@@ -347,7 +345,8 @@ def release_notes(tag, commit):
     name = f"Splot Studio {tag}"
     body = (
         f"<!-- studio-stable {tag} {commit} -->\n\n"
-        f"Built from commit [`{commit}`](https://github.com/{REPOSITORY}/commit/{commit})."
+        f"Built from commit [`{commit}`](https://github.com/{REPOSITORY}/commit/{commit}).\n\n"
+        f"{SIGNING_NOTICE}"
     )
     return name, body
 

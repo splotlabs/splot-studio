@@ -15,6 +15,12 @@ The installer is unsigned. On macOS, the app has an ad-hoc signature.
 The feed contains one full update package for the lane. The test command
 does not publish the installer or feed.
 
+The stable workflow runs `cargo xtask managed-package --stage DIR --release`.
+It produces a managed package for publication with the same platform signature policy
+as the local test build. The release workflow signs the update manifest with Ed25519
+before it publishes. Use `--signed` only for an explicit optional platform-signed build.
+See [Release signing](../../docs/release/SIGNING.md).
+
 The in-app `BUILD.json` identifies the Studio version, commit, protocol,
 platform and FFmpeg build. The separate `BUILD.json` lists SHA-256 hashes
 of the final artifacts and extracted native payload. This includes the

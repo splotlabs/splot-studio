@@ -41,6 +41,9 @@ usage:
                               build and verify a native managed package and feed;
                               DIR is an unpacked raw package for this checkout;
                               use --signed only in the protected release job
+    cargo xtask managed-package --stage DIR --release
+                              build with production update verification keys
+                              without a platform certificate
     cargo xtask release-contract [--lane NAME | --target TRIPLE | --all-targets]
                               [--tag TAG [--previous-stable TAG]]
                               check the stable version and print the release contract
