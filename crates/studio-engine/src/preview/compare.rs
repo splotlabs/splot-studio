@@ -22,7 +22,6 @@ use studio_domain::protocol::{Command, Event};
 
 use super::{Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open, render};
 use crate::picture::{self, Frame};
-use crate::reference::{self, SelectedRecord};
 
 /// The outputs of side A and side B in one row.
 pub(super) type Sides = [Option<PairedOutput>; 2];
@@ -33,7 +32,7 @@ struct Held {
     output: PairedOutput,
     grain: GrainPolicy,
     decoded: Decoded,
-    reference: Option<(SampleDomain, SelectedRecord)>,
+    reference: Option<SampleDomain>,
 }
 
 /// The decoded outputs of the newest row, side A then side B.
@@ -59,13 +58,13 @@ impl Pair {
         if b.reference.is_some() {
             return Err(invalid("The external reference must be on side A."));
         }
-        if let Some((domain, _)) = a.reference {
+        if let Some(domain) = a.reference {
             let picture = match &b.decoded {
                 Decoded::Picture(picture) => picture,
                 Decoded::Document(document) => &document.picture,
                 Decoded::Planes { .. } => return Err(invalid("Side B must be an AV2 stream.")),
             };
-            reference::check_pair(domain, picture).map_err(incomparable)?;
+            crate::reference::check_pair(domain, picture).map_err(incomparable)?;
         }
         Ok(())
     }
@@ -179,42 +178,23 @@ impl Previews {
     ) -> Outcome<()> {
         let slot = side as usize;
         let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
-        if let Some(held) = self.pair.0[slot]
+        if self.pair.0[slot]
             .as_ref()
-            .filter(|held| held.output == *output && held.grain == grain)
+            .is_some_and(|held| held.output == *output && held.grain == grain)
         {
-            if let (Target::Reference(target), Some((_, record))) =
-                (&mut entry.target, held.reference)
-            {
-                target
-                    .reader
-                    .verify_pair_record(record, &|| context.superseded())
-                    .map_err(|error| Stopped::from_reference(&error))?;
-            }
+            entry.target.verify_cached_frame(output.ordinal, context)?;
             return entry.target.check_document();
         }
         // The replaced frame goes before the next one is decoded.
         self.pair.0[slot] = None;
         entry.target.prepare(grain);
-        let (decoded, reference) = match &mut entry.target {
-            Target::Reference(target) => {
-                let (planes, record) = target
-                    .reader
-                    .read_pair_at(output.ordinal, &|| context.superseded())
-                    .map_err(|error| Stopped::from_reference(&error))?;
-                let format = target.reader.format();
-                (
-                    Decoded::reference(planes, format),
-                    Some((target.reader.domain(), record)),
-                )
-            }
-            _ => (
-                entry.target.decode_at(context, output.ordinal, grain)?,
-                None,
-            ),
-        };
+        let decoded = entry.target.decode_at(context, output.ordinal, grain)?;
         context.check()?;
         entry.target.check_document()?;
+        let reference = match &entry.target {
+            Target::Reference(reference) => Some(reference.reader.domain()),
+            _ => None,
+        };
         self.pair.0[slot] = Some(Held {
             reference,
             output: output.clone(),

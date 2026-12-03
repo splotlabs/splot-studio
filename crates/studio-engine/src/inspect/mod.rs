@@ -80,17 +80,14 @@ pub const REQUEST_BACKLOG: usize = 64;
 /// [`SessionError::Read`] on an unrecoverable input frame or failure,
 /// [`SessionError::Write`] when the output fails.
 pub fn run(input: &mut impl Read, output: impl Write + Send) -> Result<(), SessionError> {
-    let shared = Shared {
-        out: Mutex::new(Out {
-            writer: output,
-            error: None,
-        }),
-        ledger: Mutex::new(Ledger::default()),
-        recorded: Condvar::new(),
-        stopped: Arc::new(AtomicBool::new(false)),
-    };
+    run_session(input, &Shared::new(output))
+}
+
+fn run_session<W: Write + Send>(
+    input: &mut impl Read,
+    shared: &Shared<W>,
+) -> Result<(), SessionError> {
     let (requests, queue) = mpsc::sync_channel(REQUEST_BACKLOG);
-    let shared = &shared;
     thread::scope(|scope| {
         let replies = requests.clone();
         let work = thread::Builder::new()
@@ -421,6 +418,8 @@ struct Shared<W> {
     recorded: Condvar,
     /// The input ended or the output failed. Cancel all pending operations.
     stopped: Arc<AtomicBool>,
+    #[cfg(test)]
+    reference_read_gate: Option<cancellation_tests::ReferenceReadGate>,
 }
 
 struct Out<W> {
@@ -531,6 +530,20 @@ impl Cancellation {
 }
 
 impl<W: Write> Shared<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            out: Mutex::new(Out {
+                writer,
+                error: None,
+            }),
+            ledger: Mutex::new(Ledger::default()),
+            recorded: Condvar::new(),
+            stopped: Arc::default(),
+            #[cfg(test)]
+            reference_read_gate: None,
+        }
+    }
+
     fn out(&self) -> MutexGuard<'_, Out<W>> {
         self.out.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -1169,8 +1182,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
             // Only the end of the input stops this read.
             Request::Compare(input) => {
+                #[cfg(test)]
+                if shared.reference_read_gate.is_some() {
+                    crate::reference::REPORT_FIRST_REFERENCE_RECORD.set(true);
+                }
                 compare::describe(&input, &|| shared.stopped(), &mut |read, total| {
                     shared.send(id, Event::CompareProgress { read, total });
+                    #[cfg(test)]
+                    if let Some(gate) = &shared.reference_read_gate {
+                        gate.wait_for_eof(shared, read, total);
+                    }
                 })
             }
             Request::Trace(job) => trace::associate(&job, &mut self.trace, &|| shared.stopped()),
@@ -1606,9 +1627,12 @@ fn abandon_scan<W: Write>(
 }
 
 #[cfg(test)]
+mod cancellation_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{Command, Ledger, Out, Pending, Request, Shared, route};
-    use std::sync::{Mutex, mpsc};
+    use super::{Command, Ledger, Pending, Request, Shared, route};
+    use std::sync::mpsc;
 
     /// Queues `document` as the reader does when the queue takes it.
     fn queued(ledger: &mut Ledger, document: u64) -> bool {
@@ -1645,15 +1669,7 @@ mod tests {
 
     #[test]
     fn a_queued_close_cancels_only_its_inflight_read() {
-        let shared = Shared {
-            out: Mutex::new(Out {
-                writer: Vec::new(),
-                error: None,
-            }),
-            ledger: Mutex::new(Ledger::default()),
-            recorded: std::sync::Condvar::new(),
-            stopped: std::sync::Arc::default(),
-        };
+        let shared = Shared::new(Vec::new());
         shared.ledger().queue_open(1);
         shared.ledger().queue_open(2);
         let (tx, rx) = mpsc::sync_channel(1);
@@ -1669,7 +1685,6 @@ mod tests {
     #[test]
     fn a_failed_cancel_reply_stops_block_capture() {
         use std::io::{self, Write};
-        use std::sync::Arc;
 
         struct ClosedPipe;
 
@@ -1683,15 +1698,7 @@ mod tests {
             }
         }
 
-        let shared = Shared {
-            out: Mutex::new(Out {
-                writer: ClosedPipe,
-                error: None,
-            }),
-            ledger: Mutex::new(Ledger::default()),
-            recorded: std::sync::Condvar::new(),
-            stopped: Arc::default(),
-        };
+        let shared = Shared::new(ClosedPipe);
         let operation = Pending::Blocks {
             document: 1,
             blocks: 2,
