@@ -296,7 +296,10 @@ fn cli_output_collision_preserves_files() -> TestResult {
     write_fixture(&source, IVF)?;
     write_fixture(&report, b"existing report")?;
     for (command, key) in [("analyze", "analysis"), ("validate", "outcome")] {
-        for destination in [&source, &report] {
+        for (destination, diagnostic) in [
+            (&source, "different from the source file"),
+            (&report, "destination already exists"),
+        ] {
             let output = Process::new(BIN)
                 .arg(command)
                 .arg(&source)
@@ -305,7 +308,7 @@ fn cli_output_collision_preserves_files() -> TestResult {
                 .output()?;
             let result = evidence(&output, command, 1, "infrastructure_failure")?;
             assert_eq!(result["result"][key]["digest"]["sha256"], IVF_SHA256);
-            assert!(!output.stderr.is_empty());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(diagnostic));
             assert_eq!(fs::read(&source)?, IVF);
             assert_eq!(fs::read(&report)?, b"existing report");
             assert_eq!(fs::read_dir(dir.path())?.count(), 2);
