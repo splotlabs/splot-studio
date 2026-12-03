@@ -1615,9 +1615,8 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     assert!(rig.global().get_reference_importing() && !rig.global().get_reference_setup());
 
     rig.press(Key::Return);
-    let inputs: Vec<_> = rig.inputs.borrow().iter().cloned().collect();
     assert_eq!(
-        inputs,
+        rig.inputs.borrow().as_slice(),
         [Input::CancelReference],
         "Stop Import has initial focus"
     );
