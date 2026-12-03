@@ -279,6 +279,7 @@ fn structural_trials_keep_their_policy_scores_and_refusals() {
     studio_app::render_experiment(&window, &session);
     let panel = window.global::<Experiment>();
     let rows = panel.get_rows();
+    assert_eq!(panel.get_policy_name(), ms_ssim.name());
     assert!(panel.get_plot_caption().contains("MS-SSIM"));
     assert!(
         panel

@@ -265,13 +265,29 @@ fn plot(
     let metric = quality_name(structural);
     let unit = if structural.is_none() { " dB" } else { "" };
     let mut caption = format!(
-        "Size against {metric} of all planes for {} ranked trials. Each cross is one trial. Size runs from {} on the left to {} on the right. {metric} runs from {}{unit} at the bottom to {}{unit} at the top.",
+        "Size against {metric} of all planes for {} ranked trials. Each cross is one trial.",
         points.len(),
-        present::bytes(low),
-        present::bytes(high),
-        quality_text(bottom, structural),
-        quality_text(top, structural),
     );
+    if low == high {
+        let _ = write!(caption, " Each trial shown is {}.", present::bytes(low));
+    } else {
+        let _ = write!(
+            caption,
+            " Size runs from {} on the left to {} on the right.",
+            present::bytes(low),
+            present::bytes(high),
+        );
+    }
+    let bottom = quality_text(bottom, structural);
+    let top = quality_text(top, structural);
+    if bottom == top {
+        let _ = write!(caption, " Each {metric} score rounds to {bottom}{unit}.");
+    } else {
+        let _ = write!(
+            caption,
+            " {metric} runs from {bottom}{unit} at the bottom to {top}{unit} at the top.",
+        );
+    }
     if infinite > 0 {
         let _ = write!(
             caption,
@@ -466,8 +482,13 @@ fn source_text(state: &AppState) -> String {
     )
 }
 
-/// The output name and the full timing of the selected trial.
-fn detail_text(experiment: &Experiment, selected: Option<usize>) -> String {
+/// The configuration, status and recorded measurements of the selected trial.
+fn detail_text(
+    experiment: &Experiment,
+    selected: Option<usize>,
+    state: &AppState,
+    measuring: Option<usize>,
+) -> String {
     let Some((at, trial)) = selected.and_then(|at| Some((at, experiment.trials.get(at)?))) else {
         return String::new();
     };
@@ -489,9 +510,19 @@ fn detail_text(experiment: &Experiment, selected: Option<usize>) -> String {
             || "Unavailable".into(),
             |value| quality_text(value, structural),
         );
-        format!(" Measured quality of all planes ({name}) {score}.")
+        format!(
+            " Measured quality of all planes ({name}) {score}. Coverage is {}.",
+            coverage(trial)
+        )
     });
-    format!("Trial {}. {name}.{timing}{metric}", at + 1)
+    let status = status(trial, state, measuring == Some(at));
+    format!(
+        "Trial {}. CRF {}. Preset {}. {name}. {}.{timing}{metric}",
+        at + 1,
+        trial.crf,
+        trial.preset,
+        status.trim_end_matches('.'),
+    )
 }
 
 fn experiment_policy(experiment: &Experiment, rows: &[Row]) -> Vec<SharedString> {
@@ -530,6 +561,7 @@ fn experiment_policy(experiment: &Experiment, rows: &[Row]) -> Vec<SharedString>
 /// Empties the results of the panel.
 fn clear(global: &Panel<'_>) {
     global.set_summary(SharedString::new());
+    global.set_policy_name(SharedString::new());
     global.set_policy(model(Vec::new()));
     global.set_rows(model(Vec::new()));
     global.set_selected(-1);
@@ -609,6 +641,12 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let measuring = lab.measuring();
     global.set_summary(summary(experiment, &rows, measuring, lab.source_changed()).into());
     global.set_quality_name(quality_name(experiment.structural).into());
+    global.set_policy_name(
+        experiment
+            .structural
+            .map_or("MSE and PSNR", StructuralMetric::name)
+            .into(),
+    );
     global.set_policy(model(experiment_policy(experiment, &rows)));
     let selected = lab.selected();
     global.set_rows(model(
@@ -622,7 +660,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
             .and_then(|at| i32::try_from(at).ok())
             .unwrap_or(-1),
     );
-    global.set_detail(detail_text(experiment, selected).into());
+    global.set_detail(detail_text(experiment, selected, state, measuring).into());
     let pending = !experiment.pending().is_empty();
     global.set_can_stop(pending || measuring.is_some());
     global.set_can_continue(
