@@ -336,17 +336,23 @@ fn y4m(
     ))
 }
 
-/// Compares the declared reference with the actual decoder output variant.
-/// The reference does not declare grain separately for each output.
+/// Compares the producer's grain policy with the decoder output variant.
+/// A picture without signaled grain has the same samples under either policy.
 pub(crate) fn check_pair(
     reference: SampleDomain,
     picture: &splot_decode::Picture,
+    grain: GrainPolicy,
 ) -> Result<(), &'static str> {
+    use splot_decode::FilmGrainState;
     use studio_domain::compare::{Compatibility, sample_compatibility};
 
     let decoded = crate::inspect::compare::picture_domain(picture)
         .ok_or("Studio cannot read the sample domain of side B.")?;
-    let decoded_grain = picture.film_grain_state() == splot_decode::FilmGrainState::Applied;
+    let decoded_grain = match picture.film_grain_state() {
+        FilmGrainState::Applied => true,
+        FilmGrainState::Pending => false,
+        FilmGrainState::None => reference.film_grain && grain == GrainPolicy::Apply,
+    };
     match sample_compatibility(reference, decoded, reference.film_grain, decoded_grain) {
         Compatibility::Exact { .. } => Ok(()),
         Compatibility::Refused { .. } => {

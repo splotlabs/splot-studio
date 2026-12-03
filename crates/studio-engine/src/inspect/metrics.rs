@@ -324,21 +324,22 @@ fn read_pairs(
     let mut file_a = VerifiedFile::open(Side::A, &identity.a)?;
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
-    // The reads stop at the end of the process only. A stop of the
-    // measurement ends the decode, and the hash still reads the rest.
+    // A measurement still checks the files after cancellation. A scan can
+    // stop reading immediately because it keeps no evidence after cancellation.
+    let mut reference_a = open_reference(request, ended)?;
     let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
     let mut hashed_b = file_b.hashed(ended);
     let outcome = pairs(
         request,
         hashed_a.as_mut(),
         &mut hashed_b,
+        reference_a.as_mut(),
         cancelled,
         stop,
         on_pair,
     );
     // The bytes after the last measured picture are part of the identity.
-    // The end of the process ends the read of those bytes. A stop or a
-    // failure does not: the rows before it must come from the compared files.
+    // Before publication, verify the bytes after the last compared picture.
     let digests = if ended() {
         drop((hashed_a, hashed_b));
         None
@@ -354,11 +355,19 @@ fn read_pairs(
         file.unchanged()?;
     }
     file_b.unchanged()?;
-    let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
-    if let (Some(file), Some(digest)) = (&file_a, digest_a) {
-        file.verify(&digest)?;
+    let verified = (|| {
+        let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
+        if let (Some(file), Some(digest)) = (&file_a, digest_a) {
+            file.verify(&digest)?;
+        }
+        file_b.verify(&digest_b)
+    })();
+    if let Some(reader) = &reference_a {
+        reader
+            .unchanged()
+            .map_err(|error| reference_refusal(&error))?;
     }
-    file_b.verify(&digest_b)?;
+    verified?;
     match outcome {
         // A stop can end a read or a decode with another code.
         Err(_) if cancelled() => Err(cancelled_read()),
@@ -366,11 +375,44 @@ fn read_pairs(
     }
 }
 
+/// Verifies the full reference even if the user stopped measuring before the first pair.
+/// Keep the reader open until the stream's unread bytes have been checked too.
+fn open_reference(
+    request: &MetricRequest,
+    ended: &dyn Fn() -> bool,
+) -> Result<Option<reference::Reader>, Refusal> {
+    let input = &request.identity.a;
+    let DescribeInput::Reference { reference } = &input.input else {
+        return Ok(None);
+    };
+    let digest = input.digest.as_ref().ok_or_else(|| {
+        Refusal::new(
+            AnalysisFailure::InvalidRequest,
+            "The comparison has no reference digest.",
+        )
+    })?;
+    let reader = reference::Reader::open(
+        reference,
+        Some((input.fingerprint, digest)),
+        ended,
+        &mut |_, _| {},
+    )
+    .map_err(|error| reference_refusal(&error))?;
+    if reader.format() != request.format {
+        return Err(Refusal::new(
+            AnalysisFailure::InvalidRequest,
+            "The reference layout changed. Read the comparison again.",
+        ));
+    }
+    Ok(Some(reader))
+}
+
 /// Measures every pair of the request from the two open inputs.
 fn pairs(
     request: &MetricRequest,
     stream_a: Option<&mut Hashed<'_>>,
     stream_b: &mut Hashed<'_>,
+    reference_a: Option<&mut reference::Reader>,
     cancelled: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_pair: &mut ReadPair<'_>,
@@ -384,25 +426,8 @@ fn pairs(
         (_, DescribeInput::Source { source }) => {
             Pictures::Source(Box::new(SourceSide::open(source, &request.format, stop)?))
         }
-        (_, DescribeInput::Reference { reference }) => {
-            let digest = identity
-                .a
-                .digest
-                .as_ref()
-                .ok_or_else(|| invalid("The comparison has no reference digest."))?;
-            let reader = reference::Reader::open(
-                reference,
-                Some((identity.a.fingerprint, digest)),
-                cancelled,
-                &mut |_, _| {},
-            )
-            .map_err(|error| reference_refusal(&error))?;
-            if reader.format() != request.format {
-                return Err(invalid(
-                    "The reference layout changed. Read the comparison again.",
-                ));
-            }
-            Pictures::Reference(Box::new(reader))
+        (_, DescribeInput::Reference { .. }) => {
+            Pictures::Reference(reference_a.ok_or_else(|| invalid("Side A has no reference."))?)
         }
         (None, DescribeInput::Stream { .. }) => return Err(invalid("Side A has no file.")),
     };
@@ -419,7 +444,7 @@ fn pairs(
             let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
             let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
             if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
-                reference::check_pair(reader.domain(), picture)
+                reference::check_pair(reader.domain(), picture, identity.grain)
                     .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
             }
             if !on_pair(
@@ -481,8 +506,7 @@ impl VerifiedFile {
         let path = match &identity.input {
             DescribeInput::Stream { path, .. } => path,
             DescribeInput::Source { source } if identity.digest.is_some() => &source.path,
-            DescribeInput::Reference { reference } => &reference.path,
-            DescribeInput::Source { .. } => return Ok(None),
+            DescribeInput::Source { .. } | DescribeInput::Reference { .. } => return Ok(None),
         };
         let digest = identity.digest.clone().ok_or_else(|| {
             Refusal::new(
@@ -540,8 +564,8 @@ impl VerifiedFile {
 }
 
 /// The pictures of one side in display order.
-enum Pictures<R: Read> {
-    Reference(Box<reference::Reader>),
+enum Pictures<'a, R: Read> {
+    Reference(&'a mut reference::Reader),
     Source(Box<SourceSide>),
     Stream(Box<StreamSide<R>>),
 }
@@ -552,7 +576,7 @@ enum Held {
     Picture(Box<Picture>),
 }
 
-impl<R: Read> Pictures<R> {
+impl<R: Read> Pictures<'_, R> {
     /// The picture at `ordinal`. Ordinals must increase from call to call.
     fn picture(
         &mut self,
@@ -588,11 +612,8 @@ impl<R: Read> Pictures<R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
-            Self::Reference(reader) => reader
-                .unchanged()
-                .map_err(|error| reference_refusal(&error)),
             Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
-            Self::Stream(_) => Ok(()),
+            Self::Stream(_) | Self::Reference(_) => Ok(()),
         }
     }
 }

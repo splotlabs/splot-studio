@@ -330,12 +330,13 @@ component ReferenceSetup inherits Section {
             current-index <=> root.format-index;
             accessible-label: "Reference file format";
             enabled: !Comparison.reference-importing;
+            init => { self.focus(); }
         }
 
         ComboBox {
             model: ["Choose film grain variant", "Before film grain", "With film grain"];
             current-index <=> root.grain-index;
-            accessible-label: "Film grain variant of the reference samples";
+            accessible-label: "Reference producer treatment of signaled film grain";
             enabled: !Comparison.reference-importing;
         }
     }
@@ -471,7 +472,9 @@ export component CompareView inherits ScrollView {
             }
         }
 
-        if !root.focus-active && Comparison.reference-setup: ReferenceSetup {
+        if Comparison.reference-setup: ReferenceSetup {
+            visible: !root.focus-active;
+            height: root.focus-active ? 0px : self.preferred-height;
             copy(text) => {
                 root.copy(text);
             }

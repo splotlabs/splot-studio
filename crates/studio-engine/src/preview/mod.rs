@@ -303,13 +303,26 @@ struct Display {
 
 impl Display {
     fn check(self, target: &PictureTarget) -> Outcome<()> {
-        if self.options != PictureOptions::default()
-            && !matches!(target, PictureTarget::Document { .. })
-        {
-            return Err(Stopped::unavailable(
-                PictureFailure::InvalidRequest,
-                "Plane and grain controls require a document.",
-            ));
+        match target {
+            PictureTarget::Document { .. } => {}
+            PictureTarget::Reference { reference, .. } => {
+                // The default option leaves the imported samples as they are.
+                if self.options.grain != GrainPolicy::default()
+                    && self.options.grain != reference.grain
+                {
+                    return Err(Stopped::unavailable(
+                        PictureFailure::InvalidRequest,
+                        "A reference has one film grain variant. Use the imported variant.",
+                    ));
+                }
+            }
+            _ if self.options != PictureOptions::default() => {
+                return Err(Stopped::unavailable(
+                    PictureFailure::InvalidRequest,
+                    "Plane and grain controls require a document or reference.",
+                ));
+            }
+            _ => {}
         }
         self.check_view()
     }
@@ -976,8 +989,14 @@ impl Target {
             (Self::Source(s), _) => s.matrix(),
             (Self::Reference(r), _) => {
                 let domain = r.reader.domain();
+                let full_range = domain.full_range.ok_or_else(|| {
+                    Stopped::unavailable(
+                        PictureFailure::Unsupported,
+                        "RGB preview requires a declared color range. Select a native plane to inspect samples.",
+                    )
+                })?;
                 document::display_matrix(
-                    domain.full_range == Some(true),
+                    full_range,
                     domain.transfer.unwrap_or(2),
                     domain.matrix.unwrap_or(2),
                     frame.chroma.is_none(),
