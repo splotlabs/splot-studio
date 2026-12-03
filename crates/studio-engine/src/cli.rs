@@ -16,8 +16,10 @@ use thiserror::Error;
 use crate::ENGINE_NAME;
 use crate::media::SYSTEM_OPT_IN;
 
+mod metric;
 pub mod task;
 pub mod validation;
+pub use metric::{MetricCommand, MetricOperation, NewBaseline};
 
 /// The preset `encode` uses without `--preset`: the codec's default.
 pub const DEFAULT_PRESET: SpeedPreset = match SpeedPreset::new(6) {
@@ -36,7 +38,7 @@ const MAX_OPTION_ARGUMENT_BYTES: usize = MAX_MESSAGE_BYTES as usize / 2;
 const MAX_TASK_PATH_BYTES: usize = 32 * 1024;
 
 /// What the command line asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Cli {
     /// Print usage and exit successfully.
     Help,
@@ -66,6 +68,8 @@ pub enum Cli {
         /// Output and cancellation options.
         output: TaskOutput,
     },
+    /// Compare two AV2 streams or measure their native samples.
+    Metric(MetricCommand),
     /// Run one job in this process and print its events as text.
     Encode {
         /// The source: Y4M, or a media file `FFmpeg` reads.
@@ -139,6 +143,9 @@ pub enum UsageError {
     /// The override value is absent, malformed or has an unsupported JSON type.
     #[error("Supply a valid JSON option value for {0:?}.")]
     OptionJson(String),
+    /// The combination of metric options is invalid.
+    #[error("{0}")]
+    MetricOptions(&'static str),
     /// A flag value is out of range or not a number.
     #[error("invalid {flag} value {value:?}")]
     Invalid {
@@ -172,6 +179,9 @@ pub fn parse(args: impl IntoIterator<Item = OsString>) -> Result<Cli, UsageError
 
         Some("encode") => return parse_encode(args),
         Some("analyze" | "validate") => return parse_task(args, first == "validate"),
+        Some(command @ ("compare" | "measure" | "regress")) => {
+            return metric::parse(command, args);
+        }
         _ => return Err(UsageError::Unknown(first)),
     };
     match args.next() {
@@ -353,6 +363,13 @@ USAGE:
                        [--option KEY JSON]... [--stream N] [--acknowledge-omissions]
                               print the source's inventory, run one job here and
                               print its events
+    {ENGINE_NAME} compare <reference> <candidate> [--report FILE]
+    {ENGINE_NAME} measure <reference> <candidate> [--range FIRST:LAST]
+                       [--report FILE | --write-baseline FILE
+                        (--max-mse-increase N | --max-psnr-loss N)
+                        [--coverage whole-streams|matched-pairs] [--expected-sse N]]
+    {ENGINE_NAME} regress <reference> <candidate> --baseline FILE
+                       [--range FIRST:LAST] [--report FILE]
     {ENGINE_NAME} --version    print build and protocol identity
     {ENGINE_NAME} --help       print this help
 
@@ -361,8 +378,10 @@ Analyze scans AV2 IVF or Annex B framing. Validate runs native AV2 checks.
 --external-hls accepts 1 to 8192 bytes of Annex B validation context.
 --json prints one JSON result. --report saves JSON at a new path.
 --cancel-stdin requests cancellation on a byte or end of input.
-Task exit codes: 0 complete, 1 infrastructure failure, 2 usage error,
-3 policy failure, 4 partial execution, 5 unsupported input, 130 cancelled.
+Task exit codes
+  0 complete, 1 infrastructure failure, 2 usage error, 3 policy failure,
+  4 partial execution, 5 unsupported or incomparable, 6 missing baseline,
+  130 cancelled.
 
 Encode input is one progressive, constant-frame-rate, 8-bit or 10-bit SDR video: a Y4M
 file, or an MP4, MOV, Matroska (MKV, WebM), MPEG-TS or AVI file decoded by FFmpeg.
@@ -387,6 +406,16 @@ and StopPlayback with 8-bit RGB pictures of a source (exactly the frames the
 encoder receives) or of a finished IVF/OBU file (decoded by the Splot decoder),
 and plays video only, at the stream's frame timing. A raw OBU file has no
 timing of its own. Pictures are an SDR approximation, not colour-managed.
+
+Use two AV2 IVF or Annex B OBU files for compare, measure and regress.
+All three commands accept --offset N, --grain apply|skip, --json and --cancel-stdin.
+By default the engine uses exact timestamps and applies film grain. Supply
+--offset N to pair reference output n with candidate output n + N.
+--range selects inclusive, zero-based alignment rows.
+'measure' computes MSE and PSNR from native samples. When creating a baseline,
+supply one threshold. Use squared code values for MSE increase or dB for PSNR loss.
+The baseline uses both whole streams and the measured SSE by default.
+'regress' uses the baseline to check the same stream pair and measurement policy.
 
 'inspect' speaks the same protocol but runs no jobs and decodes nothing: it
 opens local AV2 IVF and Annex B .obu files read-only, whatever their name says,

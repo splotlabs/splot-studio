@@ -3,6 +3,8 @@
 
 //! `splot-studio-engine`: a thin shell over the `studio_engine` library.
 
+mod task_metric;
+
 use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::Path;
@@ -71,6 +73,7 @@ fn main() -> ExitCode {
             }
             Err(error) => fail(&error, FAILURE),
         },
+        Ok(Cli::Metric(options)) => task_metric::run(&options),
         Ok(Cli::Encode {
             source,
             destination,
