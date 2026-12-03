@@ -890,8 +890,14 @@ impl Reader {
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        self.unchanged()?;
         let index = ordinal / self.records.records_per_group;
+        let range = self.records.range(index, self.frames);
+        // A single record gives no later pair a chance to reuse these bytes.
+        if range.end - range.start == 1 {
+            self.sequential = None;
+            return self.read_at(ordinal, cancelled);
+        }
+        self.unchanged()?;
         let span = self.group_span(index)?;
         let length = span.end - span.start;
         let cached = self.sequential.take().filter(|group| {
@@ -928,7 +934,7 @@ impl Reader {
             self.check_group_digest(index, length, found)?;
             SequentialGroup {
                 index,
-                next: self.records.range(index, self.frames).start,
+                next: range.start,
                 bytes: Cursor::new(bytes),
             }
         };
@@ -1209,6 +1215,13 @@ mod tests {
         let smaller_limit = usize::try_from(span.end - span.start)? - 1;
         assert_eq!(
             reader.read_sequential_at_bounded(0, &|| false, smaller_limit)?[0],
+            [0; 3]
+        );
+        assert!(reader.sequential.is_none());
+        assert_eq!(reader.read_sequential_at(0, &|| false)?[0], [0; 3]);
+        assert!(reader.sequential.is_some());
+        assert_eq!(
+            reader.read_sequential_at(MAX_RECORD_GROUPS, &|| false)?[0],
             [0; 3]
         );
         assert!(reader.sequential.is_none());
