@@ -32,18 +32,15 @@ def open_release_pr(repository, app_login):
     candidates = [
         pr for pr in pages(f"repos/{repository}/pulls?state=open&per_page=100")
         if pr["head"]["ref"].startswith(BRANCH_PREFIX)
+        and (pr["head"]["repo"] or {}).get("full_name") == repository
+        and pr["base"]["ref"] == "main"
+        and pr["base"]["repo"]["full_name"] == repository
+        and pr["user"]["login"] == app_login
+        and pr["user"]["type"] == "Bot"
     ]
     if len(candidates) > 1:
         raise SystemExit("Keep one open Studio release PR.")
-    if not candidates:
-        return None
-    pr = candidates[0]
-    if (pr["base"]["ref"] != "main"
-            or pr["base"]["repo"]["full_name"] != repository
-            or (pr["head"]["repo"] or {}).get("full_name") != repository
-            or pr["user"]["login"] != app_login or pr["user"]["type"] != "Bot"):
-        raise SystemExit(f"Check the author and branches of release PR #{pr['number']}.")
-    return pr
+    return candidates[0] if candidates else None
 
 
 def edited_by_reviewer(repository, pr, app_login):
@@ -64,6 +61,36 @@ def external_packages(lockfile):
     )
 
 
+def remote_main():
+    return output("git", "ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
+
+
+def require_pr_state(repository, app_login, expected):
+    if pr_state(open_release_pr(repository, app_login)) != expected:
+        raise SystemExit("The release PR changed. Run the workflow again.")
+
+
+def mark_ready(repository, app_login, pr, reviewed_head):
+    if not pr or pr["head"]["sha"] != reviewed_head:
+        raise SystemExit("Specify the current release PR head. Review it before retrying.")
+    ref = f"refs/heads/{pr['head']['ref']}"
+    subprocess.run(["git", "fetch", "--no-tags", "origin", ref], check=True)
+    if output("git", "rev-parse", "FETCH_HEAD") != reviewed_head:
+        raise SystemExit("The release branch changed. Review it before retrying.")
+    subprocess.run(["git", "fetch", "--no-tags", "origin", "refs/heads/main"], check=True)
+    main = output("git", "rev-parse", "FETCH_HEAD")
+    if subprocess.run(["git", "merge-base", "--is-ancestor", main, reviewed_head]).returncode != 0:
+        raise SystemExit("Refresh the release PR against current main. Review it before retrying.")
+    if not pr["draft"]:
+        print(f"Release PR #{pr['number']} is already ready at {reviewed_head}.")
+        return
+    require_pr_state(repository, app_login, pr_state(pr))
+    if remote_main() != main:
+        raise SystemExit("Main changed. Refresh the release PR before retrying.")
+    subprocess.run(["gh", "pr", "ready", str(pr["number"]), "--repo", repository], check=True)
+    print(f"Marked release PR #{pr['number']} ready at {reviewed_head}.")
+
+
 def update_draft(repository, app_login, pr, main, title):
     branch = (pr["head"]["ref"] if pr else
               f"{BRANCH_PREFIX}{os.environ['GITHUB_RUN_ID']}-{os.environ['GITHUB_RUN_ATTEMPT']}")
@@ -82,12 +109,10 @@ def update_draft(repository, app_login, pr, main, title):
 
     subprocess.run(["git", "add", "--", *RELEASE_FILES], check=True)
     tree = output("git", "write-tree")
-    if output("git", "ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0] != main:
+    if remote_main() != main:
         print("A newer revision of main is available.")
         return
-    if pr_state(open_release_pr(repository, app_login)) != pr_state(pr):
-        raise SystemExit("The release PR changed. Run the workflow again.")
-
+    expected = pr_state(pr)
     if not pr or len(parents) > 1 or output("git", "rev-parse", f"{parents[0]}^{{tree}}") != tree:
         app_id = output("gh", "api", f"users/{quote(app_login, safe='')}", "--jq", ".id")
         email = f"{app_id}+{app_login}@users.noreply.github.com"
@@ -98,19 +123,22 @@ def update_draft(repository, app_login, pr, main, title):
             "git", "-c", f"user.name={app_login}", "-c", f"user.email={email}",
             "commit-tree", tree, *parent_args, "-m", title,
         )
+        require_pr_state(repository, app_login, expected)
         subprocess.run(
             ["git", "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
              "push", "origin", f"{commit}:{ref}"],
             check=True,
         )
+        if pr:
+            expected = (pr["number"], True, commit)
 
     if pr:
         if pr["title"] != title:
+            require_pr_state(repository, app_login, expected)
             print(output("gh", "api", "--method", "PATCH", f"repos/{repository}/pulls/{pr['number']}",
                          "-f", f"title={title}", "--jq", ".html_url"))
     else:
-        if open_release_pr(repository, app_login):
-            raise SystemExit("A release PR already exists. Run the workflow again.")
+        require_pr_state(repository, app_login, None)
         print(output(
             "gh", "api", "--method", "POST", f"repos/{repository}/pulls",
             "-f", "base=main", "-f", f"head={branch}", "-F", "draft=true", "-f", f"title={title}",
@@ -129,6 +157,9 @@ def main():
         raise SystemExit("Use a clean checkout of main.")
     app_login = f"{app_slug}[bot]"
     pr = open_release_pr(repository, app_login)
+    if reviewed_head := os.environ.get("REVIEWED_HEAD"):
+        mark_ready(repository, app_login, pr, reviewed_head)
+        return
     if pr and (not pr["draft"] or edited_by_reviewer(repository, pr, app_login)):
         print(f"Release PR #{pr['number']} is ready for review or has manual edits. Leave it for review.")
         return

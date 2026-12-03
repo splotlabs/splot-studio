@@ -7,6 +7,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      reviewed-head:
+        description: Mark the release PR ready at this full reviewed commit SHA.
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,7 +34,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check the ready request
+        if: inputs.reviewed-head != ''
+        env:
+          RELEASE_OWNER: ${{ vars.STUDIO_RELEASE_OWNER }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          REVIEWED_HEAD: ${{ inputs.reviewed-head }}
+        run: |
+          if [[ -z "$RELEASE_OWNER" || "$GITHUB_ACTOR" != "$RELEASE_OWNER" || "$TRIGGERING_ACTOR" != "$RELEASE_OWNER" ]]; then
+            echo "Dispatch this ready request as the Studio release owner." >&2
+            exit 1
+          fi
+          if [[ ! "$REVIEWED_HEAD" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "Specify the full reviewed commit SHA." >&2
+            exit 1
+          fi
+
       - name: Check the release baseline
+        if: inputs.reviewed-head == ''
         id: baseline
         env:
           GH_TOKEN: ${{ github.token }}
@@ -57,7 +79,7 @@ jobs:
 
       # App-created pull requests start the ordinary PR checks without workflow approval.
       - name: Create the release App token
-        if: steps.baseline.outputs.run == 'true'
+        if: steps.baseline.outputs.run == 'true' || inputs.reviewed-head != ''
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
@@ -67,8 +89,9 @@ jobs:
           permission-pull-requests: write
 
       - name: Maintain the release PR
-        if: steps.baseline.outputs.run == 'true'
+        if: steps.baseline.outputs.run == 'true' || inputs.reviewed-head != ''
         env:
+          REVIEWED_HEAD: ${{ inputs.reviewed-head }}
           GIT_TERMINAL_PROMPT: "0"
           APP_SLUG: ${{ steps.app.outputs.app-slug }}
           EXPECTED_APP_SLUG: ${{ vars.RELEASE_PLZ_APP_SLUG }}

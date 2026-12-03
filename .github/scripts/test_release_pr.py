@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from release_pr import edited_by_reviewer, external_packages, open_release_pr, pr_state, update_draft
+from release_pr import edited_by_reviewer, external_packages, mark_ready, open_release_pr, pr_state, update_draft
 
 
 REPOSITORY = "splotlabs/splot-studio"
@@ -28,11 +28,38 @@ class ReleasePrTests(unittest.TestCase):
         with patch("release_pr.pages", return_value=[ordinary, PR]):
             self.assertEqual(open_release_pr(REPOSITORY, APP), PR)
 
-    def test_rejects_an_untrusted_release_pr_or_multiple_candidates(self):
-        for candidates in ([{**PR, "user": {"login": "someone-else"}}], [PR, PR]):
-            with patch("release_pr.pages", return_value=candidates):
-                with self.assertRaises(SystemExit):
-                    open_release_pr(REPOSITORY, APP)
+    def test_ignores_forks_wrong_bases_and_other_authors(self):
+        fork = {**PR, "head": {**PR["head"], "repo": {"full_name": "someone/studio"}}}
+        wrong_base = {**PR, "base": {**PR["base"], "ref": "release-branch"}}
+        human = {**PR, "user": {"login": APP, "type": "User"}}
+        with patch("release_pr.pages", return_value=[fork, wrong_base, human, PR]):
+            self.assertEqual(open_release_pr(REPOSITORY, APP), PR)
+
+    def test_rejects_multiple_trusted_candidates(self):
+        with patch("release_pr.pages", return_value=[PR, PR]):
+            with self.assertRaises(SystemExit):
+                open_release_pr(REPOSITORY, APP)
+
+    def test_marks_only_the_exact_current_proposal_ready(self):
+        for proposal, head, ancestry, main_tip, calls in (
+            (PR, "wrong", 0, "main", []),
+            (PR, "candidate", 1, "main", []),
+            (PR, "candidate", 0, "new-main", []),
+            ({**PR, "draft": False}, "candidate", 0, "main", []),
+            (PR, "candidate", 0, "main", [["gh", "pr", "ready", "43", "--repo", REPOSITORY]]),
+        ):
+            with self.subTest(head=head, ancestry=ancestry, draft=proposal["draft"]):
+                with (patch("release_pr.output", side_effect=["candidate", "main", main_tip]),
+                      patch("release_pr.open_release_pr", return_value=proposal),
+                      patch("release_pr.subprocess.run") as run):
+                    run.return_value.returncode = ancestry
+                    if head != "candidate" or ancestry or main_tip != "main":
+                        with self.assertRaises(SystemExit):
+                            mark_ready(REPOSITORY, APP, proposal, head)
+                    else:
+                        mark_ready(REPOSITORY, APP, proposal, head)
+                    self.assertEqual([call.args[0] for call in run.call_args_list if call.args[0][0] == "gh"],
+                                     calls)
 
     def test_holds_human_and_unattributed_commits(self):
         for author in ({"login": APP}, {"login": "reviewer"}, None):
