@@ -605,11 +605,17 @@ impl ComparisonSession {
                 .collect();
             return Compatibility::Refused { reasons };
         };
+        let grain_a = self.includes_grain(Side::A);
+        // Applying signaled grain is a no-op on an output without grain.
+        let same_post_grain_policy = matches!(
+            (&self.setup.a, self.setup.grain),
+            (Reference::External(reference), GrainPolicy::Apply) if reference.grain == GrainPolicy::Apply
+        );
         sample_compatibility(
             a,
             b,
-            self.includes_grain(Side::A),
-            self.includes_grain(Side::B),
+            grain_a,
+            self.includes_grain(Side::B) || same_post_grain_policy,
         )
     }
 

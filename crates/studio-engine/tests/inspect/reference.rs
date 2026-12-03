@@ -20,8 +20,8 @@ use studio_domain::compare::{
 use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
-    GrainPolicy, PictureBox, PictureFailure, PictureSurface, PictureTarget, PictureView,
-    SamplePlane, SamplePoint,
+    ColorMatrix, GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureOptions,
+    PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
 };
 use studio_domain::protocol::{Command, Event, EventFrame, read_event};
 
@@ -133,17 +133,63 @@ fn sample(
     sides: &[PairedOutput; 2],
     point: SamplePoint,
 ) -> Result<Event, Box<dyn Error>> {
+    sample_with_grain(preview, sides, point, GRAIN)
+}
+
+fn sample_with_grain(
+    preview: &mut Inspect,
+    sides: &[PairedOutput; 2],
+    point: SamplePoint,
+    grain: GrainPolicy,
+) -> Result<Event, Box<dyn Error>> {
     let [a, b] = sides;
     let (event, pixels) = preview_request(preview, |generation| Command::CompareSample {
         generation,
         a: Some(a.clone()),
         b: Some(b.clone()),
-        grain: GRAIN,
+        grain,
         point,
         difference: true,
     })?;
     assert!(pixels.is_none());
     Ok(event.body)
+}
+
+fn reference_picture(
+    preview: &mut Inspect,
+    output: &PairedOutput,
+    surface: PictureSurface,
+) -> Result<EventFrame, Box<dyn Error>> {
+    preview_request(preview, |generation| Command::Picture {
+        generation,
+        target: output.target.clone(),
+        frame: PictureFrame::Index {
+            index: output.ordinal,
+        },
+        view: PictureView::Native {
+            x: LUMA.x,
+            y: LUMA.y,
+        },
+        options: PictureOptions {
+            surface,
+            ..PictureOptions::default()
+        },
+        size: PictureBox {
+            width: 1,
+            height: 1,
+        },
+    })
+}
+
+fn limited_rgb(preview: &mut Inspect, output: &PairedOutput) -> TestResult {
+    let (rgb, pixels) = reference_picture(preview, output, PictureSurface::Rgb)?;
+    let Event::Picture { picture } = rgb.body else {
+        return Err(format!("Expected limited-range RGB. Received {:?}.", rgb.body).into());
+    };
+    assert_eq!(picture.basis.matrix, ColorMatrix::Bt709);
+    assert!(!picture.basis.assumed);
+    assert_eq!(pixels.ok_or("Read the RGB pixel.")?.len(), 3);
+    Ok(())
 }
 
 fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
@@ -242,6 +288,7 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         }
 
         let middle = outputs(&pair, 2)?;
+        limited_rgb(&mut preview, &middle[0])?;
         difference_picture(&mut preview, &middle, depth)?;
         assert_sample(&sample(&mut preview, &middle, LUMA)?, LUMA, expected[1]);
         for (ordinal, point, expected) in [
@@ -330,6 +377,31 @@ fn y4m_retains_unknown_color_and_exact_native_samples() -> TestResult {
         assert_eq!(pair.a.clock, Clock::constant(RATE));
         assert_eq!(pair.alignment()?.matched(), 4);
         let sides = outputs(&pair, 2)?;
+        let (rgb, pixels) = reference_picture(&mut preview, &sides[0], PictureSurface::Rgb)?;
+        assert!(pixels.is_none());
+        assert!(
+            matches!(
+                rgb.body,
+                Event::PictureUnavailable { code: PictureFailure::Unsupported, ref message, .. }
+                    if message.contains("declared color range") && message.contains("Select a native plane")
+            ),
+            "{:?}",
+            rgb.body
+        );
+        for (surface, width, height, gray) in [
+            (PictureSurface::Y, 64, 48, 74),
+            (PictureSurface::U, 32, 24, 128),
+            (PictureSurface::V, 32, 24, 128),
+        ] {
+            let (native, pixels) = reference_picture(&mut preview, &sides[0], surface)?;
+            let Event::Picture { picture } = native.body else {
+                return Err(format!("Expected a native plane. Received {:?}.", native.body).into());
+            };
+            assert_eq!(picture.options.surface, surface);
+            assert_eq!((picture.frame_width, picture.frame_height), (width, height));
+            assert_eq!(picture.basis.matrix, ColorMatrix::Monochrome);
+            assert_eq!(pixels.ok_or("Read the native plane pixel.")?, [gray; 3]);
+        }
         difference_picture(&mut preview, &sides, depth)?;
         assert_sample(&sample(&mut preview, &sides, LUMA)?, LUMA, expected);
     }
@@ -646,4 +718,83 @@ fn closing_inspect_stops_a_reference_read_before_it_can_report_facts() -> TestRe
         reference: external(&path, ReferenceFormat::Raw(layout)),
     };
     super::assert_stops_after_progress(input, size)
+}
+
+#[test]
+fn post_grain_reference_compares_outputs_with_and_without_signaled_grain() -> TestResult {
+    use splot_core::stream_reader::TemporalUnitReader;
+
+    const FRAME_BYTES: usize = 64 * 64 * 3;
+    let dir = tempfile::tempdir()?;
+    let stream = dir.path().join("mixed-grain.obu");
+    let file = dir.path().join("mixed-grain.y4m");
+    let mut annexb = Vec::new();
+    // Both fixtures and their decoded hashes are listed in preview/fixtures/README.md.
+    // The first has four outputs without grain. The second applies grain to all three.
+    for ivf in [
+        include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf").as_slice(),
+        include_bytes!("../preview/fixtures/syn-3frame-filmgrain-inter-64x64-10bit.ivf").as_slice(),
+    ] {
+        let mut reader = TemporalUnitReader::new(ivf);
+        while let Some(unit) = reader.next_temporal_unit()? {
+            annexb.extend_from_slice(unit.bytes);
+        }
+    }
+    fs::write(&stream, &annexb)?;
+    let applied = super::super::common::decode(&stream)?;
+    let skipped = super::super::common::decode_reference(&annexb)?;
+    assert_eq!(applied.len(), 7 * FRAME_BYTES);
+    assert_eq!(skipped.len(), applied.len());
+    assert_eq!(applied[..4 * FRAME_BYTES], skipped[..4 * FRAME_BYTES]);
+    assert_ne!(applied[4 * FRAME_BYTES..], skipped[4 * FRAME_BYTES..]);
+
+    let mut y4m = b"YUV4MPEG2 W64 H64 F30:1 Ip C420p10\n".to_vec();
+    let (frames, rest) = applied.as_chunks::<FRAME_BYTES>();
+    assert!(rest.is_empty());
+    for frame in frames {
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.extend_from_slice(frame);
+    }
+    fs::write(&file, y4m)?;
+    let mut reference = external(&file, ReferenceFormat::Y4m);
+    reference.grain = GrainPolicy::Apply;
+    let mut setup = setup(reference, 10);
+    setup.b.path = WirePath::from_path(&stream);
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    setup.grain = GrainPolicy::Apply;
+    let mut inspect = Inspect::spawn()?;
+    let pair = session(&mut inspect, setup)?;
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), 7);
+    assert!(rows.iter().all(|row| row.sse == [0; 3]));
+
+    let mut preview = Inspect::spawn_mode("preview")?;
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 3,
+        y: 5,
+    };
+    let sample_bytes = (5 * 64 + 3) * 2;
+    let without_grain = u16::from_le_bytes([applied[sample_bytes], applied[sample_bytes + 1]]);
+    for (ordinal, expected) in [(0, without_grain), (6, 110)] {
+        let sides = outputs(&pair, ordinal)?;
+        let result = sample_with_grain(&mut preview, &sides, point, GrainPolicy::Apply)?;
+        assert_sample(&result, point, expected);
+        let wrong_policy = sample_with_grain(&mut preview, &sides, point, GrainPolicy::Skip)?;
+        assert_sample_refused(&wrong_policy, PictureFailure::Unsupported);
+    }
+
+    request.identity.grain = GrainPolicy::Skip;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert!(rows.is_empty());
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            ..
+        }
+    ));
+    Ok(())
 }

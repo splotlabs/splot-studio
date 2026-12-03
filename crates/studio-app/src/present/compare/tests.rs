@@ -220,14 +220,7 @@ fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
             GrainPolicy::Skip,
             false,
             "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
-            "Import a reference before film grain to match side B.",
-        ),
-        (
-            GrainPolicy::Apply,
-            GrainPolicy::Apply,
-            false,
-            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
-            "Import a reference before film grain to match side B.",
+            "Select Apply film grain to match side A.",
         ),
         (
             GrainPolicy::Skip,
@@ -259,6 +252,16 @@ fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
         );
         assert!(view.verdict_problem);
         assert_eq!(view.verdict_details, [expected, recovery, NO_CONVERSION]);
+        if reference_grain == GrainPolicy::Apply && !signals {
+            compare.set_grain(GrainPolicy::Apply);
+            let accepted = super::view(&compare);
+            assert!(!accepted.verdict_problem);
+            assert!(
+                accepted
+                    .summary
+                    .contains("Side B film grain: apply when signaled")
+            );
+        }
     }
 }
 
