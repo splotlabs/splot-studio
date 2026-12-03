@@ -1,0 +1,471 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! First-difference evidence from the real Compare and Analyze workers.
+
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::time::Instant;
+
+use slint::language::ColorScheme;
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, FocusReason, ItemRc, WindowInner,
+};
+use studio_app::compare::Input as CompareInput;
+use studio_app::compare::pictures::Input as ComparePictureInput;
+use studio_app::jobs::{State, Work};
+use studio_app::preview::Input as PreviewInput;
+use studio_app::{ComparePictures, Comparison, FirstDifference, Palette};
+use studio_domain::compare::metrics::Coverage;
+use studio_domain::compare::scan::{Mismatch, ScanOutcome, ScanResult};
+use studio_domain::compare::{Position, Side};
+use studio_domain::preview::{GrainPolicy, PictureBox, SamplePlane, SamplePoint};
+
+use super::{
+    ANSWER_TIMEOUT, AppWindow, ComponentHandle, Input, Intent, Key, MinimalSoftwareWindow, Rig,
+    Scratch, Target, WindowEvent, Workspace, fs, ok,
+};
+
+macro_rules! fixture {
+    ($name:literal) => {
+        include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/c01-reference-layout/",
+            $name
+        ))
+    };
+}
+
+const POSITION: Position = Position {
+    a: Some(2),
+    b: Some(2),
+};
+const COORDINATE: SamplePoint = SamplePoint {
+    plane: SamplePlane::Y,
+    x: 17,
+    y: 9,
+};
+const COMPARED: u64 = 2 * 4608 + 9 * 64 + 17 + 1;
+
+struct Vector {
+    depth: u8,
+    raw: &'static [u8],
+    layout: &'static [u8],
+    av2: &'static [u8],
+    a: u16,
+}
+
+const VECTORS: [Vector; 2] = [
+    Vector {
+        depth: 8,
+        raw: fixture!("layout-8bit-a.yuv"),
+        layout: fixture!("layout-8bit.json"),
+        av2: fixture!("c01-reference-layout-changed-8bit.ivf"),
+        a: 74,
+    },
+    Vector {
+        depth: 10,
+        raw: fixture!("layout-10bit-le-a.yuv"),
+        layout: fixture!("layout-10bit.json"),
+        av2: fixture!("c01-reference-layout-changed-10bit.ivf"),
+        a: 296,
+    },
+];
+
+/// The accessibility label names the control that receives the Return key.
+fn button(root: &ItemRc, label: &str) -> Option<ItemRc> {
+    if !root.is_visible() {
+        return None;
+    }
+    if root
+        .accessible_string_property(AccessibleStringProperty::Label)
+        .is_some_and(|text| text == label)
+    {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(item) = child {
+        if let Some(found) = button(&item, label) {
+            return Some(found);
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
+fn activate(rig: &Rig, label: &str) {
+    let native = rig.window.window();
+    let size = native.size();
+    let width = size.width as usize;
+    native.request_redraw();
+    rig.platform.draw_if_needed(|renderer| {
+        let mut pixels = vec![slint::Rgb8Pixel::default(); width * size.height as usize];
+        renderer.render(&mut pixels, width);
+    });
+    let inner = WindowInner::from_pub(native);
+    let root = ItemRc::new_root(inner.try_component().unwrap_or_else(|| unreachable!()));
+    let item = button(&root, label).unwrap_or_else(|| unreachable!("No visible control: {label}"));
+    inner.set_focus_item(&item, true, FocusReason::TabNavigation);
+    rig.press(Key::Return);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Action {
+    Start,
+    Stop,
+    Select,
+    AnalyzeB,
+    Back,
+}
+
+fn render(rig: &Rig) {
+    rig.render();
+    studio_app::render_compare_pictures(&rig.window, rig.session.compare_pictures());
+    studio_app::render_first_difference(&rig.window, &rig.session);
+}
+
+fn send(rig: &mut Rig, input: &Cell<Option<Action>>, action: Action) {
+    let label = match action {
+        Action::Start => "Find First Difference",
+        Action::Stop => "Stop Scan",
+        Action::Select => "Select Sample",
+        Action::AnalyzeB => "Open B in Analyze",
+        Action::Back => "Back to Compare",
+    };
+    render(rig);
+    activate(rig, label);
+    assert_eq!(input.take(), Some(action));
+    let now = Instant::now();
+    match action {
+        Action::Start => rig.session.find_first_difference(),
+        Action::Stop => rig.session.stop_first_difference(),
+        Action::Select => rig.session.jump_to_first_difference(),
+        Action::AnalyzeB => rig.session.analyze_mismatch(Side::B, now),
+        Action::Back => rig.session.return_to_mismatch_comparison(now),
+    };
+}
+
+fn bind_actions(window: &AppWindow) -> Rc<Cell<Option<Action>>> {
+    let action = Rc::new(Cell::new(None));
+    let ui = window.global::<FirstDifference>();
+    let bind = |value| {
+        let action = action.clone();
+        move || action.set(Some(value))
+    };
+    ui.on_start(bind(Action::Start));
+    ui.on_stop(bind(Action::Stop));
+    ui.on_jump(bind(Action::Select));
+    ui.on_return_to_compare(bind(Action::Back));
+    let analyze = bind(Action::AnalyzeB);
+    ui.on_analyze(move |side| {
+        assert_eq!(side, 1);
+        analyze();
+    });
+    action
+}
+
+fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
+    use studio_app::session::UiEffect;
+
+    let raw = scratch.0.join("reference.yuv");
+    let av2 = scratch.0.join("changed.ivf");
+    ok(fs::write(&raw, vector.raw));
+    ok(fs::write(&av2, vector.av2));
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
+    let comparison = rig.window.global::<Comparison>();
+    let inputs = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    studio_app::bind_compare(&rig.window, {
+        let inputs = inputs.clone();
+        move |input| inputs.borrow_mut().push(input)
+    });
+    comparison.invoke_pick_reference();
+    let [input]: [CompareInput; 1] = inputs.take().try_into().unwrap_or_else(|_| unreachable!());
+    let now = Instant::now();
+    let effect = rig.session.compare_input(input, now);
+    assert!(effect.ui.contains(&UiEffect::ShowReferenceDialog));
+    rig.session.compare_picked(Some(raw.clone()));
+    render(rig);
+    assert!(rig.window.global::<Comparison>().get_reference_setup());
+
+    rig.window.global::<Comparison>().invoke_import_reference(
+        true,
+        1,
+        ok(std::str::from_utf8(vector.layout)).into(),
+    );
+    let [input]: [CompareInput; 1] = inputs.take().try_into().unwrap_or_else(|_| unreachable!());
+    rig.session.compare_input(input, now);
+    rig.pick(Side::B, &av2);
+    rig.compared("the canonical external reference and AV2 pair");
+    render(rig);
+    assert_eq!(rig.window.global::<ComparePictures>().get_rows(), 4);
+    assert!(rig.window.global::<FirstDifference>().get_can_start());
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Resized {
+            width: 256,
+            height: 128,
+            gap: 8,
+        });
+    raw
+}
+
+fn scan_result(rig: &Rig, vector: &Vector) -> ScanResult {
+    use studio_app::compare::Status;
+    use studio_domain::compare::AlignmentBasis;
+
+    let result = rig
+        .session
+        .first_difference()
+        .unwrap_or_else(|| unreachable!());
+    let Status::Ready(compared) = rig.session.compare().status() else {
+        unreachable!("No verified comparison");
+    };
+    assert_eq!(compared.identity().as_ref(), Some(&result.identity));
+    assert_eq!(result.identity.basis, AlignmentBasis::Timestamps);
+    assert_eq!(result.identity.grain, GrainPolicy::Skip);
+    assert_eq!(result.format.bit_depth, vector.depth);
+    assert_eq!(
+        result.coverage,
+        Coverage {
+            rows: 4,
+            pairs: 4,
+            only_a: 0,
+            only_b: 0,
+            outside: 0
+        }
+    );
+    assert_eq!(
+        (result.scanned_pairs, result.scanned_samples),
+        (2, COMPARED)
+    );
+    assert_eq!(
+        result.outcome,
+        ScanOutcome::FirstMismatch {
+            sample: Mismatch {
+                output_a: 2,
+                output_b: 2,
+                point: COORDINATE,
+                a: vector.a,
+                b: vector.a + 1,
+                delta: 1
+            }
+        }
+    );
+    let ui = rig.window.global::<FirstDifference>();
+    let message = ui.get_message();
+    assert!(
+        message.contains(&format!("A {}, B {}, B−A +1", vector.a, vector.a + 1)),
+        "{message}"
+    );
+    assert!(
+        message.contains(&format!("2 of 4 pairs in full and {COMPARED} samples")),
+        "{message}"
+    );
+    assert!(ui.get_can_analyze_b());
+    assert!(!ui.get_can_analyze_a());
+    result.clone()
+}
+
+fn selected_sample(rig: &mut Rig, vector: &Vector) {
+    let b = vector.a + 1;
+    let depth = vector.depth;
+    let lines = format!(
+        "Y luma (17, 9)\nA = {} ({depth} bits), output 2\nB = {b} ({depth} bits), output 2\nA − B = -1",
+        vector.a
+    );
+    rig.settle(
+        "the exact values of the selected Compare sample",
+        ANSWER_TIMEOUT,
+        |session| {
+            session.compare_position() == Some(POSITION)
+                && studio_app::compare::pictures::view(session.compare_pictures()).sample_copy
+                    == lines
+        },
+    );
+    render(rig);
+    let pictures = rig.window.global::<ComparePictures>();
+    assert_eq!(pictures.get_row(), 2);
+    assert_eq!(
+        (
+            pictures.get_sample_x().as_str(),
+            pictures.get_sample_y().as_str()
+        ),
+        ("17", "9")
+    );
+    assert_eq!(pictures.get_sample_copy(), lines);
+}
+
+fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Zoom(2));
+    // Move away before Select Sample proves that the action moves the comparison.
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Seek(0));
+    assert_ne!(rig.session.compare_position(), Some(POSITION));
+    send(rig, inputs, Action::Select);
+    selected_sample(rig, vector);
+    let view = rig.session.compare_pictures().saved_view();
+    send(rig, inputs, Action::AnalyzeB);
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(256, 128),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    let b = (vector.a + 1).to_string();
+    rig.settle(
+        "the owning Analyze block and exact sample",
+        ANSWER_TIMEOUT,
+        |session| {
+            session.analysis().selected_block().is_some()
+                && session.preview().view().viewer.sample_copy == b
+        },
+    );
+    assert_eq!(rig.output(), Some(2));
+    assert_eq!(rig.session.preview().view().viewer.sample_copy, b);
+    let rect = rig
+        .session
+        .analysis()
+        .selected_block_rect()
+        .unwrap_or_else(|| unreachable!());
+    assert!((rect.x..rect.x + rect.width).contains(&COORDINATE.x));
+    assert!((rect.y..rect.y + rect.height).contains(&COORDINATE.y));
+    let shown = rig
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!());
+    let expected = rig
+        .session
+        .first_difference()
+        .unwrap_or_else(|| unreachable!());
+    assert_eq!(shown.digest(), expected.identity.b.digest.as_ref());
+
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    assert_eq!(rig.session.compare_pictures().saved_view(), view);
+    selected_sample(rig, vector);
+}
+
+fn save_and_reopen(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    raw: &Path,
+    result: &ScanResult,
+    vector: &Vector,
+) {
+    rig.window.invoke_show_investigation();
+    render(rig);
+    assert_eq!(rig.tab_return(1), [Input::Add]);
+    rig.settle("the verified mismatch bookmark", ANSWER_TIMEOUT, |_| true);
+    let [bookmark] = rig.session.investigation().record().bookmarks.as_slice() else {
+        unreachable!("Expected one bookmark");
+    };
+    assert!(
+        matches!(&bookmark.target, Target::Mismatch { result: saved, .. } if saved.as_ref() == result)
+    );
+
+    let file = scratch.0.join("mismatch.json");
+    ok(rig.save(&file));
+    rig.session
+        .compare_input(CompareInput::Close, Instant::now());
+    ok(rig.open_file(&file));
+    assert!(rig.session.first_difference().is_none());
+    rig.settle(
+        "the verified mismatch after reopening",
+        ANSWER_TIMEOUT,
+        |session| session.first_difference().is_some(),
+    );
+    render(rig);
+    assert_eq!(&scan_result(rig, vector), result);
+    rig.global().invoke_go(0);
+    selected_sample(rig, vector);
+
+    let report = rig.session.investigation_report();
+    for expected in [
+        "Output A 2, output B 2. Plane Y (17, 9).".to_owned(),
+        format!("A {}. B {}. Delta (B minus A) +1.", vector.a, vector.a + 1),
+        format!(
+            "Verified scan compared {COMPARED} sample pairs and completed 2 of 4 matched output pairs."
+        ),
+    ] {
+        assert!(
+            report.contains(&expected),
+            "{expected:?} is absent from {report}"
+        );
+    }
+
+    let mut changed = vector.raw.to_vec();
+    changed[0] += 1;
+    ok(fs::write(raw, changed));
+    let loaded = ok(rig.open_file(&file));
+    assert_eq!(loaded.refused, 1);
+    rig.settle(
+        "the rejected changed reference",
+        ANSWER_TIMEOUT,
+        |session| !session.comparing(),
+    );
+    render(rig);
+    assert!(rig.session.first_difference().is_none());
+    assert!(!rig.window.global::<FirstDifference>().get_can_jump());
+    assert!(!rig.rows()[0].usable);
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Verified scan compared")
+    );
+}
+
+pub(super) fn exercise(
+    platform: &Rc<MinimalSoftwareWindow>,
+    window: &AppWindow,
+    scratch: &Scratch,
+) {
+    for vector in VECTORS {
+        let folder = Scratch(scratch.0.join(format!("first-difference-{}", vector.depth)));
+        ok(fs::create_dir_all(folder.0.join("data")));
+        let mut rig = Rig::open(platform, window, &folder);
+        let native = window.window();
+        let scale = if vector.depth == 8 { 1.0 } else { 2.0 };
+        let scheme = if vector.depth == 8 {
+            ColorScheme::Light
+        } else {
+            ColorScheme::Dark
+        };
+        window.global::<Palette>().set_color_scheme(scheme);
+        native.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: scale,
+        });
+        native.set_size(slint::LogicalSize::new(960.0, 680.0));
+        assert_eq!(
+            native.size().width,
+            if vector.depth == 8 { 960 } else { 1920 }
+        );
+
+        let raw = open_pair(&mut rig, &folder, &vector);
+        let action = bind_actions(window);
+        if vector.depth == 8 {
+            send(&mut rig, &action, Action::Start);
+            send(&mut rig, &action, Action::Stop);
+            rig.settle("the stopped scan", ANSWER_TIMEOUT, |session| {
+                session.jobs().iter().any(|job| {
+                    matches!(job.work, Work::Difference(_)) && job.state == State::Cancelled
+                })
+            });
+            assert!(rig.session.first_difference().is_none());
+            assert!(
+                rig.session
+                    .investigation_report()
+                    .contains("First difference: no verified result.")
+            );
+        }
+        send(&mut rig, &action, Action::Start);
+        rig.settle("the verified first difference", ANSWER_TIMEOUT, |session| {
+            session.first_difference().is_some()
+        });
+        render(&rig);
+        let result = scan_result(&rig, &vector);
+        navigate(&mut rig, &action, &vector);
+        save_and_reopen(&mut rig, &folder, &raw, &result, &vector);
+        rig.press(Key::Escape);
+    }
+}

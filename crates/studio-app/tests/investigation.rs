@@ -41,6 +41,9 @@ use studio_domain::identity::IdentityCompletion;
 use studio_domain::protocol::BuildIdentity;
 use studio_domain::timeline::TimelineTarget;
 
+#[path = "investigation/first_difference.rs"]
+mod first_difference;
+
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -925,6 +928,8 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     assert_eq!(rig.global().get_label(), "Investigation \u{b7} 2");
 
     block_bookmark(&mut rig, &a, &work);
+    drop(rig);
+    first_difference::exercise(&platform, &window, &scratch);
 }
 
 /// Opens `a` alone in Analyze, shows its first picture without film grain
