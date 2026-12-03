@@ -143,11 +143,11 @@ cargo xtask ci              # full CI gate
 cargo xtask package --smoke # unsigned test archive in target/package/
 ```
 
-Every pull request runs the Studio gate on Linux, Windows, and macOS.
-When Cargo dependencies change, CI also builds and tests the Linux archive.
-Changes to packaging, the installer, the updater, or the release process run
-the full package and installed-update tests on all three systems.
-Each release also runs those full checks before publication.
+Pull requests run the fast Studio gate on Linux. Changes to Cargo dependencies,
+the Rust toolchain, or Cargo configuration also run the Linux archive smoke test
+in parallel. Both jobs have a 20-minute limit.
+After a merge to `main` and before publication, CI runs the full Studio gate,
+package checks, and installed-update tests on Linux, Windows, and macOS.
 
 Use `cargo xtask run` rather than `cargo run -p studio-app` so the GUI and worker engine stay on the same build and protocol. The workspace comprises `studio-app` (Slint desktop UI), `studio-engine` (process-isolated worker, preview, inspect and CLI), and `studio-domain` (shared types and job policy). Contributor and agent rules live in [`AGENTS.md`](./AGENTS.md).
 

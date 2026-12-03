@@ -1,8 +1,15 @@
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 # SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-name: PR package checks
-on: pull_request
+name: PR package smoke
+on:
+  pull_request:
+    paths:
+      - "Cargo.lock"
+      - "**/Cargo.toml"
+      - "rust-toolchain.toml"
+      - ".cargo/config.toml"
+      - ".github/workflows/pr-package-checks.yml"
 
 permissions:
   contents: read
@@ -12,27 +19,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  scope:
-    runs-on: ubuntu-24.04
-    outputs:
-      check: ${{ steps.scope.outputs.check }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
-        with:
-          fetch-depth: 2
-          persist-credentials: false
-      - run: python3 -B .github/scripts/test_pr_package_check.py
-      - id: scope
-        run: |
-          check=$(python3 -B .github/scripts/pr_package_check.py)
-          echo "check=$check" >> "$GITHUB_OUTPUT"
-          echo "Package checks: $check" >> "$GITHUB_STEP_SUMMARY"
-
   smoke:
     name: Linux package smoke test
-    needs: scope
-    if: needs.scope.outputs.check == 'smoke'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -60,16 +50,3 @@ jobs:
           key: package-cargo-linux-x86_64-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
           restore-keys: package-cargo-linux-x86_64-
       - run: cargo xtask package --smoke
-
-  packages:
-    needs: scope
-    if: needs.scope.outputs.check == 'full'
-    uses: ./.github/workflows/package.yml
-    with:
-      release-commit: ${{ github.sha }}
-      update-keys: ''
-
-  installed-updates:
-    needs: scope
-    if: needs.scope.outputs.check == 'full'
-    uses: ./.github/workflows/installed-updates.yml
