@@ -791,16 +791,13 @@ impl Reader {
         let parsed: Result<_, Error> = (|| {
             let (domain, geometry, rate) = match raw_layout {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
-                None if selected.is_some() => {
-                    // Stop at the header newline. The payload buffer is still empty.
-                    let mut header = BufReader::with_capacity(1, buffer.get_mut());
-                    let parsed = y4m(&mut header, reference.grain)?;
+                None => {
+                    let parsed = y4m(&mut buffer, reference.grain)?;
                     if !accepts_layout(parsed.0) {
                         return Err(Error::MeasurementLayout);
                     }
                     parsed
                 }
-                None => y4m(&mut buffer, reference.grain)?,
             };
             let (records, frames) = RecordIndex::build(
                 &geometry,
