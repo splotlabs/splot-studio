@@ -11,7 +11,7 @@ use super::*;
 use crate::compare::{Compare, Effect as CompareEffect, Status};
 
 /// The facts of a stream of `outputs` pictures at 25 pictures per second.
-fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
+pub(crate) fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace72".into(),
         facts: Box::new(SideFacts {
