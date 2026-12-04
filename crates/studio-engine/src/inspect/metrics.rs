@@ -37,7 +37,9 @@ use studio_domain::compare::metrics::{
     StructuralScore, StructuralScores,
 };
 use studio_domain::compare::scan::ScanRequest;
-use studio_domain::compare::{DescribeInput, InputIdentity, SampleDomain, Side};
+use studio_domain::compare::{
+    DescribeInput, ExternalReference, InputIdentity, ReferenceFormat, SampleDomain, Side,
+};
 use studio_domain::job::{FailureCode, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
@@ -55,7 +57,7 @@ use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decod
 
 #[derive(Debug)]
 pub(super) enum Request {
-    Measure(Box<MetricRequest>),
+    Measure(Box<MetricRequest>, Option<[u8; 32]>),
     Scan(Box<ScanRequest>),
     Export {
         measurement: u64,
@@ -67,8 +69,11 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn from_command(command: &Command) -> Option<Self> {
         Some(match command {
-            Command::CompareMeasure { request } => Self::Measure(request.clone()),
             Command::CompareScan { request } => Self::Scan(request.clone()),
+            Command::CompareMeasure {
+                request,
+                y4m_header_proof,
+            } => Self::Measure(request.clone(), *y4m_header_proof),
             Command::CompareMetricsExport {
                 measurement,
                 destination,
@@ -91,7 +96,7 @@ pub(super) fn queue<W: Write>(
 ) {
     let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
     let operation = match &request {
-        Request::Measure(_) => Some(Pending::Metrics(id)),
+        Request::Measure(..) => Some(Pending::Metrics(id)),
         Request::Scan(_) => Some(Pending::CompareScan(id)),
         Request::Export { .. } => None,
     };
@@ -136,12 +141,13 @@ impl Archive {
     pub(super) fn work<W: Write>(&mut self, shared: &Shared<W>, id: u64, request: Request) {
         match request {
             Request::Scan(request) => scan::work(shared, id, &request),
-            Request::Measure(request) => {
+            Request::Measure(request, y4m_header_proof) => {
                 let operation = Pending::Metrics(id);
                 self.newest = None;
                 let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
                 let measured = measure(
                     &request,
+                    y4m_header_proof,
                     &|| shared.stopped() || stop.load(Ordering::Relaxed),
                     &|| shared.stopped(),
                     &stop,
@@ -241,6 +247,7 @@ impl Archive {
 /// further rows: `None`.
 pub(super) fn measure(
     request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
@@ -250,15 +257,24 @@ pub(super) fn measure(
     let mut sent = 0;
     let rows_per_message = request.rows_per_message();
     let mut reported = Instant::now();
-    let outcome = run(request, cancelled, ended, stop, &mut |row| {
-        rows.push(row);
-        let waiting = rows.len() - sent;
-        if waiting >= rows_per_message || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL) {
-            emit(sent as u64, &rows[sent..]);
-            sent = rows.len();
-            reported = Instant::now();
-        }
-    });
+    let outcome = run(
+        request,
+        y4m_header_proof,
+        cancelled,
+        ended,
+        stop,
+        &mut |row| {
+            rows.push(row);
+            let waiting = rows.len() - sent;
+            if waiting >= rows_per_message
+                || (waiting > 0 && reported.elapsed() >= PROGRESS_INTERVAL)
+            {
+                emit(sent as u64, &rows[sent..]);
+                sent = rows.len();
+                reported = Instant::now();
+            }
+        },
+    );
     // The end of the process does not go back, so it also covers the checks in `run`.
     if ended() {
         return None;
@@ -290,6 +306,7 @@ pub(super) fn measure(
 /// Returns the measurement outcome only after both inputs pass verification.
 fn run(
     request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
@@ -300,6 +317,7 @@ fn run(
     let mut ms_ssim = structural::MsSsim::default();
     read_pairs(
         request,
+        y4m_header_proof,
         cancelled,
         ended,
         stop,
@@ -335,6 +353,7 @@ type ReadPair<'a> = dyn FnMut((u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool
 /// Returning false from `on_pair` stops sample work, but still verifies both inputs.
 fn read_pairs(
     request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
@@ -351,7 +370,7 @@ fn read_pairs(
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
-    let mut reference_a = open_reference(request, cancelled)?;
+    let mut reference_a = open_reference(request, y4m_header_proof, cancelled)?;
     let source_a = match &identity.a.input {
         DescribeInput::Source { source } => {
             if cancelled() {
@@ -443,9 +462,26 @@ fn read_pairs(
 /// open until the stream's unread bytes have been checked too.
 fn open_reference(
     request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Option<reference::Reader>, Refusal> {
     let input = &request.identity.a;
+    if y4m_header_proof.is_some()
+        && !matches!(
+            &input.input,
+            DescribeInput::Reference {
+                reference: ExternalReference {
+                    format: ReferenceFormat::Y4m,
+                    ..
+                }
+            }
+        )
+    {
+        return Err(Refusal::new(
+            AnalysisFailure::InvalidRequest,
+            "Only an external Y4M reference can have a header proof.",
+        ));
+    }
     let DescribeInput::Reference { reference } = &input.input else {
         return Ok(None);
     };
@@ -458,6 +494,7 @@ fn open_reference(
     let reader = reference::Reader::open_for_measurement(
         reference,
         (input.fingerprint, digest),
+        y4m_header_proof,
         cancelled,
         &mut request.pairs().map(|(a, _)| a),
         |domain| {

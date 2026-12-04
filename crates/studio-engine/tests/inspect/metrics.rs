@@ -37,7 +37,16 @@ pub(super) fn measure(
     inspect: &mut Inspect,
     request: &MetricRequest,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    measure_with_proof(inspect, request, None)
+}
+
+pub(super) fn measure_with_proof(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
+        y4m_header_proof,
         request: Box::new(request.clone()),
     }])?[..] else {
         return Err("one id".into());
@@ -539,6 +548,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     let [_, measurement, cancel] = inspect.send(vec![
         describe,
         Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         },
         Command::CompareMeasureCancel {
@@ -606,6 +616,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     for mode in ["worker", "preview"] {
         let mut other = Inspect::spawn_mode(mode)?;
         let refused = other.ask(Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         })?;
         assert!(

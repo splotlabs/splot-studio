@@ -18,7 +18,7 @@ use studio_domain::compare::{
     PairContent, PairedOutput, RawReferenceLayout, Reference, ReferenceEndianness, ReferenceFormat,
     Side, StreamInput,
 };
-use studio_domain::job::{ChromaLayout, Rational, WirePath};
+use studio_domain::job::{ChromaLayout, Rational, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{
     ColorMatrix, GrainPolicy, MediaTime, PictureBox, PictureFailure, PictureFrame, PictureOptions,
@@ -788,6 +788,16 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
     let pair = session(&mut inspect, setup(reference, 8))?;
     let mut request = MetricRequest::of(&pair, MetricRange::All)?;
     let mut transposed = layout.clone();
+    let (_, rows, end) =
+        super::super::metrics::measure_with_proof(&mut inspect, &request, Some([0; 32]))?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::InvalidRequest,
+            ..
+        }
+    ));
     std::mem::swap(&mut transposed.width, &mut transposed.height);
     for plane in &mut transposed.planes {
         std::mem::swap(&mut plane.width, &mut plane.height);
@@ -830,41 +840,101 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
 
 #[test]
 fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
+    use super::super::metrics::measure_with_proof;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("single.y4m");
     let mut bytes = b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\nFRAME\n".to_vec();
     bytes.resize(bytes.len() + 64 * 48 * 3 / 2, 0);
-    fs::write(&path, bytes)?;
+    fs::write(&path, &bytes)?;
     let mut inspect = Inspect::spawn()?;
     let pair = session(
         &mut inspect,
         setup(external(&path, ReferenceFormat::Y4m), 8),
     )?;
     let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let original = request.clone();
+    let proof = Some(
+        pair.a
+            .y4m_header_proof
+            .ok_or("Expected a Y4M header proof.")?,
+    );
+    // A new description gives the same saved request as one without the proof.
+    let mut legacy = pair.clone();
+    legacy.a.y4m_header_proof = None;
+    assert_eq!(MetricRequest::of(&legacy, MetricRange::All)?, original);
+    assert!(!serde_json::to_string(&original)?.contains("y4m_header_proof"));
     std::mem::swap(&mut request.format.width, &mut request.format.height);
     // Indexing this single-frame file would reject ordinal 1.
     request.runs[0].a = 1;
     request.validate()?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
-    assert_eq!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::InvalidRequest,
-            message: "The reference layout changed. Read the comparison again.".into(),
+    let (_, rows, end) = measure_with_proof(&mut inspect, &original, proof)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), 1);
+    let mut refused = |input: &MetricRequest, evidence, expected| -> TestResult {
+        let (_, rows, end) = measure_with_proof(&mut inspect, input, evidence)?;
+        assert_eq!(rows, [] as [MetricRow; 0]);
+        assert!(
+            matches!(end, MetricEnd::Failed { code, .. } if code == expected),
+            "{end:?}"
+        );
+        if expected == AnalysisFailure::InvalidRequest {
+            assert_eq!(
+                end,
+                MetricEnd::Failed {
+                    code: expected,
+                    message: "The reference layout changed. Read the comparison again.".into(),
+                }
+            );
         }
+        Ok(())
+    };
+    for evidence in [proof, None] {
+        refused(&request, evidence, AnalysisFailure::InvalidRequest)?;
+    }
+    // Even compatible geometry cannot authorize scores from inconsistent evidence.
+    refused(&original, Some([0; 32]), AnalysisFailure::SourceChanged)?;
+    let mut other = request.clone();
+    other
+        .identity
+        .a
+        .digest
+        .as_mut()
+        .ok_or("Expected a reference digest.")?
+        .sha256 = "00".repeat(32);
+    refused(&other, proof, AnalysisFailure::SourceChanged)?;
+
+    let modified = fs::metadata(&path)?.modified()?;
+    let last = bytes.last_mut().ok_or("Expected a plane.")?;
+    *last ^= 1;
+    fs::write(&path, &bytes)?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    // A header proof can refuse wrong geometry without scanning the planes.
+    // Compatible geometry and legacy requests still require the whole-file digest.
+    refused(&request, proof, AnalysisFailure::InvalidRequest)?;
+    refused(&request, None, AnalysisFailure::SourceChanged)?;
+    refused(&original, proof, AnalysisFailure::SourceChanged)?;
+    *bytes.last_mut().ok_or("Expected a plane.")? ^= 1;
+    // A producer can transpose the header without changing the fingerprint.
+    bytes[10..17].copy_from_slice(b"W48 H64");
+    fs::write(&path, &bytes)?;
+    File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&path)?),
+        original.identity.a.fingerprint
     );
+    for evidence in [proof, None] {
+        refused(&original, evidence, AnalysisFailure::SourceChanged)?;
+    }
+
     // A changed fingerprint takes precedence over the requested geometry.
     fs::write(&path, b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\n")?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::SourceChanged,
-            ..
-        }
-    ));
+    refused(&request, proof, AnalysisFailure::SourceChanged)?;
     Ok(())
 }
 

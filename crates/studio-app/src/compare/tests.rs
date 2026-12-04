@@ -48,6 +48,7 @@ fn facts(len: u64, outputs: u64, sha: &str) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace72".into(),
         facts: Box::new(SideFacts {
+            y4m_header_proof: None,
             fingerprint: fingerprint(len),
             digest: Some(SourceDigest {
                 sha256: sha.repeat(32),

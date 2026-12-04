@@ -333,6 +333,7 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
     let id = worker
         .send(
             Command::CompareMeasure {
+                y4m_header_proof: None,
                 request: Box::new(request.clone()),
             },
             |measurement| Some(Command::CompareMeasureCancel { measurement }),

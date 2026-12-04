@@ -42,6 +42,7 @@ fn domain(width: u32, height: u32, bit_depth: u8) -> SampleDomain {
 
 fn facts(len: u64, outputs: u64, domain: SampleDomain) -> SideFacts {
     SideFacts {
+        y4m_header_proof: None,
         fingerprint: SourceFingerprint {
             len,
             modified: Some((1_800_000_000, 0)),

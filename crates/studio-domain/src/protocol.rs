@@ -695,6 +695,9 @@ pub enum Command {
     /// [`Event::CompareMeasured`] ends the measurement. The process keeps the
     /// rows of its newest measurement for [`Command::CompareMetricsExport`].
     CompareMeasure {
+        /// The optional header proof from the description of side A.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        y4m_header_proof: Option<[u8; 32]>,
         /// What to measure.
         request: Box<MetricRequest>,
     },

@@ -589,9 +589,9 @@ impl Session {
         }
         for effect in effects {
             let sent = match effect {
-                metrics::Effect::Start(id, request) => self
-                    .spawn_lab()
-                    .and_then(|()| self.send_lab(id, Command::CompareMeasure { request })),
+                metrics::Effect::Start(id, command) => {
+                    self.spawn_lab().and_then(|()| self.send_lab(id, *command))
+                }
                 metrics::Effect::Send(id, command) => self.send_lab(id, *command),
                 metrics::Effect::Stop => Ok(()),
             };
