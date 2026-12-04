@@ -611,7 +611,9 @@ impl Stopped {
             reference::Error::Cancelled => return Self::Superseded,
             reference::Error::Changed => PictureFailure::SourceChanged,
             reference::Error::Ordinal(_) => PictureFailure::OutOfRange,
-            reference::Error::Path => PictureFailure::InvalidRequest,
+            reference::Error::Path | reference::Error::MeasurementLayout => {
+                PictureFailure::InvalidRequest
+            }
             reference::Error::Layout(_)
             | reference::Error::Y4m(_)
             | reference::Error::Sample(_) => PictureFailure::Unsupported,
@@ -1384,10 +1386,13 @@ impl Previews {
         } else if let Some(start) = open.time(from) {
             PlayClock::Indexed(start)
         } else {
-            return Err(Stopped::unavailable(
-                PictureFailure::NoTiming,
-                "The stream has no playback timing. Provide the source for an Annex B result.",
-            ));
+            let message = match target {
+                PictureTarget::Reference { .. } => {
+                    "The reference has no declared playback timing. You can still inspect individual frames."
+                }
+                _ => "The stream has no playback timing. Provide the source for an Annex B result.",
+            };
+            return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
         let started = Instant::now();
@@ -1660,19 +1665,12 @@ mod tests {
         ));
     }
 
-    fn timed_reference_target(
+    fn reference_target(
         path: &std::path::Path,
+        reference: studio_domain::compare::ExternalReference,
+        bytes: &[u8],
     ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
-        use studio_domain::compare::{ExternalReference, ReferenceFormat};
-        use studio_domain::job::WirePath;
-
-        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip C420 XCOLORRANGE=LIMITED\nFRAME\n\x10\x10\x10\x10\x80\x80FRAME\n\x11\x11\x11\x11\x80\x80";
         std::fs::write(path, bytes)?;
-        let reference = ExternalReference {
-            path: WirePath::from_path(path),
-            grain: GrainPolicy::Skip,
-            format: ReferenceFormat::Y4m,
-        };
         let facts = reference::Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
         Ok(PictureTarget::Reference {
             reference: Box::new(reference),
@@ -1681,11 +1679,61 @@ mod tests {
         })
     }
 
+    fn y4m_reference_target(
+        path: &std::path::Path,
+        frame_rate: Option<studio_domain::job::Rational>,
+    ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+        use studio_domain::compare::{ExternalReference, ReferenceFormat};
+        use studio_domain::job::WirePath;
+
+        let mut bytes = match frame_rate {
+            Some(rate) => format!(
+                "YUV4MPEG2 W2 H2 F{}:{} Ip C420 XCOLORRANGE=LIMITED\n",
+                rate.num, rate.den
+            )
+            .into_bytes(),
+            None => b"YUV4MPEG2 W2 H2 F0:0 Ip C420 XCOLORRANGE=LIMITED\n".to_vec(),
+        };
+        bytes.extend_from_slice(b"FRAME\n\x10\x10\x10\x10\x80\x80FRAME\n\x11\x11\x11\x11\x80\x80");
+        reference_target(
+            path,
+            ExternalReference {
+                path: WirePath::from_path(path),
+                grain: GrainPolicy::Skip,
+                format: ReferenceFormat::Y4m,
+            },
+            &bytes,
+        )
+    }
+
+    fn clockless_raw_target(
+        path: &std::path::Path,
+    ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+        use studio_domain::compare::{ExternalReference, RawReferenceLayout, ReferenceFormat};
+        use studio_domain::job::WirePath;
+        let mut layout: RawReferenceLayout = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/c01-reference-layout/layout-8bit.json"
+        ))?;
+        layout.frame_rate = None;
+        reference_target(
+            path,
+            ExternalReference {
+                path: WirePath::from_path(path),
+                grain: GrainPolicy::Skip,
+                format: ReferenceFormat::Raw(layout),
+            },
+            include_bytes!("../../../../tests/fixtures/c01-reference-layout/layout-8bit-a.yuv"),
+        )
+    }
+
     #[test]
     fn playback_releases_the_retained_reference_handle_at_end()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
-        let target = timed_reference_target(&directory.path().join("reference.y4m"))?;
+        let target = y4m_reference_target(
+            &directory.path().join("reference.y4m"),
+            Some(studio_domain::job::Rational { num: 24, den: 1 }),
+        )?;
         let shared = Shared::default();
         let context = Context {
             shared: &shared,
@@ -1733,7 +1781,10 @@ mod tests {
     fn playback_reports_a_reference_read_error_after_the_first_picture()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
-        let target = timed_reference_target(&directory.path().join("reference.y4m"))?;
+        let target = y4m_reference_target(
+            &directory.path().join("reference.y4m"),
+            Some(studio_domain::job::Rational { num: 24, den: 1 }),
+        )?;
         let shared = Shared::default();
         let context = Context {
             shared: &shared,
@@ -1759,6 +1810,41 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn playback_reports_clockless_reference_timing_guidance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let y4m = y4m_reference_target(&directory.path().join("reference.y4m"), None)?;
+        let raw = clockless_raw_target(&directory.path().join("reference.raw"))?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        for target in [y4m, raw] {
+            let outcome = Previews::default().play_with(
+                &context,
+                &target,
+                0,
+                Display {
+                    view: PictureView::Fit,
+                    size: PictureBox::clamped(2, 2),
+                    options: PictureOptions::default(),
+                },
+                &mut |_, _| {},
+            );
+            assert!(matches!(
+                outcome,
+                Err(Stopped::Unavailable(PictureFailure::NoTiming, message))
+                    if message == "The reference has no declared playback timing. You can still inspect individual frames."
+            ));
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn playback_reports_a_reference_change_after_the_first_picture()
@@ -1766,7 +1852,10 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("reference.y4m");
         let replacement = directory.path().join("replacement.y4m");
-        let target = timed_reference_target(&path)?;
+        let target = y4m_reference_target(
+            &path,
+            Some(studio_domain::job::Rational { num: 24, den: 1 }),
+        )?;
         std::fs::copy(&path, &replacement)?;
         let shared = Shared::default();
         let context = Context {

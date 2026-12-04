@@ -829,6 +829,46 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
 }
 
 #[test]
+fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("single.y4m");
+    let mut bytes = b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\nFRAME\n".to_vec();
+    bytes.resize(bytes.len() + 64 * 48 * 3 / 2, 0);
+    fs::write(&path, bytes)?;
+    let mut inspect = Inspect::spawn()?;
+    let pair = session(
+        &mut inspect,
+        setup(external(&path, ReferenceFormat::Y4m), 8),
+    )?;
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    std::mem::swap(&mut request.format.width, &mut request.format.height);
+    // Indexing this single-frame file would reject ordinal 1.
+    request.runs[0].a = 1;
+    request.validate()?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::InvalidRequest,
+            message: "The reference layout changed. Read the comparison again.".into(),
+        }
+    );
+    // A changed fingerprint takes precedence over the requested geometry.
+    fs::write(&path, b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\n")?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, [] as [MetricRow; 0]);
+    assert!(matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ));
+    Ok(())
+}
+
+#[test]
 fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;

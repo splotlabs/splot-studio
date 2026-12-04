@@ -49,6 +49,8 @@ pub(crate) enum Error {
     Y4m(#[from] splot_encode::y4m::Y4mError),
     #[error("{0}")]
     Layout(&'static str),
+    #[error("The reference layout changed. Read the comparison again.")]
+    MeasurementLayout,
     #[error("The reference file changed. Read the comparison again.")]
     Changed,
     #[error("Studio stopped the reference read.")]
@@ -344,14 +346,6 @@ fn raw(
         }
     }
     Ok((domain, geometry, layout.frame_rate, size))
-}
-
-/// Validates the descriptor and returns its sample domain without opening the file.
-pub(crate) fn raw_domain(
-    layout: &RawReferenceLayout,
-    grain: GrainPolicy,
-) -> Result<SampleDomain, Error> {
-    raw(layout, grain).map(|(domain, _, _, _)| domain)
 }
 
 /// Whether the layout meets the same requirements used when Studio imports it.
@@ -720,7 +714,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, Error> {
-        Self::open_indexed(reference, expected, cancelled, progress, None)
+        Self::open_indexed(reference, expected, cancelled, progress, None, |_| Ok(()))
     }
 
     pub(crate) fn open_for_measurement(
@@ -728,6 +722,7 @@ impl Reader {
         expected: (SourceFingerprint, &SourceDigest),
         cancelled: &dyn Fn() -> bool,
         ordinals: &mut dyn Iterator<Item = u64>,
+        accepts_layout: impl Fn(SampleDomain) -> bool,
     ) -> Result<Self, Error> {
         Self::open_indexed(
             reference,
@@ -735,6 +730,11 @@ impl Reader {
             cancelled,
             &mut |_, _| {},
             Some(ordinals),
+            |domain| {
+                accepts_layout(domain)
+                    .then_some(())
+                    .ok_or(Error::MeasurementLayout)
+            },
         )
     }
 
@@ -744,6 +744,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
+        check_layout: impl Fn(SampleDomain) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         if cancelled() {
             return Err(Error::Cancelled);
@@ -754,7 +755,11 @@ impl Reader {
         }
         // An invalid descriptor cannot be evidence of a change in the file.
         let raw_layout = match &reference.format {
-            ReferenceFormat::Raw(layout) => Some(raw(layout, reference.grain)?),
+            ReferenceFormat::Raw(layout) => {
+                let parsed = raw(layout, reference.grain)?;
+                check_layout(parsed.0)?;
+                Some(parsed)
+            }
             ReferenceFormat::Y4m => None,
         };
         let mut file = source::open_verified(&path).map_err(|error| {
@@ -786,9 +791,12 @@ impl Reader {
         let mut buffer = BufReader::new(&mut hashed);
         let mut row = Vec::new();
         let parsed: Result<_, Error> = (|| {
-            let (domain, geometry, rate) = match raw_layout {
-                Some((domain, geometry, rate, _)) => (domain, geometry, rate),
-                None => y4m(&mut buffer, reference.grain)?,
+            let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout {
+                (domain, geometry, rate)
+            } else {
+                let parsed = y4m(&mut buffer, reference.grain)?;
+                check_layout(parsed.0)?;
+                parsed
             };
             let (records, frames) = RecordIndex::build(
                 &geometry,
@@ -801,7 +809,8 @@ impl Reader {
             )?;
             Ok((domain, geometry, records, rate, frames))
         })();
-        let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
+        let refused_layout = matches!(parsed, Err(Error::MeasurementLayout));
+        let rest = if parsed.is_err() && !refused_layout && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
             io::copy(&mut buffer, &mut io::sink()).map(|_| ())
         } else {
@@ -814,7 +823,7 @@ impl Reader {
         source::still_verified(&path, &id, fingerprint, &file, stamp)
             .map_err(|_| Error::Changed)?;
         rest?;
-        if expected.is_some_and(|(_, want)| *want != digest) {
+        if !refused_layout && expected.is_some_and(|(_, want)| *want != digest) {
             return Err(Error::Changed);
         }
         let (domain, geometry, records, rate, frames) = parsed?;
@@ -1417,7 +1426,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("grouped.y4m");
         let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
-        let first = b"FRAME XNOTE=first\n\x00\x00\x00\x00";
+        let first = b"FRAME XNOTE=one\n\x00\x00\x00\x00";
         let second = b"FRAME XNOTE=second\n\x01\x02\x03\x04";
         let mut bytes = header.to_vec();
         bytes.extend(first);
@@ -1437,10 +1446,22 @@ mod tests {
         let record = reader.proof_pages[0][1];
         assert_eq!((record.offset, record.bytes), (offset, second.len() as u64));
 
-        replace_bytes(&mut reader, offset - 1, &[1])?;
+        // Two short records occupy the same bytes as the first tagged record.
+        let replacement = b"FRAME\nabcdFRAME\nwxyz";
+        assert_eq!(replacement.len(), first.len());
+        replace_bytes(&mut reader, header.len() as u64, replacement)?;
         reader.resume(&|| false)?;
         assert_eq!(reader.read_at(1, &|| false)?[0], [1, 2, 3, 4]);
         reader.verify_record(1, &|| false)?;
+        assert!(matches!(
+            reader.verify_contents(&|| false),
+            Err(Error::Changed)
+        ));
+        let mut edited = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert_eq!(edited.frames(), reader.frames() + 1);
+        assert_eq!(edited.read_at(1, &|| false)?[0], [119, 120, 121, 122]);
+        assert_eq!(edited.read_at(2, &|| false)?[0], [1, 2, 3, 4]);
+        drop(edited);
         assert!(matches!(
             reader.verify_record(1, &|| true),
             Err(Error::Cancelled)
@@ -1455,7 +1476,7 @@ mod tests {
         ));
         assert!(reader.proof_pages.is_empty());
         replace_bytes(&mut reader, offset + 12, b"s")?;
-        replace_bytes(&mut reader, offset - 1, &[0])?;
+        replace_bytes(&mut reader, header.len() as u64, first)?;
         reader.resume(&|| false)?;
         reader.verify_record(1, &|| false)?;
         replace_bytes(&mut reader, offset + record.bytes - 1, &[5])?;
@@ -1544,6 +1565,7 @@ mod tests {
             expected,
             &|| false,
             &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
+            |_| true,
         )?;
         let RecordIndex::Selected(records) = &reader.records else {
             return Err("Expected selected records.".into());
@@ -1623,10 +1645,20 @@ mod tests {
             facts.fingerprint,
             facts.digest.as_ref().ok_or("Expected a digest.")?,
         );
-        let mut reader =
-            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
-        let mut unchanged =
-            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
+        let mut reader = Reader::open_for_measurement(
+            &reference,
+            expected,
+            &|| false,
+            &mut [1, 2].into_iter(),
+            |_| true,
+        )?;
+        let mut unchanged = Reader::open_for_measurement(
+            &reference,
+            expected,
+            &|| false,
+            &mut [1, 2].into_iter(),
+            |_| true,
+        )?;
         assert_eq!(
             unchanged.read_measurement_at(1, &|| false)?[0],
             [5, 6, 7, 8]
@@ -1871,6 +1903,7 @@ mod tests {
                     (facts.fingerprint, digest),
                     &|| false,
                     &mut std::iter::once(0),
+                    |_| true,
                 ),
                 Err(Error::Changed)
             ));
