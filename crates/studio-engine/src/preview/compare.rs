@@ -167,6 +167,28 @@ pub(super) fn request(command: Command) -> Option<Request> {
 }
 
 impl Previews {
+    pub(super) fn read_sides(
+        &mut self,
+        sides: &Sides,
+        mut read: impl FnMut(&mut Self, Side, &PairedOutput) -> Outcome<()>,
+    ) -> Outcome<()> {
+        for (side, output) in SIDES.into_iter().zip(sides) {
+            let Some(output) = output else { continue };
+            if let Err(error) = read(self, side, output) {
+                // Earlier sides finished reading. A changed reference invalidates
+                // their displayed pixels even when this side failed.
+                if matches!(error, Stopped::Unavailable(..))
+                    && let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
+                        self.check_references(&sides[..side as usize])
+                {
+                    return Err(changed);
+                }
+                return of_side(side, Err(error));
+            }
+        }
+        Ok(())
+    }
+
     /// Decodes the output of `side` unless the row already holds it. The
     /// file is checked against its identity in both cases.
     fn hold(
@@ -205,7 +227,7 @@ impl Previews {
     }
 
     /// Rechecks the reference after reading the other side of the pair.
-    fn check_references(&self, sides: &Sides) -> Outcome<()> {
+    fn check_references(&self, sides: &[Option<PairedOutput>]) -> Outcome<()> {
         for (side, output) in SIDES.into_iter().zip(sides) {
             let Some(output) = output else {
                 continue;
@@ -288,30 +310,28 @@ impl Previews {
                 if sides.iter().all(Option::is_none) {
                     return Err(invalid("The row names no side."));
                 }
-                for (side, output) in SIDES.into_iter().zip(sides) {
-                    let Some(output) = output else {
-                        continue;
-                    };
-                    let (picture, bytes) =
-                        of_side(side, self.side_picture(context, side, output, display))?;
+                self.read_sides(sides, |previews, side, output| {
+                    let (picture, bytes) = previews.side_picture(context, side, output, display)?;
                     pixels.extend_from_slice(&bytes);
                     let picture = Some(Box::new(picture));
                     match side {
                         Side::A => header.a = picture,
                         Side::B => header.b = picture,
                     }
-                }
+                    Ok(())
+                })?;
             }
             PairContent::Difference { display: shown } => {
-                let (Some(plane), [Some(a), Some(b)]) = (display.plane(), sides) else {
+                let (Some(plane), [Some(_), Some(_)]) = (display.plane(), sides) else {
                     return Err(invalid("A difference needs both sides and a native plane."));
                 };
                 if !shown.is_valid() {
                     return Err(invalid("The amplification is outside the allowed range."));
                 }
                 let grain = display.options.grain;
-                of_side(Side::A, self.hold(context, Side::A, a, grain))?;
-                of_side(Side::B, self.hold(context, Side::B, b, grain))?;
+                self.read_sides(sides, |previews, side, output| {
+                    previews.hold(context, side, output, grain)
+                })?;
                 self.pair.check_reference_domains()?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
@@ -361,11 +381,9 @@ impl Previews {
             return Err(invalid("A difference needs both sides."));
         }
         self.release_unnamed(sides);
-        for (side, output) in SIDES.into_iter().zip(sides) {
-            if let Some(output) = output {
-                of_side(side, self.hold(context, side, output, grain))?;
-            }
-        }
+        self.read_sides(sides, |previews, side, output| {
+            previews.hold(context, side, output, grain)
+        })?;
         let value = |side: Side| -> Outcome<Option<u16>> {
             if sides[side as usize].is_none() {
                 return Ok(None);

@@ -1726,6 +1726,66 @@ mod tests {
         )
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn side_b_read_failure_rechecks_the_open_reference() -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::{PairedOutput, Side};
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let a = PairedOutput {
+            target: y4m_reference_target(&path, None)?,
+            ordinal: 0,
+        };
+        let b = PairedOutput {
+            target: PictureTarget::Result {
+                path: studio_domain::job::WirePath::from_path(
+                    &directory.path().join("missing.ivf"),
+                ),
+                source: None,
+            },
+            ordinal: 0,
+        };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        for (requested_a, changed) in [(None, false), (Some(&a), false), (Some(&a), true)] {
+            let sides = [requested_a.cloned(), Some(b.clone())];
+            let mut removed = Ok(());
+            let outcome = previews.read_sides(&sides, |previews, side, output| {
+                if changed && side == Side::B {
+                    removed = std::fs::remove_file(&path);
+                }
+                open(
+                    &mut previews.targets,
+                    &mut previews.cache,
+                    &output.target,
+                    &context,
+                )
+                .map(|_| ())
+            });
+            removed?;
+            if changed {
+                assert!(
+                    matches!(outcome, Err(Stopped::Unavailable(PictureFailure::SourceChanged, ref message)) if message.starts_with("Side A: ")),
+                    "{outcome:?}"
+                );
+            } else {
+                assert!(
+                    matches!(outcome, Err(Stopped::Unavailable(PictureFailure::Unreadable, ref message)) if message.starts_with("Side B: Cannot open the output.")),
+                    "{outcome:?}"
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn playback_releases_the_retained_reference_handle_at_end()
     -> Result<(), Box<dyn std::error::Error>> {
