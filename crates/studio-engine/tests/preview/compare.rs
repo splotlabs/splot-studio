@@ -477,17 +477,38 @@ fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResu
     );
 
     // An output after the last one is named with its side. It is not
-    // replaced by another output.
-    let missing = rows.pictures(
-        Some((&ten, 0)),
-        Some((&ten, IVF_10.outputs)),
+    // replaced by another output, and side A is still shown.
+    let missing = Some((&ten, IVF_10.outputs));
+    let (header, pixels) = rows
+        .pictures(
+            Some((&ten, 0)),
+            missing,
+            PictureSurface::Rgb,
+            PairContent::Sides,
+            NATIVE,
+        )?
+        .map_err(|e| e.1)?;
+    let side = header.a.ok_or("no side A")?;
+    assert_eq!(pixels.len(), side.payload_len().ok_or("size")? as usize);
+    assert!(header.b.is_none());
+    let [None, Some(refusal)] = &header.refused else {
+        return Err(format!("{:?}", header.refused).into());
+    };
+    assert_eq!(refusal.code, PictureFailure::OutOfRange);
+    assert!(
+        refusal.message.starts_with("Side B: "),
+        "{}",
+        refusal.message
+    );
+    // A row with no picture at all is refused as a whole.
+    let none = rows.pictures(
+        None,
+        missing,
         PictureSurface::Rgb,
         PairContent::Sides,
         NATIVE,
     )?;
-    let (failure, message) = missing.err().ok_or("a missing output was shown")?;
-    assert_eq!(failure, PictureFailure::OutOfRange);
-    assert!(message.starts_with("Side B: "), "{message}");
+    assert_eq!(code(none), Some(PictureFailure::OutOfRange));
     rows.worker.finish()
 }
 
@@ -535,6 +556,13 @@ fn a_changed_side_is_refused_even_when_its_picture_is_cached() -> TestResult {
             Some(PictureFailure::SourceChanged)
         );
         let refused = rows.pictures(ra, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
+        assert_eq!(
+            refused.err().map(|e| e.0),
+            Some(PictureFailure::SourceChanged)
+        );
+        // A refusal of side A does not hide the change of side B.
+        let missing = Some((&a, IVF_10.outputs));
+        let refused = rows.pictures(missing, rb, PictureSurface::Rgb, sides, NATIVE)?;
         assert_eq!(
             refused.err().map(|e| e.0),
             Some(PictureFailure::SourceChanged)

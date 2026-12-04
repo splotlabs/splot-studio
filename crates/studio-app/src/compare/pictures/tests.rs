@@ -3,7 +3,7 @@
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::{
-    AlignmentBasis, Clock, ComparisonSetup, DifferenceHeader, PairHeader, SideFacts,
+    AlignmentBasis, Clock, ComparisonSetup, DifferenceHeader, PairHeader, SideFacts, SideRefusal,
 };
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
@@ -187,6 +187,7 @@ fn answer(asked: &Asked, frame: (u32, u32)) -> PairPictures {
         a: None,
         b: None,
         difference: None,
+        refused: [None, None],
     };
     match asked.content {
         PairContent::Sides => {
@@ -459,6 +460,7 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
         a: Some(side(&request, 0, frame)),
         b: Some(side(&request, 0, frame)),
         difference: None,
+        refused: [None, None],
     };
     if let Some(b) = &mut split.b {
         b.view = PictureView::Zoom {
@@ -628,6 +630,7 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
         a: Some(side(&request, 0, (64, 48))),
         b: Some(side(&request, 0, (128, 96))),
         difference: None,
+        refused: [None, None],
     };
     pictures.pictures(built(header));
     assert_eq!(view(&pictures).stage, Stage::Picture);
@@ -1193,6 +1196,7 @@ fn a_reference_picture_reports_its_imported_grain_variant() {
         a: request.a.map(|ordinal| side(&request, ordinal, FRAME)),
         b: request.b.map(|ordinal| side(&request, ordinal, FRAME)),
         difference: None,
+        refused: [None, None],
     };
     // The engine reads the imported variant of the reference and says so.
     let reference = header
@@ -1203,4 +1207,100 @@ fn a_reference_picture_reports_its_imported_grain_variant() {
     reference.options.grain = GrainPolicy::Skip;
     assert_eq!(pictures.pictures(built(header)), []);
     assert_eq!(view(&pictures).stage, Stage::Picture);
+}
+
+/// The answer to `asked` when the engine refuses side A and renders side B.
+fn without_side_a(asked: &Asked) -> PairPictures {
+    built(PairHeader {
+        generation: asked.generation,
+        a: None,
+        b: asked.b.map(|ordinal| side(asked, ordinal, FRAME)),
+        difference: None,
+        refused: [
+            Some(SideRefusal {
+                code: PictureFailure::Unsupported,
+                message: "Side A: RGB preview requires a declared color range.".into(),
+            }),
+            None,
+        ],
+    })
+}
+
+/// Side A has no RGB picture. Each mode shows what it can, and the reason
+/// for side A as text. A flip shows the other side at once.
+#[test]
+fn a_refused_side_keeps_the_other_side_in_every_mode() {
+    const REASON: &str = "Side A: RGB preview requires a declared color range.";
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    let request = asked(&effects);
+    assert_eq!((request.a, request.b), (Some(0), Some(0)));
+    pictures.pictures(without_side_a(&request));
+
+    // Single B shows side B.
+    let single = view(&pictures);
+    assert_eq!(single.stage, Stage::Picture);
+    assert!(single.showing_b && single.panes[0].pixels.is_some());
+    assert_eq!(single.panes[0].label, "Side B · output 0");
+    // Single A shows the reason, with no new request. So does holding O.
+    for (input, release) in [
+        (Input::Show(Side::A), None),
+        (Input::Show(Side::B), Some(Input::Hold(true))),
+    ] {
+        assert!(sends_nothing(&pictures.input(input)));
+        if let Some(hold) = release {
+            assert!(sends_nothing(&pictures.input(hold)));
+        }
+        let flipped = view(&pictures);
+        assert_eq!(flipped.stage, Stage::Picture);
+        assert!(!flipped.showing_b && flipped.panes[0].pixels.is_none());
+        assert_eq!(flipped.panes[0].label, REASON);
+        assert!(flipped.spoken.contains(REASON), "{}", flipped.spoken);
+    }
+    assert!(sends_nothing(&pictures.input(Input::Hold(false))));
+    assert!(view(&pictures).panes[0].pixels.is_some());
+
+    // Side by side shows side B next to the reason for side A.
+    let effects = pictures.input(mode(Mode::SideBySide, &pictures));
+    pictures.pictures(without_side_a(&asked(&effects)));
+    let two = view(&pictures);
+    assert_eq!(
+        (two.stage, two.arrangement),
+        (Stage::Picture, Arrangement::Two)
+    );
+    assert!(two.panes[0].pixels.is_none() && two.panes[1].pixels.is_some());
+    assert_eq!(two.panes[0].label, REASON);
+
+    // A wipe needs both pictures: it shows the reason and no picture.
+    let effects = pictures.input(mode(Mode::Wipe, &pictures));
+    pictures.pictures(without_side_a(&asked(&effects)));
+    let wipe = view(&pictures);
+    assert_eq!(
+        (wipe.stage, wipe.arrangement),
+        (Stage::Picture, Arrangement::One)
+    );
+    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
+    assert_eq!(wipe.panes[0].label, REASON);
+
+    // A difference needs both sides. An answer with a refusal is not one,
+    // and the engine refuses the whole row.
+    let effects = pictures.input(mode(Mode::Difference, &pictures));
+    let request = asked(&effects);
+    pictures.pictures(PairPictures {
+        refused: without_side_a(&request).refused,
+        ..answer(&request, FRAME)
+    });
+    let wrong = view(&pictures);
+    assert_eq!(wrong.stage, Stage::Unavailable);
+    assert!(wrong.panes.iter().all(|pane| pane.pixels.is_none()));
+    let effects = pictures.input(Input::Step(1));
+    let request = asked(&effects);
+    pictures.unavailable(request.generation, PictureFailure::Unsupported, REASON);
+    let difference = view(&pictures);
+    assert_eq!(difference.stage, Stage::Unavailable);
+    assert!(
+        difference.message.contains(REASON),
+        "{}",
+        difference.message
+    );
 }

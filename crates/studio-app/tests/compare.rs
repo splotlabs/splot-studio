@@ -1722,7 +1722,52 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
         );
         std::thread::sleep(Duration::from_millis(20));
     }
+    unranged_reference_keeps_side_b(rig);
     mismatched_reference_stays_viewable(rig, scratch, layout, &bytes);
+}
+
+/// The Y4M reference declares no color range, so side A has no RGB picture.
+/// Side B keeps its picture, and side A shows the reason.
+fn unranged_reference_keeps_side_b(rig: &mut Rig) {
+    const REASON: &str = "RGB preview requires a declared color range.";
+    let modes = pictures::view(rig.session.compare_pictures()).modes;
+    let mode = |name: &str| {
+        PictureInput::Mode(
+            modes
+                .iter()
+                .position(|m| *m == name)
+                .unwrap_or_else(|| unreachable!("{name}")),
+        )
+    };
+    let two = rig.pictured(
+        "RGB pictures beside a reference without a range",
+        &[mode("Side by Side"), PictureInput::Surface(0)],
+    );
+    assert!(two.panes[0].pixels.is_none() && two.panes[1].pixels.is_some());
+    assert!(
+        two.panes[0].label.contains(REASON),
+        "{}",
+        two.panes[0].label
+    );
+    assert!(!rig.area().get_has_first() && rig.area().get_has_second());
+    assert!(rig.area().get_first_label().contains(REASON));
+    let single = rig.pictured(
+        "side B alone",
+        &[mode("A or B"), PictureInput::Show(Side::B)],
+    );
+    assert!(single.showing_b && single.panes[0].pixels.is_some());
+    assert!(rig.area().get_has_first());
+    // Side A shows its reason from the same answer.
+    let single = rig.pictured("side A alone", &[PictureInput::Show(Side::A)]);
+    assert!(!single.showing_b && single.panes[0].label.contains(REASON));
+    assert!(!rig.area().get_has_first());
+    let wipe = rig.pictured("a wipe without side A", &[mode("Wipe")]);
+    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
+    assert!(rig.area().get_first_label().contains(REASON));
+    rig.pictured(
+        "side B again",
+        &[mode("A or B"), PictureInput::Show(Side::B)],
+    );
 }
 
 /// A worker refusal leaves the initial raw form available when B was selected first.

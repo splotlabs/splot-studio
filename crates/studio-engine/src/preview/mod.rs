@@ -1970,6 +1970,93 @@ mod tests {
         Ok(())
     }
 
+    /// A progressive Y4M reference without `XCOLORRANGE` has no RGB picture.
+    /// The AV2 stream of side B still renders, at both depths.
+    #[test]
+    fn a_reference_without_a_declared_range_keeps_side_b_in_rgb()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::{
+            ExternalReference, PairedOutput, ReferenceFormat, SideRefusal,
+        };
+        use studio_domain::job::WirePath;
+
+        let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/c01-reference-layout");
+        let directory = tempfile::tempdir()?;
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(64, 64),
+            options: PictureOptions::default(),
+        };
+        let shared = Shared::default();
+        // Six samples of one 4:2:0 frame of 2x2, each 64.
+        for (stream, header, sample) in [
+            ("c01-reference-layout-8bit.ivf", "C420", &[0x40][..]),
+            (
+                "c01-reference-layout-10bit.ivf",
+                "C420p10",
+                &[0x40, 0x00][..],
+            ),
+        ] {
+            let path = directory.path().join(format!("{header}.y4m"));
+            let mut bytes = format!("YUV4MPEG2 W2 H2 F24:1 Ip {header}\nFRAME\n").into_bytes();
+            bytes.extend(sample.repeat(6));
+            let a = PairedOutput {
+                target: reference_target(
+                    &path,
+                    ExternalReference {
+                        path: WirePath::from_path(&path),
+                        grain: GrainPolicy::Skip,
+                        format: ReferenceFormat::Y4m,
+                    },
+                    &bytes,
+                )?,
+                ordinal: 0,
+            };
+            let b = PairedOutput {
+                target: PictureTarget::Result {
+                    path: WirePath::from_path(&fixtures.join(stream)),
+                    source: None,
+                },
+                ordinal: 0,
+            };
+            let sides = [Some(a), Some(b)];
+            let context = |serial| Context {
+                shared: &shared,
+                serial,
+                request_id: 1,
+                generation: 1,
+                last_progress: Cell::default(),
+            };
+            let mut previews = Previews::default();
+            let outcome = previews.pair_pictures(&context(0), &sides, PairContent::Sides, display);
+            assert!(outcome.is_ok(), "{stream}: {outcome:?}");
+            let (_, header, pixels) = shared.lock().pair.take().ok_or("Expected a row.")?;
+            assert!(header.a.is_none(), "{stream}");
+            let picture_b = header.b.ok_or("Expected the picture of side B.")?;
+            assert_eq!(
+                Some(pixels.len()),
+                picture_b.payload_len().map(|len| len as usize)
+            );
+            assert!(
+                matches!(
+                    &header.refused,
+                    [Some(SideRefusal { code: PictureFailure::Unsupported, message }), None]
+                        if message.starts_with("Side A: ")
+                            && message.contains("declared color range")
+                ),
+                "{stream}: {:?}",
+                header.refused
+            );
+
+            // A newer request still ends the whole row: no side is answered.
+            let outcome = previews.pair_pictures(&context(1), &sides, PairContent::Sides, display);
+            assert!(matches!(outcome, Err(Stopped::Superseded)), "{outcome:?}");
+            assert!(shared.lock().pair.is_none());
+        }
+        Ok(())
+    }
+
     #[test]
     fn playback_releases_the_retained_reference_handle_at_end()
     -> Result<(), Box<dyn std::error::Error>> {

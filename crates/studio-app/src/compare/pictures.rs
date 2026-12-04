@@ -27,7 +27,8 @@
 
 use studio_domain::compare::{
     ComparisonSession, Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN,
-    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, StreamInput,
+    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideRefusal,
+    StreamInput,
 };
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
@@ -1270,7 +1271,8 @@ impl Pictures {
         self.pump()
     }
 
-    /// Whether `pictures` are what the request of `key` named.
+    /// Whether `pictures` are what the request of `key` named. A side that
+    /// the row names has a picture or a refusal.
     fn check(&self, key: &Key, pictures: &PairPictures) -> Result<(), &'static str> {
         const WRONG: &str = "The engine sent pictures that the request did not name.";
         let plan = self.plan.as_ref().ok_or(WRONG)?;
@@ -1293,10 +1295,11 @@ impl Pictures {
                         && y.checked_add(height).is_some_and(|end| end <= frame.1)))
         };
         let side = |picture: &Option<crate::engine::Picture>,
+                    refused: &Option<SideRefusal>,
                     ordinal: Option<u64>,
                     target: &PictureTarget| {
             let (Some(picture), Some(ordinal)) = (picture, ordinal) else {
-                return picture.is_none() && ordinal.is_none();
+                return picture.is_none() && refused.is_some() == ordinal.is_some();
             };
             let header: &PictureHeader = &picture.header;
             let origin = match target {
@@ -1327,8 +1330,8 @@ impl Pictures {
         match key.content {
             PairContent::Sides => {
                 if pictures.difference.is_some()
-                    || !side(&pictures.a, key.position.a, a)
-                    || !side(&pictures.b, key.position.b, b)
+                    || !side(&pictures.a, &pictures.refused[0], key.position.a, a)
+                    || !side(&pictures.b, &pictures.refused[1], key.position.b, b)
                 {
                     return Err(WRONG);
                 }
@@ -1357,6 +1360,7 @@ impl Pictures {
                 let frame = (header.frame_width, header.frame_height);
                 if pictures.a.is_some()
                     || pictures.b.is_some()
+                    || pictures.refused.iter().any(Option::is_some)
                     || !plan.exact
                     || !key.position.is_matched()
                     || header.plane != plane(key.surface)

@@ -300,9 +300,14 @@ impl Pictures {
                 Side::A => (&pictures.a, shown.key.position.a),
                 Side::B => (&pictures.b, shown.key.position.b),
             };
+            // The pane shows the label as text when it has no picture.
+            let label = match &pictures.refused[side as usize] {
+                Some(refusal) => refusal.message.clone(),
+                None => side_label(side, ordinal),
+            };
             Pane {
                 pixels: picture.as_ref().map(|picture| picture.pixels.clone()),
-                label: side_label(side, ordinal),
+                label,
             }
         };
         if let (PairContent::Difference { display }, Some(difference)) =
@@ -322,12 +327,15 @@ impl Pictures {
         }
         match self.mode {
             Mode::SideBySide => (Arrangement::Two, [side(Side::A), side(Side::B)]),
-            // A wipe needs two pictures. A row with one side shows that side.
-            Mode::Wipe if position.is_matched() => {
+            // A wipe needs two pictures. A refused side shows its reason, and
+            // a row with one side shows that side.
+            Mode::Wipe if position.is_matched() && pictures.refused.iter().all(Option::is_none) => {
                 (Arrangement::Wipe, [side(Side::A), side(Side::B)])
             }
             Mode::Wipe => {
-                let present = if position.a.is_some() {
+                let present = if pictures.refused[0].is_some()
+                    || (position.a.is_some() && pictures.refused[1].is_none())
+                {
                     Side::A
                 } else {
                     Side::B

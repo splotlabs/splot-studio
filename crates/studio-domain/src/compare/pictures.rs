@@ -13,8 +13,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::preview::{
-    MAX_PICTURE_BYTES, PICTURE_BYTES_PER_PIXEL, PictureBox, PictureHeader, PictureTarget,
-    PictureView, SamplePlane,
+    MAX_PICTURE_BYTES, PICTURE_BYTES_PER_PIXEL, PictureBox, PictureFailure, PictureHeader,
+    PictureTarget, PictureView, SamplePlane,
 };
 
 /// The largest display amplification of a difference picture.
@@ -88,6 +88,16 @@ pub struct DifferenceHeader {
     pub view: PictureView,
 }
 
+/// Why the engine made no picture of one side. The picture of the other
+/// side is still in the answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SideRefusal {
+    /// The machine-readable reason.
+    pub code: PictureFailure,
+    /// A human-readable explanation.
+    pub message: String,
+}
+
 /// Describes the pictures of one comparison row. On the wire their pixels
 /// follow immediately, in the order side A, side B, difference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,15 +110,26 @@ pub struct PairHeader {
     pub b: Option<Box<PictureHeader>>,
     /// The difference picture.
     pub difference: Option<DifferenceHeader>,
+    /// Why side A, then side B, has no picture. A side has a picture or a
+    /// refusal, not both. A difference has no refusal: it needs both sides.
+    pub refused: [Option<SideRefusal>; 2],
 }
 
 impl PairHeader {
     /// The payload lengths of side A, side B and the difference, or `None`
     /// when a size is outside the supported range, the header names no
-    /// picture, or the sum exceeds [`MAX_PAIR_BYTES`]. Checked before
+    /// picture, a side has a picture and a refusal, a difference has a
+    /// refusal, or the sum exceeds [`MAX_PAIR_BYTES`]. Checked before
     /// anything is allocated or read.
     #[must_use]
     pub fn payload_lens(&self) -> Option<[u32; 3]> {
+        let [refused_a, refused_b] = self.refused.each_ref().map(Option::is_some);
+        if (refused_a && self.a.is_some())
+            || (refused_b && self.b.is_some())
+            || ((refused_a || refused_b) && self.difference.is_some())
+        {
+            return None;
+        }
         let side = |header: &Option<Box<PictureHeader>>| match header {
             Some(header) => header.payload_len(),
             None => Some(0),
