@@ -87,7 +87,7 @@ pub enum Input {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Effect {
     /// Start a new inspect process and send this measurement under this ID.
-    Start(u64, Box<MetricRequest>),
+    Start(u64, Box<Command>),
     /// Send a command to the process of the measurement.
     Send(u64, Box<Command>),
     /// Let the process go.
@@ -467,7 +467,13 @@ impl Metrics {
             phase: Phase::Running,
             held: true,
         });
-        Ok(vec![Effect::Start(id, Box::new(request))])
+        Ok(vec![Effect::Start(
+            id,
+            Box::new(Command::CompareMeasure {
+                request: Box::new(request),
+                y4m_header_proof: session.a.y4m_header_proof,
+            }),
+        )])
     }
 
     /// Stops the running measurement.

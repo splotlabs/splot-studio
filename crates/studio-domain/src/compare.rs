@@ -371,6 +371,10 @@ impl SampleDomain {
 /// What the engine read from one side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideFacts {
+    /// Binds the header of an external Y4M reference to its whole-file digest.
+    /// Used only during measurement preflight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y4m_header_proof: Option<[u8; 32]>,
     /// The file as it was read.
     pub fingerprint: SourceFingerprint,
     /// SHA-256 of the whole file. A source is not hashed.

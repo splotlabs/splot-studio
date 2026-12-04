@@ -377,12 +377,28 @@ fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
     Ok(())
 }
 
+// Include the whole-file identity so a proof from another description cannot
+// authorize an early layout refusal for a file with the same header.
+fn header_proof(digest: &SourceDigest, header_sha256: [u8; 32]) -> [u8; 32] {
+    Sha256::new()
+        .chain_update(digest.sha256.as_bytes())
+        .chain_update(digest.bytes.to_be_bytes())
+        .chain_update(header_sha256)
+        .finalize()
+        .into()
+}
+
 fn y4m(
     reader: &mut impl BufRead,
     grain: GrainPolicy,
+    expected_header: Option<(&SourceDigest, [u8; 32])>,
 ) -> Result<(SampleDomain, Geometry, Option<Rational>), Error> {
     let mut line = Vec::new();
     reader.take(MAX_HEADER_BYTES).read_until(b'\n', &mut line)?;
+    let header_sha256 = Sha256::digest(&line).into();
+    if expected_header.is_some_and(|(digest, proof)| header_proof(digest, header_sha256) != proof) {
+        return Err(Error::Changed);
+    }
     let parsed = Y4mReader::new_for_samples(line.as_slice())?;
     let header = parsed.header();
     let (mut color, mut extended, mut range) = (None, None, None);
@@ -470,7 +486,7 @@ fn y4m(
         (num, den) => Some(Rational { num, den }),
     };
     let mut geometry = Geometry::new(&domain, line.len() as u64, true, None)?;
-    geometry.header_sha256 = Sha256::digest(&line).into();
+    geometry.header_sha256 = header_sha256;
     Ok((domain, geometry, rate))
 }
 
@@ -714,12 +730,15 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, Error> {
-        Self::open_indexed(reference, expected, cancelled, progress, None, |_| Ok(()))
+        Self::open_indexed(reference, expected, None, cancelled, progress, None, |_| {
+            Ok(())
+        })
     }
 
     pub(crate) fn open_for_measurement(
         reference: &ExternalReference,
         expected: (SourceFingerprint, &SourceDigest),
+        y4m_header_proof: Option<[u8; 32]>,
         cancelled: &dyn Fn() -> bool,
         ordinals: &mut dyn Iterator<Item = u64>,
         accepts_layout: impl Fn(SampleDomain) -> bool,
@@ -727,6 +746,7 @@ impl Reader {
         Self::open_indexed(
             reference,
             Some(expected),
+            y4m_header_proof,
             cancelled,
             &mut |_, _| {},
             Some(ordinals),
@@ -741,6 +761,7 @@ impl Reader {
     fn open_indexed(
         reference: &ExternalReference,
         expected: Option<(SourceFingerprint, &SourceDigest)>,
+        y4m_header_proof: Option<[u8; 32]>,
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
@@ -794,7 +815,8 @@ impl Reader {
             let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout {
                 (domain, geometry, rate)
             } else {
-                let parsed = y4m(&mut buffer, reference.grain)?;
+                let expected_header = expected.map(|(_, digest)| digest).zip(y4m_header_proof);
+                let parsed = y4m(&mut buffer, reference.grain, expected_header)?;
                 check_layout(parsed.0)?;
                 parsed
             };
@@ -809,8 +831,9 @@ impl Reader {
             )?;
             Ok((domain, geometry, records, rate, frames))
         })();
-        let refused_layout = matches!(parsed, Err(Error::MeasurementLayout));
-        let rest = if parsed.is_err() && !refused_layout && expected.is_some() && !cancelled() {
+        let header_refusal = y4m_header_proof.is_some()
+            && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
+        let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
             io::copy(&mut buffer, &mut io::sink()).map(|_| ())
         } else {
@@ -823,7 +846,7 @@ impl Reader {
         source::still_verified(&path, &id, fingerprint, &file, stamp)
             .map_err(|_| Error::Changed)?;
         rest?;
-        if !refused_layout && expected.is_some_and(|(_, want)| *want != digest) {
+        if !header_refusal && expected.is_some_and(|(_, want)| *want != digest) {
             return Err(Error::Changed);
         }
         let (domain, geometry, records, rate, frames) = parsed?;
@@ -849,6 +872,10 @@ impl Reader {
 
     pub(crate) fn facts(&self) -> SideFacts {
         SideFacts {
+            y4m_header_proof: self
+                .geometry
+                .marker
+                .then(|| header_proof(&self.digest, self.geometry.header_sha256)),
             fingerprint: self.fingerprint,
             digest: Some(self.digest.clone()),
             outputs: Some(self.frames),
@@ -1239,7 +1266,7 @@ mod tests {
             "W2 H2 F24:1 Ip C420paldv",
         ] {
             let bytes = format!("YUV4MPEG2 {header} XNOTE=ok\n");
-            let result = y4m(&mut Cursor::new(bytes), GrainPolicy::Skip);
+            let result = y4m(&mut Cursor::new(bytes), GrainPolicy::Skip, None);
             assert!(result.is_err(), "{header}");
         }
     }
@@ -1257,7 +1284,7 @@ mod tests {
             ("C420p10", None),
         ] {
             let header = format!("YUV4MPEG2 W2 H2 F30000:1001 Ip {tags}\n");
-            let (domain, _, rate) = y4m(&mut Cursor::new(header), GrainPolicy::Skip)?;
+            let (domain, _, rate) = y4m(&mut Cursor::new(header), GrainPolicy::Skip, None)?;
             assert_eq!(domain.chroma_position, position, "{tags}");
             assert_eq!(domain.matrix, None);
             assert_eq!(domain.full_range, None);
@@ -1563,6 +1590,7 @@ mod tests {
         let mut reader = Reader::open_for_measurement(
             &reference,
             expected,
+            None,
             &|| false,
             &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
             |_| true,
@@ -1648,6 +1676,7 @@ mod tests {
         let mut reader = Reader::open_for_measurement(
             &reference,
             expected,
+            None,
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
@@ -1655,6 +1684,7 @@ mod tests {
         let mut unchanged = Reader::open_for_measurement(
             &reference,
             expected,
+            None,
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
@@ -1901,6 +1931,7 @@ mod tests {
                 Reader::open_for_measurement(
                     &reference,
                     (facts.fingerprint, digest),
+                    None,
                     &|| false,
                     &mut std::iter::once(0),
                     |_| true,

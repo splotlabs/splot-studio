@@ -117,6 +117,7 @@ fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
 /// A source presents frame `n` at `n` periods of its declared constant rate.
 fn source_facts(facts: &SourceFacts) -> SideFacts {
     SideFacts {
+        y4m_header_proof: None,
         fingerprint: facts.fingerprint,
         digest: None,
         outputs: facts.frame_count,
@@ -198,6 +199,7 @@ fn describe_stream(
         ));
     }
     Ok(SideFacts {
+        y4m_header_proof: None,
         fingerprint,
         digest: Some(digest),
         outputs: Some(pass.outputs),

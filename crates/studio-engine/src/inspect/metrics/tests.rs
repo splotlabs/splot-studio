@@ -83,6 +83,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     let mut pages = Vec::new();
     let (rows, end, verified) = measure(
         request,
+        None,
         &|| false,
         &|| false,
         &AtomicBool::new(false),
@@ -338,7 +339,7 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
         false
     };
     let mut sent = 0;
-    let full = measure(&request, &poll, &poll, &stop, &mut |_, rows| {
+    let full = measure(&request, None, &poll, &poll, &stop, &mut |_, rows| {
         sent += rows.len();
     });
     assert_eq!(
@@ -357,7 +358,7 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
         };
         // The rows of each page, and whether a poll had reported the end before the page.
         let mut pages = Vec::new();
-        let measured = measure(&request, &ended, &ended, &stop, &mut |_, rows| {
+        let measured = measure(&request, None, &ended, &ended, &stop, &mut |_, rows| {
             pages.push((rows.len(), polls.get() > limit));
         });
         assert_eq!(measured, None, "{limit} of {total}");
@@ -387,9 +388,16 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
 
     // A stop after the second row: the third pair is not measured.
     let rows = Cell::new(0);
-    let outcome = run(&request, &|| rows.get() >= 2, &|| false, &stop, &mut |_| {
-        rows.set(rows.get() + 1);
-    });
+    let outcome = run(
+        &request,
+        None,
+        &|| rows.get() >= 2,
+        &|| false,
+        &stop,
+        &mut |_| {
+            rows.set(rows.get() + 1);
+        },
+    );
     assert_eq!(
         outcome
             .and_then(std::convert::identity)
@@ -403,6 +411,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
     let polls = Cell::new(0_u32);
     let full = measure(
         &request,
+        None,
         &|| {
             polls.set(polls.get() + 1);
             false
@@ -421,6 +430,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
         let mut pages = Vec::new();
         let (rows, end, verified) = measure(
             &request,
+            None,
             &|| {
                 polls.set(polls.get() + 1);
                 polls.get() > limit
@@ -502,6 +512,7 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     // A stop does not hide a changed input.
     let (rows, end, verified) = measure(
         &request,
+        None,
         &|| true,
         &|| false,
         &AtomicBool::new(true),
@@ -534,6 +545,7 @@ fn a_stop_after_an_input_changed_keeps_no_row() -> TestResult {
     let later = fs::metadata(&b.path)?.modified()? + std::time::Duration::from_secs(5);
     let outcome = run(
         &request,
+        None,
         &|| {
             if rows.get() < 2 {
                 return false;
@@ -584,6 +596,7 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
     let rows = Cell::new(0);
     let outcome = run(
         &request,
+        None,
         &|| rows.get() >= 2,
         &|| false,
         &AtomicBool::new(false),
@@ -597,6 +610,7 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
     // The whole measurement ends the same way and keeps no row.
     let (kept, end, verified) = measure(
         &request,
+        None,
         &|| true,
         &|| false,
         &AtomicBool::new(false),
@@ -692,6 +706,7 @@ fn structural_measurements_check_both_reference_sample_domains() -> TestResult {
         altered.native_domains = Some(domains);
         let (rows, end, inputs_verified) = measure(
             &altered,
+            None,
             &|| false,
             &|| false,
             &AtomicBool::new(false),
@@ -723,6 +738,7 @@ fn replacing_side_b_during_reference_preflight_discards_the_rows() -> TestResult
     let replaced = Cell::new(false);
     let (rows, end, verified) = measure(
         &request,
+        None,
         &|| {
             if !replaced.replace(true) {
                 assert!(fs::rename(&replacement, &b.path).is_ok());
@@ -759,6 +775,7 @@ fn input_verification_can_pass_when_the_measurement_fails() -> TestResult {
     request.format.width -= 1;
     let (rows, end, inputs_verified) = measure(
         &request,
+        None,
         &|| false,
         &|| false,
         &AtomicBool::new(false),
@@ -818,6 +835,7 @@ fn a_reference_replaced_during_the_stream_tail_read_invalidates_measured_rows() 
         let tail_checks = Cell::new(0);
         let outcome = run(
             &request,
+            None,
             &|| stop_after_row && rows.get() == 1,
             &|| {
                 if rows.get() == 1 {
@@ -870,6 +888,7 @@ fn a_stop_during_reference_verification_keeps_no_rows() -> TestResult {
     let checks = Cell::new(0);
     let (rows, end, verified) = measure(
         &request,
+        None,
         &|| {
             checks.set(checks.get() + 1);
             // Let the reader open the file, read its header and start the planes.
