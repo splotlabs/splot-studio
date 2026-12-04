@@ -15,7 +15,10 @@ use studio_domain::protocol::{Command, Envelope, Event, read_event, write_messag
 use super::{Shared, run_session};
 
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
-const STREAM_COPIES: usize = 20_000;
+const STREAM: &[u8] =
+    include_bytes!("../../tests/preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
+// The first read fills at most one 8 KiB BufReader buffer (each unit is smaller), so bytes remain.
+const STREAM_COPIES: usize = 8 * 1024 / STREAM.len() + 1;
 
 pub(super) struct ReferenceReadGate {
     read: SyncSender<()>,
@@ -87,9 +90,8 @@ fn inspect_eof_cancels_an_active_reference_read() -> Result<(), Box<dyn std::err
 fn inspect_eof_cancels_an_active_stream_read() -> Result<(), Box<dyn std::error::Error>> {
     let directory = tempfile::tempdir()?;
     let path = directory.path().join("long.obu");
-    // Each Annex B copy starts with its sequence header. The read lasts past the first progress.
-    let fixture = include_bytes!("../../tests/preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
-    std::fs::write(&path, fixture.repeat(STREAM_COPIES))?;
+    // Each Annex B copy starts with its sequence header.
+    std::fs::write(&path, STREAM.repeat(STREAM_COPIES))?;
     assert_eof_cancels_the_active_read(Command::CompareDescribe {
         input: DescribeInput::Stream {
             path: WirePath::from_path(&path),

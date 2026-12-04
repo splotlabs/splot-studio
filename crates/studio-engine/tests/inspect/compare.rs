@@ -364,7 +364,8 @@ fn read_until_the_input_closes(
         match envelope.body {
             Event::CompareProgress { read, total } => {
                 assert_eq!(total, size);
-                assert!(read > 0 && read < total);
+                // The read that reaches the end can report progress before the facts.
+                assert!(read > 0 && read <= total);
             }
             Event::CompareFailed {
                 code: AnalysisFailure::Cancelled,

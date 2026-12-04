@@ -223,7 +223,11 @@ impl<R: Read> Read for Reported<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.inner.read(buffer)?;
         self.read += count as u64;
-        if self.sent.elapsed() >= PROGRESS_INTERVAL {
+        #[cfg(test)]
+        let report_first = crate::reference::REPORT_FIRST_PROGRESS.replace(false);
+        #[cfg(not(test))]
+        let report_first = false;
+        if report_first || self.sent.elapsed() >= PROGRESS_INTERVAL {
             (self.progress)(self.read, self.total);
             self.sent = Instant::now();
         }

@@ -566,9 +566,10 @@ struct SelectedRecord {
     digest: [u8; 32],
 }
 
+// A test read gate holds a reference or stream read at its first read, before it can end.
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static REPORT_FIRST_REFERENCE_RECORD: std::cell::Cell<bool> = const {
+    pub(crate) static REPORT_FIRST_PROGRESS: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
 }
@@ -598,7 +599,7 @@ fn index_records(
             offset += bytes;
             frames += 1;
             #[cfg(test)]
-            let report_first = REPORT_FIRST_REFERENCE_RECORD.replace(false);
+            let report_first = REPORT_FIRST_PROGRESS.replace(false);
             #[cfg(not(test))]
             let report_first = false;
             if report_first || sent.elapsed() >= Duration::from_millis(200) {
