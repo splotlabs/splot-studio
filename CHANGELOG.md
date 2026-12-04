@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-03
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-04
 
 ### Added
 
@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
 - Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
 - Add native measure, compare and regression commands ([#358](https://github.com/splotlabs/splot-studio/pull/358))
 
