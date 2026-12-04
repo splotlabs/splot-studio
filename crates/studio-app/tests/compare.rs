@@ -1898,6 +1898,55 @@ fn changed_reference_during_import(
     rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
+fn find_accessible_item(
+    root: &slint::private_unstable_api::re_exports::ItemRc,
+    match_label: &impl Fn(&str) -> bool,
+) -> Option<slint::private_unstable_api::re_exports::ItemRc> {
+    use slint::private_unstable_api::re_exports::{AccessibleRole, AccessibleStringProperty};
+
+    if root
+        .accessible_string_property(AccessibleStringProperty::Label)
+        .is_some_and(|label| match_label(label.as_str()))
+        && root.accessible_role() == AccessibleRole::Button
+    {
+        return Some(root.clone());
+    }
+    let mut child = root.first_child();
+    while let Some(item) = child {
+        if let Some(found) = find_accessible_item(&item, match_label) {
+            return Some(found);
+        }
+        child = item.next_sibling();
+    }
+    None
+}
+
+fn focus_accessible_button(
+    rig: &Rig,
+    label: &str,
+) -> slint::private_unstable_api::re_exports::ItemRc {
+    use slint::private_unstable_api::re_exports::{FocusReason, ItemRc, WindowInner};
+
+    let inner = WindowInner::from_pub(rig.window.window());
+    let mut roots: Vec<ItemRc> = inner
+        .active_popups()
+        .iter()
+        .map(|popup| ItemRc::new_root(popup.component.clone()))
+        .collect();
+    roots.push(ItemRc::new_root(
+        inner
+            .try_component()
+            .unwrap_or_else(|| unreachable!("window root component")),
+    ));
+    let button = roots
+        .into_iter()
+        .find_map(|root| find_accessible_item(&root, &|value| value == label))
+        .unwrap_or_else(|| unreachable!("accessible {label} button"));
+    inner.set_focus_item(&button, true, FocusReason::PointerClick);
+    rig.animate();
+    button
+}
+
 /// Enters a layout in the compiled setup, captures the compiled ImportReference input,
 /// and checks that Focus Viewer stays unavailable.
 fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
@@ -1922,7 +1971,14 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
         );
     }
     assert!(rig.global().get_reference_setup());
-    rig.global().invoke_import_reference(true, 1, layout.into());
+    rig.inputs.borrow_mut().clear();
+    let button = focus_accessible_button(rig, "Import");
+    let before = rig.inputs.borrow().len();
+    rig.press(Key::Return);
+    if rig.inputs.borrow().len() == before {
+        use slint::private_unstable_api::re_exports::AccessibilityAction;
+        button.accessible_action(&AccessibilityAction::Default);
+    }
     let inputs: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
     assert_eq!(
         inputs.len(),
@@ -1930,7 +1986,12 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
         "The compiled ImportReference input was not sent: {inputs:?}"
     );
     let submit = inputs.into_iter().next().unwrap_or_else(|| unreachable!());
-    assert!(matches!(&submit, Input::ImportReference { .. }));
+    let expected = Input::ImportReference {
+        raw: true,
+        grain: GrainPolicy::Skip,
+        layout: layout.to_owned(),
+    };
+    assert_eq!(submit, expected);
     submit
 }
 
