@@ -1898,7 +1898,7 @@ fn changed_reference_during_import(
     rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
-/// Enters a layout in the compiled setup and checks that Focus Viewer stays unavailable.
+/// Enters the raw layout and submits the form with the keyboard.
 fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     assert!(rig.global().get_reference_setup() && rig.area().get_available());
     assert!(!rig.area().get_focus_viewer());
@@ -1910,23 +1910,30 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
-    let expected = Input::ImportReference {
-        raw: true,
-        grain: GrainPolicy::Skip,
-        layout: layout.to_owned(),
-    };
     // Tab through the controls. The disabled Focus Viewer control must not enter focus mode.
+    let mut submit = None;
     for _ in 0..30 {
         rig.press(Key::Tab);
         rig.press(" ");
-        rig.inputs.borrow_mut().clear();
+        for input in rig.inputs.borrow_mut().drain(..) {
+            if matches!(input, Input::ImportReference { .. }) && submit.is_none() {
+                submit = Some(input);
+            }
+        }
         assert!(
             !rig.area().get_focus_viewer(),
             "Focus Viewer is disabled during setup"
         );
     }
     assert!(rig.global().get_reference_setup());
-    expected
+    let submit = submit.unwrap_or_else(|| unreachable!("Import must be available by keyboard"));
+    let expected = Input::ImportReference {
+        raw: true,
+        grain: GrainPolicy::Skip,
+        layout: layout.to_owned(),
+    };
+    assert_eq!(submit, expected);
+    submit
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze

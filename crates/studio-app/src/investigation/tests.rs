@@ -288,7 +288,7 @@ fn a_raw_reference_and_structural_measurement_require_format_10() -> TestResult 
     let height = layout.height;
     let reference = ExternalReference {
         path: WirePath::from_path(&dir.path("reference.yuv")),
-        grain: GrainPolicy::Skip,
+        grain: GrainPolicy::Apply,
         format: ReferenceFormat::Raw(layout),
     };
     comparison.setup.a = Reference::External(reference.clone());
@@ -299,7 +299,15 @@ fn a_raw_reference_and_structural_measurement_require_format_10() -> TestResult 
     };
     metrics.request.identity.a.fingerprint = fingerprint(bytes);
     metrics.request.identity.a.digest = Some(digest("cd", bytes));
-    let metrics = crate::metrics::tests::with_ssim(metrics);
+    let mut metrics = crate::metrics::tests::with_ssim(metrics);
+    metrics.request.identity.grain = GrainPolicy::Apply;
+    // The producer applied grain. Side B has no grain signal to synthesize.
+    metrics
+        .request
+        .native_domains
+        .as_mut()
+        .ok_or("missing SSIM domains")?[0]
+        .film_grain = true;
     comparison.setup.grain = metrics.request.identity.grain;
     comparison.identity = Some(metrics.request.identity.clone());
     snapshot.view.metrics = Some(metrics.clone());
