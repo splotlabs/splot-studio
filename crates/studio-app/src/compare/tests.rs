@@ -881,6 +881,7 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
             unreachable!("{effects:?}");
         };
         assert_eq!(compare.reading_again(), Some(Side::B));
+        assert!(compare.selecting_reference_point());
         assert_eq!(ready(&compare), &accepted);
         assert_eq!(compare.saved(), saved);
         let mut recovered = Compare::restored(compare.saved());
@@ -896,14 +897,46 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
         assert_eq!(compare.saved(), saved);
     }
 
-    let effects = compare.select(Side::B, points[1]);
-    let [Effect::Read(sent)] = effects.as_slice() else {
-        unreachable!("{effects:?}");
-    };
-    assert_eq!(
-        compare.event(sent[0].0, layered(600, 3, "bb", &points)),
-        [Effect::Stop]
-    );
+    for (a_hash, b_hash, signaled) in [
+        ("cc", "bb", false),
+        ("aa", "dd", false),
+        ("aa", "bb", true),
+        ("aa", "bb", false),
+    ] {
+        let effects = compare.select(Side::B, points[1]);
+        let [Effect::Read(sent)] = effects.as_slice() else {
+            unreachable!("{effects:?}");
+        };
+        let [(request, DescribeInput::Stream { selection, .. })] = sent.as_slice() else {
+            unreachable!("{sent:?}");
+        };
+        assert_eq!(*selection, points[1]);
+        let confirm = compare.event(*request, layered(600, 3, b_hash, &points));
+        if b_hash == "bb" {
+            let [Effect::Read(sent)] = confirm.as_slice() else {
+                unreachable!("{confirm:?}");
+            };
+            let [(request, DescribeInput::Reference { .. })] = sent.as_slice() else {
+                unreachable!("{sent:?}");
+            };
+            if signaled {
+                compare.change_found();
+            }
+            assert_eq!(compare.saved(), saved);
+            assert_eq!(
+                compare.event(*request, facts(18_432, 4, a_hash)),
+                [Effect::Stop]
+            );
+        } else {
+            assert_eq!(confirm, [Effect::Stop]);
+        }
+        assert!(!compare.reading());
+        if a_hash != "aa" || b_hash != "bb" || signaled {
+            assert!(compare.notice_is_problem());
+            assert_eq!(ready(&compare), &accepted);
+            assert_eq!(compare.saved(), saved);
+        }
+    }
     let updated = ready(&compare);
     assert_eq!(updated.setup.b.selection, points[1]);
     assert_eq!(updated.setup.a, accepted.setup.a);
@@ -911,6 +944,42 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
     assert_eq!(updated.setup.grain, accepted.setup.grain);
     assert_eq!(compare.notice(), None);
     assert_ne!(compare.saved(), saved);
+}
+
+#[test]
+fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("old.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirmation = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirmation.as_slice() else {
+        unreachable!("{confirmation:?}");
+    };
+    compare.event(sent[0].0, facts(500, 5, "aa"));
+    let saved = compare.saved();
+    assert!(saved.is_some());
+    for interrupt in [false, true] {
+        let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
+        assert_eq!(compare.saved(), saved);
+        compare.event(a, facts(500, 5, "aa"));
+        if interrupt {
+            compare.interrupted("The worker exited.");
+        } else {
+            compare.event(
+                b,
+                Event::CompareFailed {
+                    code: AnalysisFailure::Unsupported,
+                    message: "Invalid stream.".into(),
+                },
+            );
+        }
+        assert!(!compare.reading());
+        assert!(compare.notice_is_problem());
+        assert_eq!(compare.saved(), saved);
+        assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
+    }
 }
 
 /// The declared operating points and output counts of the AV2 conformance fixture

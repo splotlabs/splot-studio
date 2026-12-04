@@ -878,6 +878,9 @@ pub fn job(compare: &Compare) -> (String, String) {
 }
 
 fn reading_text(compare: &Compare) -> String {
+    if compare.selecting_reference_point() {
+        return "Studio checks side A and reads side B at the selected operating point.".into();
+    }
     compare.reading_again().map_or_else(
         || "Studio reads both files. It decodes each stream once.".to_owned(),
         |side| format!("Studio reads side {side} again at the selected operating point."),
