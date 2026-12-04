@@ -480,10 +480,17 @@ impl Compare {
         self.dirty = true;
     }
 
-    /// Whether Studio reads the inputs of a new reference import.
+    /// Whether Studio reads the inputs of a new reference import or of a
+    /// new side B for an accepted reference.
     #[must_use]
     pub fn importing_reference(&self) -> bool {
         matches!(self.change(), Some(Change::Import | Change::ReplaceB))
+    }
+
+    /// Whether Studio reads a new side B and keeps the accepted reference.
+    #[must_use]
+    pub fn replacing_b(&self) -> bool {
+        self.change() == Some(Change::ReplaceB)
     }
 
     /// Whether the user submitted the reference before choosing side B.

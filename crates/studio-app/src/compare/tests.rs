@@ -997,6 +997,11 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     for interrupt in [false, true] {
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
         assert_eq!(compare.saved(), saved);
+        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+        assert!(line.as_ref().is_some_and(|line| line.detail
+            == "Reading the new file for side B. Studio keeps the reference on side A."
+            && line.state == "Running"));
+        assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
         compare.event(a, facts(500, 5, "aa"));
         if interrupt {
             compare.interrupted("The worker exited.");
