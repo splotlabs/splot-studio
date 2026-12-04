@@ -78,6 +78,45 @@ fn request(a: &Path, b: &Path) -> Result<MetricRequest, Box<dyn Error>> {
     Ok(MetricRequest::of(&session(a, b)?, MetricRange::All)?)
 }
 
+pub(super) fn scan_request() -> Result<ScanRequest, Box<dyn Error>> {
+    let path = Path::new(FIXTURES).join("syn-4frame-dct-adst-tools-off-200x104.ivf");
+    Ok(ScanRequest::of(&session(&path, &path)?)?)
+}
+
+#[test]
+fn a_queued_scan_acknowledges_cancel_before_its_cancelled_reply() -> TestResult {
+    use crate::inspect::{Request as InspectRequest, route};
+    use studio_domain::compare::scan::ScanEnd;
+    use studio_domain::protocol::read_event;
+
+    let shared = Shared::new(Vec::new());
+    let (sender, queue) = std::sync::mpsc::sync_channel(1);
+    let scan = Command::CompareScan {
+        request: Box::new(scan_request()?),
+    };
+    route(&shared, &sender, 1, scan);
+    route(&shared, &sender, 2, Command::CompareScanCancel { scan: 1 });
+    let (id, _, InspectRequest::Metrics(request)) = queue.try_recv()? else {
+        return Err("Expected a queued scan.".into());
+    };
+    Archive::default().work(&shared, id, request);
+
+    let out = shared.out();
+    let mut bytes = out.writer.as_slice();
+    let (ack, _) = read_event(&mut bytes)?.ok_or("Missing cancel reply.")?;
+    assert_eq!((ack.request_id, ack.body), (2, Event::CancelRequested));
+    let (terminal, _) = read_event(&mut bytes)?.ok_or("Missing scan reply.")?;
+    assert_eq!(terminal.request_id, 1);
+    assert!(matches!(
+        terminal.body,
+        Event::CompareScanned {
+            end: ScanEnd::Cancelled
+        }
+    ));
+    assert!(read_event(&mut bytes)?.is_none());
+    Ok(())
+}
+
 /// Runs a measurement to its end and checks that the pages hold exactly its rows.
 fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     let mut pages = Vec::new();

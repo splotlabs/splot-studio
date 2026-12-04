@@ -217,6 +217,25 @@ mod tests {
     use super::*;
 
     #[test]
+    fn an_active_scan_stops_when_verification_checks_for_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let request = super::super::tests::scan_request()?;
+        let stop = AtomicBool::new(false);
+        // The entry check sees false. The next check sees the cancellation.
+        let result = scan(
+            &request,
+            &|| stop.swap(true, Ordering::Relaxed),
+            &stop,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            result.err().map(|error| error.code),
+            Some(AnalysisFailure::Cancelled)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn sample_order_includes_the_first_and_last_native_samples() -> Result<(), String> {
         let sizes = [(5, 3), (3, 2), (3, 2)];
         let a = [vec![64; 15], vec![512; 6], vec![512; 6]];
