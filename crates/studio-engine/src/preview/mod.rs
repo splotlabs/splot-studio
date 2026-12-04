@@ -1173,11 +1173,21 @@ fn open<'a>(
 ) -> Outcome<&'a mut Entry> {
     if let Some(at) = targets.iter().position(|entry| entry.key == *target) {
         let mut entry = targets.remove(at);
-        if let Err(stopped) = entry.target.resume(context) {
-            cache.forget(target);
-            return Err(stopped);
+        match entry.target.resume(context) {
+            Ok(()) => targets.push(entry),
+            // The newer request verifies the entry again. Keep its index and pictures.
+            Err(Stopped::Superseded) => {
+                if let Target::Reference(open) = &mut entry.target {
+                    open.reader.release();
+                }
+                targets.insert(at, entry);
+                return Err(Stopped::Superseded);
+            }
+            Err(stopped) => {
+                cache.forget(target);
+                return Err(stopped);
+            }
         }
-        targets.push(entry);
     } else {
         let opened = Target::open(target, context)?;
         cache.forget(target);
@@ -1790,6 +1800,69 @@ mod tests {
                 "{outcome:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_superseded_reference_resume_keeps_the_verified_index()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+        let shared = Shared::default();
+        let context = |serial| Context {
+            shared: &shared,
+            serial,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions {
+                surface: PictureSurface::Y,
+                grain: GrainPolicy::Skip,
+            },
+        };
+        let mut previews = Previews::default();
+        let warm = previews.picture(
+            &context(0),
+            &target,
+            PictureFrame::Index { index: 0 },
+            display,
+        );
+        assert!(warm.is_ok(), "{warm:?}");
+        previews.release_references();
+
+        // A newer request arrived before this one resumed the idle reference.
+        let resumed = open(
+            &mut previews.targets,
+            &mut previews.cache,
+            &target,
+            &context(1),
+        );
+        assert!(matches!(resumed, Err(Stopped::Superseded)));
+        let [
+            Entry {
+                target: Target::Reference(kept),
+                ..
+            },
+        ] = previews.targets.as_slice()
+        else {
+            return Err("Expected the verified reference to stay open.".into());
+        };
+        assert!(!kept.reader.has_open_file());
+        assert!(previews.cache.get(&target, 0, display).is_some());
+
+        // The next request verifies the kept reader again and keeps its rendered pictures.
+        let resumed = open(
+            &mut previews.targets,
+            &mut previews.cache,
+            &target,
+            &context(0),
+        );
+        assert!(resumed.is_ok());
+        assert!(previews.cache.get(&target, 0, display).is_some());
         Ok(())
     }
 
