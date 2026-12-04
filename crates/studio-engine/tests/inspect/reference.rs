@@ -785,19 +785,13 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         &fixture("layout-8bit-a.yuv"),
         ReferenceFormat::Raw(layout.clone()),
     );
-    let pair = session(&mut inspect, setup(reference, 8))?;
+    let stream = dir.path().join("side-b.ivf");
+    let mut setup = setup(reference, 8);
+    fs::copy(setup.b.path.to_path_buf()?, &stream)?;
+    setup.b.path = WirePath::from_path(&stream);
+    let pair = session(&mut inspect, setup)?;
     let mut request = MetricRequest::of(&pair, MetricRange::All)?;
     let mut transposed = layout.clone();
-    let (_, rows, end) =
-        super::super::metrics::measure_with_proof(&mut inspect, &request, Some([0; 32]))?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::InvalidRequest,
-            ..
-        }
-    ));
     std::mem::swap(&mut transposed.width, &mut transposed.height);
     for plane in &mut transposed.planes {
         std::mem::swap(&mut plane.width, &mut plane.height);
@@ -822,19 +816,70 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         }
     );
 
+    let modified = fs::metadata(&stream)?.modified()?;
+    let mut bytes = fs::read(&stream)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&stream, bytes)?;
+    File::options()
+        .write(true)
+        .open(&stream)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&stream)?),
+        request.identity.b.fingerprint
+    );
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: "The file of side B changed after Studio read it. Read both files again."
+                .into(),
+        }
+    );
+
     let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
         return Err("Select an external reference.".into());
     };
     reference.format = ReferenceFormat::Raw(layout);
     let (_, rows, end) = measure(&mut inspect, &request)?;
     assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
+    assert_eq!(
         end,
         MetricEnd::Failed {
             code: AnalysisFailure::SourceChanged,
-            ..
+            message: "The reference file changed. Read the comparison again.".into(),
         }
-    ));
+    );
+
+    fs::remove_file(&stream)?;
+    let (_, rows, end) =
+        super::super::metrics::measure_with_proof(&mut inspect, &request, Some([0; 32]))?;
+    assert_eq!(rows, []);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::InvalidRequest,
+            message: "Only an external Y4M reference can have a header proof.".into(),
+        }
+    );
+    let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
+        return Err("Select an external reference.".into());
+    };
+    let ReferenceFormat::Raw(layout) = &mut reference.format else {
+        return Err("Select a raw descriptor.".into());
+    };
+    layout.frame_bytes = 0;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            message: "Set frame_bytes to the sum of the stored plane sizes.".into(),
+        }
+    );
     Ok(())
 }
 
