@@ -116,12 +116,23 @@ fn preview_request(
     loop {
         let (answer, pixels) = read_event(&mut preview.stdout)?.ok_or("Read the preview reply.")?;
         assert_eq!(answer.request_id, generation);
-        if let Event::PictureProgress {
-            generation: progress,
-            ..
-        } = answer.body
-        {
-            assert_eq!(progress, generation);
+        let reply_generation = match &answer.body {
+            Event::Picture { picture } => picture.generation,
+            Event::ComparePictures { pictures } => {
+                for picture in [&pictures.a, &pictures.b].into_iter().flatten() {
+                    assert_eq!(picture.generation, generation);
+                }
+                pictures.generation
+            }
+            Event::PictureProgress { generation, .. }
+            | Event::PictureSample { generation, .. }
+            | Event::CompareSample { generation, .. }
+            | Event::PictureUnavailable { generation, .. }
+            | Event::PlaybackEnded { generation, .. } => *generation,
+            other => return Err(format!("Unexpected preview reply: {other:?}").into()),
+        };
+        assert_eq!(reply_generation, generation);
+        if matches!(answer.body, Event::PictureProgress { .. }) {
             assert!(pixels.is_none());
         } else {
             return Ok((answer, pixels));
@@ -332,6 +343,49 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         ] {
             let sides = outputs(&pair, ordinal)?;
             assert_sample(&sample(&mut preview, &sides, point)?, point, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_reference_samples_distinguish_u_from_v_at_both_depths() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    for (depth, u, v, midpoint) in [(8, 63_u16, 197_u16, 128), (10, 301, 785, 512)] {
+        let mut layout = raw_layout(&format!("layout-{depth}bit.json"))?;
+        layout.frames = 1;
+        let sample_bytes = usize::from(layout.storage_bits / 8);
+        let mut frame = vec![0; usize::try_from(layout.frame_bytes)?];
+        for (start, value) in [(64 * 48, u), (64 * 48 + 32 * 24, v)] {
+            let offset = start * sample_bytes;
+            frame[offset..offset + sample_bytes]
+                .copy_from_slice(&value.to_le_bytes()[..sample_bytes]);
+        }
+        let path = dir.path().join(format!("distinct-chroma-{depth}.yuv"));
+        fs::write(&path, frame)?;
+        let pair = session(
+            &mut inspect,
+            setup(external(&path, ReferenceFormat::Raw(layout)), depth),
+        )?;
+        let sides = outputs(&pair, 0)?;
+        for (plane, value) in [(SamplePlane::U, u), (SamplePlane::V, v)] {
+            let point = SamplePoint { plane, x: 0, y: 0 };
+            let event = sample(&mut preview, &sides, point)?;
+            let Event::CompareSample {
+                point: answered,
+                a,
+                b,
+                difference,
+                ..
+            } = event
+            else {
+                return Err(format!("Expected a {plane:?} sample. Received {event:?}.").into());
+            };
+            assert_eq!(answered, point);
+            assert_eq!((a, b), (Some(value), Some(midpoint)));
+            assert_eq!(difference, Some(i32::from(value) - i32::from(midpoint)));
         }
     }
     Ok(())

@@ -1726,6 +1726,73 @@ mod tests {
         )
     }
 
+    #[test]
+    fn cached_reference_pictures_and_samples_check_record_bytes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::PairedOutput;
+
+        let directory = tempfile::tempdir()?;
+        let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+        let sides = [
+            Some(PairedOutput {
+                target: target.clone(),
+                ordinal: 0,
+            }),
+            None,
+        ];
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions {
+                surface: PictureSurface::Y,
+                grain: GrainPolicy::Skip,
+            },
+        };
+        let mut previews = Previews::default();
+        // This keeps both the rendered picture and the decoded frame for a sample request.
+        let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(warm.is_ok(), "{warm:?}");
+        assert!(previews.cache.get(&target, 0, display).is_some());
+        let [
+            Entry {
+                target: Target::Reference(open),
+                ..
+            },
+        ] = previews.targets.as_mut_slice()
+        else {
+            return Err("Expected the warm reference reader.".into());
+        };
+        reference::replace_bytes(&mut open.reader, 0, &[17])?;
+        open.reader.resume(&|| false)?;
+        let point = SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0,
+        };
+        for outcome in [
+            previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display),
+            previews.pair_pictures(&context, &sides, PairContent::Sides, display),
+            previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
+        ] {
+            assert!(
+                matches!(
+                    outcome,
+                    Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+                ),
+                "{outcome:?}"
+            );
+        }
+        Ok(())
+    }
+
     #[cfg(unix)]
     #[test]
     fn side_b_read_failure_rechecks_the_open_reference() -> Result<(), Box<dyn std::error::Error>> {

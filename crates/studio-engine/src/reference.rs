@@ -1219,6 +1219,26 @@ impl Reader {
     }
 }
 
+// Model a write that the operating system did not report. Keep the original record digests.
+#[cfg(test)]
+pub(crate) fn replace_bytes(
+    reader: &mut Reader,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+
+    reader.release();
+    let before = std::fs::metadata(&reader.path)?.modified()?;
+    let mut writer = File::options().write(true).open(&reader.path)?;
+    writer.seek(SeekFrom::Start(offset))?;
+    writer.write_all(bytes)?;
+    writer.set_modified(before)?;
+    drop(writer);
+    reader.stamp = FileChangeStamp::of(&std::fs::metadata(&reader.path)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -1375,26 +1395,6 @@ mod tests {
             Reader::open(&reference, None, &cancelled, &mut |_, _| {}),
             Err(Error::Cancelled)
         ));
-        Ok(())
-    }
-
-    // Refresh the metadata guard to model a write that the operating system did
-    // not report. Keep the digests of the original bytes.
-    fn replace_bytes(
-        reader: &mut Reader,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::Write;
-
-        reader.release();
-        let before = std::fs::metadata(&reader.path)?.modified()?;
-        let mut writer = File::options().write(true).open(&reader.path)?;
-        writer.seek(SeekFrom::Start(offset))?;
-        writer.write_all(bytes)?;
-        writer.set_modified(before)?;
-        drop(writer);
-        reader.stamp = FileChangeStamp::of(&std::fs::metadata(&reader.path)?);
         Ok(())
     }
 
