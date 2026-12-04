@@ -73,6 +73,7 @@ fn domain() -> SampleDomain {
 
 fn facts(len: u64, outputs: u64, clock: Clock) -> SideFacts {
     SideFacts {
+        y4m_header_proof: None,
         fingerprint: fingerprint(len),
         digest: Some(SourceDigest {
             sha256: "ab".repeat(32),

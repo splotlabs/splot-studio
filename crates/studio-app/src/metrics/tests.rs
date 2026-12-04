@@ -15,6 +15,7 @@ pub(crate) fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace72".into(),
         facts: Box::new(SideFacts {
+            y4m_header_proof: None,
             fingerprint: SourceFingerprint {
                 len,
                 modified: Some((1_800_000_000, 0)),
@@ -103,7 +104,15 @@ pub(crate) fn measured(compare: &Compare, rows: &[MetricRow], end: Option<Metric
 
 fn started(metrics: &mut Metrics, compare: &Compare) -> u64 {
     match metrics.measure(Some(session(compare))).as_slice() {
-        [Effect::Start(id, request)] => {
+        [Effect::Start(id, command)] => {
+            let Command::CompareMeasure {
+                request,
+                y4m_header_proof,
+            } = &**command
+            else {
+                unreachable!("Expected a measurement command.");
+            };
+            assert_eq!(*y4m_header_proof, session(compare).a.y4m_header_proof);
             assert_eq!(
                 Some(&request.identity),
                 session(compare).identity().as_ref()
