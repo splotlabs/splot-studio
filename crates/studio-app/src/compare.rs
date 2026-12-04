@@ -480,10 +480,17 @@ impl Compare {
         self.dirty = true;
     }
 
-    /// Whether Studio reads the inputs of a new reference import.
+    /// Whether Studio reads the inputs of a new reference import or of a
+    /// new side B for an accepted reference.
     #[must_use]
     pub fn importing_reference(&self) -> bool {
         matches!(self.change(), Some(Change::Import | Change::ReplaceB))
+    }
+
+    /// Whether Studio reads a new side B and keeps the accepted reference.
+    #[must_use]
+    pub fn replacing_b(&self) -> bool {
+        self.change() == Some(Change::ReplaceB)
     }
 
     /// Whether the user submitted the reference before choosing side B.
@@ -504,6 +511,10 @@ impl Compare {
     fn begin_change(&mut self, kind: Change) {
         let previous = match self.pair.take() {
             Some(Pair::Checking { session, .. }) => Some(Pair::Ready(session)),
+            // The change lets the restore's worker go. A failed change reads the restore again.
+            Some(Pair::Reading(reading)) if self.expected.is_some() => {
+                Some(Pair::Saved(reading.setup))
+            }
             stable @ Some(Pair::Ready(_) | Pair::Failed { .. } | Pair::Saved(_)) => stable,
             _ => None,
         };
@@ -545,15 +556,20 @@ impl Compare {
         };
         let format = if raw {
             const MAX_LAYOUT_BYTES: usize = 8192;
-            if layout.len() > MAX_LAYOUT_BYTES {
-                self.reference_error = Some("The layout exceeds 8192 bytes.".into());
-                self.dirty = true;
-                return Vec::new();
-            }
-            match serde_json::from_str(layout) {
+            let parsed = if layout.len() > MAX_LAYOUT_BYTES {
+                Err("The layout exceeds 8192 bytes.".to_owned())
+            } else {
+                serde_json::from_str(layout)
+                    .map_err(|error| format!("Correct the raw layout JSON. {error}"))
+            };
+            match parsed {
                 Ok(layout) => ReferenceFormat::Raw(layout),
-                Err(error) => {
-                    self.reference_error = Some(format!("Correct the raw layout JSON. {error}"));
+                Err(message) => {
+                    // A later B pick must not import the layout that this one replaced.
+                    if self.waiting_for_b() {
+                        self.picked.0 = None;
+                    }
+                    self.reference_error = Some(message);
                     self.dirty = true;
                     return Vec::new();
                 }

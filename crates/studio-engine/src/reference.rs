@@ -566,9 +566,10 @@ struct SelectedRecord {
     digest: [u8; 32],
 }
 
+// A test read gate holds a reference or stream read at its first read, before it can end.
 #[cfg(test)]
 std::thread_local! {
-    pub(crate) static REPORT_FIRST_REFERENCE_RECORD: std::cell::Cell<bool> = const {
+    pub(crate) static REPORT_FIRST_PROGRESS: std::cell::Cell<bool> = const {
         std::cell::Cell::new(false)
     };
 }
@@ -598,7 +599,7 @@ fn index_records(
             offset += bytes;
             frames += 1;
             #[cfg(test)]
-            let report_first = REPORT_FIRST_REFERENCE_RECORD.replace(false);
+            let report_first = REPORT_FIRST_PROGRESS.replace(false);
             #[cfg(not(test))]
             let report_first = false;
             if report_first || sent.elapsed() >= Duration::from_millis(200) {
@@ -707,6 +708,31 @@ impl RecordIndex {
     }
 }
 
+/// The parts of the reference descriptor that can be checked without opening a file.
+pub(crate) struct Input {
+    path: PathBuf,
+    grain: GrainPolicy,
+    raw_layout: Option<(SampleDomain, Geometry, Option<Rational>, u64)>,
+}
+
+impl Input {
+    pub(crate) fn new(reference: &ExternalReference) -> Result<Self, Error> {
+        let path = reference.path.to_path_buf().map_err(|_| Error::Path)?;
+        if !local_path(&path) {
+            return Err(Error::Path);
+        }
+        let raw_layout = match &reference.format {
+            ReferenceFormat::Raw(layout) => Some(raw(layout, reference.grain)?),
+            ReferenceFormat::Y4m => None,
+        };
+        Ok(Self {
+            path,
+            grain: reference.grain,
+            raw_layout,
+        })
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -730,13 +756,22 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, Error> {
-        Self::open_indexed(reference, expected, None, cancelled, progress, None, |_| {
-            Ok(())
-        })
+        if cancelled() {
+            return Err(Error::Cancelled);
+        }
+        Self::open_indexed(
+            Input::new(reference)?,
+            expected,
+            None,
+            cancelled,
+            progress,
+            None,
+            |_| Ok(()),
+        )
     }
 
     pub(crate) fn open_for_measurement(
-        reference: &ExternalReference,
+        reference: Input,
         expected: (SourceFingerprint, &SourceDigest),
         y4m_header_proof: Option<[u8; 32]>,
         cancelled: &dyn Fn() -> bool,
@@ -759,7 +794,7 @@ impl Reader {
     }
 
     fn open_indexed(
-        reference: &ExternalReference,
+        reference: Input,
         expected: Option<(SourceFingerprint, &SourceDigest)>,
         y4m_header_proof: Option<[u8; 32]>,
         cancelled: &dyn Fn() -> bool,
@@ -770,19 +805,14 @@ impl Reader {
         if cancelled() {
             return Err(Error::Cancelled);
         }
-        let path = reference.path.to_path_buf().map_err(|_| Error::Path)?;
-        if !local_path(&path) {
-            return Err(Error::Path);
+        let Input {
+            path,
+            grain,
+            raw_layout,
+        } = reference;
+        if let Some(parsed) = &raw_layout {
+            check_layout(parsed.0)?;
         }
-        // An invalid descriptor cannot be evidence of a change in the file.
-        let raw_layout = match &reference.format {
-            ReferenceFormat::Raw(layout) => {
-                let parsed = raw(layout, reference.grain)?;
-                check_layout(parsed.0)?;
-                Some(parsed)
-            }
-            ReferenceFormat::Y4m => None,
-        };
         let mut file = source::open_verified(&path).map_err(|error| {
             if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
                 Error::Changed
@@ -816,7 +846,7 @@ impl Reader {
                 (domain, geometry, rate)
             } else {
                 let expected_header = expected.map(|(_, digest)| digest).zip(y4m_header_proof);
-                let parsed = y4m(&mut buffer, reference.grain, expected_header)?;
+                let parsed = y4m(&mut buffer, grain, expected_header)?;
                 check_layout(parsed.0)?;
                 parsed
             };
@@ -1219,6 +1249,26 @@ impl Reader {
     }
 }
 
+// Model a write that the operating system did not report. Keep the original record digests.
+#[cfg(test)]
+pub(crate) fn replace_bytes(
+    reader: &mut Reader,
+    offset: u64,
+    bytes: &[u8],
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write;
+
+    reader.release();
+    let before = std::fs::metadata(&reader.path)?.modified()?;
+    let mut writer = File::options().write(true).open(&reader.path)?;
+    writer.seek(SeekFrom::Start(offset))?;
+    writer.write_all(bytes)?;
+    writer.set_modified(before)?;
+    drop(writer);
+    reader.stamp = FileChangeStamp::of(&std::fs::metadata(&reader.path)?);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::Cell;
@@ -1375,26 +1425,6 @@ mod tests {
             Reader::open(&reference, None, &cancelled, &mut |_, _| {}),
             Err(Error::Cancelled)
         ));
-        Ok(())
-    }
-
-    // Refresh the metadata guard to model a write that the operating system did
-    // not report. Keep the digests of the original bytes.
-    fn replace_bytes(
-        reader: &mut Reader,
-        offset: u64,
-        bytes: &[u8],
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        use std::io::Write;
-
-        reader.release();
-        let before = std::fs::metadata(&reader.path)?.modified()?;
-        let mut writer = File::options().write(true).open(&reader.path)?;
-        writer.seek(SeekFrom::Start(offset))?;
-        writer.write_all(bytes)?;
-        writer.set_modified(before)?;
-        drop(writer);
-        reader.stamp = FileChangeStamp::of(&std::fs::metadata(&reader.path)?);
         Ok(())
     }
 
@@ -1588,7 +1618,7 @@ mod tests {
             facts.digest.as_ref().ok_or("Expected a digest.")?,
         );
         let mut reader = Reader::open_for_measurement(
-            &reference,
+            Input::new(&reference)?,
             expected,
             None,
             &|| false,
@@ -1674,7 +1704,7 @@ mod tests {
             facts.digest.as_ref().ok_or("Expected a digest.")?,
         );
         let mut reader = Reader::open_for_measurement(
-            &reference,
+            Input::new(&reference)?,
             expected,
             None,
             &|| false,
@@ -1682,7 +1712,7 @@ mod tests {
             |_| true,
         )?;
         let mut unchanged = Reader::open_for_measurement(
-            &reference,
+            Input::new(&reference)?,
             expected,
             None,
             &|| false,
@@ -1929,7 +1959,7 @@ mod tests {
             ));
             assert!(matches!(
                 Reader::open_for_measurement(
-                    &reference,
+                    Input::new(&reference)?,
                     (facts.fingerprint, digest),
                     None,
                     &|| false,

@@ -332,6 +332,8 @@ impl Session {
 
     fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {
         self.run_compare(effects);
+        // A failed change returns a restore that it interrupted to the saved pair.
+        self.read_compare_if_shown();
         // Save the row selected under the new pair's alignment.
         let outcome = self.sync_comparison();
         self.persist_view();
@@ -393,6 +395,51 @@ mod tests {
     use crate::metrics::tests::{compared, facts};
     use crate::state::AppState;
     use crate::testing::Scratch;
+
+    #[test]
+    fn a_failed_import_during_a_restore_reads_the_restored_pair_again() {
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        let saved = compared((5, 8), (5, 8)).saved();
+        session.compare = Compare::restored(saved.clone());
+        // The restore is under way when the user imports a reference.
+        assert!(matches!(
+            session.compare.read_saved().as_slice(),
+            [Effect::Read(_)]
+        ));
+        session
+            .compare
+            .set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        session.compare_input(
+            Input::ImportReference {
+                raw: false,
+                grain: GrainPolicy::Apply,
+                layout: String::new(),
+            },
+            Instant::now(),
+        );
+        assert!(
+            session
+                .compare
+                .reference_draft()
+                .is_some_and(|(_, error)| error.starts_with("The engine stopped during"))
+        );
+        // Studio started the restore again. No engine runs in this test.
+        assert!(matches!(
+            session.compare.status(),
+            Status::Failed { message, .. }
+                if message.starts_with("The engine stopped before it read both files.")
+        ));
+        assert_eq!(session.compare.saved(), saved);
+    }
 
     #[test]
     fn the_first_journal_for_a_replacement_reference_has_its_aligned_position()

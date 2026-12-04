@@ -130,6 +130,27 @@ fn phase(metrics: &Metrics) -> &Phase {
 }
 
 #[test]
+fn a_y4m_measurement_sends_the_header_proof_from_side_a() {
+    use studio_domain::compare::{ExternalReference, Reference, ReferenceFormat};
+
+    let mut pair = session(&compared((4, 8), (4, 8))).clone();
+    pair.setup.a = Reference::External(ExternalReference {
+        path: WirePath::Utf8("/media/a.y4m".into()),
+        grain: pair.setup.grain,
+        format: ReferenceFormat::Y4m,
+    });
+    let proof = *b"0123456789abcdefFEDCBA9876543210";
+    pair.a.y4m_header_proof = Some(proof);
+    let effects = Metrics::default().measure(Some(&pair));
+    let [Effect::Start(_, command)] = effects.as_slice() else {
+        unreachable!("Expected a measurement: {effects:?}");
+    };
+    assert!(
+        matches!(&**command, Command::CompareMeasure { y4m_header_proof: Some(sent), .. } if *sent == proof)
+    );
+}
+
+#[test]
 fn a_measurement_collects_its_rows_in_order() {
     let compare = compared((4, 8), (4, 8));
     let mut metrics = Metrics::default();

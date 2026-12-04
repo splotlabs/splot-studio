@@ -119,6 +119,12 @@ fn a_queued_scan_acknowledges_cancel_before_its_cancelled_reply() -> TestResult 
 
 /// Runs a measurement to its end and checks that the pages hold exactly its rows.
 fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
+    measured_with(request, false)
+}
+
+/// As [`measured`]. When `fails_after_pages` is true, a measurement whose input
+/// check fails may have sent pages of rows that its end then discards.
+fn measured_with(request: &MetricRequest, fails_after_pages: bool) -> (Vec<MetricRow>, MetricEnd) {
     let mut pages = Vec::new();
     let (rows, end, verified) = measure(
         request,
@@ -133,8 +139,10 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
         },
     )
     .unwrap_or_else(|| unreachable!("the process does not end"));
-    if verified || request.identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
+    if verified || !fails_after_pages {
         assert_eq!(pages, rows);
+    } else {
+        assert_eq!(rows, []);
     }
     (rows, end)
 }
@@ -569,10 +577,14 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
         copy("syn-mlayer2-derived-sef-8bit.obu")?,
     );
     let request = request(&a.path, &b.path)?;
-    let failure = |request: &MetricRequest| match measured(request) {
+    let failure_after_pages = |request: &MetricRequest, fails_after_pages| match measured_with(
+        request,
+        fails_after_pages,
+    ) {
         (rows, MetricEnd::Failed { code, .. }) => Some((rows.len(), code)),
         _ => None,
     };
+    let failure = |request: &MetricRequest| failure_after_pages(request, false);
 
     // Another picture size than the pictures have: nothing is measured.
     let mut wide = request.clone();
@@ -592,7 +604,11 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     let mut long = request.clone();
     long.runs[0].count = 5;
     long.coverage.pairs = 5;
-    assert_eq!(failure(&long), Some((0, AnalysisFailure::SourceChanged)));
+    // The measured pairs can be sent before Studio finds the missing picture.
+    assert_eq!(
+        failure_after_pages(&long, true),
+        Some((0, AnalysisFailure::SourceChanged))
+    );
 
     // Other content with the size and the modification time of the comparison:
     // only the digest finds it. All rows are dropped.
@@ -609,7 +625,11 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
         SourceFingerprint::of(&fs::metadata(&b.path)?),
         request.identity.b.fingerprint
     );
-    assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
+    // The rows can be sent before the digest check at the end discards them.
+    assert_eq!(
+        failure_after_pages(&request, true),
+        Some((0, AnalysisFailure::SourceChanged))
+    );
 
     // Another size is refused before a picture is decoded.
     fs::write(&a.path, b"replaced")?;

@@ -106,7 +106,7 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
     let session = session(&mut inspect, setup)?;
     let mut request = MetricRequest::of(&session, MetricRange::All)?;
     request.format.width = 80;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
+    let (id, rows, end) = measure(&mut inspect, &request)?;
     assert_eq!(rows, []);
     assert!(
         matches!(
@@ -118,6 +118,12 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
         ),
         "{end:?}"
     );
+
+    let report = dir.path().join("failed.json");
+    let (_, done) = export(&mut inspect, id, &report, MetricReportFormat::Json)?;
+    assert!(matches!(done, Event::CompareMetricsExported { .. }));
+    let data: serde_json::Value = serde_json::from_reader(fs::File::open(report)?)?;
+    assert_eq!(data["metadata"]["coverage"]["inputs_verified"], false);
 
     let path = job.destination.to_path_buf()?;
     let modified = fs::metadata(&path)?.modified()?;
