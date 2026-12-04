@@ -8,12 +8,14 @@ use std::time::Duration;
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{DescribeInput, ExternalReference, ReferenceFormat};
 use studio_domain::job::WirePath;
+use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{Command, Envelope, Event, read_event, write_message};
 
 use super::{Shared, run_session};
 
 const WAIT_LIMIT: Duration = Duration::from_secs(10);
+const STREAM_COPIES: usize = 20_000;
 
 pub(super) struct ReferenceReadGate {
     read: SyncSender<()>,
@@ -77,6 +79,27 @@ fn inspect_eof_cancels_an_active_reference_read() -> Result<(), Box<dyn std::err
             },
         },
     };
+    assert_eof_cancels_the_active_read(command)
+}
+
+/// The stream decode checks for a stop between its reads, a path apart from the reference reader.
+#[test]
+fn inspect_eof_cancels_an_active_stream_read() -> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("long.obu");
+    // Each Annex B copy starts with its sequence header. The read lasts past the first progress.
+    let fixture = include_bytes!("../../tests/preview/fixtures/syn-mlayer2-derived-sef-8bit.obu");
+    std::fs::write(&path, fixture.repeat(STREAM_COPIES))?;
+    assert_eof_cancels_the_active_read(Command::CompareDescribe {
+        input: DescribeInput::Stream {
+            path: WirePath::from_path(&path),
+            selection: LayerDecodeSelection::Default,
+        },
+    })
+}
+
+/// Holds the read at its first progress until the input ends, then expects a cancelled read.
+fn assert_eof_cancels_the_active_read(command: Command) -> Result<(), Box<dyn std::error::Error>> {
     let mut pipe = Vec::new();
     write_message(&mut pipe, &Envelope::new(1, command))?;
     let (sent, received) = mpsc::sync_channel(1);
@@ -91,16 +114,14 @@ fn inspect_eof_cancels_an_active_reference_read() -> Result<(), Box<dyn std::err
 
     let written = shared.out();
     let mut output = written.writer.as_slice();
-    let (progress, pixels) =
-        read_event(&mut output)?.ok_or("The reference read reported no progress.")?;
+    let (progress, pixels) = read_event(&mut output)?.ok_or("The read reported no progress.")?;
     assert_eq!(progress.request_id, 1);
     assert!(matches!(
         progress.body,
         Event::CompareProgress { read, total } if read > 0 && read < total
     ));
     assert!(pixels.is_none());
-    let (answer, pixels) =
-        read_event(&mut output)?.ok_or("The reference read returned no result.")?;
+    let (answer, pixels) = read_event(&mut output)?.ok_or("The read returned no result.")?;
     assert_eq!(answer.request_id, 1);
     assert!(
         matches!(
