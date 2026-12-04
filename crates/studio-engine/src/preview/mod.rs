@@ -1384,9 +1384,18 @@ impl Previews {
         } else if let Some(start) = open.time(from) {
             PlayClock::Indexed(start)
         } else {
+            let message = match target {
+                PictureTarget::Reference { .. } => {
+                    "The imported reference has no playback timing. Provide a frame rate in the raw layout."
+                }
+                PictureTarget::Result { .. } => {
+                    "The stream has no playback timing. Provide the source for an Annex B result."
+                }
+                _ => "The stream has no playback timing. Provide a frame rate for the source.",
+            };
             return Err(Stopped::unavailable(
                 PictureFailure::NoTiming,
-                "The stream has no playback timing. Provide the source for an Annex B result.",
+                message,
             ));
         };
         open.seek(context, from, grain)?;
@@ -1681,6 +1690,60 @@ mod tests {
         })
     }
 
+    fn clockless_reference_target(
+        path: &std::path::Path,
+    ) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+        use sha2::{Digest, Sha256};
+        use studio_domain::analysis::SourceDigest;
+        use studio_domain::compare::{
+            ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat,
+            ReferencePlane,
+        };
+        use studio_domain::export::ExportSampleFormat;
+        use studio_domain::job::{ChromaLayout, WirePath};
+        use studio_domain::preview::SamplePlane;
+
+        let bytes = [0_u8, 1, 2, 3, 4, 5, 6, 7];
+        std::fs::write(path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(RawReferenceLayout {
+                width: 2,
+                height: 2,
+                sample_format: ExportSampleFormat {
+                    bit_depth: 8,
+                    chroma: ChromaLayout::Monochrome,
+                },
+                storage_bits: 8,
+                endianness: ReferenceEndianness::None,
+                planes: vec![ReferencePlane {
+                    name: SamplePlane::Y,
+                    width: 2,
+                    height: 2,
+                    row_bytes: 2,
+                }],
+                frame_bytes: 4,
+                frames: 2,
+                frame_rate: None,
+                primaries: None,
+                transfer: None,
+                matrix: None,
+                full_range: None,
+                chroma_position: None,
+            }),
+        };
+        let facts = reference::Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        Ok(PictureTarget::Reference {
+            reference: Box::new(reference),
+            fingerprint: facts.fingerprint,
+            digest: Box::new(SourceDigest {
+                sha256: crate::artifact::hex(&Sha256::digest(bytes)),
+                bytes: bytes.len() as u64,
+            }),
+        })
+    }
+
     #[test]
     fn playback_releases_the_retained_reference_handle_at_end()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1756,6 +1819,39 @@ mod tests {
             Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
         ));
         assert!(shared.lock().queue.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn playback_reports_clockless_reference_timing_guidance()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let target = clockless_reference_target(&directory.path().join("reference.raw"))?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        let outcome = previews.play_with(
+            &context,
+            &target,
+            0,
+            Display {
+                view: PictureView::Fit,
+                size: PictureBox::clamped(2, 2),
+                options: PictureOptions::default(),
+            },
+            &mut |_, _| {},
+        );
+        assert!(matches!(
+            outcome,
+            Err(Stopped::Unavailable(PictureFailure::NoTiming, message))
+                if message == "The imported reference has no playback timing. Provide a frame rate in the raw layout."
+        ));
         Ok(())
     }
 

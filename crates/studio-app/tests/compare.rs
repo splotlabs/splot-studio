@@ -1898,7 +1898,8 @@ fn changed_reference_during_import(
     rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
-/// Enters a layout in the compiled setup and checks that Focus Viewer stays unavailable.
+/// Enters a layout in the compiled setup, captures the compiled ImportReference input,
+/// and checks that Focus Viewer stays unavailable.
 fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     assert!(rig.global().get_reference_setup() && rig.area().get_available());
     assert!(!rig.area().get_focus_viewer());
@@ -1910,11 +1911,6 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
-    let expected = Input::ImportReference {
-        raw: true,
-        grain: GrainPolicy::Skip,
-        layout: layout.to_owned(),
-    };
     // Tab through the controls. The disabled Focus Viewer control must not enter focus mode.
     for _ in 0..30 {
         rig.press(Key::Tab);
@@ -1926,7 +1922,16 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
         );
     }
     assert!(rig.global().get_reference_setup());
-    expected
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    let inputs: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
+    assert_eq!(
+        inputs.len(),
+        1,
+        "The compiled ImportReference input was not sent: {inputs:?}"
+    );
+    let submit = inputs.into_iter().next().unwrap_or_else(|| unreachable!());
+    assert!(matches!(&submit, Input::ImportReference { .. }));
+    submit
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze
