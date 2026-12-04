@@ -1926,7 +1926,7 @@ fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
         );
     }
     assert!(rig.global().get_reference_setup());
-    let submit = submit.expect("Import must be available by keyboard");
+    let submit = submit.unwrap_or_else(|| unreachable!("Import must be available by keyboard"));
     let expected = Input::ImportReference {
         raw: true,
         grain: GrainPolicy::Skip,

@@ -714,7 +714,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, Error> {
-        Self::open_indexed(reference, expected, cancelled, progress, None, |_| true)
+        Self::open_indexed(reference, expected, cancelled, progress, None, |_| Ok(()))
     }
 
     pub(crate) fn open_for_measurement(
@@ -730,7 +730,11 @@ impl Reader {
             cancelled,
             &mut |_, _| {},
             Some(ordinals),
-            accepts_layout,
+            |domain| {
+                accepts_layout(domain)
+                    .then_some(())
+                    .ok_or(Error::MeasurementLayout)
+            },
         )
     }
 
@@ -740,7 +744,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
-        accepts_layout: impl Fn(SampleDomain) -> bool,
+        check_layout: impl Fn(SampleDomain) -> Result<(), Error>,
     ) -> Result<Self, Error> {
         if cancelled() {
             return Err(Error::Cancelled);
@@ -753,9 +757,7 @@ impl Reader {
         let raw_layout = match &reference.format {
             ReferenceFormat::Raw(layout) => {
                 let parsed = raw(layout, reference.grain)?;
-                if !accepts_layout(parsed.0) {
-                    return Err(Error::MeasurementLayout);
-                }
+                check_layout(parsed.0)?;
                 Some(parsed)
             }
             ReferenceFormat::Y4m => None,
@@ -789,15 +791,12 @@ impl Reader {
         let mut buffer = BufReader::new(&mut hashed);
         let mut row = Vec::new();
         let parsed: Result<_, Error> = (|| {
-            let (domain, geometry, rate) = match raw_layout {
-                Some((domain, geometry, rate, _)) => (domain, geometry, rate),
-                None => {
-                    let parsed = y4m(&mut buffer, reference.grain)?;
-                    if !accepts_layout(parsed.0) {
-                        return Err(Error::MeasurementLayout);
-                    }
-                    parsed
-                }
+            let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout {
+                (domain, geometry, rate)
+            } else {
+                let parsed = y4m(&mut buffer, reference.grain)?;
+                check_layout(parsed.0)?;
+                parsed
             };
             let (records, frames) = RecordIndex::build(
                 &geometry,
@@ -810,15 +809,8 @@ impl Reader {
             )?;
             Ok((domain, geometry, records, rate, frames))
         })();
-        if matches!(parsed, Err(Error::MeasurementLayout)) {
-            if cancelled() {
-                return Err(Error::Cancelled);
-            }
-            source::still_verified(&path, &id, fingerprint, &file, stamp)
-                .map_err(|_| Error::Changed)?;
-            return Err(Error::MeasurementLayout);
-        }
-        let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
+        let refused_layout = matches!(parsed, Err(Error::MeasurementLayout));
+        let rest = if parsed.is_err() && !refused_layout && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
             io::copy(&mut buffer, &mut io::sink()).map(|_| ())
         } else {
@@ -831,7 +823,7 @@ impl Reader {
         source::still_verified(&path, &id, fingerprint, &file, stamp)
             .map_err(|_| Error::Changed)?;
         rest?;
-        if expected.is_some_and(|(_, want)| *want != digest) {
+        if !refused_layout && expected.is_some_and(|(_, want)| *want != digest) {
             return Err(Error::Changed);
         }
         let (domain, geometry, records, rate, frames) = parsed?;

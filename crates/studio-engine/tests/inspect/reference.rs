@@ -846,7 +846,7 @@ fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
     request.runs[0].a = 1;
     request.validate()?;
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [MetricRow; 0]);
     assert_eq!(
         end,
         MetricEnd::Failed {
@@ -857,7 +857,7 @@ fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
     // A changed fingerprint takes precedence over the requested geometry.
     fs::write(&path, b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\n")?;
     let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert!(rows.is_empty());
+    assert_eq!(rows, [] as [MetricRow; 0]);
     assert!(matches!(
         end,
         MetricEnd::Failed {
