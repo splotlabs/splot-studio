@@ -384,7 +384,8 @@ fn run(
         file_b.unchanged()?;
     }
     // A setup failure did not complete the pair reader's own input checks.
-    let outcome = outcome?;
+    // A stop that came during the digest checks still ends it as a stop.
+    let outcome = outcome.map_err(|error| if cancelled() { cancelled_read() } else { error })?;
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())

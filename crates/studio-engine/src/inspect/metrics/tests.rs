@@ -806,6 +806,45 @@ fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
     Ok(())
 }
 
+/// A stop after the reference refusal, while side B gets its digest check,
+/// ends the measurement as a stop. A changed side B still comes first.
+#[test]
+fn a_stop_after_a_setup_refusal_ends_as_a_stop() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let request = out_of_range_reference_request(&b.path)?;
+    let measure_stopped = || {
+        // The reference preflight does not poll `ended`. The side B hash does.
+        let stopped = Cell::new(false);
+        let measured = measure(
+            &request,
+            None,
+            &|| stopped.get(),
+            &|| {
+                stopped.set(true);
+                false
+            },
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        );
+        assert!(stopped.get());
+        measured.ok_or("The process ended early.")
+    };
+    assert_eq!(
+        measure_stopped()?,
+        (Vec::new(), MetricEnd::Cancelled, false)
+    );
+
+    change_side_b(&request, &b.path)?;
+    let (rows, end, verified) = measure_stopped()?;
+    assert_eq!(rows, []);
+    assert!(!verified);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
+    );
+    Ok(())
+}
+
 /// Windows denies replacement while the verified stream handle is open.
 #[cfg(unix)]
 #[test]
