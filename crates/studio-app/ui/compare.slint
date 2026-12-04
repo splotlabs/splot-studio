@@ -453,7 +453,6 @@ export component CompareView inherits ScrollView {
     in property <bool> modal-open;
     property <bool> busy: Comparison.state == CompareState.reading
         || Comparison.reference-importing || Comparison.reference-selecting-point;
-    private property <bool> initial-reference-read: Comparison.state == CompareState.reading && Comparison.reference-importing;
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
     property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
         && Comparison.state == CompareState.ready && ComparePictures.available;
@@ -690,7 +689,7 @@ export component CompareView inherits ScrollView {
                 }
             }
 
-            if root.initial-reference-read: ActionButton {
+            if Comparison.reference-importing && !Comparison.reference-setup: ActionButton {
                 text: "Stop Import";
                 description: "Stop reading the reference and the AV2 file.";
                 init => { self.focus(); }
@@ -699,7 +698,7 @@ export component CompareView inherits ScrollView {
                 }
             }
 
-            if !root.initial-reference-read: ActionButton {
+            if !Comparison.reference-importing: ActionButton {
                 text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
                 description: "Close this comparison. The files and jobs stay as they are.";
                 clicked => {

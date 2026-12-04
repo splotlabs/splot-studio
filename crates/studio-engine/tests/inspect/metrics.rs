@@ -37,7 +37,16 @@ pub(super) fn measure(
     inspect: &mut Inspect,
     request: &MetricRequest,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    measure_with_proof(inspect, request, None)
+}
+
+pub(super) fn measure_with_proof(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
+        y4m_header_proof,
         request: Box::new(request.clone()),
     }])?[..] else {
         return Err("one id".into());
@@ -85,6 +94,57 @@ fn expected(clip: &Clip, result: &Path) -> Result<Vec<[u64; 3]>, Box<dyn Error>>
     }
     assert_eq!(at, decoded.len());
     Ok(rows)
+}
+
+#[test]
+fn source_setup_failure_still_checks_side_b() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "setup", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.format.width = 80;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    let path = job.destination.to_path_buf()?;
+    let modified = fs::metadata(&path)?.modified()?;
+    let mut bytes = fs::read(&path)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&path, bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        studio_domain::job::SourceFingerprint::of(&fs::metadata(&path)?),
+        request.identity.b.fingerprint
+    );
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -488,6 +548,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     let [_, measurement, cancel] = inspect.send(vec![
         describe,
         Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         },
         Command::CompareMeasureCancel {
@@ -555,6 +616,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     for mode in ["worker", "preview"] {
         let mut other = Inspect::spawn_mode(mode)?;
         let refused = other.ask(Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         })?;
         assert!(

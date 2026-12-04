@@ -136,22 +136,24 @@ fn a_version_16_journal_keeps_results_that_only_their_size_identifies() -> serde
         digest: digest(),
     };
     let mut new = migrated;
-    if let JournalState::Completed { report, .. } = &mut new.items[4].state {
-        report.published = Some(Box::new(file.clone()));
-    }
-    if let JournalOrigin::Result { file: kept, .. } = &mut new.view.documents[1].origin {
-        *kept = Some(file.clone());
-    }
-    if let Some(encode) = new
+    let JournalState::Completed { report, .. } = &mut new.items[4].state else {
+        unreachable!("expected a completed job");
+    };
+    report.published = Some(Box::new(file.clone()));
+    let JournalOrigin::Result { file: kept, .. } = &mut new.view.documents[1].origin else {
+        unreachable!("expected a result document");
+    };
+    *kept = Some(file.clone());
+    let encode = new
         .view
         .comparison
         .as_mut()
         .and_then(|saved| saved.setup.b.encode.as_mut())
-    {
-        encode.file = Some(file.clone());
-    }
-    let bytes = encode(&new).unwrap_or_default();
-    assert!(write_atomically(&path, &bytes).is_ok());
+        .unwrap_or_else(|| unreachable!("expected a compared encode job"));
+    encode.file = Some(file);
+    new.version = 17;
+    assert!(fs::write(&path, serde_json::to_vec(&new)?).is_ok());
+    new.version = PRE_REFERENCE_VERSION;
     assert_eq!(load(&path), Loaded::Found(new));
     Ok(())
 }
@@ -198,8 +200,9 @@ fn a_version_19_journal_defaults_workbench_and_v20_clamps_restored_sizes() -> se
         inspector_width: 12,
         dock_height: 800,
     });
-    let bytes = encode(&custom)?;
-    assert!(write_atomically(&path, &bytes).is_ok());
+    custom.version = 20;
+    assert!(fs::write(&path, serde_json::to_vec(&custom)?).is_ok());
+    custom.version = PRE_REFERENCE_VERSION;
     let Loaded::Found(loaded) = load(&path) else {
         unreachable!("{:?}", load(&path));
     };

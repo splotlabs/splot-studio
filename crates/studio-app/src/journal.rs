@@ -1426,6 +1426,12 @@ mod tests {
     use crate::state::INITIAL_SETTINGS;
     use crate::testing::{Scratch, abs};
 
+    impl Writer {
+        pub(crate) fn submissions(&self) -> u64 {
+            lock(&self.shared).submitted
+        }
+    }
+
     fn job() -> JobSpec {
         JobSpec {
             trace: None,

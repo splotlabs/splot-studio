@@ -383,8 +383,7 @@ impl Rig {
     /// Waits until the comparison is read or refused.
     fn compared(&mut self, what: &str) {
         self.settle(what, ANSWER_TIMEOUT, |s| {
-            !s.compare().importing_reference()
-                && !s.compare().selecting_reference_point()
+            !s.comparing()
                 && matches!(
                     s.compare().status(),
                     Status::Ready(_) | Status::Failed { .. }
@@ -1463,6 +1462,8 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         "full_range": false, "chroma_position": null
     }"#;
 
+    initial_reference_with_result(rig, scratch, &stream, &bytes, layout);
+
     // Reach Import Reference with the keyboard. Discard actions from other controls.
     let pick = (0..30).find_map(|_| {
         rig.press(Key::Tab);
@@ -1721,6 +1722,74 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
     mismatched_reference_stays_viewable(rig, scratch, layout, &bytes);
 }
 
+/// A worker refusal leaves the initial raw form available when B was selected first.
+fn initial_reference_with_result(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    stream: &Path,
+    bytes: &[u8],
+    layout: &str,
+) {
+    let path = scratch.media("initial-reference.yuv");
+    fs::write(&path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.picks.push_back(stream.to_owned());
+    rig.global().invoke_pick(1);
+    rig.settle("side B without a reference", ANSWER_TIMEOUT, |_| true);
+    rig.picks.push_back(path.clone());
+    rig.global().invoke_pick_reference();
+    rig.settle("initial reference setup", ANSWER_TIMEOUT, |_| true);
+    let invalid = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
+    enter_raw_reference(rig, &invalid);
+    let submit = submit_raw_reference(rig);
+    rig.inputs.borrow_mut().push(submit);
+    rig.settle("the initial stride refusal", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert!(rig.global().get_reference_setup());
+    assert!(rig.global().get_reference_error().contains("stride"));
+    assert!(rig.session.compare().saved().is_none());
+    // The same form can submit the previous choices without entering them again.
+    rig.press(" ");
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::ImportReference {
+            raw: true,
+            grain: GrainPolicy::Skip,
+            layout: invalid,
+        }]
+    );
+    rig.global().invoke_import_reference(true, 1, layout.into());
+    rig.compared("the corrected initial reference");
+    assert!(!rig.global().get_reference_setup());
+    let accepted = rig.session.compare().saved();
+    assert!(accepted.is_some());
+    rig.picks.push_back(scratch.media("missing-result.obu"));
+    rig.global().invoke_pick(1);
+    rig.compared("the refused replacement of B");
+    assert_eq!(rig.session.compare().saved(), accepted);
+    assert!(rig.global().get_notice().contains("side B"));
+
+    let layered = scratch.media("reference-result.obu");
+    fs::write(&layered, LAYERED).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.picks.push_back(layered);
+    rig.global().invoke_pick(1);
+    rig.compared("the verified replacement of B");
+    assert_eq!(rig.session().outputs(Side::B), 12);
+    rig.global().invoke_choose_point(1, 2);
+    rig.compared("the verified point change");
+    assert_eq!(rig.session().outputs(Side::B), 6);
+    let accepted = rig.session.compare().saved();
+    let mut changed = bytes.to_owned();
+    changed[0] ^= 1;
+    fs::write(&path, changed).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.global().invoke_choose_point(1, 0);
+    rig.compared("the changed reference at the original point");
+    assert_eq!(rig.session.compare().saved(), accepted);
+    assert!(rig.global().get_notice().contains("changed"));
+    rig.global().invoke_close();
+    rig.settle("closed initial pair", ANSWER_TIMEOUT, |_| true);
+}
+
 /// A valid raw file with another bit depth remains available for visual inspection.
 fn mismatched_reference_stays_viewable(
     rig: &mut Rig,
@@ -1904,6 +1973,28 @@ fn submit_reference_draft_by_keyboard(rig: &Rig, layout: &str) -> Input {
     assert!(rig.global().get_reference_setup() && rig.area().get_available());
     assert!(!rig.area().get_focus_viewer());
     assert!(!rig.area().get_focus_viewer_available());
+    enter_raw_reference(rig, layout);
+    let submit = submit_raw_reference(rig);
+    assert_eq!(
+        submit,
+        Input::ImportReference {
+            raw: true,
+            grain: GrainPolicy::Skip,
+            layout: layout.into(),
+        }
+    );
+    // Traverse the remaining controls, including the disabled Focus Viewer control.
+    for _ in 0..30 {
+        rig.press(Key::Tab);
+        rig.press(" ");
+        rig.inputs.borrow_mut().clear();
+        assert!(!rig.area().get_focus_viewer());
+    }
+    assert!(rig.global().get_reference_setup());
+    submit
+}
+
+fn enter_raw_reference(rig: &Rig, layout: &str) {
     // Setup focuses the format. Select Raw planes and Before film grain.
     rig.press(Key::DownArrow);
     rig.press(Key::DownArrow);
@@ -1911,13 +2002,11 @@ fn submit_reference_draft_by_keyboard(rig: &Rig, layout: &str) -> Input {
     rig.press(Key::DownArrow);
     rig.press(Key::Tab);
     rig.press(layout);
-    let expected = Input::ImportReference {
-        raw: true,
-        grain: GrainPolicy::Skip,
-        layout: layout.to_owned(),
-    };
+}
+
+fn submit_raw_reference(rig: &Rig) -> Input {
     let window = WindowInner::from_pub(rig.window.window());
-    let at_import = (0..40).any(|_| {
+    for _ in 0..40 {
         rig.press(Key::Tab);
         let label = window
             .focus_item
@@ -1925,18 +2014,18 @@ fn submit_reference_draft_by_keyboard(rig: &Rig, layout: &str) -> Input {
             .upgrade()
             .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label));
         assert_ne!(label.as_deref(), Some("Focus Viewer"));
-        label.as_deref() == Some("Import")
-    });
-    assert!(at_import, "Reference Import must be available by keyboard");
-    rig.press(Key::Return);
-    assert!(rig.global().get_reference_setup());
-    assert!(!rig.area().get_focus_viewer());
-    let submitted: Vec<_> = rig.inputs.borrow_mut().drain(..).collect();
-    assert_eq!(submitted, [expected]);
-    submitted
-        .into_iter()
-        .next()
-        .unwrap_or_else(|| unreachable!())
+        if label.as_deref() == Some("Import") {
+            rig.press(Key::Return);
+            let inputs = std::mem::take(&mut *rig.inputs.borrow_mut());
+            let mut inputs = inputs.into_iter();
+            let submit = inputs
+                .next()
+                .unwrap_or_else(|| unreachable!("Import did not submit"));
+            assert!(inputs.next().is_none());
+            return submit;
+        }
+    }
+    unreachable!("Import must be available by keyboard");
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze

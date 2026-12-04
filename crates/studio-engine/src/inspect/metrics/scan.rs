@@ -126,6 +126,7 @@ fn scan(
     // A cancelled scan never publishes evidence. It can stop hashing too.
     read_pairs(
         metrics,
+        session.a.y4m_header_proof,
         cancelled,
         cancelled,
         stop,

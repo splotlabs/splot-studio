@@ -408,3 +408,81 @@ fn stream_of(setup: &ComparisonSetup, side: Side) -> Option<&StreamInput> {
         (Side::A, Reference::EncodeSource | Reference::External(_)) => None,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use studio_domain::compare::Position;
+
+    use super::*;
+    use crate::journal::{self, Writer};
+    use crate::metrics::tests::{compared, facts};
+    use crate::state::AppState;
+    use crate::testing::Scratch;
+
+    #[test]
+    fn the_first_journal_for_a_replacement_reference_has_its_aligned_position()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let scratch = Scratch::new("reference-submission");
+        let path = scratch.path(journal::FILE_NAME);
+        let writer = Writer::spawn(path.clone(), |_| {})?;
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            Some(writer),
+        );
+        session.compare = compared((5, 8), (5, 8));
+        session.compare_input(Input::Offset(-1), Instant::now());
+        let previous = Position {
+            a: Some(2),
+            b: Some(1),
+        };
+        session.seek_comparison(previous);
+        assert_eq!(session.compare_position(), Some(previous));
+
+        session
+            .compare
+            .set_reference_draft(Some(WirePath::from_path(&scratch.path("replacement.y4m"))));
+        let read = session
+            .compare
+            .import_reference(false, GrainPolicy::Apply, "");
+        let [Effect::Read(sides)] = read.as_slice() else {
+            return Err("expected the reference and stream requests".into());
+        };
+        session.compare.event(sides[0].0, facts(800, 5, 8));
+        let check = session.compare.event(sides[1].0, facts(700, 5, 8));
+        let [Effect::Read(reference)] = check.as_slice() else {
+            return Err("expected the reference confirmation".into());
+        };
+
+        let submissions = session
+            .journal
+            .as_ref()
+            .ok_or("expected a writer")?
+            .submissions();
+        let effects = session.compare.event(reference[0].0, facts(800, 5, 8));
+        session.perform_compare(effects);
+        let replacement = session.compare.saved().ok_or("expected a comparison")?;
+        assert!(matches!(replacement.setup.a, Reference::External(_)));
+        assert!(replacement.identity.is_some());
+        let writer = session.journal.as_ref().ok_or("expected a writer")?;
+        // A second submission could hide a stale first position on disk.
+        assert_eq!(writer.submissions(), submissions + 1);
+        writer.flush();
+        let journal::Loaded::Found(submitted) = journal::load(&path) else {
+            return Err("expected the submitted journal on disk".into());
+        };
+        let comparison = submitted.view.comparison.ok_or("expected a saved pair")?;
+        assert_eq!(comparison.identity, replacement.identity);
+        assert_eq!(
+            comparison.position,
+            Some(Position {
+                a: Some(1),
+                b: Some(1),
+            })
+        );
+        Ok(())
+    }
+}
