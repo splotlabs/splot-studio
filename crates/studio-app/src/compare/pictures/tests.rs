@@ -1137,3 +1137,70 @@ fn a_journalled_view_outside_its_limits_gives_the_default_view() {
     };
     assert!(x < FRAME.0 && y < FRAME.1);
 }
+
+#[test]
+fn a_reference_picture_reports_its_imported_grain_variant() {
+    use studio_domain::compare::{ExternalReference, ReferenceFormat};
+
+    let mut setup = ComparisonSetup::new(
+        Reference::External(ExternalReference {
+            path: WirePath::Utf8("/media/reference.y4m".into()),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        }),
+        stream("b.ivf"),
+    );
+    setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
+    assert_eq!(setup.grain, GrainPolicy::Apply);
+    let session = ComparisonSession::resolve(
+        setup,
+        "rev".into(),
+        facts(700, 4, domain(64, 48, 8)),
+        facts(900, 4, domain(64, 48, 8)),
+    )
+    .unwrap_or_else(|refusal| unreachable!("{refusal}"));
+    let (mut pictures, effects) = shown(&session);
+    let Some(Effect::Send(
+        _,
+        Command::ComparePictures {
+            generation,
+            a,
+            b,
+            grain,
+            surface,
+            ..
+        },
+    )) = effects.last()
+    else {
+        unreachable!("no picture request in {effects:?}")
+    };
+    assert!(matches!(
+        a.as_ref().map(|output| &output.target),
+        Some(PictureTarget::Reference { .. })
+    ));
+    let request = Asked {
+        generation: *generation,
+        a: a.as_ref().map(|output| output.ordinal),
+        b: b.as_ref().map(|output| output.ordinal),
+        surface: *surface,
+        content: PairContent::Sides,
+        view: PictureView::Fit,
+        size: PictureBox::clamped(716, 403),
+        grain: *grain,
+    };
+    let mut header = PairHeader {
+        generation: *generation,
+        a: request.a.map(|ordinal| side(&request, ordinal, FRAME)),
+        b: request.b.map(|ordinal| side(&request, ordinal, FRAME)),
+        difference: None,
+    };
+    // The engine reads the imported variant of the reference and says so.
+    let reference = header
+        .a
+        .as_mut()
+        .unwrap_or_else(|| unreachable!("no side A"));
+    reference.origin = PictureOrigin::Source;
+    reference.options.grain = GrainPolicy::Skip;
+    assert_eq!(pictures.pictures(built(header)), []);
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+}

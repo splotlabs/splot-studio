@@ -1306,11 +1306,16 @@ impl Pictures {
                 PictureTarget::Document { .. } => PictureOrigin::Document,
                 PictureTarget::Result { .. } => PictureOrigin::Result,
             };
+            // A reference has one grain variant, and the engine reports it.
+            let grain = match target {
+                PictureTarget::Reference { reference, .. } => reference.grain,
+                _ => plan.grain,
+            };
             header.generation == pictures.generation
                 && header.frame == ordinal
                 && header.origin == origin
                 && header.output.is_none_or(|output| output.ordinal == ordinal)
-                && (header.options.surface, header.options.grain) == (key.surface, plan.grain)
+                && (header.options.surface, header.options.grain) == (key.surface, grain)
                 && fits(
                     header.view,
                     header.width,

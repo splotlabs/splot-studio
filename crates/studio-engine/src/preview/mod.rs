@@ -892,6 +892,8 @@ enum Target {
 struct ReferencePictures {
     reader: reference::Reader,
     next: u64,
+    /// The film grain variant of the imported samples.
+    grain: GrainPolicy,
 }
 
 impl Target {
@@ -915,6 +917,7 @@ impl Target {
                 Ok(Self::Reference(Box::new(ReferencePictures {
                     reader,
                     next: 0,
+                    grain: reference.grain,
                 })))
             }
             PictureTarget::Result { path, source } => {
@@ -1556,8 +1559,12 @@ fn render(
     let Display {
         view,
         size,
-        options,
+        mut options,
     } = display;
+    // The default request reads the one imported variant. Report that variant.
+    if let Target::Reference(reference) = open {
+        options.grain = reference.grain;
+    }
     let (rendered, (w, h), basis) = if let Some(channel) = display.plane() {
         let plane = frame.plane(channel).ok_or_else(|| {
             Stopped::unavailable(
@@ -1800,6 +1807,37 @@ mod tests {
                 "{outcome:?}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_reference_picture_reports_its_imported_grain_variant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        // The fixture reference was imported with GrainPolicy::Skip.
+        let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions::default(),
+        };
+        assert_eq!(display.options.grain, GrainPolicy::Apply);
+        let mut previews = Previews::default();
+        let shown = previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display);
+        assert!(shown.is_ok(), "{shown:?}");
+        let (header, _) = previews
+            .cache
+            .get(&target, 0, display)
+            .ok_or("Expected the rendered reference picture.")?;
+        assert_eq!(header.options.grain, GrainPolicy::Skip);
         Ok(())
     }
 
