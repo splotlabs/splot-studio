@@ -514,9 +514,35 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
         Some(3)
     );
 
-    // The source changed after the comparison was read: nothing is measured.
+    // The source changed after the comparison was read: no metric pages are emitted.
     Clip::new(64, 48, "420", 5).write(&job.source.to_path_buf()?)?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
+    let [id] = inspect.send(vec![Command::CompareMeasure {
+        y4m_header_proof: None,
+        request: Box::new(request.clone()),
+    }])?[..] else {
+        return Err("one id".into());
+    };
+    let mut pages = 0;
+    let mut rows = Vec::new();
+    let end = loop {
+        let answer = inspect.next()?;
+        assert_eq!(answer.request_id, id);
+        match answer.body {
+            Event::CompareMetricRows { first, rows: page } => {
+                pages += 1;
+                assert_eq!(usize::try_from(first).ok(), Some(rows.len()));
+                assert!(!page.is_empty() && page.len() <= request.rows_per_message());
+                rows.extend(page);
+            }
+            Event::CompareMeasured { measured, end } => {
+                rows.truncate(usize::try_from(measured)?);
+                assert_eq!(rows.len() as u64, measured);
+                break end;
+            }
+            other => return Err(format!("{other:?}").into()),
+        }
+    };
+    assert_eq!(pages, 0);
     assert_eq!(rows, []);
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),

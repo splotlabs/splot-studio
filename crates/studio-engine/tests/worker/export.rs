@@ -27,6 +27,11 @@ type Answer<T> = Result<T, Box<dyn Error>>;
 const REQUEST: u64 = 51;
 const IVF_8: &[u8] = include_bytes!("../preview/fixtures/syn-frame-sef-families-64x64.ivf");
 const IVF_10: &[u8] = include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf");
+const C01_REFERENCE_LAYOUT_8BIT: &[u8] =
+    include_bytes!("../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf");
+const C01_REFERENCE_LAYOUT_10BIT: &[u8] = include_bytes!(
+    "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-10bit.ivf"
+);
 const MONO: &[u8] = include_bytes!("../preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf");
 const EDGE_422: &[u8] =
     include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
@@ -478,22 +483,27 @@ fn y4m_distinguishes_cadence_from_ivf_ticks_and_unknown_timing() -> TestResult {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
     use studio_domain::analysis::SourceDigest;
     use studio_domain::compare::{
         Clock, DescribeInput, ExternalReference, RawReferenceLayout, ReferenceFormat,
     };
-
-    const SOURCE: &[u8] = include_bytes!(
-        "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
-    );
     const RATE: Rational = Rational { num: 24, den: 1 };
 
     let dir = tempfile::tempdir()?;
     for (name, stream, rate) in [
-        ("fixed", SOURCE.to_vec(), Some(RATE)),
-        ("variable", retime_ivf(SOURCE, [0, 1, 3, 4])?, None),
-        ("later", retime_ivf(SOURCE, [1, 2, 3, 4])?, None),
+        ("fixed", C01_REFERENCE_LAYOUT_8BIT.to_vec(), Some(RATE)),
+        (
+            "variable",
+            retime_ivf(C01_REFERENCE_LAYOUT_8BIT, [0, 1, 3, 4])?,
+            None,
+        ),
+        (
+            "later",
+            retime_ivf(C01_REFERENCE_LAYOUT_8BIT, [1, 2, 3, 4])?,
+            None,
+        ),
     ] {
         let source = input(dir.path(), &format!("{name}.ivf"), &stream)?;
         let samples = dir.path().join(format!("{name}.yuv"));
@@ -549,8 +559,61 @@ fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
             }
         );
 
-        read_exported_reference_sample(reference, facts.fingerprint, digest)?;
+        read_exported_reference_sample(reference, facts.fingerprint, digest, 74)?;
     }
+
+    let source = input(dir.path(), "ten-bit.ivf", C01_REFERENCE_LAYOUT_10BIT)?;
+    let samples = dir.path().join("ten-bit.yuv");
+    let description = dir.path().join("ten-bit.json");
+    let mut export = request(
+        &source,
+        10,
+        ChromaLayout::Yuv420,
+        raw(&samples, &description),
+    )?;
+    export.grain = GrainPolicy::Skip;
+    done(&run(export)?, 4, 2);
+
+    let report: serde_json::Value = serde_json::from_reader(fs::File::open(description)?)?;
+    let layout: RawReferenceLayout = serde_json::from_value(report["compare_layout"].clone())?;
+    let reference = ExternalReference {
+        path: WirePath::from_path(&samples),
+        grain: serde_json::from_value(report["grain"].clone())?,
+        format: ReferenceFormat::Raw(layout),
+    };
+    let mut inspect = Live::spawn_mode("inspect")?;
+    inspect.send(
+        REQUEST,
+        Command::CompareDescribe {
+            input: DescribeInput::Reference {
+                reference: reference.clone(),
+            },
+        },
+    )?;
+    let mut answers = inspect.read_until(|event| {
+        matches!(
+            event,
+            Event::CompareDescribed { .. } | Event::CompareFailed { .. }
+        )
+    })?;
+    let answer = answers.pop().ok_or("Read the reference description.")?;
+    let Event::CompareDescribed { facts, .. } = answer.body else {
+        return Err(format!("The portable export layout was refused. {:?}", answer.body).into());
+    };
+    close(inspect)?;
+    assert_eq!(facts.clock, Clock::constant(RATE));
+    assert_eq!(facts.outputs, Some(4));
+    let bytes = fs::read(&samples)?;
+    let digest = facts.digest.ok_or("Read the raw sample digest.")?;
+    assert_eq!(
+        digest,
+        SourceDigest {
+            sha256: sha(&bytes),
+            bytes: bytes.len() as u64
+        }
+    );
+
+    read_exported_reference_sample(reference, facts.fingerprint, digest, 296)?;
     Ok(())
 }
 
@@ -558,6 +621,7 @@ fn read_exported_reference_sample(
     reference: studio_domain::compare::ExternalReference,
     fingerprint: studio_domain::job::SourceFingerprint,
     digest: studio_domain::analysis::SourceDigest,
+    expected: u16,
 ) -> TestResult {
     use studio_domain::compare::PairedOutput;
     use studio_domain::preview::{PictureTarget, SamplePlane, SamplePoint};
@@ -597,11 +661,11 @@ fn read_exported_reference_sample(
         matches!(
             answer.body,
             Event::CompareSample {
-                a: Some(74),
+                a: Some(sample),
                 b: None,
                 difference: None,
                 ..
-            }
+            } if sample == expected
         ),
         "{:?}",
         answer.body
