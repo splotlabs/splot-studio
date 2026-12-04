@@ -1394,6 +1394,12 @@ impl Previews {
         display.check(target)?;
         let open = &mut open(&mut self.targets, &mut self.cache, target, context)?.target;
         open.prepare(grain);
+        // A reference knows its frame count. A start outside it is not a timing problem.
+        if matches!(open, Target::Reference(_))
+            && open.frame_count().is_some_and(|count| from >= count)
+        {
+            return Err(out_of_range(from, open.frame_count()));
+        }
         let mut clock = if open.origin() == PictureOrigin::Document {
             PlayClock::Document(DocumentClock::default())
         } else if let Some(start) = open.time(from) {
@@ -2079,6 +2085,49 @@ mod tests {
                 Err(Stopped::Unavailable(PictureFailure::NoTiming, message))
                     if message == "The reference has no declared playback timing. You can still inspect individual frames."
             ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::job::Rational;
+
+        let directory = tempfile::tempdir()?;
+        // Two frames each. 48:2 overflows the start time of u64::MAX.
+        let timed = y4m_reference_target(
+            &directory.path().join("timed.y4m"),
+            Some(Rational { num: 48, den: 2 }),
+        )?;
+        let clockless = y4m_reference_target(&directory.path().join("clockless.y4m"), None)?;
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        for (target, from) in [(&timed, u64::MAX), (&timed, 2), (&clockless, u64::MAX)] {
+            let outcome = Previews::default().play_with(
+                &context,
+                target,
+                from,
+                Display {
+                    view: PictureView::Fit,
+                    size: PictureBox::clamped(2, 2),
+                    options: PictureOptions::default(),
+                },
+                &mut |_, _| {},
+            );
+            assert!(
+                matches!(
+                    outcome,
+                    Err(Stopped::Unavailable(PictureFailure::OutOfRange, _))
+                ),
+                "{from}: {outcome:?}"
+            );
         }
         Ok(())
     }
