@@ -88,6 +88,57 @@ fn expected(clip: &Clip, result: &Path) -> Result<Vec<[u64; 3]>, Box<dyn Error>>
 }
 
 #[test]
+fn source_setup_failure_still_checks_side_b() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "setup", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.format.width = 80;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    let path = job.destination.to_path_buf()?;
+    let modified = fs::metadata(&path)?.modified()?;
+    let mut bytes = fs::read(&path)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&path, bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        studio_domain::job::SourceFingerprint::of(&fs::metadata(&path)?),
+        request.identity.b.fingerprint
+    );
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    Ok(())
+}
+
+#[test]
 fn structural_queries_check_the_decoded_native_domain() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;

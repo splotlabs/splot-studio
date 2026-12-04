@@ -309,7 +309,16 @@ fn run(
         cancelled,
         stop,
         on_row,
-    )?;
+    );
+    // A setup failure can hide a changed stream. Keep the failure until the digest check.
+    if let Err(error) = &outcome
+        && matches!(
+            error.code,
+            AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
+        )
+    {
+        return outcome;
+    }
     // The bytes after the last measured picture are part of the identity.
     // The end of the process ends the read of those bytes. A stop or a
     // failure does not: the rows before it must come from the compared files.
@@ -337,6 +346,8 @@ fn run(
         // Side B must still name the verified stream after the reference hash.
         file_b.unchanged()?;
     }
+    // A setup failure did not complete the pair reader's own input checks.
+    let outcome = outcome?;
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())
