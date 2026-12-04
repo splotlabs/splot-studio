@@ -1106,7 +1106,8 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     assert!(
         compare
             .reference_draft()
-            .is_some_and(|(_, error)| error.contains("Side B"))
+            .is_some_and(|(_, error)| error.contains("Side B")
+                && error.contains("close the comparison and choose both files again"))
     );
     assert_eq!(compare.saved(), saved);
     // B matched its accepted digest, but a preview reported a change after that read.
