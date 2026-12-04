@@ -1417,7 +1417,7 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("grouped.y4m");
         let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n";
-        let first = b"FRAME XNOTE=first\n\x00\x00\x00\x00";
+        let first = b"FRAME XNOTE=one\n\x00\x00\x00\x00";
         let second = b"FRAME XNOTE=second\n\x01\x02\x03\x04";
         let mut bytes = header.to_vec();
         bytes.extend(first);
@@ -1437,10 +1437,22 @@ mod tests {
         let record = reader.proof_pages[0][1];
         assert_eq!((record.offset, record.bytes), (offset, second.len() as u64));
 
-        replace_bytes(&mut reader, offset - 1, &[1])?;
+        // Two short records occupy the same bytes as the first tagged record.
+        let replacement = b"FRAME\nabcdFRAME\nwxyz";
+        assert_eq!(replacement.len(), first.len());
+        replace_bytes(&mut reader, header.len() as u64, replacement)?;
         reader.resume(&|| false)?;
         assert_eq!(reader.read_at(1, &|| false)?[0], [1, 2, 3, 4]);
         reader.verify_record(1, &|| false)?;
+        assert!(matches!(
+            reader.verify_contents(&|| false),
+            Err(Error::Changed)
+        ));
+        let mut edited = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        assert_eq!(edited.frames(), reader.frames() + 1);
+        assert_eq!(edited.read_at(1, &|| false)?[0], [119, 120, 121, 122]);
+        assert_eq!(edited.read_at(2, &|| false)?[0], [1, 2, 3, 4]);
+        drop(edited);
         assert!(matches!(
             reader.verify_record(1, &|| true),
             Err(Error::Cancelled)
@@ -1455,7 +1467,7 @@ mod tests {
         ));
         assert!(reader.proof_pages.is_empty());
         replace_bytes(&mut reader, offset + 12, b"s")?;
-        replace_bytes(&mut reader, offset - 1, &[0])?;
+        replace_bytes(&mut reader, header.len() as u64, first)?;
         reader.resume(&|| false)?;
         reader.verify_record(1, &|| false)?;
         replace_bytes(&mut reader, offset + record.bytes - 1, &[5])?;
