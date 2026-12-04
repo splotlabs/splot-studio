@@ -133,7 +133,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
         },
     )
     .unwrap_or_else(|| unreachable!("the process does not end"));
-    if verified {
+    if verified || request.identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
         assert_eq!(pages, rows);
     }
     (rows, end)

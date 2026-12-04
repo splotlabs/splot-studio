@@ -96,6 +96,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
         .global::<crate::ui::ComparePictures>()
         .set_focus_viewer_available(reference.is_none() && !compare.importing_reference());
     global.set_reference_setup(reference.is_some());
+    global.set_reference_awaits_b(compare.waiting_for_b());
     global.set_reference_importing(compare.importing_reference());
     global.set_reference_selecting_point(compare.selecting_reference_point());
     if reference.is_some() {

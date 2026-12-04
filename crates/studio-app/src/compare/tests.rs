@@ -651,12 +651,26 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
 }
 
 #[test]
-fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
+fn choosing_b_keeps_an_unsubmitted_draft_and_reads_the_selected_av2_pair() {
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("left.ivf", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
+    assert!(compare.reference_draft().is_some() && !compare.importing_reference());
+    compare.cancel_reference();
+    compare.event(a, facts(500, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    assert!(matches!(ready(&compare).setup.a, Reference::Stream(_)));
+}
+
+#[test]
+fn cancelling_the_first_reference_import_keeps_b_for_retry() {
     let mut compare = Compare::default();
     let result = stream("clip.ivf", None);
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     compare.import_reference(false, GrainPolicy::Skip, "");
     assert!(!compare.importing_reference());
+    assert!(compare.reference_draft().is_some());
     let [a, b] = requests(&compare.pick(Side::B, result.clone()));
     assert!(matches!(compare.status(), Status::Reading(_)));
     assert_eq!(compare.saved(), None);
@@ -667,14 +681,15 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
     assert!(!compare.importing_reference());
     assert!(matches!(
         compare.status(),
-        Status::Empty((Some(Reference::External(_)), Some(input))) if *input == result
+        Status::Empty((None, Some(input))) if *input == result
     ));
     assert_eq!(compare.saved(), None);
     assert_eq!(compare.event(b, facts(700, 5, "bb")), []);
-    assert_eq!(compare.notice(), Some("You stopped the reference import."));
+    assert!(compare.reference_draft().is_none());
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
 
     for changed in [true, false] {
-        let [a, b] = requests(&compare.pick(Side::B, result.clone()));
+        let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
         assert!(compare.importing_reference());
         assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
         let confirm = compare.event(b, facts(700, 5, "bb"));
@@ -690,8 +705,8 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
         assert_eq!(compare.event(*request, facts(500, 5, hash)), [Effect::Stop]);
         if changed {
             assert_eq!(
-                failure(&compare),
-                "The reference changed during import. Select it again."
+                compare.reference_draft().map(|(_, error)| error),
+                Some("The reference changed during import. Select it again.")
             );
             assert_eq!(compare.saved(), None);
         } else {
@@ -715,6 +730,25 @@ fn stopping_the_first_reference_read_keeps_both_inputs_for_retry() {
                 ),
                 [Effect::Stop]
             );
+            let failed = failure(&restored).to_owned();
+            for cancel in [false, true] {
+                restored.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+                let [_, b] = requests(&restored.import_reference(false, GrainPolicy::Apply, ""));
+                assert_eq!(failure(&restored), failed);
+                assert_eq!(restored.saved(), saved);
+                assert!(crate::jobs::comparison(&restored).is_some_and(|job| job.can_cancel()));
+                if cancel {
+                    restored.cancel_reference();
+                } else {
+                    restored.event(b, facts(700, 5, "dd"));
+                    assert!(!restored.reading());
+                }
+                assert_eq!(failure(&restored), failed);
+                assert_eq!(restored.saved(), saved);
+            }
+            let [a, _] = requests(&restored.pick(Side::B, stream("replacement.obu", None)));
+            assert_eq!(restored.event(a, facts(500, 5, "cc")), [Effect::Stop]);
+            assert_eq!(failure(&restored), failed);
             assert_eq!(restored.saved(), saved);
         }
     }
@@ -979,6 +1013,51 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         assert!(compare.notice_is_problem());
         assert_eq!(compare.saved(), saved);
         assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
+    }
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "cc"));
+    assert_eq!(compare.event(b, facts(600, 5, "dd")), [Effect::Stop]);
+    assert!(
+        compare
+            .reference_draft()
+            .is_some_and(|(_, error)| error.contains("Side B"))
+    );
+    assert_eq!(compare.saved(), saved);
+    // B matched its accepted digest, but a preview reported a change after that read.
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "cc"));
+    let confirm = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirm.as_slice() else {
+        unreachable!("{confirm:?}")
+    };
+    compare.change_found();
+    assert_eq!(
+        compare.event(sent[0].0, facts(500, 5, "cc")),
+        [Effect::Stop]
+    );
+    assert_eq!(compare.saved(), saved);
+    assert!(
+        compare
+            .reference_draft()
+            .is_some_and(|(_, error)| error.contains("changed"))
+    );
+
+    for signal in [true, false] {
+        let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
+        compare.event(a, facts(500, 5, "aa"));
+        let confirm = compare.event(b, facts(600, 5, "dd"));
+        let [Effect::Read(sent)] = confirm.as_slice() else {
+            unreachable!("{confirm:?}")
+        };
+        if signal {
+            compare.change_found();
+        }
+        assert_eq!(
+            compare.event(sent[0].0, facts(500, 5, "aa")),
+            [Effect::Stop]
+        );
+        assert_eq!(compare.saved() == saved, signal);
     }
 }
 

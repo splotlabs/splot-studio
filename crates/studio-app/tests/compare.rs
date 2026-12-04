@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -1431,12 +1432,12 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.global().get_progress(), "");
 
     operating_points(&mut rig, &scratch);
-    external_reference(&mut rig, &scratch, first_ivf);
+    external_reference(&mut rig, &scratch, &first_ivf);
 }
 
 /// The reference import runs through the compiled Compare workspace and its normal worker routes.
 #[allow(clippy::too_many_lines)]
-fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
+fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
     let path = scratch.media("reference.yuv");
     let mut bytes = Vec::new();
     for frame in 0_u8..5 {
@@ -1462,7 +1463,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
         "full_range": false, "chroma_position": null
     }"#;
 
-    initial_reference_with_result(rig, scratch, &stream, &bytes, layout);
+    initial_reference_with_result(rig, scratch, stream, &bytes, layout);
 
     // Reach Import Reference with the keyboard. Discard actions from other controls.
     let pick = (0..30).find_map(|_| {
@@ -1592,11 +1593,13 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: PathBuf) {
 
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.settle("reference awaiting side B", ANSWER_TIMEOUT, |_| true);
-    assert!(!rig.global().get_reference_setup());
+    assert!(rig.global().get_reference_setup());
     assert_eq!(rig.global().get_a().name, "reference.yuv");
-    stop_initial_reference(rig, &stream);
-    rig.picks.push_back(stream);
-    rig.global().invoke_pick(1);
+    stop_initial_reference(rig, stream);
+    rig.picks.push_back(path.clone());
+    rig.global().invoke_pick_reference();
+    rig.settle("retry the cancelled reference", ANSWER_TIMEOUT, |_| true);
+    rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("external reference");
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
     assert!(
@@ -1732,6 +1735,50 @@ fn initial_reference_with_result(
 ) {
     let path = scratch.media("initial-reference.yuv");
     fs::write(&path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
+    let invalid = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
+    // Choose B while the form is open, before or after submitting the layout.
+    for submit_first in [true, false] {
+        rig.picks.push_back(path.clone());
+        rig.global().invoke_pick_reference();
+        rig.settle("reference form without side B", ANSWER_TIMEOUT, |_| true);
+        enter_raw_reference(rig, &invalid);
+        if submit_first {
+            let submit = submit_raw_reference(rig);
+            rig.inputs.borrow_mut().push(submit);
+            rig.settle(
+                "submitted reference awaiting side B",
+                ANSWER_TIMEOUT,
+                |_| true,
+            );
+        }
+        rig.picks.push_back(stream.to_owned());
+        rig.global().invoke_pick(1);
+        rig.settle(
+            "side B picked with a reference draft",
+            ANSWER_TIMEOUT,
+            |s| !s.comparing(),
+        );
+        if !submit_first {
+            let submit = submit_raw_reference(rig);
+            rig.inputs.borrow_mut().push(submit);
+            rig.settle("the initial stride refusal", ANSWER_TIMEOUT, |s| {
+                !s.comparing()
+            });
+        }
+        assert!(rig.global().get_reference_setup());
+        assert!(rig.global().get_reference_error().contains("stride"));
+        assert!(rig.session.compare().saved().is_none());
+        assert_eq!(
+            submit_raw_reference(rig),
+            Input::ImportReference {
+                raw: true,
+                grain: GrainPolicy::Skip,
+                layout: invalid.clone(),
+            }
+        );
+        rig.global().invoke_close();
+        rig.settle("clear both picks", ANSWER_TIMEOUT, |_| true);
+    }
     rig.picks.push_back(stream.to_owned());
     rig.global().invoke_pick(1);
     rig.settle("side B without a reference", ANSWER_TIMEOUT, |_| true);
@@ -1863,7 +1910,7 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     rig.frame();
     assert!(rig.session.comparing());
     assert_eq!(rig.global().get_state(), CompareState::Reading);
-    assert!(rig.global().get_reference_importing() && !rig.global().get_reference_setup());
+    assert!(rig.global().get_reference_importing() && rig.global().get_reference_setup());
     assert!(
         rig.session
             .investigation_snapshot()
@@ -1883,11 +1930,11 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     });
     assert_eq!(rig.global().get_state(), CompareState::Empty);
     assert!(!rig.global().get_reference_importing());
+    assert!(!rig.global().get_reference_setup());
     assert_eq!(
         rig.global().get_notice(),
         "You stopped the reference import."
     );
-    assert_eq!(rig.global().get_a().name, "reference.yuv");
     assert_eq!(rig.global().get_b().name, "first.ivf");
     assert!(!rig.area().get_available());
 }
@@ -2005,13 +2052,24 @@ fn enter_raw_reference(rig: &Rig, layout: &str) {
 }
 
 fn submit_raw_reference(rig: &Rig) -> Input {
-    for _ in 0..30 {
+    let window = WindowInner::from_pub(rig.window.window());
+    for _ in 0..40 {
         rig.press(Key::Tab);
-        rig.press(" ");
-        for input in rig.inputs.borrow_mut().drain(..) {
-            if matches!(input, Input::ImportReference { .. }) {
-                return input;
-            }
+        let label = window
+            .focus_item
+            .borrow()
+            .upgrade()
+            .and_then(|item| item.accessible_string_property(AccessibleStringProperty::Label));
+        assert_ne!(label.as_deref(), Some("Focus Viewer"));
+        if label.as_deref() == Some("Import") {
+            rig.press(Key::Return);
+            let inputs = std::mem::take(&mut *rig.inputs.borrow_mut());
+            let mut inputs = inputs.into_iter();
+            let submit = inputs
+                .next()
+                .unwrap_or_else(|| unreachable!("Import did not submit"));
+            assert!(inputs.next().is_none());
+            return submit;
         }
     }
     unreachable!("Import must be available by keyboard");
