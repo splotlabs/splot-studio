@@ -358,32 +358,44 @@ fn read_pairs(
                 return Err(cancelled_read());
             }
             let verified = file_a.as_ref().map(|file| &file.file);
-            Some(SourceSide::open(
+            SourceSide::open(
                 source,
                 &request.format,
                 request.native_domains.map(|[a, _]| a),
                 stop,
                 verified,
-            )?)
+            )
+            .map(Some)
         }
-        _ => None,
+        _ => Ok(None),
     };
-    let has_source = source_a.is_some();
+    let has_source = matches!(identity.a.input, DescribeInput::Source { .. });
     let mut hashed_a = if has_source {
         None
     } else {
         file_a.as_mut().map(|file| file.hashed(ended))
     };
     let mut hashed_b = file_b.hashed(ended);
-    let outcome = pairs(
-        request,
-        hashed_a.as_mut(),
-        &mut hashed_b,
-        reference_a.as_mut(),
-        cancelled,
-        source_a,
-        on_pair,
-    )?;
+    let outcome = source_a.and_then(|source_a| {
+        pairs(
+            request,
+            hashed_a.as_mut(),
+            &mut hashed_b,
+            reference_a.as_mut(),
+            cancelled,
+            source_a,
+            on_pair,
+        )
+    });
+    // A setup failure can hide a changed stream. Keep the failure until the digest check.
+    if let Err(error) = &outcome
+        && matches!(
+            error.code,
+            AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
+        )
+    {
+        return outcome;
+    }
     // The bytes after the last measured picture are part of the identity.
     // Before publication, verify the bytes after the last compared picture.
     let digests = if ended() {
@@ -417,6 +429,8 @@ fn read_pairs(
         // Side B must still name the verified stream after the reference hash.
         file_b.unchanged()?;
     }
+    // A setup failure did not complete the pair reader's own input checks.
+    let outcome = outcome?;
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())
