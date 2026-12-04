@@ -1142,7 +1142,26 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
             compare.event(sent[0].0, facts(500, 5, "aa")),
             [Effect::Stop]
         );
-        assert_eq!(compare.saved() == saved, signal);
+        if signal {
+            assert_eq!(compare.saved(), saved);
+        } else {
+            let replaced = compare.saved().and_then(|replaced| replaced.identity);
+            let original = saved.as_ref().and_then(|saved| saved.identity.as_ref());
+            assert!(replaced.as_ref().is_some_and(|replaced| {
+                replaced.b.input
+                    == DescribeInput::Stream {
+                        path: WirePath::Utf8("/media/new.obu".into()),
+                        selection: LayerDecodeSelection::Default,
+                    }
+                    && replaced
+                        .b
+                        .digest
+                        .as_ref()
+                        .map(|digest| digest.sha256.as_str())
+                        == Some("dd".repeat(32).as_str())
+                    && Some(&replaced.a) == original.map(|original| &original.a)
+            }));
+        }
     }
 }
 

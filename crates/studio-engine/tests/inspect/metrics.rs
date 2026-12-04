@@ -45,6 +45,19 @@ pub(super) fn measure_with_proof(
     request: &MetricRequest,
     y4m_header_proof: Option<[u8; 32]>,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    let (id, mut rows, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
+    // The end can discard rows of pages sent before it found a changed file.
+    rows.truncate(usize::try_from(measured)?);
+    assert_eq!(rows.len() as u64, measured);
+    Ok((id, rows, end))
+}
+
+/// Every row of every page sent, the measured count and the end.
+pub(super) fn measure_emitted(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<(u64, Vec<MetricRow>, u64, MetricEnd), Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
         y4m_header_proof,
         request: Box::new(request.clone()),
@@ -61,11 +74,7 @@ pub(super) fn measure_with_proof(
                 assert!(!page.is_empty() && page.len() <= request.rows_per_message());
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end } => {
-                rows.truncate(usize::try_from(measured)?);
-                assert_eq!(rows.len() as u64, measured);
-                return Ok((id, rows, end));
-            }
+            Event::CompareMeasured { measured, end } => return Ok((id, rows, measured, end)),
             other => return Err(format!("{other:?}").into()),
         }
     }

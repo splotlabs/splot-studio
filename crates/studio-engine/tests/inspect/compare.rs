@@ -392,6 +392,9 @@ fn read_until_the_input_closes(
     if stdin.is_some() {
         return Err(io::Error::other("stdout closed before the first event"));
     }
+    if !ended {
+        return Err(io::Error::other("stdout closed before the end of the read"));
+    }
     Ok(())
 }
 

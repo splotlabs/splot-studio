@@ -908,9 +908,10 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
     );
 
     fs::remove_file(&stream)?;
-    let (_, rows, end) =
-        super::super::metrics::measure_with_proof(&mut inspect, &request, Some([0; 32]))?;
-    assert_eq!(rows, []);
+    // A malformed request sends no page, before or after its end.
+    let (_, pages, measured, end) =
+        super::super::metrics::measure_emitted(&mut inspect, &request, Some([0; 32]))?;
+    assert_eq!((pages, measured), (Vec::new(), 0));
     assert_eq!(
         end,
         MetricEnd::Failed {
@@ -925,8 +926,9 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         return Err("Select a raw descriptor.".into());
     };
     layout.frame_bytes = 0;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, []);
+    let (_, pages, measured, end) =
+        super::super::metrics::measure_emitted(&mut inspect, &request, None)?;
+    assert_eq!((pages, measured), (Vec::new(), 0));
     assert_eq!(
         end,
         MetricEnd::Failed {
