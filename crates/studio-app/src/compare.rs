@@ -143,8 +143,6 @@ struct Reading {
     /// The bytes read of each stream and its size, as the engine last sent them.
     progress: [Option<(u64, u64)>; 2],
     codec_revision: Option<String>,
-    /// The user started a new import of an independent reference.
-    reference_import: bool,
     /// Facts the final read of the reference must match.
     reference_before_check: Option<SideFacts>,
     /// The stream whose operating point changed.
@@ -235,11 +233,44 @@ impl<'a> Status<'a> {
     }
 }
 
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Change {
+    Import,
+    ReplaceB,
+    OperatingPoint,
+}
+
+impl Change {
+    /// Only an explicit file pick can replace the accepted bytes on that side.
+    fn refusal(
+        self,
+        side: Side,
+        facts: &SideFacts,
+        revision: &str,
+        accepted: &EvidenceIdentity,
+    ) -> Option<&'static str> {
+        match (self, side) {
+            (Self::OperatingPoint, _) if revision != accepted.codec_revision => {
+                Some("The codec revision changed. Import the reference again.")
+            }
+            (Self::Import | Self::OperatingPoint, Side::B)
+                if facts.digest.is_none() || facts.digest != accepted.b.digest =>
+            {
+                Some("Side B does not match its accepted digest. Choose the file for side B again.")
+            }
+            (Self::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {
+                Some("Side A changed. Import the reference again.")
+            }
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug)]
-enum PendingChange {
-    Import(Option<Box<ComparisonSession>>),
-    ReplaceB(Box<ComparisonSession>),
-    OperatingPoint(Box<ComparisonSession>),
+struct PendingChange {
+    kind: Change,
+    /// Keep the prior state, including a failed restore, until the new read succeeds.
+    previous: Option<Pair>,
 }
 
 /// The Compare workspace's model.
@@ -312,15 +343,11 @@ impl Compare {
     /// What the workspace shows.
     #[must_use]
     pub fn status(&self) -> Status<'_> {
-        if let Some(
-            PendingChange::Import(Some(session))
-            | PendingChange::ReplaceB(session)
-            | PendingChange::OperatingPoint(session),
-        ) = &self.pending_change
-        {
-            return Status::Ready(session);
-        }
-        match &self.pair {
+        let previous = self
+            .pending_change
+            .as_ref()
+            .and_then(|change| change.previous.as_ref());
+        match previous.or(self.pair.as_ref()) {
             None => Status::Empty((self.picked.0.as_ref(), self.picked.1.as_ref())),
             Some(Pair::Saved(setup)) => Status::Reading(setup),
             Some(Pair::Reading(reading)) => Status::Reading(&reading.setup),
@@ -428,7 +455,6 @@ impl Compare {
                 facts: [None, None],
                 progress: [None, None],
                 codec_revision: None,
-                reference_import: false,
                 reference_before_check: None,
                 again: None,
             }),
@@ -446,6 +472,9 @@ impl Compare {
     }
 
     pub(crate) fn set_reference_draft(&mut self, path: Option<WirePath>) {
+        if self.waiting_for_b() {
+            self.picked.0 = None;
+        }
         self.reference_path = path;
         self.reference_error = None;
         self.dirty = true;
@@ -454,18 +483,46 @@ impl Compare {
     /// Whether Studio reads the inputs of a new reference import.
     #[must_use]
     pub fn importing_reference(&self) -> bool {
-        matches!(&self.pair, Some(Pair::Reading(reading)) if reading.reference_import)
+        matches!(self.change(), Some(Change::Import | Change::ReplaceB))
+    }
+
+    /// Whether the user submitted the reference before choosing side B.
+    pub(crate) fn waiting_for_b(&self) -> bool {
+        matches!(self.picked, (Some(Reference::External(_)), None))
     }
 
     /// Whether Studio reads a new operating point for an accepted reference pair.
     #[must_use]
     pub fn selecting_reference_point(&self) -> bool {
-        matches!(self.pending_change, Some(PendingChange::OperatingPoint(_)))
+        self.change() == Some(Change::OperatingPoint)
+    }
+
+    fn change(&self) -> Option<Change> {
+        self.pending_change.as_ref().map(|pending| pending.kind)
+    }
+
+    fn begin_change(&mut self, kind: Change) {
+        let previous = match self.pair.take() {
+            Some(Pair::Checking { session, .. }) => Some(Pair::Ready(session)),
+            stable @ Some(Pair::Ready(_) | Pair::Failed { .. } | Pair::Saved(_)) => stable,
+            _ => None,
+        };
+        if previous.is_none() {
+            self.expected = None;
+        }
+        self.pending_change = Some(PendingChange { kind, previous });
+        self.changed_during_check = false;
     }
 
     pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
         let effects = if self.importing_reference() {
-            self.stop_check()
+            let effects = self.stop_check();
+            // The form closes. Keep its stop message in the workspace.
+            if let Some(message) = self.reference_error.take() {
+                self.notice = Some(message);
+                self.notice_is_check = false;
+            }
+            effects
         } else {
             Vec::new()
         };
@@ -509,43 +566,43 @@ impl Compare {
             grain,
             format,
         });
-        let checking = self.checking();
         let Some(b) = self
             .pair
             .as_ref()
             .map(|pair| pair.setup().b.clone())
             .or_else(|| self.picked.1.take())
         else {
-            return self.set_picks(Some(reference), None);
+            self.picked.0 = Some(reference);
+            self.reference_error = None;
+            self.dirty = true;
+            return Vec::new();
         };
-        let previous = match self.pair.take() {
-            Some(Pair::Ready(session) | Pair::Checking { session, .. }) => Some(session),
-            _ => None,
-        };
-        if checking {
+        self.start_import(reference, b)
+    }
+
+    fn start_import(&mut self, reference: Reference, b: StreamInput) -> Vec<Effect> {
+        if self.checking() {
             self.notice =
                 Some("Studio stopped the recheck of the files to import the reference.".into());
             self.notice_is_check = false;
-            self.changed_during_check = false;
         }
         let mut setup = ComparisonSetup::new(reference, b);
-        if let Some(previous) = &previous {
-            setup.grain = previous.setup.grain;
+        if let Some(previous) = self.pair.as_ref().map(Pair::setup) {
+            setup.grain = previous.grain;
             if let (Reference::External(previous_reference), Reference::External(new_reference)) =
-                (&previous.setup.a, &setup.a)
+                (&previous.a, &setup.a)
                 && previous_reference.path == new_reference.path
             {
-                setup.basis = previous.setup.basis;
+                setup.basis = previous.basis;
             }
         } else {
-            self.picked = (None, None);
-            self.expected = None;
             self.notice = None;
             self.notice_is_check = false;
         }
         self.reference_error = None;
-        self.pending_change = Some(PendingChange::Import(previous));
-        self.read(setup, true)
+        self.picked = (None, None);
+        self.begin_change(Change::Import);
+        self.read(setup)
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
@@ -556,14 +613,25 @@ impl Compare {
         match side {
             Side::A => self.pick_reference(Reference::Stream(input)),
             Side::B => {
-                if let Some(Pair::Ready(previous)) = self.pair.take_if(|pair| {
-                    matches!(pair, Pair::Ready(_))
-                        && matches!(pair.setup().a, Reference::External(_))
-                }) {
-                    let setup = ComparisonSetup::new(previous.setup.a.clone(), input);
+                if self.pair.is_none() && self.reference_path.is_some() {
+                    if let Some(a) = self.picked.0.take() {
+                        return if matches!(a, Reference::External(_)) {
+                            self.start_import(a, input)
+                        } else {
+                            self.read(ComparisonSetup::new(a, input))
+                        };
+                    }
+                    self.picked.1 = Some(input);
+                    self.dirty = true;
+                    return Vec::new();
+                }
+                if let Some(previous) = &self.pair
+                    && matches!(previous.setup().a, Reference::External(_))
+                {
+                    let setup = ComparisonSetup::new(previous.setup().a.clone(), input);
                     self.set_reference_draft(None);
-                    self.pending_change = Some(PendingChange::ReplaceB(previous));
-                    return self.read(setup, true);
+                    self.begin_change(Change::ReplaceB);
+                    return self.read(setup);
                 }
                 let a = self
                     .pair
@@ -611,14 +679,13 @@ impl Compare {
         self.notice = None;
         self.notice_is_check = false;
         self.expected = None;
-        let reference_import = matches!(setup.a, Reference::External(_));
-        self.read(setup, reference_import)
+        self.read(setup)
     }
 
     /// Reads a restored pair, once Compare is shown.
     pub(crate) fn read_saved(&mut self) -> Vec<Effect> {
         match self.pair.take() {
-            Some(Pair::Saved(setup)) => self.read(setup, false),
+            Some(Pair::Saved(setup)) => self.read(setup),
             pair => {
                 self.pair = pair;
                 Vec::new()
@@ -632,7 +699,7 @@ impl Compare {
         requests
     }
 
-    fn read(&mut self, setup: ComparisonSetup, reference_import: bool) -> Vec<Effect> {
+    fn read(&mut self, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
         let inputs = setup
             .describe(Side::A)
@@ -646,7 +713,6 @@ impl Compare {
                     facts: [None, None],
                     progress: [None, None],
                     codec_revision: None,
-                    reference_import,
                     reference_before_check: None,
                     again: None,
                 })));
@@ -692,18 +758,15 @@ impl Compare {
             facts,
             progress: [None, None],
             codec_revision,
-            reference_import: false,
             reference_before_check: None,
             again: Some(side),
         };
-        if matches!(reading.setup.a, Reference::External(_))
-            && let Some(Pair::Ready(session)) = self.pair.take()
-        {
-            self.pending_change = Some(PendingChange::OperatingPoint(session));
-            self.changed_during_check = false;
+        if matches!(reading.setup.a, Reference::External(_)) {
+            self.begin_change(Change::OperatingPoint);
+        } else {
+            self.expected = None;
         }
         self.pair = Some(Pair::Reading(Box::new(reading)));
-        self.expected = None;
         self.notice = None;
         self.notice_is_check = false;
         self.dirty = true;
@@ -749,55 +812,36 @@ impl Compare {
     }
 
     fn reject_read(&mut self, setup: Option<ComparisonSetup>, message: String) -> Vec<Effect> {
-        match self.pending_change.take() {
-            Some(PendingChange::Import(previous)) => {
-                if previous.is_none() {
+        if let Some(change) = self.pending_change.take() {
+            if change.kind == Change::Import {
+                if change.previous.is_none() {
                     self.picked = (None, setup.map(|setup| setup.b));
                 }
-                self.pair = previous.map(Pair::Ready);
                 self.reference_error = Some(message);
-                self.dirty = true;
-            }
-            Some(PendingChange::ReplaceB(previous) | PendingChange::OperatingPoint(previous)) => {
-                self.pair = Some(Pair::Ready(previous));
+            } else {
                 self.notice = Some(message);
                 self.notice_is_check = false;
-                self.dirty = true;
             }
-            None => {
-                if let Some(setup) = setup {
-                    self.pair = Some(Pair::Failed { setup, message });
-                    self.dirty = true;
-                }
-            }
+            self.pair = change.previous;
+        } else if let Some(setup) = setup {
+            self.pair = Some(Pair::Failed { setup, message });
         }
+        self.dirty = true;
         vec![Effect::Stop]
     }
 
     /// The picture views found that a file changed after Studio read it.
     pub(crate) fn change_found(&mut self) {
-        self.changed_during_check |= self.checking() || self.selecting_reference_point();
+        self.changed_during_check |= self.checking() || self.pending_change.is_some();
     }
 
     /// Stops a check, reference import or verified pair's operating-point read.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
-        if matches!(
-            self.pending_change,
-            Some(PendingChange::Import(_) | PendingChange::ReplaceB(_))
-        ) {
+        if self.importing_reference() {
             return self.fail("You stopped the reference import.".into());
         }
         if self.selecting_reference_point() {
             return self.fail("You stopped the read of the selected operating point.".into());
-        }
-        if let Some(Pair::Reading(reading)) = self
-            .pair
-            .take_if(|pair| matches!(pair, Pair::Reading(reading) if reading.reference_import))
-        {
-            self.picked = (Some(reading.setup.a), Some(reading.setup.b));
-            self.notice = Some("You stopped the reference import.".into());
-            self.dirty = true;
-            return vec![Effect::Stop];
         }
         if self.unchecked("You stopped the check.") {
             vec![Effect::Stop]
@@ -859,28 +903,17 @@ impl Compare {
                 codec_revision,
                 facts,
             } => {
-                if let Some(PendingChange::OperatingPoint(previous)) = &self.pending_change {
-                    if previous.codec_revision != codec_revision {
-                        return self.fail(
-                            "The codec revision changed. Import the reference again.".into(),
-                        );
-                    }
+                if let Some(change) = &self.pending_change {
                     if self.changed_during_check {
-                        return self.fail(
-                            "A file changed during the operating-point read. Select it again."
-                                .into(),
-                        );
+                        return self
+                            .fail("A file changed during the read. Select it again.".into());
                     }
-                    if side == Side::B
-                        && (facts.digest.is_none() || facts.digest != previous.b.digest)
+                    if let Some(accepted) = &self.expected
+                        && let Some(reason) =
+                            change.kind.refusal(side, &facts, &codec_revision, accepted)
                     {
-                        return self.fail("Side B changed. Select the file again.".into());
+                        return self.fail(reason.into());
                     }
-                } else if let Some(PendingChange::ReplaceB(previous)) = &self.pending_change
-                    && side == Side::A
-                    && facts.digest != previous.a.digest
-                {
-                    return self.fail("Side A changed. Import the reference again.".into());
                 }
                 if reading.reference_before_check.is_some()
                     && reading.codec_revision.as_ref() != Some(&codec_revision)
@@ -914,7 +947,9 @@ impl Compare {
         }
     }
 
-    /// Reads the reference again after side B. The accepted pair stays active.
+    /// Confirm A against its earlier read after B has been described. Each side describes
+    /// observed bytes. Separate file reads cannot establish an atomic snapshot of two paths.
+    /// A change reported before acceptance invalidates the pending read.
     fn confirm_reference(&mut self, mut reading: Box<Reading>) -> Vec<Effect> {
         let describe = match reading.setup.describe(Side::A) {
             Ok(describe) => describe,
@@ -938,7 +973,7 @@ impl Compare {
                 return Vec::new();
             }
         };
-        if (reading.reference_import || self.selecting_reference_point())
+        if self.pending_change.is_some()
             && reading.reference_before_check.is_none()
             && matches!(reading.facts, [Some(_), Some(_)])
         {
@@ -1029,7 +1064,11 @@ impl Compare {
                     self.notice = job_notice;
                     self.notice_is_check = false;
                 }
-                if matches!(self.pending_change.take(), Some(PendingChange::Import(_))) {
+                if self
+                    .pending_change
+                    .take()
+                    .is_some_and(|change| change.kind == Change::Import)
+                {
                     self.set_reference_draft(None);
                 }
                 // A requested change has a new identity. A dropped job already says what changed.

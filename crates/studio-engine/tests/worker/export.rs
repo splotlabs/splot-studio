@@ -27,6 +27,11 @@ type Answer<T> = Result<T, Box<dyn Error>>;
 const REQUEST: u64 = 51;
 const IVF_8: &[u8] = include_bytes!("../preview/fixtures/syn-frame-sef-families-64x64.ivf");
 const IVF_10: &[u8] = include_bytes!("../preview/fixtures/syn-tlayer2-dependent-10bit.ivf");
+const C01_REFERENCE_LAYOUT_8BIT: &[u8] =
+    include_bytes!("../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf");
+const C01_REFERENCE_LAYOUT_10BIT: &[u8] = include_bytes!(
+    "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-10bit.ivf"
+);
 const MONO: &[u8] = include_bytes!("../preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf");
 const EDGE_422: &[u8] =
     include_bytes!("../preview/fixtures/syn-3frame-padded-filters-422-134x69-10bit-q150.ivf");
@@ -483,24 +488,45 @@ fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
     use studio_domain::compare::{
         Clock, DescribeInput, ExternalReference, RawReferenceLayout, ReferenceFormat,
     };
-
-    const SOURCE: &[u8] = include_bytes!(
-        "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
-    );
     const RATE: Rational = Rational { num: 24, den: 1 };
 
     let dir = tempfile::tempdir()?;
-    for (name, stream, rate) in [
-        ("fixed", SOURCE.to_vec(), Some(RATE)),
-        ("variable", retime_ivf(SOURCE, [0, 1, 3, 4])?, None),
-        ("later", retime_ivf(SOURCE, [1, 2, 3, 4])?, None),
+    for (name, stream, rate, depth, expected) in [
+        (
+            "fixed",
+            C01_REFERENCE_LAYOUT_8BIT.to_vec(),
+            Some(RATE),
+            8,
+            74,
+        ),
+        (
+            "variable",
+            retime_ivf(C01_REFERENCE_LAYOUT_8BIT, [0, 1, 3, 4])?,
+            None,
+            8,
+            74,
+        ),
+        (
+            "later",
+            retime_ivf(C01_REFERENCE_LAYOUT_8BIT, [1, 2, 3, 4])?,
+            None,
+            8,
+            74,
+        ),
+        (
+            "ten-bit",
+            C01_REFERENCE_LAYOUT_10BIT.to_vec(),
+            Some(RATE),
+            10,
+            296,
+        ),
     ] {
         let source = input(dir.path(), &format!("{name}.ivf"), &stream)?;
         let samples = dir.path().join(format!("{name}.yuv"));
         let description = dir.path().join(format!("{name}.json"));
         let mut export = request(
             &source,
-            8,
+            depth,
             ChromaLayout::Yuv420,
             raw(&samples, &description),
         )?;
@@ -549,7 +575,7 @@ fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
             }
         );
 
-        read_exported_reference_sample(reference, facts.fingerprint, digest)?;
+        read_exported_reference_sample(reference, facts.fingerprint, digest, expected)?;
     }
     Ok(())
 }
@@ -558,6 +584,7 @@ fn read_exported_reference_sample(
     reference: studio_domain::compare::ExternalReference,
     fingerprint: studio_domain::job::SourceFingerprint,
     digest: studio_domain::analysis::SourceDigest,
+    expected: u16,
 ) -> TestResult {
     use studio_domain::compare::PairedOutput;
     use studio_domain::preview::{PictureTarget, SamplePlane, SamplePoint};
@@ -597,11 +624,11 @@ fn read_exported_reference_sample(
         matches!(
             answer.body,
             Event::CompareSample {
-                a: Some(74),
+                a: Some(sample),
                 b: None,
                 difference: None,
                 ..
-            }
+            } if sample == expected
         ),
         "{:?}",
         answer.body
