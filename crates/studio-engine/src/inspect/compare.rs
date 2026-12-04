@@ -78,7 +78,9 @@ pub(super) fn read_facts(
 
 pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
     let code = match error {
-        reference::Error::Path | reference::Error::Ordinal(_) => AnalysisFailure::InvalidRequest,
+        reference::Error::Path
+        | reference::Error::Ordinal(_)
+        | reference::Error::MeasurementLayout => AnalysisFailure::InvalidRequest,
         reference::Error::Changed => AnalysisFailure::SourceChanged,
         reference::Error::Cancelled => AnalysisFailure::Cancelled,
         reference::Error::Read(_) | reference::Error::FileType => AnalysisFailure::Io,

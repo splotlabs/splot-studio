@@ -49,6 +49,8 @@ pub(crate) enum Error {
     Y4m(#[from] splot_encode::y4m::Y4mError),
     #[error("{0}")]
     Layout(&'static str),
+    #[error("The reference layout changed. Read the comparison again.")]
+    MeasurementLayout,
     #[error("The reference file changed. Read the comparison again.")]
     Changed,
     #[error("Studio stopped the reference read.")]
@@ -344,14 +346,6 @@ fn raw(
         }
     }
     Ok((domain, geometry, layout.frame_rate, size))
-}
-
-/// Validates the descriptor and returns its sample domain without opening the file.
-pub(crate) fn raw_domain(
-    layout: &RawReferenceLayout,
-    grain: GrainPolicy,
-) -> Result<SampleDomain, Error> {
-    raw(layout, grain).map(|(domain, _, _, _)| domain)
 }
 
 /// Whether the layout meets the same requirements used when Studio imports it.
@@ -720,7 +714,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
     ) -> Result<Self, Error> {
-        Self::open_indexed(reference, expected, cancelled, progress, None)
+        Self::open_indexed(reference, expected, cancelled, progress, None, |_| true)
     }
 
     pub(crate) fn open_for_measurement(
@@ -728,6 +722,7 @@ impl Reader {
         expected: (SourceFingerprint, &SourceDigest),
         cancelled: &dyn Fn() -> bool,
         ordinals: &mut dyn Iterator<Item = u64>,
+        accepts_layout: impl Fn(SampleDomain) -> bool,
     ) -> Result<Self, Error> {
         Self::open_indexed(
             reference,
@@ -735,6 +730,7 @@ impl Reader {
             cancelled,
             &mut |_, _| {},
             Some(ordinals),
+            accepts_layout,
         )
     }
 
@@ -744,6 +740,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
+        accepts_layout: impl Fn(SampleDomain) -> bool,
     ) -> Result<Self, Error> {
         if cancelled() {
             return Err(Error::Cancelled);
@@ -754,7 +751,13 @@ impl Reader {
         }
         // An invalid descriptor cannot be evidence of a change in the file.
         let raw_layout = match &reference.format {
-            ReferenceFormat::Raw(layout) => Some(raw(layout, reference.grain)?),
+            ReferenceFormat::Raw(layout) => {
+                let parsed = raw(layout, reference.grain)?;
+                if !accepts_layout(parsed.0) {
+                    return Err(Error::MeasurementLayout);
+                }
+                Some(parsed)
+            }
             ReferenceFormat::Y4m => None,
         };
         let mut file = source::open_verified(&path).map_err(|error| {
@@ -788,6 +791,15 @@ impl Reader {
         let parsed: Result<_, Error> = (|| {
             let (domain, geometry, rate) = match raw_layout {
                 Some((domain, geometry, rate, _)) => (domain, geometry, rate),
+                None if selected.is_some() => {
+                    // Stop at the header newline. The payload buffer is still empty.
+                    let mut header = BufReader::with_capacity(1, buffer.get_mut());
+                    let parsed = y4m(&mut header, reference.grain)?;
+                    if !accepts_layout(parsed.0) {
+                        return Err(Error::MeasurementLayout);
+                    }
+                    parsed
+                }
                 None => y4m(&mut buffer, reference.grain)?,
             };
             let (records, frames) = RecordIndex::build(
@@ -801,6 +813,14 @@ impl Reader {
             )?;
             Ok((domain, geometry, records, rate, frames))
         })();
+        if matches!(parsed, Err(Error::MeasurementLayout)) {
+            if cancelled() {
+                return Err(Error::Cancelled);
+            }
+            source::still_verified(&path, &id, fingerprint, &file, stamp)
+                .map_err(|_| Error::Changed)?;
+            return Err(Error::MeasurementLayout);
+        }
         let rest = if parsed.is_err() && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
             io::copy(&mut buffer, &mut io::sink()).map(|_| ())
@@ -1556,6 +1576,7 @@ mod tests {
             expected,
             &|| false,
             &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
+            |_| true,
         )?;
         let RecordIndex::Selected(records) = &reader.records else {
             return Err("Expected selected records.".into());
@@ -1635,10 +1656,20 @@ mod tests {
             facts.fingerprint,
             facts.digest.as_ref().ok_or("Expected a digest.")?,
         );
-        let mut reader =
-            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
-        let mut unchanged =
-            Reader::open_for_measurement(&reference, expected, &|| false, &mut [1, 2].into_iter())?;
+        let mut reader = Reader::open_for_measurement(
+            &reference,
+            expected,
+            &|| false,
+            &mut [1, 2].into_iter(),
+            |_| true,
+        )?;
+        let mut unchanged = Reader::open_for_measurement(
+            &reference,
+            expected,
+            &|| false,
+            &mut [1, 2].into_iter(),
+            |_| true,
+        )?;
         assert_eq!(
             unchanged.read_measurement_at(1, &|| false)?[0],
             [5, 6, 7, 8]
@@ -1883,6 +1914,7 @@ mod tests {
                     (facts.fingerprint, digest),
                     &|| false,
                     &mut std::iter::once(0),
+                    |_| true,
                 ),
                 Err(Error::Changed)
             ));

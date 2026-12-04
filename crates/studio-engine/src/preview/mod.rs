@@ -611,7 +611,9 @@ impl Stopped {
             reference::Error::Cancelled => return Self::Superseded,
             reference::Error::Changed => PictureFailure::SourceChanged,
             reference::Error::Ordinal(_) => PictureFailure::OutOfRange,
-            reference::Error::Path => PictureFailure::InvalidRequest,
+            reference::Error::Path | reference::Error::MeasurementLayout => {
+                PictureFailure::InvalidRequest
+            }
             reference::Error::Layout(_)
             | reference::Error::Y4m(_)
             | reference::Error::Sample(_) => PictureFailure::Unsupported,
