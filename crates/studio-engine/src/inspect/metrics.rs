@@ -333,9 +333,6 @@ fn run(
             )
         })
         .transpose();
-    if let Err(error @ reference::Error::Ordinal(_)) = &reference_a {
-        return Err(reference_refusal(error));
-    }
     let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
     let mut hashed_b = file_b.hashed(ended);
     let outcome = match &mut reference_a {

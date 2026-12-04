@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 use studio_domain::compare::metrics::{
-    MAX_METRIC_ROWS_PER_MESSAGE, MetricRange, Psnr, Scope, Scores, scope,
+    MAX_METRIC_ROWS_PER_MESSAGE, MetricRange, PairRun, Psnr, Scope, Scores, scope,
 };
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, Reference, SideFacts, StreamInput,
@@ -737,6 +737,72 @@ fn structural_measurements_check_both_reference_sample_domains() -> TestResult {
         assert_eq!(inputs_verified, verified);
         assert!(matches!(end, MetricEnd::Failed { code, .. } if code == expected));
     }
+    Ok(())
+}
+
+/// A request for reference ordinal 4 of a four-frame reference passes the
+/// shape checks. The reference refuses it, then side B still gets its digest check.
+fn out_of_range_reference_request(b: &Path) -> Result<MetricRequest, Box<dyn Error>> {
+    let session = reference_session(&b.with_file_name("reference.y4m"), b)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.runs = vec![PairRun {
+        a: 4,
+        b: 0,
+        count: 1,
+    }];
+    request.coverage.pairs = 1;
+    request.validate()?;
+    Ok(request)
+}
+
+/// Writes other content with the size and the modification time of the comparison.
+fn change_side_b(request: &MetricRequest, b: &Path) -> TestResult {
+    let modified = fs::metadata(b)?.modified()?;
+    let mut bytes = fs::read(b)?;
+    *bytes.last_mut().ok_or("Expected a stream.")? ^= 1;
+    fs::write(b, bytes)?;
+    File::options()
+        .write(true)
+        .open(b)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(b)?),
+        request.identity.b.fingerprint
+    );
+    Ok(())
+}
+
+#[test]
+fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let request = out_of_range_reference_request(&b.path)?;
+    let measure_once = || {
+        measure(
+            &request,
+            None,
+            &|| false,
+            &|| false,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        )
+        .ok_or("The process ended early.")
+    };
+    let (rows, end, verified) = measure_once()?;
+    assert_eq!(rows, []);
+    assert!(!verified);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::InvalidRequest),
+        "{end:?}"
+    );
+
+    change_side_b(&request, &b.path)?;
+    let (rows, end, verified) = measure_once()?;
+    assert_eq!(rows, []);
+    assert!(!verified);
+    assert!(
+        matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
+        "{end:?}"
+    );
     Ok(())
 }
 
