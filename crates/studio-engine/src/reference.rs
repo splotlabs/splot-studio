@@ -353,7 +353,8 @@ pub(crate) fn supports_raw_layout(layout: &RawReferenceLayout) -> bool {
     raw(layout, GrainPolicy::Skip).is_ok()
 }
 
-fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
+/// Returns the chroma siting of the C and XYSCSS tags. Only one tag of the pair can declare it.
+fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<Option<Y4mChromaSiting>, Error> {
     // Y4mReader prefers C. Omit C from this parse to read the XYSCSS declaration.
     let mut extension = line
         .strip_suffix(b"\n")
@@ -365,16 +366,14 @@ fn check_y4m_extension(line: &[u8], header: &Y4mHeader) -> Result<(), Error> {
     extension.push(b'\n');
     let parsed = Y4mReader::new_for_samples(extension.as_slice())?;
     let alternative = parsed.header();
-    if (header.format, header.bit_depth, header.chroma_siting)
-        != (
-            alternative.format,
-            alternative.bit_depth,
-            alternative.chroma_siting,
-        )
-    {
-        return Err(Error::Layout("The Y4M C and XYSCSS tags disagree."));
+    let disagree = || Error::Layout("The Y4M C and XYSCSS tags disagree.");
+    if (header.format, header.bit_depth) != (alternative.format, alternative.bit_depth) {
+        return Err(disagree());
     }
-    Ok(())
+    match (header.chroma_siting, alternative.chroma_siting) {
+        (Some(color), Some(extended)) if color != extended => Err(disagree()),
+        (color, extended) => Ok(color.or(extended)),
+    }
 }
 
 // Include the whole-file identity so a proof from another description cannot
@@ -436,11 +435,12 @@ fn y4m(
             "Declare the chroma layout and bit depth in the Y4M header.",
         ));
     }
+    let mut chroma_siting = header.chroma_siting;
     if color
         .zip(extended)
         .is_some_and(|(c, x)| !c.eq_ignore_ascii_case(x))
     {
-        check_y4m_extension(&line, header)?;
+        chroma_siting = check_y4m_extension(&line, header)?;
     }
     if header.interlace != 'p' {
         return Err(Error::Layout(
@@ -459,7 +459,7 @@ fn y4m(
             "Use FULL or LIMITED in the Y4M XCOLORRANGE tag.",
         ));
     }
-    let chroma_position = match header.chroma_siting {
+    let chroma_position = match chroma_siting {
         Some(Y4mChromaSiting::Mpeg2) => Some(ChromaSamplePosition::Left as u32),
         Some(Y4mChromaSiting::Jpeg) => Some(ChromaSamplePosition::Center as u32),
         None => None,
@@ -1301,7 +1301,7 @@ mod tests {
             "W2 H2 F24:1 It C420",
             "W2 H2 F24:1 Ip C420 C444",
             "W2 H2 F24:1 Ip C420 XYSCSS=420P10",
-            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420P8",
+            "W2 H2 F24:1 Ip C420jpeg XYSCSS=420P10",
             "W2 H2 F24:1 Ip C420jpeg XYSCSS=420MPEG2",
             "W2 H2 F24:1 Ip C420 XYSCSS=422P8",
             "W2 H2 F24:1 Ip A8:9 C420",
@@ -1326,6 +1326,9 @@ mod tests {
         for (tags, position) in [
             ("C420jpeg XYSCSS=420JPEG", Some((1, 1))),
             ("XYSCSS=420JPEG", Some((1, 1))),
+            // Only one tag of the pair declares a position.
+            ("C420jpeg XYSCSS=420P8", Some((1, 1))),
+            ("C420 XYSCSS=420MPEG2", Some((0, 0))),
             ("C420mpeg2", Some((0, 0))),
             ("C420", None),
             ("A0:0 C420 XYSCSS=420P8", None),
