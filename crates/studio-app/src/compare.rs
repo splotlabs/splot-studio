@@ -552,15 +552,20 @@ impl Compare {
         };
         let format = if raw {
             const MAX_LAYOUT_BYTES: usize = 8192;
-            if layout.len() > MAX_LAYOUT_BYTES {
-                self.reference_error = Some("The layout exceeds 8192 bytes.".into());
-                self.dirty = true;
-                return Vec::new();
-            }
-            match serde_json::from_str(layout) {
+            let parsed = if layout.len() > MAX_LAYOUT_BYTES {
+                Err("The layout exceeds 8192 bytes.".to_owned())
+            } else {
+                serde_json::from_str(layout)
+                    .map_err(|error| format!("Correct the raw layout JSON. {error}"))
+            };
+            match parsed {
                 Ok(layout) => ReferenceFormat::Raw(layout),
-                Err(error) => {
-                    self.reference_error = Some(format!("Correct the raw layout JSON. {error}"));
+                Err(message) => {
+                    // A later B pick must not import the layout that this one replaced.
+                    if self.waiting_for_b() {
+                        self.picked.0 = None;
+                    }
+                    self.reference_error = Some(message);
                     self.dirty = true;
                     return Vec::new();
                 }

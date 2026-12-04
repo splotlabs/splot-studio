@@ -664,6 +664,35 @@ fn choosing_b_keeps_an_unsubmitted_draft_and_reads_the_selected_av2_pair() {
 }
 
 #[test]
+fn a_refused_layout_leaves_no_earlier_layout_for_the_b_pick() {
+    let layout = include_str!("../../../../tests/fixtures/c01-reference-layout/layout-8bit.json");
+    for refused in ["{", &" ".repeat(8193)] {
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.yuv".into())));
+        assert_eq!(
+            compare.import_reference(true, GrainPolicy::Skip, layout),
+            []
+        );
+        assert!(compare.waiting_for_b());
+        assert_eq!(
+            compare.import_reference(true, GrainPolicy::Skip, refused),
+            []
+        );
+        assert!(!compare.waiting_for_b());
+        assert!(
+            compare
+                .reference_draft()
+                .is_some_and(|(_, error)| !error.is_empty())
+        );
+        assert_eq!(compare.pick(Side::B, stream("clip.obu", None)), []);
+        assert!(!compare.importing_reference());
+        // The B pick waits for a layout that Studio accepts.
+        let [_, _] = requests(&compare.import_reference(true, GrainPolicy::Skip, layout));
+        assert!(compare.importing_reference());
+    }
+}
+
+#[test]
 fn cancelling_the_first_reference_import_keeps_b_for_retry() {
     let mut compare = Compare::default();
     let result = stream("clip.ivf", None);
