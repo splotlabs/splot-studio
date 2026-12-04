@@ -52,12 +52,14 @@ pub(super) fn measure_with_proof(
     Ok((id, rows, end))
 }
 
-/// Every row of every page sent, the measured count and the end.
+/// The request id, every row of every page sent, the measured count and the end.
+type Emitted = (u64, Vec<MetricRow>, u64, MetricEnd);
+
 pub(super) fn measure_emitted(
     inspect: &mut Inspect,
     request: &MetricRequest,
     y4m_header_proof: Option<[u8; 32]>,
-) -> Result<(u64, Vec<MetricRow>, u64, MetricEnd), Box<dyn Error>> {
+) -> Result<Emitted, Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
         y4m_header_proof,
         request: Box::new(request.clone()),
