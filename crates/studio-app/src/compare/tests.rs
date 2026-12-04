@@ -1166,6 +1166,64 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     }
 }
 
+/// The import of a new reference finds a changed side B. A new pick of side B
+/// keeps the reference draft, and the draft needs its own Import.
+#[test]
+fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("old.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirmation = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirmation.as_slice() else {
+        unreachable!("{confirmation:?}");
+    };
+    compare.event(sent[0].0, facts(500, 5, "aa"));
+    let accepted_a = compare
+        .saved()
+        .and_then(|saved| saved.identity)
+        .map(|identity| identity.a);
+    assert!(accepted_a.is_some());
+
+    let draft = WirePath::Utf8("/media/new.yuv".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "cc"));
+    assert_eq!(compare.event(b, facts(600, 5, "dd")), [Effect::Stop]);
+    assert!(
+        compare
+            .reference_draft()
+            .is_some_and(|(_, error)| error.contains("Side B"))
+    );
+
+    let [a, b] = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
+    assert!(compare.replacing_b());
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirmation = compare.event(b, facts(600, 5, "ee"));
+    let [Effect::Read(sent)] = confirmation.as_slice() else {
+        unreachable!("{confirmation:?}");
+    };
+    assert_eq!(
+        compare.event(sent[0].0, facts(500, 5, "aa")),
+        [Effect::Stop]
+    );
+    // Side B is replaced. Side A is still the accepted reference, not the draft.
+    let identity = compare.saved().and_then(|saved| saved.identity);
+    assert_eq!(
+        identity.as_ref().map(|identity| &identity.a),
+        accepted_a.as_ref()
+    );
+    assert_eq!(
+        identity.and_then(|identity| identity.b.digest.map(|digest| digest.sha256)),
+        Some("ee".repeat(32))
+    );
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert!(compare.importing_reference() && !compare.replacing_b());
+}
+
 /// The declared operating points and output counts of the AV2 conformance fixture
 /// `syn-msdo-ops-random-access.obu` (`studio-engine/tests/preview/fixtures`):
 /// 12 pictures at the stream default, 6 at global set 0, point 1. No Studio

@@ -648,7 +648,8 @@ impl Compare {
                     && matches!(previous.setup().a, Reference::External(_))
                 {
                     let setup = ComparisonSetup::new(previous.setup().a.clone(), input);
-                    self.set_reference_draft(None);
+                    // An open reference draft stays for its own Import. Its error was about the old B.
+                    self.reference_error = None;
                     self.begin_change(Change::ReplaceB);
                     return self.read(setup);
                 }
