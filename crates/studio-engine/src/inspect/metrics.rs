@@ -371,23 +371,7 @@ fn read_pairs(
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
-    let mut reference_a = reference
-        .map(|(input, digest)| {
-            reference::Reader::open_for_measurement(
-                input,
-                (identity.a.fingerprint, digest),
-                y4m_header_proof,
-                cancelled,
-                &mut request.pairs().map(|(a, _)| a),
-                |domain| {
-                    PictureFormat::of(&domain) == request.format
-                        && request
-                            .native_domains
-                            .is_none_or(|[expected, _]| domain == expected)
-                },
-            )
-        })
-        .transpose();
+    let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
     if let Err(error @ reference::Error::Ordinal(_)) = &reference_a {
         return Err(reference_refusal(error));
     }
@@ -479,6 +463,33 @@ fn read_pairs(
     } else {
         outcome
     })
+}
+
+/// Verifies the reference before reading the first pair. Keep the reader
+/// open until the stream's unread bytes have been checked too.
+fn open_reference(
+    request: &MetricRequest,
+    reference: Option<(reference::Input, &SourceDigest)>,
+    y4m_header_proof: Option<[u8; 32]>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<reference::Reader>, reference::Error> {
+    reference
+        .map(|(input, digest)| {
+            reference::Reader::open_for_measurement(
+                input,
+                (request.identity.a.fingerprint, digest),
+                y4m_header_proof,
+                cancelled,
+                &mut request.pairs().map(|(a, _)| a),
+                |domain| {
+                    PictureFormat::of(&domain) == request.format
+                        && request
+                            .native_domains
+                            .is_none_or(|[expected, _]| domain == expected)
+                },
+            )
+        })
+        .transpose()
 }
 
 /// Reject malformed reference requests before opening either file.
