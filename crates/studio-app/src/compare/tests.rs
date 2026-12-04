@@ -1010,6 +1010,57 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
 }
 
 #[test]
+fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("clip.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirm = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirm.as_slice() else {
+        unreachable!("{confirm:?}");
+    };
+    compare.event(sent[0].0, facts(500, 5, "aa"));
+    let saved = compare.saved();
+    assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
+
+    for (replace_b, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut restored = Compare::restored(saved.clone());
+        let [restore_a, _] = requests(&restored.read_saved());
+        let change = if replace_b {
+            restored.pick(Side::B, stream("new.obu", None))
+        } else {
+            restored.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+            restored.import_reference(false, GrainPolicy::Skip, "")
+        };
+        let [a, _] = requests(&change);
+        assert_eq!(restored.saved(), saved);
+        let effects = if stop {
+            restored.stop_check()
+        } else {
+            restored.event(
+                a,
+                Event::CompareFailed {
+                    code: AnalysisFailure::Unsupported,
+                    message: "The file is truncated.".into(),
+                },
+            )
+        };
+        assert_eq!(effects, [Effect::Stop]);
+        assert!(!restored.reading());
+        assert!(matches!(restored.status(), Status::Reading(_)));
+        assert_eq!(restored.saved(), saved);
+        // The worker of the interrupted restore has stopped.
+        assert_eq!(restored.event(restore_a, facts(500, 5, "aa")), []);
+        // Studio reads the restored pair again.
+        let [a, b] = requests(&restored.read_saved());
+        restored.event(a, facts(500, 5, "aa"));
+        assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+        assert_eq!(restored.saved(), saved);
+    }
+}
+
+#[test]
 fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     let mut compare = Compare::default();
     compare.pick(Side::B, stream("old.obu", None));

@@ -511,6 +511,10 @@ impl Compare {
     fn begin_change(&mut self, kind: Change) {
         let previous = match self.pair.take() {
             Some(Pair::Checking { session, .. }) => Some(Pair::Ready(session)),
+            // The change lets the restore's worker go. A failed change reads the restore again.
+            Some(Pair::Reading(reading)) if self.expected.is_some() => {
+                Some(Pair::Saved(reading.setup))
+            }
             stable @ Some(Pair::Ready(_) | Pair::Failed { .. } | Pair::Saved(_)) => stable,
             _ => None,
         };
