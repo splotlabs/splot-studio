@@ -733,6 +733,19 @@ impl Input {
     }
 }
 
+/// The error of a failed open at `path`. Windows does not open a directory,
+/// so the handle check after an open cannot find that one replaced the file.
+fn open_error(path: &Path, expected: bool, error: io::Error) -> Error {
+    let nonregular = std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file());
+    if expected && (nonregular || error.kind() == io::ErrorKind::NotFound) {
+        Error::Changed
+    } else if nonregular {
+        Error::FileType
+    } else {
+        Error::Read(error)
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -813,13 +826,8 @@ impl Reader {
         if let Some(parsed) = &raw_layout {
             check_layout(parsed.0)?;
         }
-        let mut file = source::open_verified(&path).map_err(|error| {
-            if expected.is_some() && error.kind() == io::ErrorKind::NotFound {
-                Error::Changed
-            } else {
-                Error::Read(error)
-            }
-        })?;
+        let mut file = source::open_verified(&path)
+            .map_err(|error| open_error(&path, expected.is_some(), error))?;
         let metadata = file.metadata()?;
         if !metadata.is_file() {
             return Err(expected.map_or(Error::FileType, |_| Error::Changed));
@@ -961,13 +969,8 @@ impl Reader {
             return Err(Error::Cancelled);
         }
         if self.file.is_none() {
-            let file = source::open_verified(&self.path).map_err(|error| {
-                if error.kind() == io::ErrorKind::NotFound {
-                    Error::Changed
-                } else {
-                    Error::Read(error)
-                }
-            })?;
+            let file = source::open_verified(&self.path)
+                .map_err(|error| open_error(&self.path, true, error))?;
             if FileId::of_file(&file, &self.path)? != self.id {
                 return Err(Error::Changed);
             }
@@ -1953,22 +1956,56 @@ mod tests {
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)
         ));
+        // Unix opens a directory and checks the handle. Windows refuses the open.
+        std::fs::create_dir(&path)?;
+        assert!(matches!(
+            Reader::open(&reference, None, &|| false, &mut |_, _| {}),
+            Err(Error::FileType)
+        ));
+        assert!(matches!(
+            Reader::open_for_measurement(
+                Input::new(&reference)?,
+                (facts.fingerprint, digest),
+                None,
+                &|| false,
+                &mut std::iter::once(0),
+                |_| true,
+            ),
+            Err(Error::Changed)
+        ));
+        std::fs::remove_dir(&path)?;
+
+        // Unix refuses to open a socket, as Windows refuses a directory. An
+        // accepted reference that a socket replaced changed, also while the
+        // preview handle is closed.
         #[cfg(unix)]
         {
-            std::fs::create_dir(&path)?;
+            let other = directory.path().join("other.y4m");
+            std::fs::write(
+                &other,
+                b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+            )?;
+            let mut reader = Reader::open(
+                &ExternalReference {
+                    path: WirePath::from_path(&other),
+                    ..reference.clone()
+                },
+                None,
+                &|| false,
+                &mut |_, _| {},
+            )?;
+            reader.release();
+            std::fs::remove_file(&other)?;
+            let _other = std::os::unix::net::UnixListener::bind(&other)?;
+            assert!(matches!(reader.resume(&|| false), Err(Error::Changed)));
+
+            let _socket = std::os::unix::net::UnixListener::bind(&path)?;
             assert!(matches!(
                 Reader::open(&reference, None, &|| false, &mut |_, _| {}),
                 Err(Error::FileType)
             ));
             assert!(matches!(
-                Reader::open_for_measurement(
-                    Input::new(&reference)?,
-                    (facts.fingerprint, digest),
-                    None,
-                    &|| false,
-                    &mut std::iter::once(0),
-                    |_| true,
-                ),
+                Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
                 Err(Error::Changed)
             ));
         }
