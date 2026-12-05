@@ -1228,18 +1228,22 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     );
 
     // The same for a new side B: the report may be about the side B that
-    // the read discards. Side A is read again in the second round.
+    // the read discards. Side A is read again in the second round. Each
+    // case starts from the original side B.
     for signal in [true, false] {
+        let mut compare = imported_reference_pair();
+        let original = compare.saved().and_then(|original| original.identity);
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
-        compare.event(a, facts(500, 5, "cc"));
+        compare.event(a, facts(500, 5, "aa"));
         let second = compare.event(b, facts(600, 5, "dd"));
         if signal {
             compare.change_found();
         }
         assert_eq!(
-            confirm(&mut compare, &second, facts(500, 5, "cc")),
+            confirm(&mut compare, &second, facts(500, 5, "aa")),
             [Effect::Stop]
         );
+        assert_eq!(compare.outcome(), None);
         let replaced = compare.saved().and_then(|replaced| replaced.identity);
         assert!(replaced.as_ref().is_some_and(|replaced| {
             replaced.b.input
@@ -1253,7 +1257,7 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
                     .as_ref()
                     .map(|digest| digest.sha256.as_str())
                     == Some("dd".repeat(32).as_str())
-                && Some(&replaced.a) == imported.as_ref().map(|imported| &imported.a)
+                && Some(&replaced.a) == original.as_ref().map(|original| &original.a)
         }));
     }
 }
