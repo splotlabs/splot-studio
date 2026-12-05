@@ -1060,8 +1060,8 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
     }
 }
 
-#[test]
-fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
+/// A pair of an imported Y4M reference and `old.obu` that Studio accepted.
+fn imported_reference_pair() -> Compare {
     let mut compare = Compare::default();
     compare.pick(Side::B, stream("old.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
@@ -1072,44 +1072,14 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         unreachable!("{confirmation:?}");
     };
     compare.event(sent[0].0, facts(500, 5, "aa"));
+    compare
+}
+
+#[test]
+fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
+    let mut compare = imported_reference_pair();
     let saved = compare.saved();
     assert!(saved.is_some());
-    for ending in ["refused", "interrupted", "stopped"] {
-        let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
-        assert_eq!(compare.saved(), saved);
-        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
-        assert!(line.as_ref().is_some_and(|line| line.detail
-            == "Reading the new file for side B. Studio keeps the reference on side A."
-            && line.name == "reference.y4m and new.obu"
-            && line.state == "Running"));
-        assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
-        compare.event(a, facts(500, 5, "aa"));
-        let notice = match ending {
-            "interrupted" => {
-                compare.interrupted("The worker exited.");
-                "The engine stopped before it read the new side B. The worker exited."
-            }
-            "stopped" => {
-                compare.stop_check();
-                "You stopped the read of the new side B."
-            }
-            _ => {
-                compare.event(
-                    b,
-                    Event::CompareFailed {
-                        code: AnalysisFailure::Unsupported,
-                        message: "Invalid stream.".into(),
-                    },
-                );
-                "Studio cannot read side B. Invalid stream."
-            }
-        };
-        assert!(!compare.reading());
-        assert!(compare.notice_is_problem());
-        assert_eq!(compare.notice(), Some(notice));
-        assert_eq!(compare.saved(), saved);
-        assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
-    }
     compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     compare.event(a, facts(500, 5, "cc"));
@@ -1175,8 +1145,52 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
             }));
         }
     }
+}
+
+/// Each end of a side-B replacement names the read of the new side B. The
+/// accepted pair stays.
+#[test]
+fn an_ended_side_b_replacement_names_the_new_side_b() {
+    let mut compare = imported_reference_pair();
+    let saved = compare.saved();
+    assert!(saved.is_some());
+    for ending in ["refused", "interrupted", "stopped"] {
+        let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
+        assert_eq!(compare.saved(), saved);
+        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+        assert!(line.as_ref().is_some_and(|line| line.detail
+            == "Reading the new file for side B. Studio keeps the reference on side A."
+            && line.name == "reference.y4m and new.obu"
+            && line.state == "Running"));
+        assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
+        compare.event(a, facts(500, 5, "aa"));
+        let notice = match ending {
+            "interrupted" => {
+                compare.interrupted("The worker exited.");
+                "The engine stopped before it read the new side B. The worker exited."
+            }
+            "stopped" => {
+                compare.stop_check();
+                "You stopped the read of the new side B."
+            }
+            _ => {
+                compare.event(
+                    b,
+                    Event::CompareFailed {
+                        code: AnalysisFailure::Unsupported,
+                        message: "Invalid stream.".into(),
+                    },
+                );
+                "Studio cannot read side B. Invalid stream."
+            }
+        };
+        assert!(!compare.reading());
+        assert!(compare.notice_is_problem());
+        assert_eq!(compare.notice(), Some(notice));
+        assert_eq!(compare.saved(), saved);
+        assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
+    }
     // Side A keeps its digest, but its second read does not match its first.
-    let replaced = compare.saved();
     let [a, b] = requests(&compare.pick(Side::B, stream("other.obu", None)));
     compare.event(a, facts(500, 5, "aa"));
     let confirm = compare.event(b, facts(600, 5, "ee"));
@@ -1187,7 +1201,7 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         compare.event(sent[0].0, facts(500, 6, "aa")),
         [Effect::Stop]
     );
-    assert_eq!(compare.saved(), replaced);
+    assert_eq!(compare.saved(), saved);
     assert_eq!(
         compare.notice(),
         Some("Side A changed. Import the reference again.")
