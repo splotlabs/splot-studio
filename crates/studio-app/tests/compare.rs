@@ -48,8 +48,8 @@ use studio_app::{
 use studio_app::{journal, present};
 use studio_domain::compare::metrics::StructuralMetric;
 use studio_domain::compare::{
-    AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
-    DomainProperty, Position, Side,
+    AlignmentBasis, AlignmentRefusal, ComparisonSession, Compatibility, ConfigComparison,
+    DomainMismatch, DomainProperty, Position, Side,
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{BuildIdentity, Event};
@@ -1602,8 +1602,9 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("external reference");
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
-    assert!(
-        rig.session().alignment().is_err(),
+    assert_eq!(
+        rig.session().alignment(),
+        Err(AlignmentRefusal::NoTimestamps(Side::A)),
         "raw frame rate was not declared"
     );
     assert!(!rig.global().get_a_actions().can_analyze);

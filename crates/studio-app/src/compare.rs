@@ -38,6 +38,9 @@ pub mod pictures;
 use operation::{Operation, Round, Rounds};
 pub use operation::{OperationKind, Running};
 
+/// The longest raw reference layout, as JSON, that Studio accepts.
+pub(crate) const MAX_LAYOUT_BYTES: usize = 8192;
+
 /// The comparison the journal records.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedComparison {
@@ -437,9 +440,8 @@ impl Compare {
             return Vec::new();
         };
         let format = if raw {
-            const MAX_LAYOUT_BYTES: usize = 8192;
             let parsed = if layout.len() > MAX_LAYOUT_BYTES {
-                Err("The layout exceeds 8192 bytes.".to_owned())
+                Err(format!("The layout exceeds {MAX_LAYOUT_BYTES} bytes."))
             } else {
                 serde_json::from_str(layout)
                     .map_err(|error| format!("Correct the raw layout JSON. {error}"))
