@@ -1717,7 +1717,10 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     let now = Instant::now();
     let selection = Input::OperatingPoint(Side::B, 0);
     rig.session.compare_input(selection.clone(), now);
-    assert!(rig.session.compare().selecting_reference_point());
+    assert_eq!(
+        rig.session.compare().running().map(|read| read.kind),
+        Some(OperationKind::OperatingPoint(Side::B))
+    );
     let pending = rig.session.investigation_snapshot();
     assert_eq!(pending.view.comparison, old.view.comparison);
     assert_eq!(pending.first_difference, old.first_difference);
@@ -1737,7 +1740,7 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
         rig.session.investigation_snapshot().first_difference,
         old.first_difference
     );
-    assert!(!rig.session.compare().selecting_reference_point());
+    assert!(rig.session.compare().running().is_none());
 
     // Keep the worker's real terminal reply until the new selection is accepted.
     rig.session.find_first_difference();
@@ -1755,7 +1758,10 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
         rig.session.deliver(route, delivery, now);
     };
     rig.session.compare_input(selection, now);
-    assert!(rig.session.compare().selecting_reference_point());
+    assert_eq!(
+        rig.session.compare().running().map(|read| read.kind),
+        Some(OperationKind::OperatingPoint(Side::B))
+    );
     rig.compared("the newly accepted operating point");
     let accepted = rig.session.investigation_snapshot();
     assert_ne!(accepted.view.comparison, old.view.comparison);

@@ -14,7 +14,7 @@ use slint::private_unstable_api::re_exports::{
     AccessibleStringProperty, FocusReason, ItemRc, WindowInner,
 };
 use studio_app::compare::pictures::Input as ComparePictureInput;
-use studio_app::compare::{Input as CompareInput, Status};
+use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
 use studio_app::preview::{Dirty, Input as PreviewInput};
@@ -224,7 +224,10 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
     let [input]: [CompareInput; 1] = inputs.take().try_into().unwrap_or_else(|_| unreachable!());
     rig.session.compare_input(input, now);
     rig.settle("the reference import", ANSWER_TIMEOUT, |session| {
-        !session.compare().importing_reference()
+        !matches!(
+            session.compare().running().map(|read| read.kind),
+            Some(OperationKind::Import | OperationKind::ReplaceB)
+        )
     });
     rig.pick(Side::B, &av2);
     rig.compared("the canonical external reference and AV2 pair");
