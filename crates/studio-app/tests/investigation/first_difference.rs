@@ -13,13 +13,14 @@ use slint::language::ColorScheme;
 use slint::private_unstable_api::re_exports::{
     AccessibleStringProperty, FocusReason, ItemRc, WindowInner,
 };
+use studio_app::analysis::BlockOverlayInput;
 use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
 use studio_app::preview::{Dirty, Input as PreviewInput};
 use studio_app::session::Route;
-use studio_app::{ComparePictures, Comparison, FirstDifference, Palette};
+use studio_app::{BlockOverlay, ComparePictures, Comparison, FirstDifference, Palette};
 use studio_domain::compare::metrics::Coverage;
 use studio_domain::compare::scan::{Mismatch, ScanOutcome, ScanResult};
 use studio_domain::compare::{Position, Side};
@@ -96,6 +97,31 @@ fn button(root: &ItemRc, label: &str) -> Option<ItemRc> {
         child = item.next_sibling();
     }
     None
+}
+
+/// The visible item with the accessible `label`, after the window is drawn.
+fn accessible_text(rig: &Rig, label: &str) -> Option<ItemRc> {
+    let native = rig.window.window();
+    let size = native.size();
+    let width = size.width as usize;
+    native.request_redraw();
+    rig.platform.draw_if_needed(|renderer| {
+        let mut pixels = vec![slint::Rgb8Pixel::default(); width * size.height as usize];
+        renderer.render(&mut pixels, width);
+    });
+    button(
+        &ItemRc::new_root(WindowInner::from_pub(native).component()),
+        label,
+    )
+}
+
+/// Runs the animations of the window long enough for a smooth scroll to
+/// end. A thumbnail that decodes keeps its own animation running.
+fn settle_scroll() {
+    for _ in 0..40 {
+        slint::platform::update_timers_and_animations();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
 }
 
 fn accessible_button(rig: &Rig, label: &str) -> ItemRc {
@@ -418,6 +444,18 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     let view = rig.session.compare_pictures().saved_view();
     snapshot(rig, vector, "compare");
     check_narrow_toolbar(rig);
+    analyze_owning_block(rig, inputs, vector);
+    snapshot(rig, vector, "analyze");
+
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    assert_eq!(rig.session.compare_pictures().saved_view(), view);
+    selected_sample(rig, vector);
+}
+
+/// Opens side B of the mismatch in Analyze. The owning block and the exact
+/// sample of the mismatch are selected, in the verified file.
+fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
     rig.session.preview_input(PreviewInput::Resized {
@@ -457,7 +495,81 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
         rig.window.global::<FirstDifference>().get_details().handoff,
         "First difference · Side B, Output 3 (index 2) · Y (17, 9)"
     );
-    snapshot(rig, vector, "analyze");
+}
+
+/// Jumps to Analyze again after Back. The overlay mode is still set and the
+/// block evidence is cached, and the jump still selects the owning block.
+fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    let view = rig.session.compare_pictures().saved_view();
+    analyze_owning_block(rig, inputs, vector);
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    assert_eq!(rig.session.compare_pictures().saved_view(), view);
+    selected_sample(rig, vector);
+}
+
+/// Stops the block capture of a jump to Analyze before its evidence arrives.
+/// The sample stays selected, no block is selected, the stop is said in the
+/// visible and accessible status, and Back restores the Compare view.
+fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    selected_sample(rig, vector);
+    let view = rig.session.compare_pictures().saved_view();
+    send(rig, inputs, Action::AnalyzeB);
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(256, 128),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    // The first block evidence answers the capture of the jump. The capture
+    // is still pending when the user stops it.
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        let evidence = matches!(route, Route::Inspect(_))
+            && matches!(&delivery, Delivery::Event(envelope)
+                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
+        if evidence {
+            rig.session.block_overlay_input(BlockOverlayInput::Stop);
+        }
+        rig.session.deliver(route, delivery, Instant::now());
+        if evidence {
+            break;
+        }
+    }
+    let b = (vector.a + 1).to_string();
+    rig.settle(
+        "the sample without block evidence",
+        ANSWER_TIMEOUT,
+        |session| session.preview().view().viewer.sample_copy == b,
+    );
+    assert_eq!(rig.output(), Some(2));
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    assert_eq!(rig.session.analysis().selected_block_rect(), None);
+    render(rig);
+    let stopped = "Block capture stopped.";
+    assert_eq!(rig.window.global::<BlockOverlay>().get_status(), stopped);
+    // The status is in the Summary inspector below the sample. The wheel
+    // scrolls the inspector until the status is on screen.
+    let native = rig.window.window();
+    let status = (0..30).find_map(|_| {
+        let shown = accessible_text(rig, stopped);
+        if shown.is_none() {
+            native.dispatch_event(WindowEvent::PointerScrolled {
+                position: slint::LogicalPosition::new(785.0, 330.0),
+                delta_x: 0.0,
+                delta_y: -60.0,
+            });
+            settle_scroll();
+        }
+        shown
+    });
+    let status = status.unwrap_or_else(|| unreachable!("The stop status is not on screen"));
+    assert!(status.geometry().size.width > 0.0 && status.geometry().size.height > 0.0);
+    assert_eq!(
+        rig.window.global::<FirstDifference>().get_details().handoff,
+        "First difference · Side B, Output 3 (index 2) · Y (17, 9)"
+    );
 
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
@@ -646,7 +758,10 @@ pub(super) fn exercise(
         });
         render(&rig);
         let result = scan_result(&rig, &vector);
+        stopped_block_capture(&mut rig, &action, &vector);
+        // The jump after the stopped capture, then a second jump after Back.
         navigate(&mut rig, &action, &vector);
+        jump_again(&mut rig, &action, &vector);
         save_and_reopen(&mut rig, &folder, &raw, &result, &vector);
         rig.press(Key::Escape);
     }
