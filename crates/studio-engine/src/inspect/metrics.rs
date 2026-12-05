@@ -635,7 +635,8 @@ impl VerifiedFile {
         let (file, metadata) =
             source::open_accepted(&path, identity.fingerprint, source::open_verified)
                 .map_err(|error| accepted(side, "open", error))?;
-        let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
+        let id = FileId::of_file(&file, &path)
+            .map_err(|error| accepted(side, "identify", source::accepted_error(error)))?;
         let verified = Self {
             side,
             file,
