@@ -1970,6 +1970,63 @@ mod tests {
         Ok(())
     }
 
+    /// An error after both sides are held gives way to a change of an opened
+    /// reference. A reference that did not open keeps the error.
+    #[cfg(unix)]
+    #[test]
+    fn an_error_after_both_reads_gives_way_to_a_changed_open_reference()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::PairedOutput;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let a = PairedOutput {
+            target: y4m_reference_target(&path, None)?,
+            ordinal: 0,
+        };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        let sides = [Some(a.clone()), None];
+        let error = || {
+            Stopped::unavailable(
+                PictureFailure::OutOfRange,
+                "Side B: The sample coordinate is outside the visible plane.",
+            )
+        };
+        let kept = |stopped: &Stopped| {
+            matches!(stopped, Stopped::Unavailable(PictureFailure::OutOfRange, message)
+                if message.starts_with("Side B: "))
+        };
+        assert!(kept(&previews.unless_changed(&sides, error())));
+        let opened = open(
+            &mut previews.targets,
+            &mut previews.cache,
+            &a.target,
+            &context,
+        );
+        assert!(opened.is_ok());
+        assert!(kept(&previews.unless_changed(&sides, error())));
+        std::fs::remove_file(&path)?;
+        let changed = previews.unless_changed(&sides, error());
+        assert!(
+            matches!(&changed, Stopped::Unavailable(PictureFailure::SourceChanged, message)
+                if message.starts_with("Side A: ")),
+            "{changed:?}"
+        );
+        assert!(matches!(
+            previews.unless_changed(&sides, Stopped::Superseded),
+            Stopped::Superseded
+        ));
+        Ok(())
+    }
+
     /// A progressive Y4M reference without `XCOLORRANGE` has no RGB picture.
     /// The AV2 stream of side B still renders, at both depths.
     #[test]
