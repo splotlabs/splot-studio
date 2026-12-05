@@ -443,7 +443,11 @@ impl Compare {
         grain: GrainPolicy,
         layout: &str,
     ) -> Vec<Effect> {
-        let Some(path) = self.reference_path.clone().filter(|_| !self.locked()) else {
+        let setup_locked = self
+            .running
+            .as_ref()
+            .is_some_and(|operation| operation.kind.locks_reference_setup());
+        let Some(path) = self.reference_path.clone().filter(|_| !setup_locked) else {
             return Vec::new();
         };
         let format = if raw {

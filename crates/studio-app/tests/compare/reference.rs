@@ -541,7 +541,7 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     assert!(rig.session.comparing());
     assert_eq!(rig.global().get_state(), CompareState::Reading);
     assert_eq!(rig.global().get_stop_label(), "Stop Import");
-    assert!(rig.global().get_pair_locked() && rig.global().get_reference_setup());
+    assert!(rig.global().get_setup_locked() && rig.global().get_reference_setup());
     assert!(
         rig.session
             .investigation_snapshot()

@@ -28,6 +28,14 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
+    /// Whether the reference setup waits until the read ends. An import
+    /// over a new pair that is not read yet would lose its side A when the
+    /// import fails.
+    #[must_use]
+    pub const fn locks_reference_setup(self) -> bool {
+        self.replaces_accepted() || matches!(self, Self::NewPair)
+    }
+
     /// Whether Studio starts the read without an action of the user. Such a
     /// read keeps the end message of the read that the user started.
     #[must_use]

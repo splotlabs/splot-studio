@@ -2066,3 +2066,25 @@ fn an_import_waits_for_an_operating_point_read_of_a_stream_pair() {
     assert_eq!(compare.saved(), saved);
     assert_eq!(compare.reference_draft(), Some((&draft, "")));
 }
+
+/// An import waits while a new pair is read: a failed import would lose the
+/// side A that the user picked.
+#[test]
+fn an_import_waits_for_the_read_of_a_new_pair() {
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("left.ivf", None));
+    let draft = WirePath::Utf8("/media/reference.y4m".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
+    assert_eq!(compare.import_reference(false, GrainPolicy::Skip, ""), []);
+    assert_eq!(compare.kind(), Some(OperationKind::NewPair));
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    compare.event(a, facts(500, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    let accepted = ready(&compare).clone();
+    // After the read, the import starts. A failed import keeps the new pair.
+    let [_, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert_eq!(compare.kind(), Some(OperationKind::Import));
+    assert_eq!(compare.interrupted("The worker exited."), [Effect::Stop]);
+    assert_eq!(ready(&compare), &accepted);
+}
