@@ -255,7 +255,7 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
     );
     side_b_read_keeps_the_focus_of_the_setup(rig);
     let invalid_layout = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
-    let submit = reference_draft_after_focus(rig, &invalid_layout);
+    let submit = submit_reference_draft_by_keyboard(rig, &invalid_layout);
     let _ = rig.session.compare_input(submit, Instant::now());
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
@@ -718,8 +718,8 @@ fn changed_reference_during_import(
     rig.settle("cancelled reference setup", ANSWER_TIMEOUT, |_| true);
 }
 
-/// Enters the raw layout and submits the form with the keyboard.
-fn reference_draft_after_focus(rig: &Rig, layout: &str) -> Input {
+/// Submits the reference draft with the keyboard while Focus Viewer is unavailable.
+fn submit_reference_draft_by_keyboard(rig: &Rig, layout: &str) -> Input {
     assert!(rig.global().get_reference_setup() && rig.area().get_available());
     assert!(!rig.area().get_focus_viewer());
     assert!(!rig.area().get_focus_viewer_available());

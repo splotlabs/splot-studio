@@ -31,6 +31,7 @@
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::blocks::BlockId;
+use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 use studio_domain::trace::TraceRequest;
 
 use crate::analysis::{Analysis, SavedBlock};
@@ -105,32 +106,42 @@ pub enum Target {
         /// What was selected when the bookmark was made.
         element: String,
     },
+    /// A native sample in a verified first-difference result.
+    Mismatch {
+        /// The decoded stream name. For display only.
+        name: String,
+        /// The result and the exact comparison policy that produced it.
+        result: Box<ScanResult>,
+    },
 }
 
 impl Target {
     /// The file name and the description. For display only.
     #[must_use]
-    pub const fn labels(&self) -> (&String, &String) {
+    pub fn labels(&self) -> (&str, Option<&str>) {
         match self {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
-                (name, element)
+                (name, Some(element))
             }
+            Self::Mismatch { name, .. } => (name, None),
         }
     }
 
-    pub(crate) const fn labels_mut(&mut self) -> (&mut String, &mut String) {
+    pub(crate) const fn labels_mut(&mut self) -> (&mut String, Option<&mut String>) {
         match self {
             Self::Stream { name, element, .. } | Self::Decision { name, element, .. } => {
-                (name, element)
+                (name, Some(element))
             }
+            Self::Mismatch { name, .. } => (name, None),
         }
     }
 
-    /// The SHA-256 of the file that the target names.
+    /// The SHA-256 of a target that names one file.
     #[must_use]
-    pub const fn digest(&self) -> &SourceDigest {
+    pub const fn digest(&self) -> Option<&SourceDigest> {
         match self {
-            Self::Stream { digest, .. } | Self::Decision { digest, .. } => digest,
+            Self::Stream { digest, .. } | Self::Decision { digest, .. } => Some(digest),
+            Self::Mismatch { .. } => None,
         }
     }
 
@@ -138,7 +149,7 @@ impl Target {
     #[must_use]
     pub fn decision(&self) -> Option<crate::decisions::Place> {
         match *self {
-            Self::Stream { .. } => None,
+            Self::Stream { .. } | Self::Mismatch { .. } => None,
             Self::Decision {
                 coding,
                 superblock,
@@ -152,6 +163,17 @@ impl Target {
             }),
         }
     }
+}
+
+pub(crate) fn mismatch_location(result: &ScanResult) -> String {
+    let ScanOutcome::FirstMismatch { sample } = result.outcome else {
+        return String::new();
+    };
+    let point = sample.point;
+    format!(
+        "Output {} \u{b7} {:?} ({}, {})",
+        sample.output_b, point.plane, point.x, point.y
+    )
 }
 
 /// A place the user marked, with the note the user wrote for it.
@@ -179,6 +201,12 @@ impl Record {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.notes.is_empty() && self.bookmarks.is_empty()
+    }
+
+    pub(crate) fn has_mismatch_bookmark(&self) -> bool {
+        self.bookmarks
+            .iter()
+            .any(|bookmark| matches!(bookmark.target, Target::Mismatch { .. }))
     }
 }
 
@@ -238,7 +266,7 @@ pub fn trace_of(decisions: &crate::decisions::Decisions, target: &Target) -> boo
 pub enum Input {
     /// The notes, as edited.
     Notes(String),
-    /// Bookmark the selection of the shown document.
+    /// Bookmark the selection in Analyze or the verified mismatch in Compare.
     Add,
     /// Remove the bookmark at this index.
     Remove(usize),

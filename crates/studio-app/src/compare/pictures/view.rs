@@ -272,7 +272,11 @@ impl Pictures {
         let point = self.sample.as_ref()?.point;
         let shown = self.shown.as_ref()?;
         let (view, frame, size) = shown.geometry()?;
-        if point.plane != super::plane(shown.key.surface) {
+        // The pictures of the previous row stay on screen while the
+        // selected row decodes. The sample is not on them.
+        if point.plane != super::plane(shown.key.surface)
+            || Some(shown.key.position) != self.position()
+        {
             return None;
         }
         let (origin, visible) = match view {

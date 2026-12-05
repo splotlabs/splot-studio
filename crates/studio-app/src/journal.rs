@@ -41,8 +41,8 @@
 //! Version 21 removes retired third-party decode checks from completed job reports.
 //! Version 22 adds structural quality policies and measurements to Compare
 //! and experiments. It also adds them to earlier measurements.
-//! Version 23 adds external reference inputs. Studio writes version 22
-//! when the journal has no external references.
+//! Version 23 adds external reference inputs. Version 24 adds first-difference
+//! bookmarks. Studio writes version 22 unless the data requires a newer format.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -100,9 +100,10 @@ use crate::workspace::Workspace;
 
 const PRE_REFERENCE_VERSION: u32 = 22;
 const EXTERNAL_REFERENCE_VERSION: u32 = 23;
+const MISMATCH_BOOKMARK_VERSION: u32 = 24;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
+pub const VERSION: u32 = MISMATCH_BOOKMARK_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -151,7 +152,9 @@ impl Journal {
     }
 
     fn write_version(&self) -> u32 {
-        if self.has_external_reference() {
+        if self.view.investigation.has_mismatch_bookmark() {
+            MISMATCH_BOOKMARK_VERSION
+        } else if self.has_external_reference() {
             EXTERNAL_REFERENCE_VERSION
         } else {
             PRE_REFERENCE_VERSION

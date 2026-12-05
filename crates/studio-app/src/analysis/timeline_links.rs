@@ -263,6 +263,8 @@ impl Analysis {
                 | Input::EvidencePick(_)
                 | Input::EvidenceMove(_)
                 | Input::FindingStep(_)
+                | Input::TimelineSelect(_)
+                | Input::TimelineStep(_)
         );
         if selects {
             self.cancel_timeline_location(at);

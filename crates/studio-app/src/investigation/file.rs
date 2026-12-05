@@ -42,6 +42,7 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
+use studio_domain::compare::scan::{ScanOutcome, ScanResult};
 use studio_domain::compare::{
     DescribeInput, EncodeProvenance, ExternalReference, Reference, ReferenceFormat, StreamInput,
 };
@@ -58,6 +59,7 @@ use crate::recovery::{self, RestoredView};
 
 const PRE_REFERENCE_VERSION: u32 = 9;
 const EXTERNAL_REFERENCE_VERSION: u32 = 10;
+const FIRST_DIFFERENCE_VERSION: u32 = 11;
 
 /// The newest investigation file format this build reads. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
@@ -70,8 +72,9 @@ const EXTERNAL_REFERENCE_VERSION: u32 = 10;
 /// the published file of an encode job: its size, modification time,
 /// native identity and digest. Format 9 adds structural quality policies
 /// and measurements to Compare and experiments. Format 10 adds external
-/// reference inputs. Studio writes format 9 without those inputs.
-pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
+/// reference inputs. Format 11 adds first-difference results and bookmarks.
+/// Studio writes format 9 unless the data requires a newer format.
+pub const VERSION: u32 = FIRST_DIFFERENCE_VERSION;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -195,6 +198,8 @@ struct InvestigationFile {
     /// The folder the file was saved in.
     root: WirePath,
     view: JournalView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_difference: Option<Box<ScanResult>>,
 }
 
 /// What a save writes.
@@ -204,6 +209,8 @@ pub struct Snapshot {
     pub view: JournalView,
     /// The Splot revision of the engine, when it has answered.
     pub codec_revision: Option<String>,
+    /// The first-difference result and its comparison policy.
+    pub first_difference: Option<Box<ScanResult>>,
 }
 
 /// An opened investigation file.
@@ -214,6 +221,8 @@ pub struct Loaded {
     pub view: RestoredView,
     /// The Splot revision of the engine that saved the file.
     pub codec_revision: Option<String>,
+    /// The first-difference result and its comparison policy.
+    pub first_difference: Option<Box<ScanResult>>,
     /// The documents and comparisons left out by the path policy.
     pub refused: usize,
     /// The files found under the folder of the investigation file.
@@ -241,6 +250,7 @@ pub fn save(
     let Snapshot {
         mut view,
         codec_revision,
+        first_difference,
     } = snapshot;
     let shown = view
         .documents
@@ -260,7 +270,9 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if view.has_external_reference() {
+        version: if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
+            FIRST_DIFFERENCE_VERSION
+        } else if view.has_external_reference() {
             EXTERNAL_REFERENCE_VERSION
         } else {
             PRE_REFERENCE_VERSION
@@ -269,6 +281,7 @@ pub fn save(
         codec_revision,
         root: WirePath::from_path(root),
         view,
+        first_difference,
     };
     // The same limits as an open, so a saved file always opens.
     check(&file)?;
@@ -462,7 +475,9 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
         *note = clean(note, MAX_BOOKMARK_NOTE, false);
         let (name, element) = target.labels_mut();
         *name = clean(name, MAX_LABEL, false);
-        *element = clean(element, MAX_LABEL, false);
+        if let Some(element) = element {
+            *element = clean(element, MAX_LABEL, false);
+        }
     }
 
     let saved_root = file.root.to_path_buf().ok().filter(|p| plain_local(p));
@@ -521,6 +536,16 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
             refused += 1;
         }
     }
+    for mark in &mut view.investigation.bookmarks {
+        if let Target::Mismatch { result, .. } = &mut mark.target {
+            settle_scan(result, &mut places);
+        }
+    }
+    if let Some(result) = &mut file.first_difference
+        && (view.comparison.is_none() || !settle_scan(result, &mut places))
+    {
+        file.first_difference = None;
+    }
     if let Some(experiment) = &mut view.experiment
         && !settle_experiment(experiment, &mut places)
     {
@@ -530,6 +555,7 @@ pub(super) fn parse(bytes: &[u8], root: &Path) -> Result<Loaded, FileError> {
     Ok(Loaded {
         relocated: places.relocated,
         view: recovery::view(&file.view),
+        first_difference: file.first_difference,
         codec_revision: file
             .codec_revision
             .map(|revision| clean(&revision, MAX_REVISION, false)),
@@ -597,6 +623,13 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
     if version < EXTERNAL_REFERENCE_VERSION && file.view.has_external_reference() {
         return Err(FileError::Limit(
             "an external reference in a format that has none",
+        ));
+    }
+    if version < FIRST_DIFFERENCE_VERSION
+        && (file.first_difference.is_some() || file.view.investigation.has_mismatch_bookmark())
+    {
+        return Err(FileError::Limit(
+            "a first-difference result or bookmark in a format that has none",
         ));
     }
     Ok(())
@@ -674,13 +707,19 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     }
     for Bookmark { note, target } in &record.bookmarks {
         let (name, element) = target.labels();
-        if long(note, MAX_BOOKMARK_NOTE) || long(name, MAX_LABEL) || long(element, MAX_LABEL) {
+        if long(note, MAX_BOOKMARK_NOTE)
+            || long(name, MAX_LABEL)
+            || element.is_some_and(|text| long(text, MAX_LABEL))
+        {
             return Err(FileError::Limit("a bookmark text that is too long"));
         }
-        if !digest(target.digest()) {
+        if target.digest().is_some_and(|value| !digest(value)) {
             return Err(malformed());
         }
         check_target(target)?;
+        if let Target::Mismatch { result, .. } = target {
+            check_scan(result)?;
+        }
     }
     // The same limit as a layout that the user enters to import a reference.
     let layout_fits = |reference: &ExternalReference| match &reference.format {
@@ -691,41 +730,57 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
     if !view.external_references().all(layout_fits) {
         return Err(FileError::Limit("a raw reference layout that is too long"));
     }
-    if let Some(saved) = &view.comparison {
-        let streams = match &saved.setup.a {
-            Reference::Stream(a) => vec![a, &saved.setup.b],
-            Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
-        };
-        for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
-            if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
-                return Err(FileError::Limit("too many encoder options"));
-            }
-            // The Compare workspace shows these texts before it reads a file.
-            let shown = (&job.codec, &job.requested.values, &job.effective);
-            if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
-                return Err(FileError::Limit(
-                    "an encoder setting text that Studio cannot show",
-                ));
-            }
-        }
-        if saved
-            .position
-            .is_some_and(|position| position.a.is_none() && position.b.is_none())
-        {
+    if let Some(result) = &file.first_difference {
+        if view.comparison.is_none() {
             return Err(FileError::Limit(
-                "a comparison position that names no picture",
+                "a first-difference result without a comparison",
             ));
         }
-        let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
-        if revision.is_some_and(|text| long(text, MAX_REVISION)) {
-            return Err(FileError::Limit("a version text that is too long"));
-        }
+        check_scan(result)?;
+    }
+    if let Some(saved) = &view.comparison {
+        check_comparison(saved, &long)?;
     }
     if let Some(saved) = &view.metrics {
         check_metrics(saved, &long, &digest, &malformed)?;
     }
     if let Some(experiment) = &view.experiment {
         check_experiment(experiment, &long, &digest, &malformed)?;
+    }
+    Ok(())
+}
+
+fn check_comparison(
+    saved: &crate::compare::SavedComparison,
+    long: &dyn Fn(&str, usize) -> bool,
+) -> Result<(), FileError> {
+    let streams = match &saved.setup.a {
+        Reference::Stream(a) => vec![a, &saved.setup.b],
+        Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
+    };
+    for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
+        if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
+            return Err(FileError::Limit("too many encoder options"));
+        }
+        // The Compare workspace shows these texts before it reads a file.
+        let shown = (&job.codec, &job.requested.values, &job.effective);
+        if !serde_json::to_value(shown).is_ok_and(|value| plain_text(&value)) {
+            return Err(FileError::Limit(
+                "an encoder setting text that Studio cannot show",
+            ));
+        }
+    }
+    if saved
+        .position
+        .is_some_and(|position| position.a.is_none() && position.b.is_none())
+    {
+        return Err(FileError::Limit(
+            "a comparison position that names no picture",
+        ));
+    }
+    let revision = saved.identity.as_ref().map(|i| i.codec_revision.as_str());
+    if revision.is_some_and(|text| long(text, MAX_REVISION)) {
+        return Err(FileError::Limit("a version text that is too long"));
     }
     Ok(())
 }
@@ -854,8 +909,37 @@ fn check_target(target: &Target) -> Result<(), FileError> {
                 "a block bookmark with a value outside its limits",
             ))
         }
+        Target::Mismatch { result, .. }
+            if !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }) =>
+        {
+            Err(FileError::Limit(
+                "a first-difference bookmark without a mismatch",
+            ))
+        }
         _ => Ok(()),
     }
+}
+
+fn check_scan(result: &ScanResult) -> Result<(), FileError> {
+    let revision = &result.identity.codec_revision;
+    if !result.is_valid() || clean(revision, MAX_REVISION, false) != *revision {
+        return Err(FileError::Limit(
+            "a first-difference result that is not valid",
+        ));
+    }
+    Ok(())
+}
+
+/// The comparison controls which files Studio reads. These paths only
+/// identify evidence, so a relocation does not count them again.
+fn settle_scan(result: &mut ScanResult, places: &mut Places<'_>) -> bool {
+    let found = places.relocated;
+    let identity = &mut result.identity;
+    let named = [&mut identity.a.input, &mut identity.b.input]
+        .into_iter()
+        .all(|input| places.settle(input_path(input)));
+    places.relocated = found;
+    named
 }
 
 /// The limits of a saved measurement, with the text and digest rules of [`check`].

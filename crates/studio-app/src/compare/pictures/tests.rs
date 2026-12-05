@@ -1344,3 +1344,26 @@ fn a_changed_file_as_a_side_refusal_is_a_wrong_answer() {
     pictures.pictures(without_side_a(&request));
     assert_eq!(view(&pictures).stage, Stage::Picture);
 }
+
+#[test]
+fn the_sample_marker_waits_for_the_picture_of_its_row() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    assert!(pictures.rows() > 1);
+    let row = Position {
+        a: Some(1),
+        b: Some(1),
+    };
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 32,
+        y: 24,
+    };
+    let effects = pictures.select_mismatch_sample(row, point, true);
+    assert_eq!(pictures.position(), Some(row));
+    // Row 0 is still on screen. The marker of row 1 is not drawn on it.
+    assert_eq!(view(&pictures).marker, None);
+    show(&mut pictures, &effects);
+    assert!(view(&pictures).marker.is_some());
+}

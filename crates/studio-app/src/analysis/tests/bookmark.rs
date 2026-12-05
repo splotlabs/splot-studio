@@ -562,3 +562,80 @@ fn a_compared_output_of_another_file_waits_for_its_read() {
     }
     assert_eq!(started, 1);
 }
+
+#[test]
+fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
+    use studio_domain::timeline::{
+        TimelineClock, TimelineFileBytes, TimelinePage, TimelineSelection, TimelineView,
+    };
+
+    let explicit = TimelineTarget::Output { index: 1 };
+    for input in [Input::TimelineSelect(explicit), Input::TimelineStep(1)] {
+        let (mut analysis, engine) = opened(40);
+        let build = analysis.open_output(
+            Path::new("/media/clip.obu"),
+            Origin::File,
+            compared(summary(40).fingerprint),
+        );
+        let [build] = build.as_slice() else {
+            unreachable!("Expected the index build, got {build:?}");
+        };
+        let scan = build.request_id;
+        let range = analysis.input(Input::TimelineRange {
+            view: TimelineView::Output,
+            first: 1,
+            limit: 16,
+            buckets: 0,
+        });
+        let _ = analysis.event(
+            range[0].request_id,
+            Event::AnalysisTimeline {
+                document: 1,
+                scan,
+                page: Box::new(TimelinePage {
+                    decode_selection: studio_domain::layers::LayerDecodeSelection::Default,
+                    view: TimelineView::Output,
+                    first: 1,
+                    total: 2,
+                    outputs: 2,
+                    complete: false,
+                    verified: false,
+                    clock: TimelineClock::Unavailable,
+                    file_bytes: TimelineFileBytes {
+                        file: 360,
+                        obu: 0,
+                        assigned_obu: 0,
+                        unassigned_obu: 0,
+                        framing: 0,
+                        unclassified: 360,
+                    },
+                    bytes: None,
+                    rate: None,
+                    buckets: Vec::new(),
+                }),
+            },
+        );
+        let locate = analysis.input(input);
+        assert!(matches!(
+            commands(&locate)[..],
+            [Command::AnalysisTimelineLocate { target, .. }] if *target == explicit
+        ));
+
+        let mut finished = timeline_finished();
+        if let Event::AnalysisIdentityScanned { summary, .. } = &mut finished {
+            summary.outputs = 4;
+            summary.matches_structure = true;
+        }
+        let _ = analysis.event(scan, finished);
+        let selection = TimelineSelection {
+            coded_ordinal: 2,
+            output_ordinal: Some(1),
+            coded_offset: 19,
+            showing_offset: Some(19),
+            time: None,
+        };
+        let links = analysis.event(locate[0].request_id, timeline_reply(scan, selection));
+        engine.settle(&mut analysis, links);
+        assert_eq!(doc(&analysis).timeline().selection(), Some(&selection));
+    }
+}

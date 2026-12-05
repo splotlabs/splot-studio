@@ -6,6 +6,7 @@
 // filmstrip + bit-distribution navigation dock, and linked hex bytes.
 // Rust owns all state through `Analysis`. Nothing here reads files.
 
+import { FirstDifference } from "difference.slint";
 import { TimelinePane, TimelineUi } from "timeline.slint";
 import { FilmstripUi } from "filmstrip.slint";
 import { HorizontalSplitter, VerticalSplitter } from "splitter.slint";
@@ -848,6 +849,32 @@ export component AnalyzeView inherits VerticalLayout {
 
     // The window copies `text` to the clipboard.
     callback copy(string);
+
+    property <bool> mismatch-return: FirstDifference.return-available;
+    changed mismatch-return => {
+        if root.mismatch-return {
+            mismatch-back.focus();
+        }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Tokens.space-3;
+        visible: root.mismatch-return;
+        height: root.mismatch-return ? self.preferred-height : 0px;
+
+        mismatch-back := ActionButton {
+            text: "Back to Compare";
+            description: "Return to the comparison at its previous position.";
+            clicked => { FirstDifference.return-to-compare(); }
+        }
+
+        Caption {
+            text: FirstDifference.details.handoff;
+            vertical-alignment: center;
+            accessible-role: text;
+            accessible-live-region: polite;
+        }
+    }
 
     // Empty state: clean centered onboarding card, Open… first in Tab order.
     if Analysis.state == AnalysisState.empty: VerticalLayout {

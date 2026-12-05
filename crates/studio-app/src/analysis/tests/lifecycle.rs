@@ -488,6 +488,27 @@ fn a_cancel_before_anything_is_read_keeps_the_document_to_reopen() {
 }
 
 #[test]
+fn only_a_changed_file_ends_a_read_as_a_source_change() {
+    for (code, changed) in [
+        (AnalysisFailure::SourceChanged, true),
+        (AnalysisFailure::Io, false),
+        (AnalysisFailure::UnknownDocument, false),
+    ] {
+        let mut analysis = Analysis::new();
+        let open = analysis.input(Input::Open(vec![PathBuf::from(PATH)]));
+        analysis.event(
+            open[0].request_id,
+            Event::AnalysisFailed {
+                document: 1,
+                code,
+                message: "the engine refused the file".into(),
+            },
+        );
+        assert_eq!(doc(&analysis).source_changed(), changed, "{code:?}");
+    }
+}
+
+#[test]
 fn a_dead_engine_keeps_the_view_for_the_next_read() {
     let (mut analysis, engine) = opened(200);
     let effects = analysis.input(Input::TypeFilter(2));
