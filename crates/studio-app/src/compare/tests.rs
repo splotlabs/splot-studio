@@ -129,9 +129,17 @@ fn confirm(compare: &mut Compare, effects: &[Effect], a: Event) -> Vec<Effect> {
     let [Effect::Read(sent)] = effects else {
         unreachable!("{effects:?}");
     };
-    let [(request, _)] = sent.as_slice() else {
+    let [(request, input)] = sent.as_slice() else {
         unreachable!("{sent:?}");
     };
+    let side_a = compare
+        .running()
+        .map(|running| running.setup.describe(Side::A));
+    assert_eq!(
+        side_a,
+        Some(Ok(input.clone())),
+        "the request describes side A"
+    );
     compare.event(*request, a)
 }
 
