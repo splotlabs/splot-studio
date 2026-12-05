@@ -18,8 +18,8 @@ is missing or not among the reviewed identifiers in `xtask/src/notices.rs`.
 | `serde` | 1.0.229 | MIT OR Apache-2.0 | studio-domain, studio-engine, studio-app |
 | `serde_json` | 1.0.154 | MIT OR Apache-2.0 | studio-domain, studio-engine, studio-app, xtask |
 | `thiserror` | 2.0.21 | MIT OR Apache-2.0 | studio-domain, studio-engine, studio-app |
-| `slint` | 1.19.0 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app |
-| `slint-build` | 1.19.0 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app (build) |
+| `slint` | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app |
+| `slint-build` | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app (build) |
 | `velopack` | 1.2.161 | MIT | studio-app |
 | `ureq` | 3.5.2 | MIT OR Apache-2.0 | studio-app |
 | `ring` | 0.17.14 | Apache-2.0 AND ISC | studio-app |
@@ -36,7 +36,7 @@ Splot Studio uses Slint under the **Slint Royalty-free License 2.0** option, whi
 attribution. Project policy is to show the official `AboutSlint` widget in an About screen
 reachable from the top-level menu. The licence terms are Slint's; read them rather than any summary here:
 
-- <https://github.com/slint-ui/slint/blob/v1.19.0/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md>
+- <https://github.com/slint-ui/slint/blob/v1.19.1/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md>
 - <https://slint.dev>
 
 The same `LICENSES/` directory is shipped inside the `slint` crate.
