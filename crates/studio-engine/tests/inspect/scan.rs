@@ -57,6 +57,86 @@ fn setup(depth: u8, changed: bool) -> Result<ComparisonSetup, Box<dyn Error>> {
     Ok(setup)
 }
 
+/// One scan case of the fixture manifest.
+fn manifest_case(id: &str) -> Result<serde_json::Value, Box<dyn Error>> {
+    let manifest: serde_json::Value = serde_json::from_slice(&fs::read(fixture("manifest.json"))?)?;
+    manifest["scan_cases"]
+        .as_array()
+        .and_then(|cases| cases.iter().find(|case| case["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("The manifest has no scan case {id}.").into())
+}
+
+/// A mismatch as the manifest records it: side A is the case's `a` file.
+fn recorded(event: &serde_json::Value) -> Result<Mismatch, Box<dyn Error>> {
+    let number = |key: &str| {
+        event[key]
+            .as_i64()
+            .ok_or_else(|| format!("The event has no {key}."))
+    };
+    let plane = match event["plane"].as_str() {
+        Some("y") => SamplePlane::Y,
+        Some("u") => SamplePlane::U,
+        Some("v") => SamplePlane::V,
+        other => return Err(format!("Unknown plane {other:?}.").into()),
+    };
+    let output = u64::try_from(number("output")?)?;
+    Ok(Mismatch {
+        output_a: output,
+        output_b: output,
+        point: SamplePoint {
+            plane,
+            x: u32::try_from(number("x")?)?,
+            y: u32::try_from(number("y")?)?,
+        },
+        a: u16::try_from(number("a")?)?,
+        b: u16::try_from(number("b")?)?,
+        delta: i32::try_from(number("delta_b_minus_a")?)?,
+    })
+}
+
+/// The same mismatch with the files of side A and side B exchanged.
+const fn exchanged(mismatch: Mismatch) -> Mismatch {
+    Mismatch {
+        a: mismatch.b,
+        b: mismatch.a,
+        delta: -mismatch.delta,
+        ..mismatch
+    }
+}
+
+/// The samples of one frame and the samples in scan order up to and
+/// including `at`, from the plane sizes of the fixture layout.
+fn samples_through(depth: u8, at: &Mismatch) -> Result<(u64, u64), Box<dyn Error>> {
+    let layout: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixture(&format!("layout-{depth}bit.json")))?)?;
+    let planes = layout["planes"]
+        .as_array()
+        .ok_or("The layout has no planes.")?;
+    let size = |plane: &serde_json::Value, key: &str| {
+        plane[key]
+            .as_u64()
+            .ok_or_else(|| format!("The plane has no {key}."))
+    };
+    let mut frame = 0;
+    let mut before = None;
+    let order = [
+        (SamplePlane::Y, "y"),
+        (SamplePlane::U, "u"),
+        (SamplePlane::V, "v"),
+    ];
+    for (plane, (kind, name)) in planes.iter().zip(order) {
+        assert_eq!(plane["name"], name);
+        let width = size(plane, "width")?;
+        if at.point.plane == kind {
+            before = Some(frame + u64::from(at.point.y) * width + u64::from(at.point.x));
+        }
+        frame += width * size(plane, "height")?;
+    }
+    let before = before.ok_or("The layout has no plane of the mismatch.")?;
+    Ok((frame, at.output_a * frame + before + 1))
+}
+
 fn start(request: &ScanRequest) -> Command {
     Command::CompareScan {
         request: Box::new(request.clone()),
@@ -208,26 +288,171 @@ fn swapped_sides_reverse_the_delta() -> TestResult {
     Ok(())
 }
 
+/// Side A of `setup` reads `path` with the layout of side A.
+fn with_reference(
+    mut setup: ComparisonSetup,
+    path: &Path,
+) -> Result<ComparisonSetup, Box<dyn Error>> {
+    let Reference::External(reference) = &mut setup.a else {
+        return Err("Expected an external reference.".into());
+    };
+    reference.path = WirePath::from_path(path);
+    Ok(setup)
+}
+
+/// Asserts the first event that a manifest case records.
+fn assert_first(
+    inspect: &mut Inspect,
+    setup: ComparisonSetup,
+    depth: u8,
+    expected: Mismatch,
+) -> TestResult {
+    let request = ScanRequest::of(&session(inspect, setup)?)?;
+    let result = verified(inspect, &request)?;
+    let (frame, samples) = samples_through(depth, &expected)?;
+    assert_eq!(
+        result.outcome,
+        ScanOutcome::FirstMismatch { sample: expected }
+    );
+    assert_eq!(
+        (result.scanned_pairs, result.scanned_samples),
+        (samples / frame, samples)
+    );
+    Ok(())
+}
+
+/// The single-sample cases of the manifest compare its `b` file with
+/// `layout-8bit-a.yuv`. Side B must be an AV2 stream, so the `b` file is the
+/// reference on side A. Side B is the stream that decodes to
+/// `layout-8bit-a.yuv`: the identity scan above finds no mismatch in it.
+#[test]
+fn the_recorded_single_sample_changes_give_their_first_event() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    for id in ["earliest-sample", "final-sample", "swapped-sign"] {
+        let case = manifest_case(id)?;
+        assert_eq!(case["a"], "layout-8bit-a.yuv", "{id}");
+        let b = case["b"].as_str().ok_or("The case has no b file.")?;
+        let expected = exchanged(recorded(&case["expected"]["first"])?);
+        assert_first(
+            &mut inspect,
+            with_reference(setup(8, false)?, &fixture(b))?,
+            8,
+            expected,
+        )?;
+    }
+    Ok(())
+}
+
+/// The canonical streams decode to the `b` files of the manifest, so the
+/// scan gives the recorded first event. With that first sample made equal in
+/// side A, the scan gives the recorded later chroma event.
+#[test]
+fn the_recorded_first_and_later_canonical_changes_give_their_events() -> TestResult {
+    let mut inspect = Inspect::spawn()?;
+    let dir = tempfile::tempdir()?;
+    for depth in [8, 10] {
+        let case = manifest_case(&format!("canonical-first-and-later-difference-{depth}bit"))?;
+        let first = recorded(&case["expected"]["first"])?;
+        let later = recorded(&case["expected"]["later"])?;
+        assert_first(&mut inspect, setup(depth, true)?, depth, first)?;
+
+        let a = case["a"].as_str().ok_or("The case has no a file.")?;
+        let mut bytes = fs::read(fixture(a))?;
+        let (_, samples) = samples_through(depth, &first)?;
+        // Both layouts are packed. Ten-bit samples are little-endian.
+        let width = usize::from(depth.div_ceil(8));
+        let at = usize::try_from(samples - 1)? * width;
+        let sample = &mut bytes[at..at + width];
+        assert_eq!(sample, &first.a.to_le_bytes()[..width]);
+        sample.copy_from_slice(&first.b.to_le_bytes()[..width]);
+        let path = dir.path().join(format!("first-equal-{depth}.yuv"));
+        fs::write(&path, bytes)?;
+        assert_first(
+            &mut inspect,
+            with_reference(setup(depth, true)?, &path)?,
+            depth,
+            later,
+        )?;
+    }
+    Ok(())
+}
+
+/// The output of side B shows a cropped picture: a different display size.
+/// The engine refuses the scan before it reads a sample.
+#[test]
+fn a_cropped_output_is_refused_before_any_sample_is_scanned() -> TestResult {
+    use studio_domain::compare::metrics::MetricRefusal;
+    use studio_domain::compare::{Compatibility, DomainMismatch, DomainProperty, InputIdentity};
+
+    let case = manifest_case("crop-mismatch")?;
+    assert_eq!(case["expected"]["outcome"], "incompatible");
+    let size = |side: &str, at: usize| {
+        case[side]["display_size"][at]
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or("The case has no display size.")
+    };
+    assert_eq!((size("a", 0)?, size("a", 1)?), (64, 48));
+    let mut clip = Clip::new(size("b", 0)?, size("b", 1)?, "420", 4);
+    clip.rate = "24:1";
+    let dir = tempfile::tempdir()?;
+    let (job, _) = encoded(dir.path(), &clip, "cropped", OutputKind::Ivf)?;
+    let mut inspect = Inspect::spawn()?;
+    let mut cropped = setup(8, false)?;
+    cropped.b = stream(&job, None);
+    let session = session(&mut inspect, cropped.clone())?;
+    let Compatibility::Refused { reasons } = session.compatibility() else {
+        return Err("Expected refused sample domains.".into());
+    };
+    assert!(reasons.contains(&DomainMismatch::Differs(DomainProperty::Width)));
+    assert_eq!(
+        ScanRequest::of(&session).err(),
+        Some(MetricRefusal::Incompatible)
+    );
+
+    // A request made for the full-size stream, then pointed at the cropped
+    // stream with its true identity, still reaches the engine's own check.
+    let mut request = ScanRequest::of(&super::compare::session(&mut inspect, setup(8, false)?)?)?;
+    request.metrics.identity.b = InputIdentity {
+        input: cropped.describe(studio_domain::compare::Side::B)?,
+        fingerprint: session.b.fingerprint,
+        digest: session.b.digest.clone(),
+    };
+    request.setup = cropped;
+    assert_eq!(request.validate(), Ok(()));
+    assert_eq!(
+        scan(&mut inspect, &request)?,
+        ScanEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            message: MetricRefusal::Incompatible.to_string(),
+        }
+    );
+    Ok(())
+}
+
 #[test]
 fn unmatched_tails_and_unverified_mappings_cannot_report_equality() -> TestResult {
     let mut inspect = Inspect::spawn()?;
-    let dir = tempfile::tempdir()?;
-    let mut setup = setup(8, false)?;
+    // The manifest case has the shorter file on side B. Side B must be an
+    // AV2 stream, so the shorter file is the reference on side A here.
+    let case = manifest_case("unequal-tail")?;
+    assert_eq!(case["expected"]["outcome"], "unmatched-tail");
+    let matched = case["expected"]["matched_outputs"]
+        .as_u64()
+        .ok_or("The case has no matched count.")?;
+    let short = case["b"].as_str().ok_or("The case has no b file.")?;
+    let mut setup = with_reference(setup(8, false)?, &fixture(short))?;
     let Reference::External(reference) = &mut setup.a else {
         return Err("Expected a reference.".into());
     };
     let ReferenceFormat::Raw(layout) = &mut reference.format else {
         return Err("Expected a raw layout.".into());
     };
-    let file = dir.path().join("short.yuv");
-    let bytes = fs::read(reference.path.to_path_buf()?)?;
-    fs::write(&file, &bytes[..13_824])?;
-    reference.path = WirePath::from_path(&file);
-    layout.frames = 3;
+    layout.frames = matched;
 
     let request = ScanRequest::of(&session(&mut inspect, setup.clone())?)?;
     let result = verified(&mut inspect, &request)?;
-    assert_eq!((result.scanned_pairs, result.coverage.only_b), (3, 1));
+    assert_eq!((result.scanned_pairs, result.coverage.only_b), (matched, 1));
     assert_eq!(result.outcome, ScanOutcome::Unmatched);
     let mut beyond_coverage = request.clone();
     beyond_coverage.metrics.runs[0].a = 1;
