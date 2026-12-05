@@ -1431,3 +1431,28 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
     assert_eq!(entries(directory.path())?, 2);
     Ok(())
 }
+
+/// A file in a folder that cannot be searched is unreadable, not changed.
+#[cfg(unix)]
+#[test]
+fn a_refused_folder_search_is_not_a_change() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let request = request(&b.path, &b.path)?;
+    let file = VerifiedFile::open(Side::B, &request.identity.b)
+        .map_err(|error| error.message)?
+        .ok_or("Open side B.")?;
+    let folder = b.path.parent().ok_or("Find the folder of side B.")?;
+    let search = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode));
+    search(0o000)?;
+    // A privileged user searches the folder anyway.
+    let refused = fs::metadata(&b.path).is_err();
+    let checked = file.unchanged().map_err(|error| error.code);
+    search(0o700)?;
+    if refused {
+        assert_eq!(checked, Err(AnalysisFailure::Io));
+    }
+    assert!(file.unchanged().is_ok());
+    Ok(())
+}

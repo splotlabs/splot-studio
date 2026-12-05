@@ -733,6 +733,13 @@ impl Input {
     }
 }
 
+fn accepted(error: source::Accepted) -> Error {
+    match error {
+        source::Accepted::Changed => Error::Changed,
+        source::Accepted::Unreadable(error) => Error::Read(error),
+    }
+}
+
 /// Opens the reference file at `path`. An accepted file, with an `expected`
 /// fingerprint, follows [`source::open_accepted`]. Windows does not open a
 /// directory, so the path also tells a new file of another type.
@@ -741,12 +748,7 @@ fn open_reference(
     expected: Option<SourceFingerprint>,
 ) -> Result<(File, std::fs::Metadata), Error> {
     if let Some(expected) = expected {
-        return source::open_accepted(path, expected, source::open_verified).map_err(|error| {
-            match error {
-                source::Accepted::Changed => Error::Changed,
-                source::Accepted::Unreadable(error) => Error::Read(error),
-            }
-        });
+        return source::open_accepted(path, expected, source::open_verified).map_err(accepted);
     }
     let file = source::open_verified(path).map_err(|error| {
         if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
@@ -887,8 +889,7 @@ impl Reader {
         };
         let digest = hashed.finish();
         let (domain, geometry, records, rate, frames) = settle(
-            source::still_verified(&path, &id, fingerprint, &file, stamp)
-                .map_err(|_| Error::Changed),
+            source::verified_file(&path, &id, fingerprint, &file, stamp).map_err(accepted),
             cancelled(),
             rest,
             header_refusal || expected.is_none_or(|(_, want)| *want == digest),
@@ -986,14 +987,14 @@ impl Reader {
     }
 
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
-        source::still_verified(
+        source::verified_file(
             &self.path,
             &self.id,
             self.fingerprint,
             self.file.as_ref().ok_or(Error::Changed)?,
             self.stamp,
         )
-        .map_err(|_| Error::Changed)
+        .map_err(accepted)
     }
 
     fn verify_header(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
@@ -1954,6 +1955,49 @@ mod tests {
             Reader::open(&reference, expected, &|| false, &mut |_, _| {}),
             Err(Error::Changed)
         ));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_folder_search_leaves_a_reference_unreadable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("folder");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let facts = reader.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let search =
+            |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        search(0o000)?;
+        // A privileged user searches the folder anyway.
+        let refused = std::fs::metadata(&path).is_err();
+        let checked = reader.unchanged();
+        let reopened = Reader::open(
+            &reference,
+            Some((facts.fingerprint, digest)),
+            &|| false,
+            &mut |_, _| {},
+        );
+        search(0o700)?;
+        if refused {
+            assert!(matches!(checked, Err(Error::Read(_))), "{checked:?}");
+            assert!(matches!(reopened, Err(Error::Read(_))));
+        }
+        assert!(reader.unchanged().is_ok());
         Ok(())
     }
 

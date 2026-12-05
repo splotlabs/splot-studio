@@ -613,14 +613,20 @@ impl VerifiedFile {
 
     /// The current path and open handle still identify the same file.
     fn unchanged(&self) -> Result<(), Refusal> {
-        source::still_verified(
+        source::verified_file(
             &self.path,
             &self.id,
             self.fingerprint,
             &self.file,
             self.stamp,
         )
-        .map_err(|_| changed(self.side))
+        .map_err(|error| match error {
+            source::Accepted::Changed => changed(self.side),
+            source::Accepted::Unreadable(error) => Refusal::new(
+                AnalysisFailure::Io,
+                format!("Cannot inspect the file of side {}. {error}", self.side),
+            ),
+        })
     }
 
     /// The bytes read have the digest of the comparison.
@@ -682,7 +688,12 @@ impl<R: Read> Pictures<'_, R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
-            Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
+            Self::Source(source) => source.source.unchanged().map_err(|stop| match stop {
+                Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {
+                    Refusal::new(AnalysisFailure::Io, failure.message)
+                }
+                _ => changed(Side::A),
+            }),
             Self::Stream(_) | Self::Reference(_) => Ok(()),
         }
     }
