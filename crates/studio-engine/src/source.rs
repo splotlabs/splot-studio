@@ -805,7 +805,7 @@ pub(crate) fn still_the_same(
 
 /// Whether `path` still names the file `id` with `seen`. A stat error is
 /// classified by [`accepted_error`].
-fn same_file(path: &Path, id: &FileId, seen: SourceFingerprint) -> Result<(), Accepted> {
+pub(crate) fn same_file(path: &Path, id: &FileId, seen: SourceFingerprint) -> Result<(), Accepted> {
     let now = std::fs::metadata(path).map_err(accepted_error)?;
     // Another fingerprint is a change, whatever the identity lookup gives.
     if SourceFingerprint::of(&now) != seen || FileId::of_path(path).map_err(accepted_error)? != *id

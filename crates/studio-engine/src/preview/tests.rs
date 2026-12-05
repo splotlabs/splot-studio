@@ -533,6 +533,78 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// A later open in the same request can release the reference reader after
+/// a refusal that is not a change. The row then keeps that side refusal: a
+/// released reader is not a changed reference.
+#[cfg(unix)]
+#[test]
+fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::os::unix::fs::PermissionsExt;
+
+    use studio_domain::compare::{PairedOutput, Side};
+    use studio_domain::job::WirePath;
+
+    // A failed test on this thread can leave its hook.
+    compare::BEFORE_OPEN.set(None);
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("a");
+    std::fs::create_dir(&folder)?;
+    let a = PairedOutput {
+        target: y4m_reference_target(&folder.join("reference.y4m"), None)?,
+        ordinal: 0,
+    };
+    let b_path = directory.path().join("b.ivf");
+    std::fs::write(
+        &b_path,
+        include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"),
+    )?;
+    let b = PairedOutput {
+        target: PictureTarget::Result {
+            path: WirePath::from_path(&b_path),
+            source: None,
+        },
+        ordinal: 0,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(2, 2),
+        options: PictureOptions {
+            surface: PictureSurface::Y,
+            grain: GrainPolicy::Skip,
+        },
+    };
+    let search = |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+    // The first open of side A succeeds. Before the second open, the folder
+    // refuses the stat, so that open releases the reader.
+    let locked = folder.clone();
+    let lock: Box<dyn FnOnce()> = Box::new(move || {
+        assert!(std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o000)).is_ok());
+    });
+    let arm: Box<dyn FnOnce()> = Box::new(move || compare::BEFORE_OPEN.set(Some((Side::A, lock))));
+    compare::BEFORE_OPEN.set(Some((Side::A, arm)));
+    let sides = [Some(a), Some(b)];
+    let mut previews = Previews::default();
+    let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    // A privileged user searches the folder anyway.
+    let refused = std::fs::metadata(folder.join("reference.y4m")).is_err();
+    search(0o700)?;
+    compare::BEFORE_OPEN.set(None);
+    // Side A is refused in the pair header, and the row still answers.
+    if refused {
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    Ok(())
+}
+
 /// A reference on side A needs an AV2 stream on side B. The row is
 /// refused before either file opens.
 #[test]

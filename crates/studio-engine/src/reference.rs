@@ -989,13 +989,14 @@ impl Reader {
     }
 
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
-        source::verified_file(
-            &self.path,
-            &self.id,
-            self.fingerprint,
-            self.file.as_ref().ok_or(Error::Changed)?,
-            self.stamp,
-        )
+        match &self.file {
+            Some(file) => {
+                source::verified_file(&self.path, &self.id, self.fingerprint, file, self.stamp)
+            }
+            // A released reader has no handle. The path must still name the
+            // verified file; the next resume checks its bytes again.
+            None => source::same_file(&self.path, &self.id, self.fingerprint),
+        }
         .map_err(accepted)
     }
 
@@ -2064,6 +2065,28 @@ mod tests {
         if refused {
             assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_released_reader_is_changed_only_by_a_replacement() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04";
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        reader.release();
+        assert!(reader.unchanged().is_ok());
+        let replacement = directory.path().join("replacement.y4m");
+        std::fs::write(&replacement, bytes)?;
+        std::fs::rename(&replacement, &path)?;
+        assert!(matches!(reader.unchanged(), Err(Error::Changed)));
         Ok(())
     }
 
