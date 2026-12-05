@@ -233,9 +233,15 @@ impl Previews {
             let Some(output) = output.as_ref().filter(|_| opened) else {
                 continue;
             };
-            if let Some(entry) = self.targets.iter().find(|entry| entry.key == output.target)
-                && let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
-                    of_side(side, entry.target.check())
+            let Some(entry) = self.targets.iter().find(|entry| entry.key == output.target) else {
+                continue;
+            };
+            let checked = match &entry.target {
+                Target::Result(result) => result.check_row(),
+                target => target.check(),
+            };
+            if let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
+                of_side(side, checked)
             {
                 return Err(changed);
             }

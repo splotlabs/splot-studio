@@ -200,18 +200,37 @@ impl ResultPictures {
         }
     }
 
+    /// A single picture answers a changed output as unreadable, so the next
+    /// request opens it again.
     pub fn check(&self) -> Outcome<()> {
+        self.check_as(PictureFailure::Unreadable)
+    }
+
+    /// The end of a pair row answers a changed or removed output as a change.
+    pub fn check_row(&self) -> Outcome<()> {
+        self.check_as(PictureFailure::SourceChanged)
+    }
+
+    /// Only a missing path or another fingerprint is a change of an output
+    /// that is not a document. Another stat error is unreadable.
+    fn check_as(&self, change: PictureFailure) -> Outcome<()> {
         if let Some((id, stamp)) = &self.document_id {
             return source::still_verified(&self.path, id, self.fingerprint, &self.file, *stamp)
                 .map_err(Stopped::from_stop);
         }
-        let now = std::fs::metadata(&self.path)
-            .map(|m| SourceFingerprint::of(&m))
-            .map_err(|e| unreadable(format!("the output is gone: {e}")))?;
-        if now == self.fingerprint {
-            Ok(())
-        } else {
-            Err(unreadable("the output file changed; open it again"))
+        match std::fs::metadata(&self.path).map_err(source::accepted_error) {
+            Ok(now) if SourceFingerprint::of(&now) == self.fingerprint => Ok(()),
+            Ok(_) => Err(Stopped::unavailable(
+                change,
+                "the output file changed; open it again",
+            )),
+            Err(source::Accepted::Changed) => Err(Stopped::unavailable(
+                change,
+                "the output is gone; open it again",
+            )),
+            Err(source::Accepted::Unreadable(error)) => {
+                Err(unreadable(format!("Cannot inspect the output. {error}")))
+            }
         }
     }
 

@@ -682,7 +682,7 @@ pub(crate) enum Accepted {
 /// Classifies an error about the path of an accepted file. A path that
 /// names nothing is a change. Any other error, such as a refused search of
 /// a parent directory, leaves the file unreadable.
-fn accepted_error(error: io::Error) -> Accepted {
+pub(crate) fn accepted_error(error: io::Error) -> Accepted {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => Accepted::Changed,
         _ => Accepted::Unreadable(error),

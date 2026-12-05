@@ -459,6 +459,80 @@ fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+/// A protocol peer can name a Studio output in a row. A change or removal
+/// of that output after it opened ends the row as a change. A stat that the
+/// folder refuses is not a change.
+#[cfg(unix)]
+#[test]
+fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use studio_domain::compare::{PairedOutput, Side};
+    use studio_domain::job::WirePath;
+
+    const STREAM: &[u8] =
+        include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+    // A failed test on this thread can leave its hook.
+    compare::BEFORE_OPEN.set(None);
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("a");
+    std::fs::create_dir(&folder)?;
+    let a_path = folder.join("a.ivf");
+    let b_path = directory.path().join("b.ivf");
+    std::fs::write(&b_path, STREAM)?;
+    let output = |path: &std::path::Path| PairedOutput {
+        target: PictureTarget::Result {
+            path: WirePath::from_path(path),
+            source: None,
+        },
+        ordinal: 0,
+    };
+    let sides = [Some(output(&a_path)), Some(output(&b_path))];
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    let ask = |change: Box<dyn FnOnce()>| {
+        assert!(std::fs::write(&a_path, STREAM).is_ok());
+        compare::BEFORE_OPEN.set(Some((Side::B, change)));
+        Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display)
+    };
+    let replace = a_path.clone();
+    let remove = a_path.clone();
+    for change in [
+        Box::new(move || assert!(std::fs::write(replace, b"changed").is_ok())) as Box<dyn FnOnce()>,
+        Box::new(move || assert!(std::fs::remove_file(remove).is_ok())),
+    ] {
+        let answer = ask(change);
+        assert!(
+            matches!(&answer, Err(Stopped::Unavailable(PictureFailure::SourceChanged, message))
+                if message.starts_with("Side A: ")),
+            "{answer:?}"
+        );
+    }
+
+    let lock = folder.clone();
+    let answer = ask(Box::new(move || {
+        assert!(std::fs::set_permissions(lock, std::fs::Permissions::from_mode(0o000)).is_ok());
+    }));
+    let stat_refused = std::fs::metadata(&a_path).is_err();
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))?;
+    // A privileged user reads the folder anyway.
+    if stat_refused {
+        assert!(answer.is_ok(), "{answer:?}");
+    }
+    Ok(())
+}
+
 /// A reference on side A needs an AV2 stream on side B. The row is
 /// refused before either file opens.
 #[test]
