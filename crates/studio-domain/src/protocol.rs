@@ -53,7 +53,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 46;
+pub const PROTOCOL_VERSION: u32 = 47;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -1678,7 +1678,32 @@ mod tests {
                 frame_height: 32,
                 view: PictureView::Fit,
             }),
+            refused: [None, None],
         }
+    }
+
+    fn refusal() -> crate::compare::SideRefusal {
+        crate::compare::SideRefusal {
+            code: PictureFailure::Unsupported,
+            message: "Side A: The range is not declared.".into(),
+        }
+    }
+
+    #[test]
+    fn one_side_can_carry_a_refusal_next_to_the_picture_of_the_other() {
+        let header = PairHeader {
+            refused: [Some(refusal()), None],
+            ..pair(None, Some((2, 1)), None)
+        };
+        assert_eq!(header.payload_lens(), Some([0, 6, 0]));
+        let mut bytes = Vec::new();
+        assert!(write_compare_pictures(&mut bytes, 5, header.clone(), &[9; 6]).is_ok());
+        assert!(matches!(
+            read_event(&mut bytes.as_slice()),
+            Ok(Some((ref envelope, Some(ref got))))
+                if *got == [9; 6]
+                    && envelope.body == Event::ComparePictures { pictures: header.clone() }
+        ));
     }
 
     #[test]
@@ -1729,6 +1754,31 @@ mod tests {
             pair(None, None, Some(0)),
             pair(None, None, Some(crate::compare::MAX_DIFFERENCE_GAIN + 1)),
             pair(Some(big), Some(big), Some(1)),
+            // A side with a picture and a refusal, a difference with a
+            // refusal, and a refusal with no picture at all.
+            PairHeader {
+                refused: [Some(refusal()), None],
+                ..pair(Some((4, 2)), Some((4, 2)), None)
+            },
+            PairHeader {
+                refused: [None, Some(refusal())],
+                ..pair(None, None, Some(4))
+            },
+            PairHeader {
+                refused: [Some(refusal()), None],
+                ..pair(None, None, None)
+            },
+            // A changed file ends the whole request: it is no refusal of one side.
+            PairHeader {
+                refused: [
+                    None,
+                    Some(crate::compare::SideRefusal {
+                        code: PictureFailure::SourceChanged,
+                        ..refusal()
+                    }),
+                ],
+                ..pair(Some((4, 2)), None, None)
+            },
         ];
         for header in bad {
             assert_eq!(header.payload_lens(), None, "{header:?}");

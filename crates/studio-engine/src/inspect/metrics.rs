@@ -372,9 +372,6 @@ fn read_pairs(
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
-    if let Err(error @ reference::Error::Ordinal(_)) = &reference_a {
-        return Err(reference_refusal(error));
-    }
     let source_a = match &identity.a.input {
         DescribeInput::Source { source } => {
             if cancelled() {
@@ -456,7 +453,8 @@ fn read_pairs(
         file_b.unchanged()?;
     }
     // A setup failure did not complete the pair reader's own input checks.
-    let outcome = outcome?;
+    // A stop that came during the digest checks still ends it as a stop.
+    let outcome = outcome.map_err(|error| if cancelled() { cancelled_read() } else { error })?;
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())

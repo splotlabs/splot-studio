@@ -256,7 +256,10 @@ impl Change {
             (Self::Import | Self::OperatingPoint, Side::B)
                 if facts.digest.is_none() || facts.digest != accepted.b.digest =>
             {
-                Some("Side B does not match its accepted digest. Choose the file for side B again.")
+                Some(
+                    "Side B does not match its accepted digest. Choose the file for side B again. \
+                     If side A also does not open, close the comparison and choose both files again.",
+                )
             }
             (Self::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {
                 Some("Side A changed. Import the reference again.")
@@ -645,7 +648,8 @@ impl Compare {
                     && matches!(previous.setup().a, Reference::External(_))
                 {
                     let setup = ComparisonSetup::new(previous.setup().a.clone(), input);
-                    self.set_reference_draft(None);
+                    // An open reference draft stays for its own Import. Its error was about the old B.
+                    self.reference_error = None;
                     self.begin_change(Change::ReplaceB);
                     return self.read(setup);
                 }

@@ -477,17 +477,38 @@ fn incompatible_and_missing_sides_are_refused_and_never_subtracted() -> TestResu
     );
 
     // An output after the last one is named with its side. It is not
-    // replaced by another output.
-    let missing = rows.pictures(
-        Some((&ten, 0)),
-        Some((&ten, IVF_10.outputs)),
+    // replaced by another output, and side A is still shown.
+    let missing = Some((&ten, IVF_10.outputs));
+    let (header, pixels) = rows
+        .pictures(
+            Some((&ten, 0)),
+            missing,
+            PictureSurface::Rgb,
+            PairContent::Sides,
+            NATIVE,
+        )?
+        .map_err(|e| e.1)?;
+    let side = header.a.ok_or("no side A")?;
+    assert_eq!(pixels.len(), side.payload_len().ok_or("size")? as usize);
+    assert!(header.b.is_none());
+    let [None, Some(refusal)] = &header.refused else {
+        return Err(format!("{:?}", header.refused).into());
+    };
+    assert_eq!(refusal.code, PictureFailure::OutOfRange);
+    assert!(
+        refusal.message.starts_with("Side B: "),
+        "{}",
+        refusal.message
+    );
+    // A row with no picture at all is refused as a whole.
+    let none = rows.pictures(
+        None,
+        missing,
         PictureSurface::Rgb,
         PairContent::Sides,
         NATIVE,
     )?;
-    let (failure, message) = missing.err().ok_or("a missing output was shown")?;
-    assert_eq!(failure, PictureFailure::OutOfRange);
-    assert!(message.starts_with("Side B: "), "{message}");
+    assert_eq!(code(none), Some(PictureFailure::OutOfRange));
     rows.worker.finish()
 }
 
@@ -539,12 +560,45 @@ fn a_changed_side_is_refused_even_when_its_picture_is_cached() -> TestResult {
             refused.err().map(|e| e.0),
             Some(PictureFailure::SourceChanged)
         );
+        // A refusal of side A does not hide the change of side B.
+        let missing = Some((&a, IVF_10.outputs));
+        let refused = rows.pictures(missing, rb, PictureSurface::Rgb, sides, NATIVE)?;
+        assert_eq!(
+            refused.err().map(|e| e.0),
+            Some(PictureFailure::SourceChanged)
+        );
     }
     // Side A is still valid by itself.
     assert!(
         rows.pictures(ra, None, PictureSurface::Rgb, sides, NATIVE)?
             .is_ok()
     );
+    rows.worker.finish()
+}
+
+/// Side A renders from its file, not from the cache. Side B changed before
+/// its first read. The change still ends the whole row: no picture of side A
+/// is answered beside it.
+#[cfg(unix)]
+#[test]
+fn a_changed_side_ends_the_row_after_the_other_side_rendered() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let a = IVF_10.write(dir.path(), 1)?;
+    let copy = dir.path().join("b.ivf");
+    fs::write(&copy, IVF_10.input)?;
+    let b = fixture_target(&copy, 2)?;
+    corrupt(&copy)?;
+    let mut rows = Rows::open()?;
+    let refused = rows.pictures(
+        Some((&a, 1)),
+        Some((&b, 1)),
+        PictureSurface::Rgb,
+        PairContent::Sides,
+        NATIVE,
+    )?;
+    let (failure, message) = refused.err().ok_or("a changed file was shown")?;
+    assert_eq!(failure, PictureFailure::SourceChanged);
+    assert!(message.starts_with("Side B: "), "{message}");
     rows.worker.finish()
 }
 

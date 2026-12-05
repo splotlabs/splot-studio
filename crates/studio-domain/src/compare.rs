@@ -50,7 +50,7 @@ pub use self::config::{
 };
 pub use self::pictures::{
     DifferenceDisplay, DifferenceHeader, MAX_DIFFERENCE_GAIN, MAX_PAIR_BYTES, PairContent,
-    PairHeader, PairedOutput,
+    PairHeader, PairedOutput, SideRefusal,
 };
 pub use self::position::Position;
 pub use self::reference::{
