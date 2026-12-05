@@ -36,7 +36,7 @@ use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
-use crate::source::{self, Selection, Source};
+use crate::source::{self, Source};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -106,11 +106,13 @@ fn describe_source(
         .path
         .to_path_buf()
         .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-    let selection = Selection {
-        fingerprint: Some(source.fingerprint),
-        video_stream: Some(source.video_stream),
-    };
-    let opened = source::open_comparison(&path, selection, None).map_err(source_refusal)?;
+    let opened = source::open_compared(
+        &path,
+        source.fingerprint,
+        source.video_stream,
+        source::open_verified,
+    )
+    .map_err(source_refusal)?;
     if cancelled() {
         return Err(cancelled_read());
     }

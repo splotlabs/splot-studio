@@ -32,7 +32,7 @@ use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
 use studio_app::compare::pictures::{self, Input as PictureInput};
-use studio_app::compare::{Input, Status};
+use studio_app::compare::{Input, OperationKind, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
 use studio_app::metrics::Input as MetricInput;
@@ -48,8 +48,8 @@ use studio_app::{
 use studio_app::{journal, present};
 use studio_domain::compare::metrics::StructuralMetric;
 use studio_domain::compare::{
-    AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
-    DomainProperty, Position, Side,
+    AlignmentBasis, AlignmentRefusal, ComparisonSession, Compatibility, ConfigComparison,
+    DomainMismatch, DomainProperty, Position, Side,
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{BuildIdentity, Event};
@@ -612,10 +612,16 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         2.0,
         "compare-encode-light-2x.ppm",
     );
+    stop_from_the_bottom_row(
+        &mut rig,
+        Input::PairResult,
+        "Stop Check",
+        "Stop the check of first.y4m and first.ivf. The comparison stays.",
+    );
     // Compare with Source again: both files are read again to check them.
     rig.inputs.borrow_mut().push(Input::PairResult);
     rig.settle("the check of both files", ANSWER_TIMEOUT, |s| {
-        !s.compare().checking() && !s.comparing()
+        s.compare().running().is_none() && !s.comparing()
     });
     assert_eq!(
         rig.session.compare().notice(),
@@ -796,7 +802,13 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         let inputs = metric_inputs.clone();
         move |input| inputs.borrow_mut().push(input)
     });
-    assert_eq!(rig.back(Key::Return), [Input::Close]);
+    // The bottom control kept the focus since the stopped check.
+    assert_eq!(focused_label(&rig).as_deref(), Some("Close Comparison"));
+    rig.press(Key::Return);
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::Close]
+    );
     assert_eq!(rig.back(Key::Return), []);
     assert!(
         clipboard.borrow().contains("Side A: first.y4m")
@@ -1376,7 +1388,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.global().get_state(), CompareState::Failed);
     assert_eq!(
         rig.global().get_message(),
-        "The source changed after the encode. Studio cannot verify it."
+        "Studio did not read first.y4m and first.ivf. The source changed after the encode. \
+         Studio cannot verify it."
     );
     rig.snapshot(
         slint::language::ColorScheme::Light,
@@ -1601,9 +1614,14 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
     rig.settle("retry the cancelled reference", ANSWER_TIMEOUT, |_| true);
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("external reference");
+    // The setup closed with the focus on its stop control. The bottom
+    // control of the comparison has it now.
+    assert!(!rig.global().get_reference_setup());
+    assert_eq!(focused_label(rig).as_deref(), Some("Close Comparison"));
     assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
-    assert!(
-        rig.session().alignment().is_err(),
+    assert_eq!(
+        rig.session().alignment(),
+        Err(AlignmentRefusal::NoTimestamps(Side::A)),
         "raw frame rate was not declared"
     );
     assert!(!rig.global().get_a_actions().can_analyze);
@@ -1668,9 +1686,14 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
         ANSWER_TIMEOUT,
         |_| true,
     );
+    side_b_read_keeps_the_focus_of_the_setup(rig);
     let invalid_layout = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
     let submit = reference_draft_after_focus(rig, &invalid_layout);
-    rig.inputs.borrow_mut().push(submit);
+    let _ = rig.session.compare_input(submit, Instant::now());
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.session.comparing() && rig.global().get_reference_setup());
+    assert_eq!(stop_controls(rig, "Stop Import"), 1);
     rig.settle("invalid raw reference stride", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
@@ -1678,7 +1701,7 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
     assert!(
         rig.global()
             .get_reference_error()
-            .contains("Studio cannot read side A.")
+            .contains("The engine cannot read side A.")
     );
     assert_eq!(rig.session.compare().saved(), saved);
     assert_eq!(rig.session.compare_position(), position);
@@ -1955,7 +1978,8 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     rig.frame();
     assert!(rig.session.comparing());
     assert_eq!(rig.global().get_state(), CompareState::Reading);
-    assert!(rig.global().get_reference_importing() && rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), "Stop Import");
+    assert!(rig.global().get_pair_locked() && rig.global().get_reference_setup());
     assert!(
         rig.session
             .investigation_snapshot()
@@ -1964,24 +1988,153 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
             .is_none()
     );
 
+    assert_eq!(focused_label(rig).as_deref(), Some("Stop Import"));
+    assert_eq!(
+        focused(rig, AccessibleStringProperty::Description).as_deref(),
+        Some("Stop the import of the reference reference.yuv. The reference setup stays.")
+    );
     rig.press(Key::Return);
     assert_eq!(
         rig.inputs.borrow().as_slice(),
-        [Input::CancelReference],
+        [Input::Stop],
         "Stop Import has initial focus"
     );
     rig.settle("the stopped initial import", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
     assert_eq!(rig.global().get_state(), CompareState::Empty);
-    assert!(!rig.global().get_reference_importing());
-    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), "");
+    // The stop keeps the reference setup and says in it that the import stopped.
+    assert!(rig.global().get_reference_setup());
     assert_eq!(
-        rig.global().get_notice(),
-        "You stopped the reference import."
+        rig.global().get_reference_error(),
+        "You stopped the import of the reference reference.yuv."
     );
+    assert_eq!(rig.global().get_notice(), "");
     assert_eq!(rig.global().get_b().name, "first.ivf");
     assert!(!rig.area().get_available());
+    // The error of the setup moves the focus to Import, to start it again.
+    assert_eq!(focused_label(rig).as_deref(), Some("Import"));
+}
+
+/// The accessible `property` of the control that has the keyboard focus.
+fn focused(rig: &Rig, property: AccessibleStringProperty) -> Option<String> {
+    WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade()
+        .and_then(|item| item.accessible_string_property(property))
+        .map(|text| text.to_string())
+}
+
+/// The accessible label of the control that has the keyboard focus.
+fn focused_label(rig: &Rig) -> Option<String> {
+    focused(rig, AccessibleStringProperty::Label)
+}
+
+/// The number of separate controls with `label` that Tab reaches.
+fn stop_controls(rig: &Rig, label: &str) -> usize {
+    let window = WindowInner::from_pub(rig.window.window());
+    let mut found = Vec::new();
+    for _ in 0..80 {
+        rig.press(Key::Tab);
+        let Some(item) = window.focus_item.borrow().upgrade() else {
+            continue;
+        };
+        let labelled = item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|text| text == label);
+        if labelled && !found.contains(&item) {
+            found.push(item);
+        }
+    }
+    found.len()
+}
+
+/// A side B read that starts while a control of the open reference setup
+/// has the focus leaves it there. Only an import moves the focus.
+fn side_b_read_keeps_the_focus_of_the_setup(rig: &mut Rig) {
+    assert!(rig.global().get_reference_setup());
+    // The setup gives the focus to its format list, an item without a label.
+    let focus = |rig: &Rig| {
+        WindowInner::from_pub(rig.window.window())
+            .focus_item
+            .borrow()
+            .upgrade()
+    };
+    let format = focus(rig).unwrap_or_else(|| unreachable!("the format list has no focus"));
+    let b = rig
+        .session()
+        .setup
+        .b
+        .path
+        .to_path_buf()
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+    let outcome = rig
+        .session
+        .compare_input(Input::Pick(Side::B), Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
+    rig.session.compare_picked(Some(b));
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert_eq!(rig.global().get_stop_label(), "Stop Reading Side B");
+    assert!(focus(rig).is_some_and(|item| item == format));
+    let _ = rig.session.compare_input(Input::Stop, Instant::now());
+    rig.settle("the stopped side B read", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert_eq!(rig.global().get_stop_label(), "");
+    assert!(focus(rig).is_some_and(|item| item == format));
+}
+
+/// Starts the read of `input` over a read pair with no reference setup open,
+/// and stops it with the bottom stop control by keyboard. This control was
+/// the place of defect B1: it closed the comparison.
+fn stop_from_the_bottom_row(rig: &mut Rig, input: Input, label: &str, description: &str) {
+    let ready = rig.session().clone();
+    let saved = rig.session.compare().saved();
+    assert!(rig.area().get_focus_viewer_available());
+    let _ = rig.session.compare_input(input, Instant::now());
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.session.comparing());
+    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), label);
+    assert!(!rig.area().get_focus_viewer_available());
+    // The engine answers wait until the rig settles: the read runs.
+    let mut labels = Vec::new();
+    for _ in 0..80 {
+        rig.press(Key::Tab);
+        labels.extend(focused_label(rig));
+        if labels.last().map(String::as_str) == Some(label) {
+            break;
+        }
+    }
+    assert!(
+        !labels.iter().any(|shown| shown == "Close Comparison"),
+        "{labels:?}"
+    );
+    assert_eq!(focused_label(rig).as_deref(), Some(label), "{labels:?}");
+    assert_eq!(
+        focused(rig, AccessibleStringProperty::Description).as_deref(),
+        Some(description)
+    );
+    rig.press(Key::Return);
+    assert_eq!(rig.inputs.borrow().as_slice(), [Input::Stop]);
+    rig.settle("the stopped read", ANSWER_TIMEOUT, |s| {
+        !s.comparing() && s.compare().running().is_none()
+    });
+    assert_eq!(rig.session(), &ready);
+    assert_eq!(rig.session.compare().saved(), saved);
+    assert_eq!(rig.global().get_stop_label(), "");
+    assert!(
+        rig.global().get_notice().contains("You stopped"),
+        "{}",
+        rig.global().get_notice()
+    );
+    assert!(rig.area().get_focus_viewer_available());
+    // The control that replaces the stop control has the focus.
+    assert_eq!(focused_label(rig).as_deref(), Some("Close Comparison"));
 }
 
 /// Changes the candidate after the first read and before the confirmation read.
@@ -2028,11 +2181,14 @@ fn changed_reference_during_import(
         }
         rig.session.deliver(route, delivery, Instant::now());
     };
-    assert!(rig.session.compare().importing_reference());
+    assert_eq!(
+        rig.session.compare().running().map(|running| running.kind),
+        Some(OperationKind::Import)
+    );
     assert_eq!(rig.session.compare().saved(), accepted);
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
-    assert!(rig.global().get_reference_importing());
+    assert_eq!(rig.global().get_stop_label(), "Stop Import");
     assert!(!rig.area().get_focus_viewer());
     assert_eq!(rig.global().get_state(), CompareState::Ready);
 
@@ -2052,7 +2208,7 @@ fn changed_reference_during_import(
     assert_eq!(rig.global().get_state(), CompareState::Ready);
     assert_eq!(
         rig.global().get_reference_error(),
-        "The reference changed during import. Select it again."
+        "The reference reference-changed-during-import.yuv changed during the import. Select it again."
     );
     assert_eq!(rig.session.compare().saved(), accepted);
     assert_eq!(rig.session.compare_position(), position);
@@ -2181,6 +2337,13 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
         (0, 0)
     );
 
+    stop_from_the_bottom_row(
+        rig,
+        Input::OperatingPoint(Side::B, 2),
+        "Stop Reading Operating Point",
+        "Stop the read of side B layers-b.obu at the selected operating point. The comparison \
+         stays as it is.",
+    );
     for side in [Side::A, Side::B] {
         rig.inputs.borrow_mut().push(Input::OperatingPoint(side, 2));
         rig.compared("the selected operating point");

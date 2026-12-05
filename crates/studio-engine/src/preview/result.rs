@@ -106,33 +106,32 @@ impl ResultPictures {
     ) -> Outcome<Self> {
         let path = path.to_path_buf().map_err(|e| unreadable(e.to_string()))?;
         let inspect_error = |error| unreadable(format!("Cannot inspect the preview file. {error}"));
-        let open_error = |error| {
-            if document.is_some() {
-                changed()
-            } else {
-                unreadable(format!("Cannot open the output. {error}"))
-            }
-        };
-        let named = std::fs::metadata(&path).map_err(open_error)?;
-        if !named.is_file() {
-            return Err(unreadable("The preview path must name a regular file."));
-        }
-        let opened = if document.is_some() {
-            source::open_verified(&path)
+        let open_error = |error| unreadable(format!("Cannot open the output. {error}"));
+        let (file, metadata) = if let Some((expected, _)) = document {
+            source::open_accepted(&path, expected, source::open_verified).map_err(|error| {
+                match error {
+                    source::Accepted::Changed => changed(),
+                    source::Accepted::Unreadable(error) => open_error(error),
+                }
+            })?
         } else {
-            source::read_options().open(&path)
+            let named = std::fs::metadata(&path).map_err(open_error)?;
+            if !named.is_file() {
+                return Err(unreadable("The preview path must name a regular file."));
+            }
+            let file = source::read_options().open(&path).map_err(open_error)?;
+            let metadata = file.metadata().map_err(inspect_error)?;
+            if !metadata.is_file() {
+                return Err(unreadable("The preview file must be a regular file."));
+            }
+            (file, metadata)
         };
-        let file = opened.map_err(open_error)?;
-        let metadata = file.metadata().map_err(inspect_error)?;
-        if !metadata.is_file() {
-            return Err(unreadable("The preview file must be a regular file."));
-        }
         let fingerprint = SourceFingerprint::of(&metadata);
         let reader = file
             .try_clone()
             .map_err(|e| unreadable(format!("Cannot read the preview file. {e}")))?;
-        let (indexed, document_id, verified_bytes) = if let Some((expected, digest)) = document {
-            if fingerprint != expected || digest.bytes > fingerprint.len {
+        let (indexed, document_id, verified_bytes) = if let Some((_, digest)) = document {
+            if digest.bytes > fingerprint.len {
                 return Err(changed());
             }
             let id = FileId::of_file(&file, &path).map_err(inspect_error)?;

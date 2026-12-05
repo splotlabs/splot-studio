@@ -1178,16 +1178,20 @@ fn open<'a>(
         let mut entry = targets.remove(at);
         match entry.target.resume(context) {
             Ok(()) => targets.push(entry),
-            // The newer request verifies the entry again. Keep its index and pictures.
-            Err(Stopped::Superseded) => {
-                if let Target::Reference(open) = &mut entry.target {
-                    open.reader.release();
-                }
-                targets.insert(at, entry);
-                return Err(Stopped::Superseded);
-            }
             Err(stopped) => {
-                cache.forget(target);
+                // The next request verifies a reference again. Keep its index and pictures.
+                // Another target answers a change as unreadable, so it opens again.
+                if let Target::Reference(open) = &mut entry.target
+                    && !matches!(
+                        stopped,
+                        Stopped::Unavailable(PictureFailure::SourceChanged, _)
+                    )
+                {
+                    open.reader.release();
+                    targets.insert(at, entry);
+                } else {
+                    cache.forget(target);
+                }
                 return Err(stopped);
             }
         }
@@ -1907,25 +1911,116 @@ mod tests {
         );
         assert!(resumed.is_ok());
         assert!(previews.cache.get(&target, 0, display).is_some());
+
+        // An unchanged file that does not open keeps the index and pictures too.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            previews.release_references();
+            let path = directory.path().join("reference.yuv");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+            // A privileged user opens the file anyway.
+            if std::fs::File::open(&path).is_err() {
+                let resumed = open(
+                    &mut previews.targets,
+                    &mut previews.cache,
+                    &target,
+                    &context(0),
+                );
+                assert!(
+                    matches!(
+                        resumed,
+                        Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+                    ),
+                    "{:?}",
+                    resumed.err()
+                );
+                assert_eq!(previews.targets.len(), 1);
+                assert!(previews.cache.get(&target, 0, display).is_some());
+            }
+        }
         Ok(())
     }
 
-    #[cfg(unix)]
+    /// A result answers a replaced file as unreadable. The entry closes, so
+    /// the next request opens the new file.
     #[test]
-    fn side_b_read_failure_rechecks_the_open_reference() -> Result<(), Box<dyn std::error::Error>> {
-        use studio_domain::compare::{PairedOutput, Side};
+    fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use studio_domain::job::WirePath;
 
         let directory = tempfile::tempdir()?;
-        let path = directory.path().join("reference.y4m");
-        let a = PairedOutput {
-            target: y4m_reference_target(&path, None)?,
-            ordinal: 0,
+        let path = directory.path().join("result.ivf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"),
+        )?;
+        let target = PictureTarget::Result {
+            path: WirePath::from_path(&path),
+            source: None,
         };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(64, 64),
+            options: PictureOptions::default(),
+        };
+        let frame = PictureFrame::Index { index: 0 };
+        let mut previews = Previews::default();
+        let first = previews.picture(&context, &target, frame, display);
+        assert!(first.is_ok(), "{first:?}");
+
+        std::fs::write(
+            &path,
+            include_bytes!(
+                "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
+            ),
+        )?;
+        let changed = previews.picture(&context, &target, frame, display);
+        assert!(
+            matches!(
+                changed,
+                Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+            ),
+            "{changed:?}"
+        );
+        let reopened = previews.picture(&context, &target, frame, display);
+        assert!(reopened.is_ok(), "{reopened:?}");
+        Ok(())
+    }
+
+    /// A change of any file the row opened ends the row, also after the
+    /// other side failed. A side that did not open keeps its refusal.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        use studio_domain::compare::{DifferenceDisplay, PairedOutput, Side};
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::preview::SourceRef;
+
+        type Ask = fn(&mut Previews, &Context<'_>, &compare::Sides, Display) -> Outcome<()>;
+
+        // A failed test on this thread can leave its hook.
+        compare::BEFORE_OPEN.set(None);
+        let directory = tempfile::tempdir()?;
+        let reference = directory.path().join("reference.y4m");
+        let source = directory.path().join("source.y4m");
+        let mut source_bytes = b"YUV4MPEG2 W16 H16 F24:1 Ip C420\nFRAME\n".to_vec();
+        source_bytes.resize(source_bytes.len() + 16 * 16 * 3 / 2, 0x40);
+        // Side B never opens. It is refused on its own.
         let b = PairedOutput {
             target: PictureTarget::Result {
-                path: studio_domain::job::WirePath::from_path(
-                    &directory.path().join("missing.ivf"),
-                ),
+                path: WirePath::from_path(&directory.path().join("missing.ivf")),
                 source: None,
             },
             ordinal: 0,
@@ -1938,35 +2033,225 @@ mod tests {
             generation: 1,
             last_progress: Cell::default(),
         };
-        let mut previews = Previews::default();
-        for (requested_a, changed) in [(None, false), (Some(&a), false), (Some(&a), true)] {
-            let sides = [requested_a.cloned(), Some(b.clone())];
-            let mut removed = Ok(());
-            let outcome = previews.read_sides(&sides, |previews, side, output| {
-                if changed && side == Side::B {
-                    removed = std::fs::remove_file(&path);
-                }
-                open(
-                    &mut previews.targets,
-                    &mut previews.cache,
-                    &output.target,
-                    &context,
-                )
-                .map(|_| ())
-            });
-            removed?;
-            if changed {
-                assert!(
-                    matches!(outcome, Err(Stopped::Unavailable(PictureFailure::SourceChanged, ref message)) if message.starts_with("Side A: ")),
-                    "{outcome:?}"
-                );
-            } else {
-                assert!(
-                    matches!(outcome, Err(Stopped::Unavailable(PictureFailure::Unreadable, ref message)) if message.starts_with("Side B: Cannot open the output.")),
-                    "{outcome:?}"
-                );
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(16, 16),
+            options: PictureOptions {
+                surface: PictureSurface::Y,
+                grain: GrainPolicy::Skip,
+            },
+        };
+        let refused = |outcome: Outcome<()>, code, side: Side| match outcome {
+            Err(Stopped::Unavailable(found, message)) => {
+                found == code && message.starts_with(&format!("Side {side}: "))
+            }
+            _ => false,
+        };
+        let only_b = [None, Some(b.clone())];
+        let answer =
+            Previews::default().pair_pictures(&context, &only_b, PairContent::Sides, display);
+        assert!(refused(answer, PictureFailure::Unreadable, Side::B));
+
+        let asks: [Ask; 3] = [
+            |previews, context, sides, display| {
+                previews.pair_pictures(context, sides, PairContent::Sides, display)
+            },
+            |previews, context, sides, display| {
+                let difference = PairContent::Difference {
+                    display: DifferenceDisplay {
+                        signed: true,
+                        gain: 1,
+                    },
+                };
+                previews.pair_pictures(context, sides, difference, display)
+            },
+            |previews, context, sides, _| {
+                let point = SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 0,
+                    y: 0,
+                };
+                previews.pair_sample(context, sides, GrainPolicy::Skip, point, true)
+            },
+        ];
+        for ask in asks {
+            let a_reference = y4m_reference_target(&reference, None)?;
+            std::fs::write(&source, &source_bytes)?;
+            let a_source = PictureTarget::Source {
+                source: SourceRef {
+                    path: WirePath::from_path(&source),
+                    fingerprint: SourceFingerprint::of(&std::fs::metadata(&source)?),
+                    video_stream: 0,
+                },
+            };
+            for (target, path) in [(a_reference, reference.clone()), (a_source, source.clone())] {
+                let sides = [Some(PairedOutput { target, ordinal: 0 }), Some(b.clone())];
+                let change: Box<dyn FnOnce()> =
+                    Box::new(move || assert!(std::fs::write(path, b"changed").is_ok()));
+                compare::BEFORE_OPEN.set(Some((Side::B, change)));
+                let answer = ask(&mut Previews::default(), &context, &sides, display);
+                assert!(refused(answer, PictureFailure::SourceChanged, Side::A));
             }
         }
+
+        // A kept reader that did not open in this request has no file to check.
+        let a = PairedOutput {
+            target: y4m_reference_target(&reference, None)?,
+            ordinal: 0,
+        };
+        let sides = [Some(a), Some(b)];
+        let mut previews = Previews::default();
+        let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(warm.is_ok(), "{warm:?}");
+        previews.release_references();
+        std::fs::set_permissions(&reference, std::fs::Permissions::from_mode(0o000))?;
+        // A privileged user opens the file anyway.
+        if std::fs::File::open(&reference).is_err() {
+            let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+            assert!(refused(answer, PictureFailure::Unreadable, Side::A));
+        }
+        Ok(())
+    }
+
+    /// A reference on side A needs an AV2 stream on side B. The row is
+    /// refused before either file opens.
+    #[test]
+    fn a_reference_with_a_source_on_side_b_is_refused_before_any_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::{DifferenceDisplay, PairedOutput};
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::preview::SourceRef;
+
+        let directory = tempfile::tempdir()?;
+        let a = PairedOutput {
+            target: clockless_raw_target(&directory.path().join("reference.yuv"))?,
+            ordinal: 0,
+        };
+        let b = PairedOutput {
+            target: PictureTarget::Source {
+                source: SourceRef {
+                    path: WirePath::from_path(&directory.path().join("source.y4m")),
+                    fingerprint: SourceFingerprint {
+                        len: 1,
+                        modified: None,
+                    },
+                    video_stream: 0,
+                },
+            },
+            ordinal: 0,
+        };
+        let sides = [Some(a), Some(b)];
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions {
+                surface: PictureSurface::Y,
+                grain: GrainPolicy::Skip,
+            },
+        };
+        let difference = PairContent::Difference {
+            display: DifferenceDisplay {
+                signed: true,
+                gain: 1,
+            },
+        };
+        let point = SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0,
+        };
+        let mut previews = Previews::default();
+        for answer in [
+            previews.pair_pictures(&context, &sides, PairContent::Sides, display),
+            previews.pair_pictures(&context, &sides, difference, display),
+            previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
+            previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, true),
+        ] {
+            assert!(
+                matches!(&answer, Err(Stopped::Unavailable(PictureFailure::InvalidRequest, message))
+                    if message == "Side B must be an AV2 stream."),
+                "{answer:?}"
+            );
+        }
+        assert!(previews.targets.is_empty());
+        Ok(())
+    }
+
+    /// The end of a row checks only the sides this request opened, and a
+    /// newer request passes without a check.
+    #[cfg(unix)]
+    #[test]
+    fn the_end_of_a_row_checks_only_opened_sides() -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::PairedOutput;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let a = PairedOutput {
+            target: y4m_reference_target(&path, None)?,
+            ordinal: 0,
+        };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        let sides = [Some(a.clone()), None];
+        let error = || -> Outcome<()> {
+            Err(Stopped::unavailable(
+                PictureFailure::OutOfRange,
+                "Side B: The sample coordinate is outside the visible plane.",
+            ))
+        };
+        let kept = |outcome: Outcome<()>| {
+            matches!(outcome, Err(Stopped::Unavailable(PictureFailure::OutOfRange, message))
+                if message.starts_with("Side B: "))
+        };
+        let opened = open(
+            &mut previews.targets,
+            &mut previews.cache,
+            &a.target,
+            &context,
+        );
+        assert!(opened.is_ok());
+        let opened = [true, false];
+        assert!(kept(previews.finish(
+            &context,
+            &sides,
+            opened,
+            error(),
+            drop
+        )));
+        std::fs::remove_file(&path)?;
+        assert!(kept(previews.finish(
+            &context,
+            &sides,
+            [false; 2],
+            error(),
+            drop
+        )));
+        let changed = previews.finish(&context, &sides, opened, error(), drop);
+        assert!(
+            matches!(&changed, Err(Stopped::Unavailable(PictureFailure::SourceChanged, message))
+                if message.starts_with("Side A: ")),
+            "{changed:?}"
+        );
+        let superseded: Outcome<()> = Err(Stopped::Superseded);
+        assert!(matches!(
+            previews.finish(&context, &sides, opened, superseded, drop),
+            Err(Stopped::Superseded)
+        ));
         Ok(())
     }
 

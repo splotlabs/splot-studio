@@ -267,11 +267,13 @@ impl Rig {
 
     /// Waits until the comparison is read or refused.
     fn compared(&mut self, what: &str) {
+        // A new side B keeps the accepted pair shown until its read ends.
         self.settle(what, ANSWER_TIMEOUT, |s| {
-            matches!(
-                s.compare().status(),
-                Status::Ready(_) | Status::Failed { .. }
-            )
+            s.compare().running().is_none()
+                && matches!(
+                    s.compare().status(),
+                    Status::Ready(_) | Status::Failed { .. }
+                )
         });
     }
 
@@ -552,7 +554,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     // check stops. The pair, its row and its measurement stay.
     let now = Instant::now();
     rig.session.compare_input(CompareInput::PairResult, now);
-    assert!(rig.session.compare().checking() && rig.session.comparing());
+    assert!(rig.session.compare().running().is_some() && rig.session.comparing());
     let check = rig
         .session
         .jobs()
@@ -560,11 +562,15 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
         .position(|job| matches!(job.work, Work::Compare(_)) && job.can_cancel())
         .unwrap_or_else(|| unreachable!("Jobs offers Cancel of the check"));
     rig.session.cancel_job(check, now);
-    assert!(!rig.session.compare().checking() && !rig.session.comparing());
+    assert!(rig.session.compare().running().is_none() && !rig.session.comparing());
     assert!(matches!(rig.session.compare().status(), Status::Ready(_)));
-    assert_eq!(
-        rig.session.compare().notice(),
-        Some("Studio did not check the files again. You stopped the check.")
+    assert!(
+        rig.session
+            .compare()
+            .outcome()
+            .is_some_and(|outcome| outcome.ends_with(" again. You stopped the check.")),
+        "{:?}",
+        rig.session.compare().outcome()
     );
     assert_eq!(rig.session.compare_position(), Some(pair(2, 2)));
     let kept = rig.session.metrics().measurement();
@@ -572,7 +578,7 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     assert_eq!(kept.and_then(|m| m.end()), Some(&MetricEnd::Complete));
     assert!(rig.session.measuring());
     rig.settle("the stopped check", ANSWER_TIMEOUT, |s| {
-        !s.compare().checking() && !s.comparing()
+        s.compare().running().is_none() && !s.comparing()
     });
     assert_eq!(rig.metrics().get_selected(), 2);
     rig.snapshot(

@@ -209,7 +209,7 @@ pub(crate) fn comparison(compare: &crate::compare::Compare) -> Option<Job<'_>> {
     let status = compare.status();
     let state = match status {
         // A replacement can run while Compare shows the prior ready or failed pair.
-        _ if compare.reading() => State::Running,
+        _ if compare.running().is_some() => State::Running,
         Status::Ready(_) => State::Completed,
         Status::Failed { .. } => State::Failed,
         Status::Empty(_) | Status::Reading(_) => return None,

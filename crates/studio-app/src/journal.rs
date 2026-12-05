@@ -75,7 +75,7 @@ use std::thread::{self, JoinHandle};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
-use studio_domain::compare::{DescribeInput, EvidenceIdentity, Reference};
+use studio_domain::compare::{DescribeInput, EvidenceIdentity, ExternalReference, Reference};
 
 mod compat;
 use studio_domain::job::{
@@ -146,12 +146,29 @@ pub struct Journal {
 }
 
 impl Journal {
+    fn has_external_reference(&self) -> bool {
+        self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics)
+    }
+
     fn write_version(&self) -> u32 {
-        if self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics) {
+        if self.has_external_reference() {
             EXTERNAL_REFERENCE_VERSION
         } else {
             PRE_REFERENCE_VERSION
         }
+    }
+
+    /// Refuses external reference data in a journal of an earlier `version`.
+    /// No Studio writes it there, so it is damage, as for an investigation
+    /// file. The load rules then keep the queue without the view when they
+    /// can, or move the journal aside.
+    fn in_format(self, version: u32) -> serde_json::Result<Self> {
+        if version < EXTERNAL_REFERENCE_VERSION && self.has_external_reference() {
+            return Err(serde::de::Error::custom(
+                "an external reference in a format that has none",
+            ));
+        }
+        Ok(self)
     }
 }
 
@@ -283,17 +300,32 @@ pub struct JournalView {
 
 impl JournalView {
     pub(crate) fn has_external_reference(&self) -> bool {
-        self.comparison.as_ref().is_some_and(|saved| {
-            matches!(saved.setup.a, Reference::External(_))
-                || saved.identity.as_ref().is_some_and(external_identity)
-        }) || self.metrics.as_ref().is_some_and(external_metrics)
-            || self.experiment.as_ref().is_some_and(|experiment| {
-                experiment
-                    .trials
-                    .iter()
-                    .filter_map(|trial| trial.metrics.as_ref())
-                    .any(external_metrics)
-            })
+        self.external_references().next().is_some()
+    }
+
+    /// Every external reference that the view names: the comparison, its
+    /// identity and the saved measurements.
+    pub(crate) fn external_references(&self) -> impl Iterator<Item = &ExternalReference> {
+        let comparison = self.comparison.iter().flat_map(|saved| {
+            let setup = match &saved.setup.a {
+                Reference::External(reference) => Some(reference),
+                Reference::EncodeSource | Reference::Stream(_) => None,
+            };
+            setup
+                .into_iter()
+                .chain(saved.identity.iter().flat_map(identity_references))
+        });
+        let trials = self
+            .experiment
+            .iter()
+            .flat_map(|experiment| &experiment.trials)
+            .filter_map(|trial| trial.metrics.as_ref());
+        comparison.chain(
+            self.metrics
+                .iter()
+                .chain(trials)
+                .flat_map(|metrics| identity_references(&metrics.request.identity)),
+        )
     }
 
     pub(crate) fn has_structural_metrics(&self) -> bool {
@@ -309,14 +341,19 @@ impl JournalView {
     }
 }
 
-fn external_identity(identity: &EvidenceIdentity) -> bool {
+fn identity_references(identity: &EvidenceIdentity) -> impl Iterator<Item = &ExternalReference> {
     [&identity.a, &identity.b]
         .into_iter()
-        .any(|side| matches!(side.input, DescribeInput::Reference { .. }))
+        .filter_map(|side| match &side.input {
+            DescribeInput::Reference { reference } => Some(reference),
+            DescribeInput::Source { .. } | DescribeInput::Stream { .. } => None,
+        })
 }
 
 fn external_metrics(metrics: &SavedMetrics) -> bool {
-    external_identity(&metrics.request.identity)
+    identity_references(&metrics.request.identity)
+        .next()
+        .is_some()
 }
 
 fn structural_metrics(metrics: &SavedMetrics) -> bool {
@@ -971,9 +1008,13 @@ pub fn load(path: &Path) -> Loaded {
             format!("unknown version {version}")
         }
         // Serde supplies additions and converts legacy Simple requests.
-        Ok(Header { version }) => match compat::parse_journal(&bytes, version) {
+        Ok(Header { version }) => match compat::parse_journal(&bytes, version)
+            .and_then(|journal| journal.in_format(version))
+        {
             Ok(journal) => return Loaded::Found(migrate(journal, &bytes)),
-            Err(e) => match compat::without_view(&bytes, version) {
+            Err(e) => match compat::without_view(&bytes, version)
+                .and_then(|journal| journal.in_format(version).ok())
+            {
                 Some(journal) => {
                     // The copy is synced before any save can replace the file.
                     return match free_name(path).and_then(|copy| {
@@ -1653,7 +1694,7 @@ mod tests {
 
     #[test]
     fn only_a_journal_with_external_reference_data_requires_version_23() -> serde_json::Result<()> {
-        use studio_domain::compare::{ExternalReference, ReferenceFormat};
+        use studio_domain::compare::ReferenceFormat;
 
         let dir = Scratch::new("reference-version");
         let path = dir.path(FILE_NAME);
@@ -1680,12 +1721,39 @@ mod tests {
         history.earlier_metrics[0].request.identity.a.input =
             DescribeInput::Reference { reference };
 
-        for (saved, version) in [(comparison, 23), (history, 23), (original, 22)] {
+        for (saved, version) in [
+            (comparison.clone(), 23),
+            (history.clone(), 23),
+            (original, 22),
+        ] {
             let bytes = encode(&saved)?;
             assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, version);
             assert!(write_atomically(&path, &bytes).is_ok());
             assert_eq!(load(&path), Loaded::Found(Journal { version, ..saved }));
         }
+
+        // No Studio writes external reference data in an earlier version.
+        let as_version_22 = |saved: &Journal| -> serde_json::Result<Vec<u8>> {
+            let mut value = serde_json::to_value(saved)?;
+            value["version"] = PRE_REFERENCE_VERSION.into();
+            serde_json::to_vec(&value)
+        };
+        assert!(write_atomically(&path, &as_version_22(&comparison)?).is_ok());
+        let Loaded::ViewUnreadable { journal, error, .. } = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert!(
+            error.contains("an external reference in a format that has none"),
+            "{error}"
+        );
+        assert_eq!(journal.items, comparison.items);
+        assert_eq!(journal.view, JournalView::default());
+        assert!(write_atomically(&path, &as_version_22(&history)?).is_ok());
+        assert!(
+            matches!(load(&path), Loaded::MovedAside { error, .. }
+                if error == "an external reference in a format that has none"),
+            "earlier measurements with an external reference loaded at version 22"
+        );
         Ok(())
     }
 

@@ -322,6 +322,18 @@ fn a_raw_reference_and_structural_measurement_require_format_10() -> TestResult 
     assert_eq!(loaded.view.metrics, Some(metrics));
     let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
     assert_eq!(value["version"], json!(10));
+    // A measured layout has the limit of a layout that the user enters.
+    let mut long = value.clone();
+    let planes = long
+        .pointer_mut("/view/metrics/request/identity/a/input/reference/format/planes")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing measured planes")?;
+    let plane = planes[0].clone();
+    planes.resize(200, plane);
+    assert!(matches!(
+        parse_value(&long, &dir.0),
+        Err(FileError::Limit("a raw reference layout that is too long"))
+    ));
     value["version"] = json!(9);
     assert!(matches!(
         parse_value(&value, &dir.0),

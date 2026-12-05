@@ -59,7 +59,8 @@ pub use self::reference::{
 
 use crate::analysis::SourceDigest;
 use crate::job::{
-    ChromaLayout, JobPurpose, JobReport, JobSpec, PublishedFile, SourceFingerprint, WirePath,
+    ChromaLayout, JobPurpose, JobReport, JobSpec, PublishedFile, Rational, SourceFingerprint,
+    WirePath,
 };
 use crate::layers::LayerDecodeSelection;
 use crate::options::{EffectiveOption, OptionRequest};
@@ -572,10 +573,41 @@ impl ComparisonSession {
             }
         };
         published(Side::B, &setup.b, &b)?;
+        // Only the header of an external Y4M reference has a proof.
+        let y4m_reference = matches!(
+            &setup.a,
+            Reference::External(ExternalReference {
+                format: ReferenceFormat::Y4m,
+                ..
+            })
+        );
+        if b.y4m_header_proof.is_some() || (a.y4m_header_proof.is_some() && !y4m_reference) {
+            return Err(PairingRefusal::UnverifiedReference);
+        }
         match &setup.a {
             Reference::Stream(input) => published(Side::A, input, &a)?,
             Reference::External(_) => {
-                if a.digest.is_none() || a.outputs.is_none() || a.domain.is_none() {
+                // The engine hashes every byte, counts at least one frame,
+                // and gives a constant rate or no clock.
+                let constant = match &a.clock {
+                    Clock::Absent => true,
+                    Clock::Exact { tick, .. } => {
+                        a.clock
+                            == Clock::constant(Rational {
+                                num: tick.den,
+                                den: tick.num,
+                            })
+                    }
+                    Clock::Unusable { .. } => false,
+                };
+                if a.digest
+                    .as_ref()
+                    .is_none_or(|digest| digest.bytes != a.fingerprint.len)
+                    || a.outputs.is_none_or(|outputs| outputs == 0)
+                    || a.domain.is_none()
+                    || !a.operating_points.is_empty()
+                    || !constant
+                {
                     return Err(PairingRefusal::UnverifiedReference);
                 }
             }

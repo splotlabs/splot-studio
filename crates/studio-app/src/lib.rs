@@ -451,6 +451,10 @@ pub fn bind_compare(window: &AppWindow, send: impl Fn(compare::Input) + Clone + 
         let send = send.clone();
         move || send(Input::CancelReference)
     });
+    global.on_stop({
+        let send = send.clone();
+        move || send(Input::Stop)
+    });
     global.on_choose_basis({
         let send = send.clone();
         move |index| {

@@ -55,9 +55,6 @@ impl Pair {
         let [Some(a), Some(b)] = &self.0 else {
             return Ok(());
         };
-        if b.reference.is_some() {
-            return Err(invalid("The external reference must be on side A."));
-        }
         if let Some(domain) = a.reference {
             let picture = match &b.decoded {
                 Decoded::Picture(picture) => picture,
@@ -96,6 +93,23 @@ fn unreadable(side: Side, message: &str) -> Stopped {
 
 fn invalid(message: &str) -> Stopped {
     Stopped::unavailable(PictureFailure::InvalidRequest, message)
+}
+
+/// Refuses a row with the external reference on side B, also a row with one
+/// side, and a reference on side A with a side B that is not an AV2 stream.
+fn check_reference_side(sides: &Sides) -> Outcome<()> {
+    let [a, b] = sides
+        .each_ref()
+        .map(|output| output.as_ref().map(|output| &output.target));
+    match (a, b) {
+        (_, Some(PictureTarget::Reference { .. })) => {
+            Err(invalid("The external reference must be on side A."))
+        }
+        (Some(PictureTarget::Reference { .. }), Some(PictureTarget::Source { .. })) => {
+            Err(invalid("Side B must be an AV2 stream."))
+        }
+        _ => Ok(()),
+    }
 }
 
 fn incomparable(message: &str) -> Stopped {
@@ -166,26 +180,70 @@ pub(super) fn request(command: Command) -> Option<Request> {
     }
 }
 
+/// A test change of a file just before the first open of one side.
+#[cfg(test)]
+pub(super) type Change = (Side, Box<dyn FnOnce()>);
+
+#[cfg(test)]
+std::thread_local! {
+    pub(super) static BEFORE_OPEN: std::cell::RefCell<Option<Change>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Opens the file of `side` and records that this request opened it.
+fn open_side<'a>(
+    targets: &'a mut Vec<super::Entry>,
+    cache: &mut super::cache::Cache<PictureTarget>,
+    context: &Context<'_>,
+    side: Side,
+    output: &PairedOutput,
+    opened: &mut [bool; 2],
+) -> Outcome<&'a mut super::Entry> {
+    #[cfg(test)]
+    if let Some(change) = BEFORE_OPEN.with_borrow_mut(|hook| {
+        hook.take_if(|(at, _)| *at == side)
+            .map(|(_, change)| change)
+    }) {
+        change();
+    }
+    let entry = open(targets, cache, &output.target, context)?;
+    opened[side as usize] = true;
+    Ok(entry)
+}
+
 impl Previews {
-    pub(super) fn read_sides(
+    /// The single end of a comparison request. A request that a newer one
+    /// replaced during a read passes with no answer; the next request checks
+    /// its files again. Then a change of a file this request opened wins over
+    /// every other answer, then a newer request, then the outcome. Only this
+    /// sends the answer.
+    pub(super) fn finish<T>(
         &mut self,
+        context: &Context<'_>,
         sides: &Sides,
-        mut read: impl FnMut(&mut Self, Side, &PairedOutput) -> Outcome<()>,
+        opened: [bool; 2],
+        outcome: Outcome<T>,
+        send: impl FnOnce(T),
     ) -> Outcome<()> {
-        for (side, output) in SIDES.into_iter().zip(sides) {
-            let Some(output) = output else { continue };
-            if let Err(error) = read(self, side, output) {
-                // Earlier sides finished reading. A changed reference invalidates
-                // their displayed pixels even when this side failed.
-                if matches!(error, Stopped::Unavailable(..))
-                    && let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
-                        self.check_references(&sides[..side as usize])
-                {
-                    return Err(changed);
-                }
-                return of_side(side, Err(error));
+        if matches!(outcome, Err(Stopped::Superseded)) {
+            return Err(Stopped::Superseded);
+        }
+        // A side that did not open has no file to check. Its refusal stays.
+        for ((side, output), opened) in SIDES.into_iter().zip(sides).zip(opened) {
+            let Some(output) = output.as_ref().filter(|_| opened) else {
+                continue;
+            };
+            if let Some(entry) = self.targets.iter().find(|entry| entry.key == output.target)
+                && let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
+                    of_side(side, entry.target.check())
+            {
+                return Err(changed);
             }
         }
+        context.check()?;
+        let answer = outcome?;
+        self.release_references();
+        send(answer);
         Ok(())
     }
 
@@ -197,9 +255,17 @@ impl Previews {
         side: Side,
         output: &PairedOutput,
         grain: GrainPolicy,
+        opened: &mut [bool; 2],
     ) -> Outcome<()> {
         let slot = side as usize;
-        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        let entry = open_side(
+            &mut self.targets,
+            &mut self.cache,
+            context,
+            side,
+            output,
+            opened,
+        )?;
         if self.pair.0[slot]
             .as_ref()
             .is_some_and(|held| held.output == *output && held.grain == grain)
@@ -226,19 +292,17 @@ impl Previews {
         Ok(())
     }
 
-    /// Rechecks the reference after reading the other side of the pair.
-    fn check_references(&self, sides: &[Option<PairedOutput>]) -> Outcome<()> {
+    /// Holds the output of each side the row names, side A first.
+    fn hold_sides(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        grain: GrainPolicy,
+        opened: &mut [bool; 2],
+    ) -> Outcome<()> {
         for (side, output) in SIDES.into_iter().zip(sides) {
-            let Some(output) = output else {
-                continue;
-            };
-            if matches!(output.target, PictureTarget::Reference { .. }) {
-                let entry = self
-                    .targets
-                    .iter()
-                    .find(|entry| entry.key == output.target)
-                    .ok_or_else(|| unreadable(side, "Studio no longer has the reference open."))?;
-                of_side(side, entry.target.check())?;
+            if let Some(output) = output {
+                of_side(side, self.hold(context, side, output, grain, opened))?;
             }
         }
         Ok(())
@@ -261,8 +325,16 @@ impl Previews {
         side: Side,
         output: &PairedOutput,
         display: Display,
+        opened: &mut [bool; 2],
     ) -> Outcome<(PictureHeader, Vec<u8>)> {
-        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        let entry = open_side(
+            &mut self.targets,
+            &mut self.cache,
+            context,
+            side,
+            output,
+            opened,
+        )?;
         if let Some((mut header, pixels)) = self.cache.get(&output.target, output.ordinal, display)
         {
             entry.target.verify_cached_frame(output.ordinal, context)?;
@@ -271,7 +343,7 @@ impl Previews {
             entry.target.check_document()?;
             return Ok((header, pixels));
         }
-        self.hold(context, side, output, display.options.grain)?;
+        self.hold(context, side, output, display.options.grain, opened)?;
         let held = self.pair.0[side as usize]
             .as_ref()
             .ok_or_else(|| unreadable(side, "The decoder returned no picture."))?;
@@ -296,7 +368,23 @@ impl Previews {
         kind: PairContent,
         display: Display,
     ) -> Outcome<()> {
+        let mut opened = [false; 2];
+        let outcome = self.pair_pictures_of(context, sides, kind, display, &mut opened);
+        self.finish(context, sides, opened, outcome, |(header, pixels)| {
+            context.pair(header, pixels);
+        })
+    }
+
+    fn pair_pictures_of(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        kind: PairContent,
+        display: Display,
+        opened: &mut [bool; 2],
+    ) -> Outcome<(PairHeader, Vec<u8>)> {
         display.check_view()?;
+        check_reference_side(sides)?;
         self.release_unnamed(sides);
         let mut header = PairHeader {
             generation: context.generation,
@@ -306,8 +394,6 @@ impl Previews {
             refused: [None, None],
         };
         let mut pixels = Vec::new();
-        // The sides whose pictures are in the answer. Only their files are checked again.
-        let mut shown = sides.clone();
         match kind {
             PairContent::Sides => {
                 if sides.iter().all(Option::is_none) {
@@ -315,7 +401,10 @@ impl Previews {
                 }
                 for (side, output) in SIDES.into_iter().zip(sides) {
                     let Some(output) = output else { continue };
-                    match of_side(side, self.side_picture(context, side, output, display)) {
+                    match of_side(
+                        side,
+                        self.side_picture(context, side, output, display, opened),
+                    ) {
                         Ok((picture, bytes)) => {
                             pixels.extend_from_slice(&bytes);
                             let picture = Some(Box::new(picture));
@@ -329,7 +418,6 @@ impl Previews {
                         Err(Stopped::Unavailable(code, message))
                             if code != PictureFailure::SourceChanged =>
                         {
-                            shown[side as usize] = None;
                             header.refused[side as usize] = Some(SideRefusal { code, message });
                         }
                         Err(stopped) => return Err(stopped),
@@ -350,10 +438,7 @@ impl Previews {
                 if !shown.is_valid() {
                     return Err(invalid("The amplification is outside the allowed range."));
                 }
-                let grain = display.options.grain;
-                self.read_sides(sides, |previews, side, output| {
-                    previews.hold(context, side, output, grain)
-                })?;
+                self.hold_sides(context, sides, display.options.grain, opened)?;
                 self.pair.check_reference_domains()?;
                 let first = self.pair.frame(Side::A)?;
                 let second = self.pair.frame(Side::B)?;
@@ -381,11 +466,7 @@ impl Previews {
                 pixels = rendered.pixels;
             }
         }
-        context.check()?;
-        self.check_references(&shown)?;
-        self.release_references();
-        context.pair(header, pixels);
-        Ok(())
+        Ok((header, pixels))
     }
 
     pub(super) fn pair_sample(
@@ -396,16 +477,37 @@ impl Previews {
         point: SamplePoint,
         difference: bool,
     ) -> Outcome<()> {
+        let mut opened = [false; 2];
+        let outcome = self.pair_sample_of(context, sides, grain, point, difference, &mut opened);
+        self.finish(context, sides, opened, outcome, |(a, b, difference)| {
+            context.event(Event::CompareSample {
+                generation: context.generation,
+                point,
+                a,
+                b,
+                difference,
+            });
+        })
+    }
+
+    fn pair_sample_of(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        grain: GrainPolicy,
+        point: SamplePoint,
+        difference: bool,
+        opened: &mut [bool; 2],
+    ) -> Outcome<(Option<u16>, Option<u16>, Option<i32>)> {
         if sides.iter().all(Option::is_none) {
             return Err(invalid("The row names no side."));
         }
         if difference && sides.iter().any(Option::is_none) {
             return Err(invalid("A difference needs both sides."));
         }
+        check_reference_side(sides)?;
         self.release_unnamed(sides);
-        self.read_sides(sides, |previews, side, output| {
-            previews.hold(context, side, output, grain)
-        })?;
+        self.hold_sides(context, sides, grain, opened)?;
         let value = |side: Side| -> Outcome<Option<u16>> {
             if sides[side as usize].is_none() {
                 return Ok(None);
@@ -431,16 +533,6 @@ impl Previews {
         } else {
             None
         };
-        context.check()?;
-        self.check_references(sides)?;
-        self.release_references();
-        context.event(Event::CompareSample {
-            generation: context.generation,
-            point,
-            a,
-            b,
-            difference,
-        });
-        Ok(())
+        Ok((a, b, difference))
     }
 }

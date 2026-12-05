@@ -52,7 +52,7 @@ use crate::job::Stop;
 use crate::output::FileId;
 use crate::picture::{Frame, Plane};
 use crate::reference;
-use crate::source::{self, FileChangeStamp, Selection, Source};
+use crate::source::{self, FileChangeStamp, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
 #[derive(Debug)]
@@ -411,17 +411,17 @@ fn read_pairs(
         Err(error) => Err(reference_refusal(error)),
     };
     // A setup failure can hide a changed stream. Keep the failure until the digest check.
-    if let Err(error) = &outcome
-        && matches!(
+    let stopped_early = outcome.as_ref().is_err_and(|error| {
+        matches!(
             error.code,
             AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
         )
-    {
-        return outcome;
-    }
+    });
     // The bytes after the last measured picture are part of the identity.
     // Before publication, verify the bytes after the last compared picture.
-    let digests = if ended() {
+    // The end of the process ends the read of those bytes. A stop or a
+    // failure does not: the rows before it must come from the compared files.
+    let digests = if stopped_early || ended() {
         drop((hashed_a, hashed_b));
         None
     } else {
@@ -440,6 +440,14 @@ fn read_pairs(
         file.unchanged()?;
     }
     file_b.unchanged()?;
+    if let Ok(Some(reader)) = &reference_a {
+        reader
+            .unchanged()
+            .map_err(|error| reference_refusal(&error))?;
+    }
+    if stopped_early {
+        return outcome;
+    }
     let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
     if let (Some(file), Some(digest)) = (&file_a, digest_a) {
         file.verify(&digest)?;
@@ -656,11 +664,16 @@ impl VerifiedFile {
         let path: PathBuf = path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let file = source::open_verified(&path).map_err(|_| changed(side))?;
-        let metadata = file.metadata().map_err(|_| changed(side))?;
-        if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
-            return Err(changed(side));
-        }
+        let (file, metadata) =
+            source::open_accepted(&path, identity.fingerprint, source::open_verified).map_err(
+                |error| match error {
+                    source::Accepted::Changed => changed(side),
+                    source::Accepted::Unreadable(error) => Refusal::new(
+                        AnalysisFailure::Io,
+                        format!("Cannot open the file of side {side}. {error}"),
+                    ),
+                },
+            )?;
         let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
         let verified = Self {
             side,
@@ -909,13 +922,12 @@ impl SourceSide {
             .path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let selection = Selection {
-            fingerprint: Some(reference.fingerprint),
-            video_stream: Some(reference.video_stream),
-        };
+        let (fingerprint, stream) = (reference.fingerprint, reference.video_stream);
         let mut source = match verified {
-            Some(file) => source::open_comparison(&path, selection, Some(file)),
-            None => source::open(&path, selection),
+            Some(file) => source::open_held(&path, fingerprint, stream, file),
+            None => source::open_compared(&path, fingerprint, stream, |path| {
+                source::read_options().open(path)
+            }),
         }
         .map_err(stopped)?;
         let facts = &source.facts;

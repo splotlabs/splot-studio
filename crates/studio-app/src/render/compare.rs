@@ -7,7 +7,7 @@
 use slint::{ComponentHandle, SharedString};
 
 use super::model;
-use crate::compare::{Compare, SideActions};
+use crate::compare::{Compare, OperationKind, SideActions};
 use crate::present::compare::{self as text, SideText, State};
 use crate::session::Session;
 use crate::ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
@@ -94,12 +94,19 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     let reference = compare.reference_draft();
     window
         .global::<crate::ui::ComparePictures>()
-        .set_focus_viewer_available(reference.is_none() && !compare.importing_reference());
+        .set_focus_viewer_available(reference.is_none() && compare.running().is_none());
     global.set_reference_setup(reference.is_some());
     global.set_reference_awaits_b(compare.waiting_for_b());
-    global.set_reference_importing(compare.importing_reference());
-    global.set_reference_replacing_b(compare.replacing_b());
-    global.set_reference_selecting_point(compare.selecting_reference_point());
+    let running = compare.running();
+    global.set_stop_label(running.map_or("", |running| running.stop_label()).into());
+    global.set_stop_description(
+        running
+            .map_or_else(String::new, |running| running.stop_description())
+            .into(),
+    );
+    global
+        .set_stop_takes_focus(running.is_some_and(|running| running.kind == OperationKind::Import));
+    global.set_pair_locked(running.is_some_and(|running| running.kind.replaces_accepted()));
     if reference.is_some() {
         global.set_reference_example(REFERENCE_EXAMPLE.into());
     }
