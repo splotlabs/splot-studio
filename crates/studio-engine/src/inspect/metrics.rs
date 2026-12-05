@@ -373,10 +373,9 @@ fn read_pairs(
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
     let source_a = match &identity.a.input {
+        // A stop goes through the input checks below, like every other end.
+        DescribeInput::Source { .. } if cancelled() => Err(cancelled_read()),
         DescribeInput::Source { source } => {
-            if cancelled() {
-                return Err(cancelled_read());
-            }
             let verified = file_a.as_ref().map(|file| &file.file);
             SourceSide::open(
                 source,

@@ -1626,3 +1626,53 @@ fn an_early_hit_checks_the_current_input_paths() -> TestResult {
     );
     Ok(())
 }
+
+/// A stop before a source on side A opens does not hide a side B that was
+/// replaced at the same time.
+#[cfg(unix)]
+#[test]
+fn a_stop_before_the_source_opens_does_not_hide_a_replaced_side_b() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let mut request = request(&b.path, &b.path)?;
+    let source_path = b.path.with_file_name("source.y4m");
+    fs::write(
+        &source_path,
+        b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x10\x10\x10\x10",
+    )?;
+    let fingerprint = SourceFingerprint::of(&fs::metadata(&source_path)?);
+    let input = DescribeInput::Source {
+        source: SourceRef {
+            path: WirePath::from_path(&source_path),
+            fingerprint,
+            video_stream: 0,
+        },
+    };
+    let (_, facts) = described(&input)?;
+    request.identity.a = InputIdentity {
+        input,
+        fingerprint,
+        digest: facts.digest,
+    };
+    let replacement = b.path.with_file_name("replacement.ivf");
+    fs::copy(&b.path, &replacement)?;
+    let replaced = Cell::new(false);
+    let outcome = run(
+        &request,
+        None,
+        &|| {
+            if !replaced.replace(true) {
+                assert!(fs::rename(&replacement, &b.path).is_ok());
+            }
+            true
+        },
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_| unreachable!("A stop before the source opens measures no row."),
+    );
+    assert!(replaced.get());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
