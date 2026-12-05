@@ -1393,6 +1393,15 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
         assert!(!compare.reading());
         assert_eq!(compare.outcome(), Some(notice));
         assert_eq!(compare.saved(), saved);
+        // Jobs shows the kept pair and why the read of the new side B ended.
+        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+        assert!(
+            line.as_ref().is_some_and(|line| line.state == "Completed"
+                && line.name == "reference.y4m and old.obu"
+                && line.detail.starts_with("Read ")
+                && line.detail.ends_with(&format!(" {notice}"))),
+            "{line:?}"
+        );
         assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
     }
     // Side A keeps its digest, but its second read does not match its first.
