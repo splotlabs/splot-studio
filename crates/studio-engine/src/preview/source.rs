@@ -39,8 +39,13 @@ impl SourcePictures {
             .path
             .to_path_buf()
             .map_err(|e| Stopped::unavailable(PictureFailure::Unreadable, e.to_string()))?;
-        let source = source::open_compared(&path, reference.fingerprint, reference.video_stream)
-            .map_err(Stopped::from_stop)?;
+        let source = source::open_compared(
+            &path,
+            reference.fingerprint,
+            reference.video_stream,
+            |path| source::read_options().open(path),
+        )
+        .map_err(Stopped::from_stop)?;
         let sizes = source.header.plane_sizes();
         Ok(Self {
             count: source.frame_count(),

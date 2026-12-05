@@ -124,6 +124,13 @@ impl PictureFormat {
         }
     }
 
+    pub(super) fn is_supported(self) -> bool {
+        let side = 1..=MAX_PICTURE_SIDE;
+        matches!(self.bit_depth, 8 | 10)
+            && side.contains(&self.width)
+            && side.contains(&self.height)
+    }
+
     /// The largest code value: `2^bit_depth - 1`.
     #[must_use]
     pub const fn peak(&self) -> u32 {
@@ -182,6 +189,11 @@ pub enum MetricRefusal {
     /// The session has no identity.
     #[error("The comparison is not complete.")]
     Unresolved,
+    /// The encode source has no digest from a verified native reader.
+    #[error(
+        "A verified compare scan requires a native Y4M encode source. Import a YUV or Y4M reference to scan against the AV2 stream."
+    )]
+    UnverifiedSource,
     /// The sample domains of the two sides are not compatible.
     #[error("The sample values of the two sides cannot be compared. Studio applies no conversion.")]
     Incompatible,
@@ -252,6 +264,18 @@ impl MetricRequest {
         range: MetricRange,
         structural: Option<StructuralMetric>,
     ) -> Result<Self, MetricRefusal> {
+        let request = Self::of_mapping(session, range, structural)?;
+        if request.coverage.pairs == 0 {
+            return Err(MetricRefusal::NoPairs);
+        }
+        Ok(request)
+    }
+
+    pub(super) fn of_mapping(
+        session: &ComparisonSession,
+        range: MetricRange,
+        structural: Option<StructuralMetric>,
+    ) -> Result<Self, MetricRefusal> {
         let identity = session.identity().ok_or(MetricRefusal::Unresolved)?;
         let (Compatibility::Exact { .. }, Some(a), Some(b)) =
             (session.compatibility(), session.a.domain, session.b.domain)
@@ -302,9 +326,6 @@ impl MetricRequest {
                 Segment::OnlyB { .. } => coverage.only_b += taken,
             }
         }
-        if coverage.pairs == 0 {
-            return Err(MetricRefusal::NoPairs);
-        }
         if coverage.pairs > MAX_METRIC_PAIRS {
             return Err(MetricRefusal::TooManyPairs);
         }
@@ -329,7 +350,9 @@ impl MetricRequest {
             coverage,
         };
         // The facts came from the engine: the format is checked like a request.
-        request.validate().map_err(|_| MetricRefusal::Unsupported)?;
+        request
+            .validate_mapping()
+            .map_err(|_| MetricRefusal::Unsupported)?;
         Ok(request)
     }
 
@@ -338,6 +361,13 @@ impl MetricRequest {
     /// # Errors
     /// The reason, when a value is outside what a session can make.
     pub fn validate(&self) -> Result<(), &'static str> {
+        if self.runs.is_empty() {
+            return Err("The number of pair runs is not valid.");
+        }
+        self.validate_mapping()
+    }
+
+    pub(super) fn validate_mapping(&self) -> Result<(), &'static str> {
         let expected = if self.structural.is_some() {
             STRUCTURAL_METRICS_SCHEMA
         } else {
@@ -349,7 +379,7 @@ impl MetricRequest {
         if !matches!(self.identity.b.input, DescribeInput::Stream { .. }) {
             return Err("Side B must be an AV2 stream.");
         }
-        validate_shape(&self.format, &self.runs, self.coverage.pairs)?;
+        validate_mapping_shape(&self.format, &self.runs, self.coverage.pairs)?;
         let reference_grain = match &self.identity.a.input {
             DescribeInput::Reference { .. } if self.identity.a.digest.is_none() => {
                 return Err("The comparison has no reference digest.");
@@ -412,14 +442,22 @@ pub(super) fn validate_shape(
     runs: &[PairRun],
     expected_pairs: u64,
 ) -> Result<(), &'static str> {
-    let side = 1..=MAX_PICTURE_SIDE;
-    if !matches!(format.bit_depth, 8 | 10)
-        || !side.contains(&format.width)
-        || !side.contains(&format.height)
-    {
+    if runs.is_empty() {
+        return Err("The number of pair runs is not valid.");
+    }
+    validate_mapping_shape(format, runs, expected_pairs)
+}
+
+/// A scan can report an alignment in which every output is unmatched.
+fn validate_mapping_shape(
+    format: &PictureFormat,
+    runs: &[PairRun],
+    expected_pairs: u64,
+) -> Result<(), &'static str> {
+    if !format.is_supported() {
         return Err("The picture format is not valid.");
     }
-    if runs.is_empty() || runs.len() > MAX_ALIGNMENT_SEGMENTS {
+    if runs.len() > MAX_ALIGNMENT_SEGMENTS {
         return Err("The number of pair runs is not valid.");
     }
     let (mut next_a, mut next_b, mut pairs) = (0_u64, 0_u64, 0_u64);

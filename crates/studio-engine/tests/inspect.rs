@@ -17,6 +17,8 @@ mod compare;
 mod layers;
 #[path = "inspect/metrics.rs"]
 mod metrics;
+#[path = "inspect/scan.rs"]
+mod scan;
 #[path = "inspect/stages.rs"]
 mod stages;
 #[cfg(unix)]

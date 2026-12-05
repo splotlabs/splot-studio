@@ -50,3 +50,24 @@ avmdec --codec=av2 --i420 --threads=1 --skip-film-grain \
 cmp "$input" decoded.yuv &&
 shasum -a 256 "$output" decoded.yuv
 ```
+
+## AV2 fixtures with sample changes
+
+Use the raw baseline as side A and the changed AV2 fixture as side B. The first
+mismatch is Y at (17, 9) in output 2. A later U mismatch occurs at (5, 4) in
+output 3. Both changes add one native sample unit after scaling the 10-bit
+baseline. All other samples match the baseline.
+
+| Output | Plane and coordinate | 8-bit A → B | 10-bit A → B | B−A |
+| ---: | --- | ---: | ---: | ---: |
+| 2 | Y (17, 9) | 74 → 75 | 296 → 297 | +1 |
+| 3 | U (5, 4) | 128 → 129 | 512 → 513 | +1 |
+
+Use the same commands to reproduce these fixtures. Set `input` to
+`layout-8bit-changed-b.yuv` or `layout-10bit-le-changed-b.yuv`. Set `output` to
+the corresponding filename in the table.
+
+| Fixture | IVF bytes | IVF SHA-256 | Raw bytes | Raw SHA-256 |
+| --- | ---: | --- | ---: | --- |
+| `c01-reference-layout-changed-8bit.ivf` | 560 | `a4763ea236ddf1bdab88354a30d4d70e7d4af773fd261eb3ffeb84f4a0a67f0c` | 18432 | `a0377ba46f174aca5b07a6bfb635aa43ce60bd4ddd7db83c0c3304acb79826d0` |
+| `c01-reference-layout-changed-10bit.ivf` | 1828 | `3866f37b7bbdd9c64930de8cab674da5a8f4be8739b7e6cfdf197a449ad1d94e` | 36864 | `32467835c3c429d670220db79fdc17f0cc810d856eb636679ca249a82f826dbc` |

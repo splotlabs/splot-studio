@@ -17,11 +17,13 @@ use std::time::Instant;
 use splot_core::annexb::AnnexBObuCursor;
 use splot_core::stream_reader::{TemporalUnit, TemporalUnitReader};
 use splot_decode::{DataProps, DecodeLimits, Decoder, Picture, SendStatus};
-use studio_domain::analysis::AnalysisFailure;
+use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::{
     Clock, ClockBuilder, ClockFault, DescribeInput, MAX_OPERATING_POINTS, SampleDomain, SideFacts,
 };
-use studio_domain::job::{FailureCode, Rational, SourceFacts, SourceFingerprint, WirePath};
+use studio_domain::job::{
+    FailureCode, Rational, SourceFacts, SourceFingerprint, SourceReader, WirePath,
+};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SourceRef};
 use studio_domain::protocol::Event;
@@ -34,19 +36,19 @@ use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
-use crate::source;
+use crate::source::{self, Source};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
 
-/// Answers one describe request. `progress` receives the bytes read of a
-/// stream and its size, at most once per [`PROGRESS_INTERVAL`].
+/// Answers one describe request. `progress` receives the bytes read and
+/// the file size, at most once per [`PROGRESS_INTERVAL`].
 pub(super) fn describe(
     input: &DescribeInput,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
-    match read_facts(input, cancelled, progress) {
+    match read_facts(input, DecodeLimits::DEFAULT, cancelled, progress) {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             facts: Box::new(facts),
@@ -60,13 +62,14 @@ pub(super) fn describe(
 
 pub(super) fn read_facts(
     input: &DescribeInput,
+    stream_limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
     match input {
-        DescribeInput::Source { source } => describe_source(source),
+        DescribeInput::Source { source } => describe_source(source, cancelled, progress),
         DescribeInput::Stream { path, selection } => {
-            describe_stream(path, *selection, cancelled, progress)
+            describe_stream(path, *selection, stream_limits, cancelled, progress)
         }
         DescribeInput::Reference { reference } => {
             Reader::open(reference, None, cancelled, progress)
@@ -91,23 +94,86 @@ pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
     Refusal::new(code, error.to_string())
 }
 
-fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
+fn describe_source(
+    source: &SourceRef,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SideFacts, Refusal> {
+    if cancelled() {
+        return Err(cancelled_read());
+    }
     let path = source
         .path
         .to_path_buf()
         .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-    match source::open_compared(&path, source.fingerprint, source.video_stream) {
-        Ok(opened) => Ok(source_facts(&opened.facts)),
-        Err(Stop::Cancelled) => Err(cancelled_read()),
-        Err(Stop::Failed(failure)) => Err(Refusal::new(
+    let opened = source::open_compared(
+        &path,
+        source.fingerprint,
+        source.video_stream,
+        source::open_verified,
+    )
+    .map_err(source_refusal)?;
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    let mut facts = source_facts(&opened.facts);
+    // The media adapter opens by path. Its decoded frames cannot carry the
+    // digest of a different native file handle.
+    if opened.facts.reader == SourceReader::Y4m {
+        facts.digest = Some(source_digest(&opened, cancelled, progress)?);
+    }
+    Ok(facts)
+}
+
+fn source_refusal(stop: Stop) -> Refusal {
+    match stop {
+        Stop::Cancelled => cancelled_read(),
+        Stop::Failed(failure) => Refusal::new(
             match failure.code {
                 FailureCode::SourceChanged => AnalysisFailure::SourceChanged,
                 FailureCode::InvalidSource => AnalysisFailure::Io,
                 _ => AnalysisFailure::Unsupported,
             },
             failure.message,
-        )),
+        ),
     }
+}
+
+fn source_digest(
+    source: &Source,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SourceDigest, Refusal> {
+    let len = source.facts.fingerprint.len;
+    let digest = source
+        .read_verified(|file| {
+            let mut hashed = HashReader::new(Reported {
+                inner: Checked::new(file.take(len), cancelled),
+                read: 0,
+                total: len,
+                sent: Instant::now(),
+                progress,
+            });
+            io::copy(&mut hashed, &mut io::sink())?;
+            Ok(hashed.finish())
+        })
+        .map_err(source_refusal);
+    // A changed source wins over a stop.
+    if cancelled()
+        && !digest
+            .as_ref()
+            .is_err_and(|e| e.code == AnalysisFailure::SourceChanged)
+    {
+        return Err(cancelled_read());
+    }
+    let digest = digest?;
+    if digest.bytes != len {
+        return Err(Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "The source changed while Studio read it.",
+        ));
+    }
+    Ok(digest)
 }
 
 /// A source presents frame `n` at `n` periods of its declared constant rate.
@@ -145,6 +211,7 @@ pub(super) fn source_domain(facts: &SourceFacts) -> SampleDomain {
 fn describe_stream(
     path: &WirePath,
     selection: LayerDecodeSelection,
+    limits: DecodeLimits,
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SideFacts, Refusal> {
@@ -172,7 +239,7 @@ fn describe_stream(
         sent: Instant::now(),
         progress,
     });
-    let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, cancelled);
+    let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, limits, cancelled);
     let digest = hashed.finish();
     let changed = || {
         Refusal::new(
@@ -258,20 +325,22 @@ impl Pass {
         mut self,
         reader: impl Read,
         selection: LayerDecodeSelection,
+        limits: DecodeLimits,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<Self, Refusal> {
         let unsupported = |message: String| Refusal::new(AnalysisFailure::Unsupported, message);
         let decode_failed = |error: &splot_decode::DecodeError| {
-            unsupported(format!("Cannot decode the stream. {error}"))
+            let code = if matches!(error, splot_decode::DecodeError::Limit { .. }) {
+                AnalysisFailure::LimitReached
+            } else {
+                AnalysisFailure::Unsupported
+            };
+            Refusal::new(code, format!("Cannot decode the stream. {error}"))
         };
         let selection = operating_point_selection(selection).map_err(|e| decode_failed(&e))?;
         // Timing and format do not depend on film grain synthesis.
-        let settings = preview_decoder_settings(
-            PREVIEW_DECODE_THREADS,
-            DecodeLimits::DEFAULT,
-            GrainPolicy::Skip,
-        )
-        .with_operating_point_selection(selection);
+        let settings = preview_decoder_settings(PREVIEW_DECODE_THREADS, limits, GrainPolicy::Skip)
+            .with_operating_point_selection(selection);
         let mut decoder = Decoder::new(settings)
             .map_err(|error| unsupported(format!("Cannot start the decoder. {error}")))?;
         let mut reader = TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES);
@@ -410,11 +479,45 @@ mod tests {
         Ok((directory, path))
     }
 
+    /// A stop during the digest read of a source does not hide a source
+    /// that was replaced at the same time.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_the_source_digest_does_not_hide_a_replaced_source() -> TestResult {
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x10\x10\x10\x10";
+        let (directory, path) = fixture(bytes)?;
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&replacement, bytes)?;
+        let source = SourceRef {
+            path: WirePath::from_path(&path),
+            fingerprint: SourceFingerprint::of(&std::fs::metadata(&path)?),
+            video_stream: 0,
+        };
+        // The entry and open checks pass. The first check of the digest read
+        // replaces the source and stops.
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                assert!(std::fs::rename(&replacement, &path).is_ok());
+            }
+            checks.get() >= 3
+        };
+        let refused = describe_source(&source, &cancelled, &mut |_, _| {});
+        assert!(checks.get() >= 3);
+        assert_eq!(
+            refused.err().map(|error| error.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
+        Ok(())
+    }
+
     fn stream(bytes: &[u8]) -> Result<SideFacts, Box<dyn std::error::Error>> {
         let (_directory, path) = fixture(bytes)?;
         describe_stream(
             &WirePath::from_path(&path),
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         )
@@ -467,6 +570,7 @@ mod tests {
         let facts = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         )
@@ -697,7 +801,14 @@ mod tests {
         ))?;
         let wire = WirePath::from_path(&path);
         let read = |selection| {
-            describe_stream(&wire, selection, &|| false, &mut |_, _| {}).map_err(|e| e.message)
+            describe_stream(
+                &wire,
+                selection,
+                DecodeLimits::DEFAULT,
+                &|| false,
+                &mut |_, _| {},
+            )
+            .map_err(|e| e.message)
         };
         let point = |scope, set, point| LayerDecodeSelection::OperatingPoint { scope, set, point };
         let declared = [
@@ -736,6 +847,7 @@ mod tests {
         let stopped = describe_stream(
             &WirePath::from_path(&path),
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| {
                 if !grown.replace(true) {
                     let mut file = std::fs::File::options().append(true).open(&path);
@@ -757,6 +869,28 @@ mod tests {
     }
 
     #[test]
+    fn preflight_refuses_outputs_above_the_decode_limit() -> TestResult {
+        let (_directory, path) = fixture(include_bytes!(
+            "../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"
+        ))?;
+        let limit = splot_decode::DecodeLimitThreshold::max(3);
+        let facts = read_facts(
+            &DescribeInput::Stream {
+                path: WirePath::from_path(&path),
+                selection: LayerDecodeSelection::Default,
+            },
+            DecodeLimits::DEFAULT.with_max_output_frames(limit),
+            &|| false,
+            &mut |_, _| {},
+        );
+        assert_eq!(
+            facts.err().map(|error| error.code),
+            Some(AnalysisFailure::LimitReached)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn truncation_cancellation_and_other_files_are_refused() -> TestResult {
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
         let (_directory, path) = fixture(&bytes[..bytes.len() - 7])?;
@@ -764,6 +898,7 @@ mod tests {
         let truncated = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         );
@@ -774,6 +909,7 @@ mod tests {
         let stopped = describe_stream(
             &wire,
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| true,
             &mut |_, _| {},
         );
@@ -785,6 +921,7 @@ mod tests {
         let refused = describe_stream(
             &WirePath::from_path(&text),
             LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
             &|| false,
             &mut |_, _| {},
         );
