@@ -55,9 +55,6 @@ impl Pair {
         let [Some(a), Some(b)] = &self.0 else {
             return Ok(());
         };
-        if b.reference.is_some() {
-            return Err(invalid("The external reference must be on side A."));
-        }
         if let Some(domain) = a.reference {
             let picture = match &b.decoded {
                 Decoded::Picture(picture) => picture,
@@ -96,6 +93,17 @@ fn unreadable(side: Side, message: &str) -> Stopped {
 
 fn invalid(message: &str) -> Stopped {
     Stopped::unavailable(PictureFailure::InvalidRequest, message)
+}
+
+/// Refuses a row with the external reference on side B, also a row with one side.
+fn check_reference_side(sides: &Sides) -> Outcome<()> {
+    if sides[1]
+        .as_ref()
+        .is_some_and(|output| matches!(output.target, PictureTarget::Reference { .. }))
+    {
+        return Err(invalid("The external reference must be on side A."));
+    }
+    Ok(())
 }
 
 fn incomparable(message: &str) -> Stopped {
@@ -297,6 +305,7 @@ impl Previews {
         display: Display,
     ) -> Outcome<()> {
         display.check_view()?;
+        check_reference_side(sides)?;
         self.release_unnamed(sides);
         let mut header = PairHeader {
             generation: context.generation,
@@ -402,6 +411,7 @@ impl Previews {
         if difference && sides.iter().any(Option::is_none) {
             return Err(invalid("A difference needs both sides."));
         }
+        check_reference_side(sides)?;
         self.release_unnamed(sides);
         self.read_sides(sides, |previews, side, output| {
             previews.hold(context, side, output, grain)

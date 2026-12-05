@@ -787,6 +787,28 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
         )?,
         PictureFailure::OutOfRange,
     );
+    // The external reference is refused on side B, also in a row with one side.
+    let reference = sides[0].clone();
+    let (pictures, _) = preview_request(&mut preview, |generation| Command::ComparePictures {
+        generation,
+        a: None,
+        b: Some(reference.clone()),
+        grain: GRAIN,
+        surface: PictureSurface::Y,
+        content: PairContent::Sides,
+        view: PictureView::Native { x: 0, y: 0 },
+        size: SIZE,
+    })?;
+    assert_sample_refused(&pictures.body, PictureFailure::InvalidRequest);
+    let (one_side, _) = preview_request(&mut preview, |generation| Command::CompareSample {
+        generation,
+        a: None,
+        b: Some(reference.clone()),
+        grain: GRAIN,
+        point: LUMA,
+        difference: false,
+    })?;
+    assert_sample_refused(&one_side.body, PictureFailure::InvalidRequest);
     let [mut a, b] = sides;
     a.ordinal = u64::MAX;
     assert_sample_refused(
