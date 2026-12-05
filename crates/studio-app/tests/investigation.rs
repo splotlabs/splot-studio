@@ -41,6 +41,9 @@ use studio_domain::identity::IdentityCompletion;
 use studio_domain::protocol::BuildIdentity;
 use studio_domain::timeline::TimelineTarget;
 
+#[path = "investigation/first_difference.rs"]
+mod first_difference;
+
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -380,6 +383,21 @@ impl Rig {
     }
 
     fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        self.snapshot_at(
+            scheme,
+            scale,
+            slint::LogicalSize::new(960.0, 680.0),
+            file_name,
+        );
+    }
+
+    fn snapshot_at(
+        &self,
+        scheme: slint::language::ColorScheme,
+        scale: f32,
+        logical: slint::LogicalSize,
+        file_name: &str,
+    ) {
         use std::io::Write;
         let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
         else {
@@ -389,14 +407,24 @@ impl Rig {
         let native = self.window.window();
         let size = native.size();
         let palette = self.window.global::<studio_app::Palette>();
+        let old_scheme = palette.get_color_scheme();
+        let old_scale = native.scale_factor();
         palette.set_color_scheme(scheme);
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
-        native.set_size(slint::LogicalSize::new(960.0, 680.0));
+        native.set_size(logical);
+        slint::platform::update_timers_and_animations();
         native.request_redraw();
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
+        // The labels change on the first frame. The control backgrounds animate.
+        self.platform.draw_if_needed(|renderer| {
+            renderer.render(&mut pixels, width as usize);
+        });
+        std::thread::sleep(Duration::from_millis(220));
+        slint::platform::update_timers_and_animations();
+        native.request_redraw();
         assert!(self.platform.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, width as usize);
         }));
@@ -404,9 +432,11 @@ impl Rig {
         ok(write!(out, "P6\n{width} {height}\n255\n"));
         let rgb: Vec<_> = pixels.iter().flat_map(|p| [p.r, p.g, p.b]).collect();
         ok(out.write_all(&rgb));
-        native.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+        native.dispatch_event(WindowEvent::ScaleFactorChanged {
+            scale_factor: old_scale,
+        });
         native.set_size(size);
-        palette.set_color_scheme(slint::language::ColorScheme::Light);
+        palette.set_color_scheme(old_scheme);
     }
 }
 
@@ -925,6 +955,8 @@ fn an_investigation_is_saved_opened_and_relinked_in_the_running_window() {
     assert_eq!(rig.global().get_label(), "Investigation \u{b7} 2");
 
     block_bookmark(&mut rig, &a, &work);
+    drop(rig);
+    first_difference::exercise(&platform, &window, &scratch);
 }
 
 /// Opens `a` alone in Analyze, shows its first picture without film grain

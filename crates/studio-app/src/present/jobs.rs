@@ -64,6 +64,7 @@ pub fn line(job: &Job<'_>) -> Line {
             let (name, detail, fraction) = super::metrics::job(measurement);
             ("Measure", name, detail, fraction)
         }
+        Work::Difference(detail) => ("Scan", "First difference".into(), detail.to_owned(), None),
         Work::Export(file) => (
             match file.request.format {
                 ExportFormat::Y4m { .. } => "Export Y4M",

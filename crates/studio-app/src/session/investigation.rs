@@ -8,13 +8,17 @@
 
 use std::time::Instant;
 
+use studio_domain::compare::scan::ScanOutcome;
+
 use super::{Intent, Outcome, Session, analysis, int};
+use crate::compare::Status;
 use crate::experiment::Experiment;
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, OpenFile, Provenance, Record, RelinkError,
     Snapshot, Target, clean, document_of, report, trace_of,
 };
 use crate::present::analysis::row_title;
+use crate::workspace::Workspace;
 
 /// The first characters of a revision, as the workspaces show it.
 fn short(revision: &str) -> &str {
@@ -41,6 +45,12 @@ impl Session {
     /// Why the selection cannot be bookmarked now, or `None` when it can.
     #[must_use]
     pub fn bookmark_refusal(&self) -> Option<&'static str> {
+        if self.state.workspace() == Workspace::Compare {
+            return self
+                .first_difference()
+                .is_none_or(|result| !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }))
+                .then_some("Find a difference in Compare before you add a bookmark.");
+        }
         match self.analysis.shown() {
             Some(doc) if doc.place().is_some() => None,
             Some(doc) if doc.digest().is_some() => Some("Select an element in Analyze first."),
@@ -70,8 +80,24 @@ impl Session {
                 let Some(mark) = self.investigation.record().bookmarks.get(index) else {
                     return outcome;
                 };
+                if let Target::Mismatch { result, .. } = &mark.target {
+                    if self.first_difference() == Some(result.as_ref()) {
+                        let result = result.clone();
+                        outcome.merge(
+                            self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now),
+                        );
+                        outcome.merge(self.jump_to_mismatch(&result));
+                    } else {
+                        self.investigation.say(
+                            "Studio cannot verify this bookmark. Open its comparison and run Find First Difference.",
+                            true,
+                        );
+                    }
+                    self.persist();
+                    return outcome;
+                }
                 if let Some(place) = mark.target.decision() {
-                    let name = mark.target.labels().0.clone();
+                    let name = mark.target.labels().0.to_owned();
                     if trace_of(&self.decisions, &mark.target) {
                         outcome.merge(self.decisions_go_to(place));
                     } else {
@@ -150,6 +176,10 @@ impl Session {
     /// Bookmarks the selection of the shown document, with its decoder
     /// block when one is selected.
     fn bookmark_selection(&mut self) {
+        if self.state.workspace() == Workspace::Compare {
+            self.bookmark_mismatch();
+            return;
+        }
         let place = self
             .analysis
             .shown()
@@ -180,6 +210,31 @@ impl Session {
                 });
             }
             (None, refusal) => self.investigation.say(refusal.unwrap_or_default(), true),
+        }
+    }
+
+    fn bookmark_mismatch(&mut self) {
+        let bookmark = self.first_difference().and_then(|result| {
+            if !matches!(result.outcome, ScanOutcome::FirstMismatch { .. }) {
+                return None;
+            }
+            let Status::Ready(pair) = self.compare.status() else {
+                return None;
+            };
+            let path = pair.setup.b.path.to_path_buf().ok()?;
+            let name = clean(&path.file_name()?.to_string_lossy(), MAX_LABEL, false);
+            Some(Bookmark {
+                note: String::new(),
+                target: Target::Mismatch {
+                    name,
+                    result: Box::new(result.clone()),
+                },
+            })
+        });
+        if let Some(bookmark) = bookmark {
+            self.investigation.add(bookmark);
+        } else if let Some(refusal) = self.bookmark_refusal() {
+            self.investigation.say(refusal, true);
         }
     }
 
@@ -223,6 +278,7 @@ impl Session {
         Snapshot {
             view: self.view(),
             codec_revision: self.codec_revision().map(str::to_owned),
+            first_difference: self.first_difference().cloned().map(Box::new),
         }
     }
 
@@ -259,6 +315,7 @@ impl Session {
             &self.decisions,
             &self.compare,
             &self.metrics,
+            self.first_difference(),
             &Provenance {
                 app_version: env!("CARGO_PKG_VERSION"),
                 codec_revision: self.codec_revision(),
@@ -321,6 +378,7 @@ impl Session {
         let Loaded {
             mut view,
             codec_revision,
+            first_difference,
             refused,
             relocated,
         } = loaded;
@@ -366,6 +424,7 @@ impl Session {
         self.send_inspect(effects);
         self.compare_pictures.restore(comparison.as_ref());
         let effects = self.compare.replace(comparison);
+        self.restore_first_difference(first_difference.map(|result| *result));
         self.run_compare(effects);
         let effects = self.metrics.replace(metrics);
         self.run_metrics(effects);
@@ -373,7 +432,7 @@ impl Session {
 
         let mut outcome = self.dispatch(Intent::WorkspaceRequested(workspace), now);
         // The pair is read again. The restored view and position apply to it.
-        outcome.pictures |= self.sync_compare_pictures();
+        outcome.merge(self.sync_compare_pictures());
         self.read_if_shown();
         self.persist();
         self.sync_analysis_preview();

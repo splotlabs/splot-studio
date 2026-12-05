@@ -17,12 +17,15 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use studio_domain::analysis::{DocumentSummary, ScanOutcome};
-use studio_domain::compare::ComparisonSession;
 use studio_domain::compare::metrics::{MetricEnd, MetricRange, Scores};
+use studio_domain::compare::scan::{ScanOutcome as DifferenceOutcome, ScanRequest, ScanResult};
+use studio_domain::compare::{AlignmentBasis, ComparisonSession};
+use studio_domain::preview::GrainPolicy;
 use studio_domain::validation::ValidationCompletion;
 
 use super::{
-    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, trace_of,
+    Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, mismatch_location,
+    trace_of,
 };
 use crate::analysis::{Analysis, Document, Phase};
 use crate::compare::{Compare, Status};
@@ -289,19 +292,83 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics) {
     }
 }
 
-fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookmark: &Bookmark) {
+fn first_difference(text: &mut String, result: &ScanResult) {
+    match &result.outcome {
+        DifferenceOutcome::FirstMismatch { sample } => {
+            let _ = writeln!(
+                text,
+                "    First observed differing sample. Output A {}, output B {} (zero-based). Plane {:?} ({}, {}).",
+                sample.output_a,
+                sample.output_b,
+                sample.point.plane,
+                sample.point.x,
+                sample.point.y,
+            );
+            let _ = writeln!(
+                text,
+                "    A {}. B {}. Delta (B minus A) {:+}.",
+                sample.a, sample.b, sample.delta,
+            );
+        }
+        DifferenceOutcome::NoMismatch => {
+            let _ = writeln!(text, "    No difference in the verified scope.");
+        }
+        DifferenceOutcome::Unmatched => {
+            let _ = writeln!(
+                text,
+                "    No difference in the matched pairs. The scope includes unmatched outputs.",
+            );
+        }
+    }
+    if let Some(note) = result.causal_note() {
+        let _ = writeln!(text, "    {note}");
+    }
+    let coverage = result.coverage;
+    let _ = writeln!(
+        text,
+        "    Verified scan compared {} sample pairs and completed {} of {} matched output pairs.",
+        result.scanned_samples, result.scanned_pairs, coverage.pairs,
+    );
+    let _ = writeln!(
+        text,
+        "    Scope includes {} rows, {} outputs only in A and {} outputs only in B. {} rows are outside the scope.",
+        coverage.rows, coverage.only_a, coverage.only_b, coverage.outside,
+    );
+    let alignment = match result.identity.basis {
+        AlignmentBasis::Provenance => "verified encode source".to_owned(),
+        AlignmentBasis::Timestamps => "equal presentation timestamps".to_owned(),
+        AlignmentBasis::AssumedOffset { offset } => format!("assumed output offset {offset:+}"),
+    };
+    let grain = match result.identity.grain {
+        GrainPolicy::Apply => "apply signaled film grain",
+        GrainPolicy::Skip => "skip film grain",
+    };
+    let _ = writeln!(
+        text,
+        "    Alignment: {alignment}. Film grain policy: {grain}."
+    );
+}
+
+fn bookmark(
+    text: &mut String,
+    analysis: &Analysis,
+    decisions: &Decisions,
+    verified: Option<&ScanResult>,
+    bookmark: &Bookmark,
+) {
     let (name, element) = bookmark.target.labels();
     let (name, element) = (
         clean(name, MAX_LABEL, false),
-        clean(element, MAX_LABEL, false),
+        clean(element.unwrap_or_default(), MAX_LABEL, false),
     );
-    let sha256 = clean(&bookmark.target.digest().sha256, 64, false);
     let evidence = match &bookmark.target {
         Target::Stream {
             offset: byte,
             output,
+            digest,
             ..
         } => {
+            let sha256 = clean(&digest.sha256, 64, false);
             let output = output.map_or_else(String::new, |output| format!(", output {output}"));
             let _ = writeln!(text, "{name}, byte {}, {element}{output}", offset(*byte));
             if document_of(analysis, &bookmark.target).is_some() {
@@ -310,7 +377,8 @@ fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookm
                 format!("not verified. No open stream has SHA-256 {sha256}.")
             }
         }
-        Target::Decision { .. } => {
+        Target::Decision { digest, .. } => {
+            let sha256 = clean(&digest.sha256, 64, false);
             let _ = writeln!(text, "{name}, encoder decision, {element}");
             if trace_of(decisions, &bookmark.target) {
                 format!(
@@ -322,6 +390,22 @@ fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookm
                 )
             }
         }
+        Target::Mismatch { result, .. } => {
+            // The saved locator is evidence only after a new scan confirms it.
+            if verified == Some(result.as_ref()) {
+                let _ = writeln!(
+                    text,
+                    "{name}, first difference, {}",
+                    mismatch_location(result)
+                );
+                first_difference(text, result);
+                "verified in this session. The current scan confirms this bookmark.".to_owned()
+            } else {
+                let _ = writeln!(text, "{name}, first difference");
+                "not verified. Open the comparison for this bookmark and run Find First Difference."
+                    .to_owned()
+            }
+        }
     };
     let _ = writeln!(text, "    Evidence: {evidence}");
     let note = clean(&bookmark.note, MAX_NOTES, false);
@@ -331,6 +415,7 @@ fn bookmark(text: &mut String, analysis: &Analysis, decisions: &Decisions, bookm
 }
 
 /// The report of the investigation as this session knows it.
+/// Supply `difference` only from a worker result verified in this session.
 #[must_use]
 pub fn report(
     record: &Record,
@@ -338,6 +423,7 @@ pub fn report(
     decisions: &Decisions,
     compare: &Compare,
     metrics: &Metrics,
+    difference: Option<&ScanResult>,
     provenance: &Provenance<'_>,
 ) -> String {
     let mut text = String::from("Splot Studio investigation report\n");
@@ -373,6 +459,17 @@ pub fn report(
 
     text.push_str("\nComparison\n");
     comparison(&mut text, compare, metrics);
+    let scan = match compare.status() {
+        Status::Ready(session) => ScanRequest::of(session).ok(),
+        _ => None,
+    };
+    let verified =
+        difference.filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)));
+    if let Some(result) = verified {
+        first_difference(&mut text, result);
+    } else {
+        text.push_str("    First difference: no verified result.\n");
+    }
 
     text.push_str("\nBookmarks\n");
     if record.bookmarks.is_empty() {
@@ -380,7 +477,7 @@ pub fn report(
     }
     for (at, mark) in record.bookmarks.iter().enumerate() {
         let _ = write!(text, "{}. ", at + 1);
-        bookmark(&mut text, analysis, decisions, mark);
+        bookmark(&mut text, analysis, decisions, verified, mark);
     }
     text
 }
