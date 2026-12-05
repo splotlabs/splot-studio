@@ -726,7 +726,8 @@ mod tests {
     }
 
     /// A stop during the read of a stream does not hide a stream that grew
-    /// at the same time.
+    /// at the same time. Windows refuses the write while the stream is open.
+    #[cfg(unix)]
     #[test]
     fn a_stop_does_not_hide_a_stream_that_changed_during_the_read() -> TestResult {
         let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
