@@ -344,6 +344,76 @@ fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std
     Ok(())
 }
 
+/// A row can show side A while side B is refused. When side B opens again
+/// on another file at the same path, the row decodes that file. It does not
+/// show the frame decoded from the file before.
+#[test]
+fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::PairedOutput;
+    use studio_domain::job::WirePath;
+
+    // A failed test on this thread can leave its hook.
+    compare::BEFORE_OPEN.set(None);
+    let directory = tempfile::tempdir()?;
+    let (a_path, b_path) = (
+        directory.path().join("a.ivf"),
+        directory.path().join("b.ivf"),
+    );
+    let stream = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+    std::fs::write(&a_path, stream)?;
+    std::fs::write(&b_path, stream)?;
+    let output = |path: &std::path::Path| PairedOutput {
+        target: PictureTarget::Result {
+            path: WirePath::from_path(path),
+            source: None,
+        },
+        ordinal: 0,
+    };
+    let sides = [Some(output(&a_path)), Some(output(&b_path))];
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    let row = |previews: &mut Previews| {
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(answer.is_ok(), "{answer:?}");
+        let pair = shared.lock().pair.take();
+        pair.map(|(_, header, pixels)| (header, pixels))
+            .ok_or("The row sent no pictures.")
+    };
+    let mut previews = Previews::default();
+    row(&mut previews)?;
+
+    std::fs::write(
+        &b_path,
+        include_bytes!(
+            "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
+        ),
+    )?;
+    let (partial, _) = row(&mut previews)?;
+    assert!(
+        partial.a.is_some() && partial.refused[1].is_some(),
+        "{partial:?}"
+    );
+    let (reopened, pixels) = row(&mut previews)?;
+    let (fresh, fresh_pixels) = row(&mut Previews::default())?;
+    assert_eq!(reopened.b, fresh.b);
+    assert!(
+        pixels == fresh_pixels,
+        "Side B shows the frame of the old file."
+    );
+    Ok(())
+}
+
 /// A change of any file the row opened ends the row, also after the
 /// other side failed. A side that did not open keeps its refusal.
 #[cfg(unix)]

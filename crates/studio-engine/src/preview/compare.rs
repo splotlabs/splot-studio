@@ -29,6 +29,8 @@ pub(super) type Sides = [Option<PairedOutput>; 2];
 const SIDES: [Side; 2] = [Side::A, Side::B];
 
 struct Held {
+    /// The [`super::Entry::opening`] that decoded the frame.
+    opening: u64,
     output: PairedOutput,
     grain: GrainPolicy,
     decoded: Decoded,
@@ -272,10 +274,9 @@ impl Previews {
             output,
             opened,
         )?;
-        if self.pair.0[slot]
-            .as_ref()
-            .is_some_and(|held| held.output == *output && held.grain == grain)
-        {
+        if self.pair.0[slot].as_ref().is_some_and(|held| {
+            held.opening == entry.opening && held.output == *output && held.grain == grain
+        }) {
             entry.target.verify_cached_frame(output.ordinal, context)?;
             return entry.target.check_document();
         }
@@ -290,6 +291,7 @@ impl Previews {
             _ => None,
         };
         self.pair.0[slot] = Some(Held {
+            opening: entry.opening,
             reference,
             output: output.clone(),
             grain,
