@@ -651,7 +651,7 @@ impl Session {
         let Some(measuring) = &mut self.lab.measuring else {
             return Outcome::nothing();
         };
-        let reading = measuring.compare.reading();
+        let reading = measuring.compare.running().is_some();
         match delivery {
             Delivery::Event(envelope) if reading => {
                 let effects = measuring.compare.event(envelope.request_id, envelope.body);
@@ -663,7 +663,9 @@ impl Session {
             }
             Delivery::Ended(ending) if reading => {
                 self.lab_worker = None;
-                let effects = measuring.compare.interrupted(&ending_text(&ending));
+                let effects = measuring
+                    .compare
+                    .stop(crate::compare::StopCause::Engine(&ending_text(&ending)));
                 self.run_trial_read(effects, now);
             }
             Delivery::Ended(ending) => {

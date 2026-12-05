@@ -32,7 +32,7 @@ use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
 use studio_app::compare::pictures::{self, Input as PictureInput};
-use studio_app::compare::{Input, Status};
+use studio_app::compare::{Input, OperationKind, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
 use studio_app::metrics::Input as MetricInput;
@@ -615,7 +615,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     // Compare with Source again: both files are read again to check them.
     rig.inputs.borrow_mut().push(Input::PairResult);
     rig.settle("the check of both files", ANSWER_TIMEOUT, |s| {
-        !s.compare().checking() && !s.comparing()
+        s.compare().running().is_none() && !s.comparing()
     });
     assert_eq!(
         rig.session.compare().notice(),
@@ -1955,7 +1955,8 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     rig.frame();
     assert!(rig.session.comparing());
     assert_eq!(rig.global().get_state(), CompareState::Reading);
-    assert!(rig.global().get_reference_importing() && rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), "Stop Import");
+    assert!(rig.global().get_pair_locked() && rig.global().get_reference_setup());
     assert!(
         rig.session
             .investigation_snapshot()
@@ -1967,19 +1968,21 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
     rig.press(Key::Return);
     assert_eq!(
         rig.inputs.borrow().as_slice(),
-        [Input::CancelReference],
+        [Input::Stop],
         "Stop Import has initial focus"
     );
     rig.settle("the stopped initial import", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
     assert_eq!(rig.global().get_state(), CompareState::Empty);
-    assert!(!rig.global().get_reference_importing());
-    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), "");
+    // The stop keeps the reference setup and says in it that the import stopped.
+    assert!(rig.global().get_reference_setup());
     assert_eq!(
-        rig.global().get_notice(),
-        "You stopped the reference import."
+        rig.global().get_reference_error(),
+        "You stopped the import of the reference reference.yuv."
     );
+    assert_eq!(rig.global().get_notice(), "");
     assert_eq!(rig.global().get_b().name, "first.ivf");
     assert!(!rig.area().get_available());
 }
@@ -2028,11 +2031,14 @@ fn changed_reference_during_import(
         }
         rig.session.deliver(route, delivery, Instant::now());
     };
-    assert!(rig.session.compare().importing_reference());
+    assert_eq!(
+        rig.session.compare().running().map(|running| running.kind),
+        Some(OperationKind::Import)
+    );
     assert_eq!(rig.session.compare().saved(), accepted);
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
-    assert!(rig.global().get_reference_importing());
+    assert_eq!(rig.global().get_stop_label(), "Stop Import");
     assert!(!rig.area().get_focus_viewer());
     assert_eq!(rig.global().get_state(), CompareState::Ready);
 
@@ -2052,7 +2058,7 @@ fn changed_reference_during_import(
     assert_eq!(rig.global().get_state(), CompareState::Ready);
     assert_eq!(
         rig.global().get_reference_error(),
-        "The reference changed during import. Select it again."
+        "The reference reference-changed-during-import.yuv changed during the import. Select it again."
     );
     assert_eq!(rig.session.compare().saved(), accepted);
     assert_eq!(rig.session.compare_position(), position);

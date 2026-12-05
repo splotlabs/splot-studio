@@ -19,7 +19,7 @@ use studio_domain::preview::GrainPolicy;
 
 use super::{bytes, chroma, file_name, frame_rate};
 use crate::analysis::layers::selection_name;
-use crate::compare::{Compare, ReadProgress, Status};
+use crate::compare::{Compare, OperationKind, ReadProgress, Status};
 
 /// The most alignment segments listed.
 const SEGMENT_LINES: usize = 6;
@@ -848,14 +848,9 @@ pub(crate) fn summary(view: &View) -> String {
     text
 }
 
-/// The name and the detail of the comparison read in Jobs.
+/// The file names of side A and side B. The source of an encode names side A.
 #[must_use]
-pub fn job(compare: &Compare) -> (String, String) {
-    let status = compare.status();
-    // The running job names the files that it reads, not the accepted pair.
-    let Some(setup) = compare.changing_setup().or(status.setup()) else {
-        return (String::new(), String::new());
-    };
+pub(crate) fn names(setup: &ComparisonSetup) -> (String, String) {
     let a = match &setup.a {
         Reference::Stream(input) => name_text(&input.path),
         Reference::External(reference) => name_text(&reference.path),
@@ -865,27 +860,30 @@ pub fn job(compare: &Compare) -> (String, String) {
             .as_ref()
             .map_or_else(|| "No source".to_owned(), |e| name_text(&e.source.path)),
     };
-    let detail = match status {
-        Status::Ready(_) if compare.selecting_reference_point() => reading_text(compare),
-        Status::Ready(session) => format!(
+    (a, name_text(&setup.b.path))
+}
+
+/// The name and the detail of the comparison read in Jobs. The running
+/// read names the files that it reads, not the accepted pair.
+#[must_use]
+pub fn job(compare: &Compare) -> (String, String) {
+    let status = compare.status();
+    let running = compare.running();
+    let Some(setup) = running.map(|running| running.setup).or(status.setup()) else {
+        return (String::new(), String::new());
+    };
+    let detail = match (running, status) {
+        (Some(running), _) => running.text(),
+        (None, Status::Ready(session)) => format!(
             "Read {} of side A and {} of side B.",
             pictures(session.outputs(Side::A)),
             pictures(session.outputs(Side::B))
         ),
-        Status::Failed { message, .. } => message.to_owned(),
-        _ => reading_text(compare),
+        (None, Status::Failed { message, .. }) => message.to_owned(),
+        (None, Status::Empty(_) | Status::Reading(_)) => String::new(),
     };
-    (format!("{a} and {}", name_text(&setup.b.path)), detail)
-}
-
-fn reading_text(compare: &Compare) -> String {
-    if compare.selecting_reference_point() {
-        return "Studio checks side A and reads side B at the selected operating point.".into();
-    }
-    compare.reading_again().map_or_else(
-        || "Studio reads both files. It decodes each stream once.".to_owned(),
-        |side| format!("Studio reads side {side} again at the selected operating point."),
-    )
+    let (a, b) = names(setup);
+    (format!("{a} and {b}"), detail)
 }
 
 /// How far the engine has read the stream of the side it reads now.
@@ -905,11 +903,16 @@ mod tests;
 /// The text of the whole workspace.
 #[must_use]
 pub fn view(compare: &Compare) -> View {
+    let running = compare.running();
     let mut view = View {
         state: State::Empty,
         message: String::new(),
-        notice: compare.notice().unwrap_or_default().to_owned(),
-        notice_problem: compare.notice_is_problem(),
+        notice: [compare.outcome(), compare.notice()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+        notice_problem: compare.outcome().is_some() || compare.notice_is_problem(),
         progress: compare.progress().map_or_default(progress),
         a: SideText::default(),
         b: SideText::default(),
@@ -948,33 +951,32 @@ pub fn view(compare: &Compare) -> View {
             }
             .clone_into(&mut view.message);
         }
-        Status::Reading(setup) => {
-            view.state = State::Reading;
-            (view.a, view.b) = sides(setup, None);
-            view.message = reading_text(compare);
-        }
-        Status::Failed { setup, message } => {
+        Status::Failed { setup, message } if running.is_none() => {
             view.state = State::Failed;
             (view.a, view.b) = sides(setup, None);
             message.clone_into(&mut view.message);
         }
+        // A new pair, or a new side B or reference over a pair that failed.
+        Status::Reading(setup) | Status::Failed { setup, .. } => {
+            view.state = State::Reading;
+            (view.a, view.b) = sides(setup, None);
+            view.message = running.map_or_else(String::new, |running| running.text());
+        }
         Status::Ready(session) => {
             view.state = State::Ready;
             (view.a, view.b) = sides(&session.setup, Some(session));
-            if compare.selecting_reference_point() {
-                view.message = reading_text(compare);
-                view.b.can_choose_point = false;
-                "Choose an operating point when the read is done."
-                    .clone_into(&mut view.b.point_reason);
-            }
-            // The check reads the files at their selections: a choice now
-            // would not apply to the read that is under way.
-            if compare.checking() {
+            // A choice now would not apply to the read that is under way.
+            if let Some(running) = running {
+                view.message = running.text();
+                let reason = if running.kind == OperationKind::Check {
+                    "Studio checks the files again. Choose an operating point when the check is done."
+                } else {
+                    "Choose an operating point when the read is done."
+                };
                 for side in [&mut view.a, &mut view.b] {
                     if side.can_choose_point {
                         side.can_choose_point = false;
-                        "Studio checks the files again. Choose an operating point when the check is done."
-                            .clone_into(&mut side.point_reason);
+                        reason.clone_into(&mut side.point_reason);
                     }
                 }
             }

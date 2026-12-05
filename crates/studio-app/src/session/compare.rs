@@ -16,7 +16,7 @@ use studio_domain::protocol::Command;
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, UiEffect, Workspace, ending_text};
 use crate::analysis::{Origin, OutputTarget};
-use crate::compare::{Compare, Effect, Input, SideActions, Status};
+use crate::compare::{Compare, Effect, Input, SideActions, Status, StopCause};
 use crate::present::compare::basis_at;
 use crate::state::RelatedAction;
 
@@ -45,7 +45,10 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
-        if (self.compare.importing_reference() || self.compare.selecting_reference_point())
+        if self
+            .compare
+            .running()
+            .is_some_and(|running| running.kind.replaces_accepted())
             && matches!(
                 input,
                 Input::Pick(_)
@@ -120,6 +123,7 @@ impl Session {
                     None => return outcome,
                 }
             }
+            Input::Stop => self.compare.stop(StopCause::User),
             Input::Close => {
                 self.compare_dialog = None;
                 self.compare.close()
@@ -295,17 +299,10 @@ impl Session {
             Delivery::Event(envelope) => self.compare.event(envelope.request_id, envelope.body),
             Delivery::Ended(ending) => {
                 self.compare_worker = None;
-                self.compare.interrupted(&ending_text(&ending))
+                self.compare.stop(StopCause::Engine(&ending_text(&ending)))
             }
             _ => return Outcome::nothing(),
         };
-        self.perform_compare(effects)
-    }
-
-    /// Stops a recheck or reference import from Jobs. Any verified pair,
-    /// its position and its measurement stay.
-    pub(super) fn stop_compare_check(&mut self) -> Outcome {
-        let effects = self.compare.stop_check();
         self.perform_compare(effects)
     }
 
@@ -368,7 +365,7 @@ impl Session {
                 Ok(worker) => self.compare_worker = Some((spawn, worker)),
                 Err(error) => {
                     // The failure asks for no process.
-                    let _ = self.compare.interrupted(&error);
+                    let _ = self.compare.stop(StopCause::Engine(&error));
                 }
             }
         }
@@ -436,9 +433,89 @@ mod tests {
         assert!(matches!(
             session.compare.status(),
             Status::Failed { message, .. }
-                if message.starts_with("The engine stopped before it read both files.")
+                if message.starts_with("The engine stopped before it read a.ivf and b.ivf.")
         ));
         assert_eq!(session.compare.saved(), saved);
+    }
+
+    /// The state of Compare that a stop must give the same way from each control.
+    type Draft = Option<(WirePath, String)>;
+
+    fn after_stop(
+        compare: &Compare,
+    ) -> (
+        String,
+        Option<crate::compare::SavedComparison>,
+        Option<String>,
+        Option<String>,
+        Draft,
+        bool,
+    ) {
+        (
+            format!("{:?}", compare.status()),
+            compare.saved(),
+            compare.notice().map(str::to_owned),
+            compare.outcome().map(str::to_owned),
+            compare
+                .reference_draft()
+                .map(|(path, error)| (path.clone(), error.to_owned())),
+            compare.running().is_none(),
+        )
+    }
+
+    /// B1, B2 and B6: Stop in Compare, Stop in the reference setup and Cancel
+    /// in Jobs give the same state for each kind of read. Each keeps the
+    /// pair that the journal records and the reference setup.
+    #[test]
+    fn a_stop_in_compare_and_in_jobs_gives_the_same_state_for_each_read() {
+        use crate::compare::OperationKind;
+        use crate::jobs::Work;
+
+        for kind in [
+            OperationKind::Restore,
+            OperationKind::NewPair,
+            OperationKind::Check,
+            OperationKind::Import,
+            OperationKind::ReplaceB,
+            OperationKind::OperatingPoint(Side::A),
+            OperationKind::OperatingPoint(Side::B),
+        ] {
+            let states = ["Compare", "setup", "Jobs"].map(|control| {
+                let mut session = Session::new(
+                    AppState::default(),
+                    Err("No engine in this test.".into()),
+                    Arc::new(|_, _| {}),
+                    None,
+                );
+                session.compare = crate::compare::tests::running(kind);
+                let saved = session.compare.saved();
+                let now = Instant::now();
+                match control {
+                    "Compare" => session.compare_input(Input::Stop, now),
+                    "setup" => session.compare_input(Input::CancelReference, now),
+                    _ => {
+                        let index = session
+                            .jobs()
+                            .iter()
+                            .position(|job| {
+                                matches!(job.work, Work::Compare(_)) && job.can_cancel()
+                            })
+                            .unwrap_or_else(|| unreachable!("Jobs offers Cancel of {kind:?}"));
+                        session.cancel_job(index, now)
+                    }
+                };
+                let compare = &session.compare;
+                assert!(compare.running().is_none(), "{kind:?} from {control}");
+                assert_eq!(compare.saved(), saved, "{kind:?} from {control}");
+                assert!(
+                    compare.reference_draft().is_some(),
+                    "{kind:?} from {control} keeps the reference setup"
+                );
+                after_stop(compare)
+            });
+            assert_eq!(states[0], states[1], "{kind:?}");
+            assert_eq!(states[0], states[2], "{kind:?}");
+        }
     }
 
     #[test]

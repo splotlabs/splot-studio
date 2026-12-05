@@ -52,14 +52,6 @@ pub fn line(job: &Job<'_>) -> Line {
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
         Work::Compare(compare) => {
             let (name, mut detail) = super::compare::job(compare);
-            if job.state == State::Running && compare.replacing_b() {
-                "Reading the new file for side B. Studio keeps the reference on side A."
-                    .clone_into(&mut detail);
-            } else if job.state == State::Running && compare.importing_reference() {
-                "Reading the reference to import it.".clone_into(&mut detail);
-            } else if job.state == State::Running && compare.checking() {
-                "Reading both files again to check them.".clone_into(&mut detail);
-            }
             let progress = compare.progress();
             if let Some(progress) = progress {
                 detail = format!("{detail} {}", super::compare::progress(progress));
