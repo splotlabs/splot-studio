@@ -1178,16 +1178,20 @@ fn open<'a>(
         let mut entry = targets.remove(at);
         match entry.target.resume(context) {
             Ok(()) => targets.push(entry),
-            Err(stopped @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
-                cache.forget(target);
-                return Err(stopped);
-            }
-            // The next request verifies the entry again. Keep its index and pictures.
             Err(stopped) => {
-                if let Target::Reference(open) = &mut entry.target {
+                // The next request verifies a reference again. Keep its index and pictures.
+                // Another target answers a change as unreadable, so it opens again.
+                if let Target::Reference(open) = &mut entry.target
+                    && !matches!(
+                        stopped,
+                        Stopped::Unavailable(PictureFailure::SourceChanged, _)
+                    )
+                {
                     open.reader.release();
+                    targets.insert(at, entry);
+                } else {
+                    cache.forget(target);
                 }
-                targets.insert(at, entry);
                 return Err(stopped);
             }
         }
@@ -1939,6 +1943,60 @@ mod tests {
         Ok(())
     }
 
+    /// A result answers a replaced file as unreadable. The entry closes, so
+    /// the next request opens the new file.
+    #[test]
+    fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use studio_domain::job::WirePath;
+
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("result.ivf");
+        std::fs::write(
+            &path,
+            include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"),
+        )?;
+        let target = PictureTarget::Result {
+            path: WirePath::from_path(&path),
+            source: None,
+        };
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(64, 64),
+            options: PictureOptions::default(),
+        };
+        let frame = PictureFrame::Index { index: 0 };
+        let mut previews = Previews::default();
+        let first = previews.picture(&context, &target, frame, display);
+        assert!(first.is_ok(), "{first:?}");
+
+        std::fs::write(
+            &path,
+            include_bytes!(
+                "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
+            ),
+        )?;
+        let changed = previews.picture(&context, &target, frame, display);
+        assert!(
+            matches!(
+                changed,
+                Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+            ),
+            "{changed:?}"
+        );
+        let reopened = previews.picture(&context, &target, frame, display);
+        assert!(reopened.is_ok(), "{reopened:?}");
+        Ok(())
+    }
+
     /// A change of any file the row opened ends the row, also after the
     /// other side failed. A side that did not open keeps its refusal.
     #[cfg(unix)]
@@ -1952,6 +2010,8 @@ mod tests {
 
         type Ask = fn(&mut Previews, &Context<'_>, &compare::Sides, Display) -> Outcome<()>;
 
+        // A failed test on this thread can leave its hook.
+        compare::BEFORE_OPEN.set(None);
         let directory = tempfile::tempdir()?;
         let reference = directory.path().join("reference.y4m");
         let source = directory.path().join("source.y4m");
@@ -2024,9 +2084,8 @@ mod tests {
                     video_stream: 0,
                 },
             };
-            for (target, path) in [(a_reference, &reference), (a_source, &source)] {
+            for (target, path) in [(a_reference, reference.clone()), (a_source, source.clone())] {
                 let sides = [Some(PairedOutput { target, ordinal: 0 }), Some(b.clone())];
-                let path = path.clone();
                 let change: Box<dyn FnOnce()> =
                     Box::new(move || assert!(std::fs::write(path, b"changed").is_ok()));
                 compare::BEFORE_OPEN.set(Some((Side::B, change)));

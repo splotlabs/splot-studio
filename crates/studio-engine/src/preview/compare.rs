@@ -212,9 +212,11 @@ fn open_side<'a>(
 }
 
 impl Previews {
-    /// The single end of a comparison request. A newer request passes. Then
-    /// a change of a file this request opened wins over every other answer,
-    /// then a newer request, then the outcome. Only this sends the answer.
+    /// The single end of a comparison request. A request that a newer one
+    /// replaced during a read passes with no answer; the next request checks
+    /// its files again. Then a change of a file this request opened wins over
+    /// every other answer, then a newer request, then the outcome. Only this
+    /// sends the answer.
     pub(super) fn finish<T>(
         &mut self,
         context: &Context<'_>,
