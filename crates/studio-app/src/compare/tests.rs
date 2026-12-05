@@ -1171,7 +1171,7 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
 }
 
 /// A pair of an imported Y4M reference and `old.obu` that Studio accepted.
-fn imported_reference_pair() -> Compare {
+pub(crate) fn imported_reference_pair() -> Compare {
     let mut compare = Compare::default();
     compare.pick(Side::B, stream("old.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
@@ -1183,6 +1183,50 @@ fn imported_reference_pair() -> Compare {
     };
     compare.event(sent[0].0, facts(500, 5, "aa"));
     compare
+}
+
+/// Imports the reference of `imported_reference_pair` again and reads the
+/// same files. `report` is a change report of the picture views during the
+/// read. Gives the effects of the end of the import.
+pub(crate) fn import_again(compare: &mut Compare, report: bool) -> Vec<Effect> {
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let second = compare.event(b, facts(600, 5, "bb"));
+    if report {
+        compare.change_found();
+    }
+    confirm(compare, &second, facts(500, 5, "aa"))
+}
+
+/// A replacement that finds the accepted files as they were read confirms
+/// them, as a check does. A change report during the read can come after
+/// the read of the changed file, so the replacement does not confirm then.
+#[test]
+fn a_replacement_with_the_same_files_confirms_the_accepted_pair() {
+    for report in [false, true] {
+        let mut compare = imported_reference_pair();
+        let saved = compare.saved();
+        let confirmed: &[Effect] = if report {
+            &[Effect::Stop]
+        } else {
+            &[Effect::Stop, Effect::Checked]
+        };
+        assert_eq!(import_again(&mut compare, report), confirmed);
+        assert_eq!(compare.saved(), saved);
+        assert_eq!(compare.reference_draft(), None);
+        let [a, b] = requests(&compare.pick(Side::B, stream("old.obu", None)));
+        compare.event(a, facts(500, 5, "aa"));
+        let second = compare.event(b, facts(600, 5, "bb"));
+        if report {
+            compare.change_found();
+        }
+        assert_eq!(
+            confirm(&mut compare, &second, facts(500, 5, "aa")),
+            confirmed
+        );
+        assert_eq!(compare.saved(), saved);
+    }
 }
 
 #[test]

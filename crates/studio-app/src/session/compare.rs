@@ -438,6 +438,72 @@ mod tests {
         assert_eq!(session.compare.saved(), saved);
     }
 
+    /// An accepted external pair has no check. The picture views report a
+    /// change, and the user imports the same reference again. The import
+    /// finds the files as they were read, so the pictures and the
+    /// measurement are usable again.
+    #[test]
+    fn an_import_of_the_same_files_makes_a_changed_pair_usable_again() {
+        use studio_domain::compare::metrics::MetricEnd;
+        use studio_domain::preview::PictureFailure;
+
+        use crate::compare::pictures::{self, Effect as PictureEffect, Input as PictureInput};
+        use crate::compare::tests::{import_again, imported_reference_pair};
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = imported_reference_pair();
+        let Status::Ready(accepted) = session.compare.status() else {
+            unreachable!("the pair is accepted");
+        };
+        let identity = accepted.identity();
+        let rows = [0, 1, 2, 3, 4].map(|n| row(n, [n, 0, 0]));
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let pictures = &mut session.compare_pictures;
+        let _ = pictures.input(PictureInput::Resized {
+            width: 716,
+            height: 403,
+            gap: 4,
+        });
+        let generation = pictures
+            .sync(Some(accepted), true)
+            .iter()
+            .find_map(|effect| match effect {
+                PictureEffect::Send(_, Command::ComparePictures { generation, .. }) => {
+                    Some(*generation)
+                }
+                PictureEffect::Send(..) | PictureEffect::Release => None,
+            })
+            .unwrap_or_else(|| unreachable!("no picture request"));
+        // The picture views report a change. The measurement does not apply.
+        let _ = pictures.unavailable(generation, PictureFailure::SourceChanged, "changed");
+        let _ = session.metrics.invalidate(identity.as_ref());
+        assert!(session.compare_pictures.changed());
+        assert!(session.metrics.saved().is_none());
+
+        let effects = import_again(&mut session.compare, false);
+        let _ = session.perform_compare(effects);
+        assert!(!session.compare_pictures.changed());
+        let shown = pictures::view(&session.compare_pictures);
+        assert!(
+            !shown.message.starts_with("A file changed"),
+            "{}",
+            shown.message
+        );
+        assert_eq!(session.metrics.notice(), None);
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
     /// The state of Compare that a stop must give the same way from each control.
     type Draft = Option<(WirePath, String)>;
 

@@ -377,7 +377,7 @@ pub(super) struct Operation {
     pub(super) kind: OperationKind,
     pub(super) setup: ComparisonSetup,
     pub(super) rounds: Rounds,
-    /// The picture views found a changed file while a check ran. The check
+    /// The picture views found a changed file while the read ran. The read
     /// may have read the files before that change.
     pub(super) change_reported: bool,
 }

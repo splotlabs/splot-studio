@@ -767,13 +767,12 @@ impl Compare {
     }
 
     /// The picture views found that a file of the accepted pair changed
-    /// after Studio read it. Only a check reads the files of the accepted
-    /// pair: its facts may come from a read before the change. A read that
-    /// replaces the accepted pair relies on its own rounds of reads.
+    /// after Studio read it. The facts of the running read may come from a
+    /// read before the change. Only a check refuses on it: a read that
+    /// replaces the accepted pair relies on its own rounds of reads, but it
+    /// does not confirm the accepted files.
     pub(crate) fn change_found(&mut self) {
-        if let Some(operation) = &mut self.running
-            && operation.kind == OperationKind::Check
-        {
+        if let Some(operation) = &mut self.running {
             operation.change_reported = true;
         }
     }
@@ -989,10 +988,20 @@ impl Compare {
                     .into(),
             );
         }
+        // A replacement that found the accepted files as they were confirms
+        // them, as a check does.
+        let confirmed = operation.kind.replaces_accepted()
+            && identity.is_some()
+            && self.expected == identity
+            && !operation.change_reported;
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
         self.dirty = true;
-        vec![Effect::Stop]
+        if confirmed {
+            vec![Effect::Stop, Effect::Checked]
+        } else {
+            vec![Effect::Stop]
+        }
     }
 
     /// Ends the check of the accepted session once both sides are read again.
