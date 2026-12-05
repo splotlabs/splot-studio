@@ -845,6 +845,7 @@ impl Preview {
 /// Whether `target` reads a file the scene still shows.
 fn referenced(scene: &Scene, target: &PictureTarget) -> bool {
     match target {
+        PictureTarget::Reference { .. } => false,
         PictureTarget::Source { source } => {
             scene.thumbs.iter().any(|(_, s)| s == source)
                 || scene

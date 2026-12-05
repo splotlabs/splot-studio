@@ -605,10 +605,11 @@ fn saved_view(mut view: View, saved: &SavedMetrics, session: &ComparisonSession)
 }
 
 fn input_name(identity: &InputIdentity) -> String {
-    let (DescribeInput::Source {
-        source: studio_domain::preview::SourceRef { path, .. },
-    }
-    | DescribeInput::Stream { path, .. }) = &identity.input;
+    let path = match &identity.input {
+        DescribeInput::Source { source } => &source.path,
+        DescribeInput::Stream { path, .. } => path,
+        DescribeInput::Reference { reference } => &reference.path,
+    };
     path.to_path_buf()
         .map_or_else(|_| "Unreadable path".to_owned(), |path| file_name(&path))
 }

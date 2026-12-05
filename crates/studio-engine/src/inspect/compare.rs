@@ -33,7 +33,8 @@ use super::layers::declared_points;
 use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
-use crate::source::{self, Selection};
+use crate::reference::{self, Reader};
+use crate::source;
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -45,13 +46,7 @@ pub(super) fn describe(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
-    let facts = match input {
-        DescribeInput::Source { source } => describe_source(source),
-        DescribeInput::Stream { path, selection } => {
-            describe_stream(path, *selection, cancelled, progress)
-        }
-    };
-    match facts {
+    match read_facts(input, cancelled, progress) {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             facts: Box::new(facts),
@@ -63,16 +58,45 @@ pub(super) fn describe(
     }
 }
 
+pub(super) fn read_facts(
+    input: &DescribeInput,
+    cancelled: &dyn Fn() -> bool,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<SideFacts, Refusal> {
+    match input {
+        DescribeInput::Source { source } => describe_source(source),
+        DescribeInput::Stream { path, selection } => {
+            describe_stream(path, *selection, cancelled, progress)
+        }
+        DescribeInput::Reference { reference } => {
+            Reader::open(reference, None, cancelled, progress)
+                .map(|reader| reader.facts())
+                .map_err(|error| reference_refusal(&error))
+        }
+    }
+}
+
+pub(super) fn reference_refusal(error: &reference::Error) -> Refusal {
+    let code = match error {
+        reference::Error::Path
+        | reference::Error::Ordinal(_)
+        | reference::Error::MeasurementLayout => AnalysisFailure::InvalidRequest,
+        reference::Error::Changed => AnalysisFailure::SourceChanged,
+        reference::Error::Cancelled => AnalysisFailure::Cancelled,
+        reference::Error::Read(_) | reference::Error::FileType => AnalysisFailure::Io,
+        reference::Error::Layout(_) | reference::Error::Y4m(_) | reference::Error::Sample(_) => {
+            AnalysisFailure::Unsupported
+        }
+    };
+    Refusal::new(code, error.to_string())
+}
+
 fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
     let path = source
         .path
         .to_path_buf()
         .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-    let selection = Selection {
-        fingerprint: Some(source.fingerprint),
-        video_stream: Some(source.video_stream),
-    };
-    match source::open(&path, selection) {
+    match source::open_compared(&path, source.fingerprint, source.video_stream) {
         Ok(opened) => Ok(source_facts(&opened.facts)),
         Err(Stop::Cancelled) => Err(cancelled_read()),
         Err(Stop::Failed(failure)) => Err(Refusal::new(
@@ -89,6 +113,7 @@ fn describe_source(source: &SourceRef) -> Result<SideFacts, Refusal> {
 /// A source presents frame `n` at `n` periods of its declared constant rate.
 fn source_facts(facts: &SourceFacts) -> SideFacts {
     SideFacts {
+        y4m_header_proof: None,
         fingerprint: facts.fingerprint,
         digest: None,
         outputs: facts.frame_count,
@@ -115,23 +140,6 @@ pub(super) fn source_domain(facts: &SourceFacts) -> SampleDomain {
         }),
         film_grain: false,
     }
-}
-
-pub(super) fn picture_domain(picture: &Picture) -> Option<SampleDomain> {
-    let info = picture_info(picture)?;
-    let color = info.color;
-    Some(SampleDomain {
-        width: info.y.width,
-        height: info.y.height,
-        bit_depth: info.bit_depth,
-        chroma: info.chroma,
-        primaries: color.map(|c| c.primaries),
-        transfer: color.map(|c| c.transfer),
-        matrix: color.map(|c| c.matrix),
-        full_range: color.map(|c| c.full_range),
-        chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
-        film_grain: info.film_grain,
-    })
 }
 
 fn describe_stream(
@@ -165,20 +173,26 @@ fn describe_stream(
         progress,
     });
     let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, cancelled);
+    let digest = hashed.finish();
+    let changed = || {
+        Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "The file changed while Studio read it.",
+        )
+    };
+    // A change wins over a stop and over the result of the read.
+    let after = file.metadata().map(|after| SourceFingerprint::of(&after));
+    if after.as_ref().is_ok_and(|after| *after != fingerprint) {
+        return Err(changed());
+    }
     if cancelled() {
         return Err(cancelled_read());
     }
     let pass = decoded?;
+    after.map_err(|e| io("Cannot inspect the file", e))?;
     // The demuxer stops at the end of the file, so every byte is hashed.
-    let digest = hashed.finish();
-    let unchanged = file
-        .metadata()
-        .is_ok_and(|after| SourceFingerprint::of(&after) == fingerprint);
-    if digest.bytes != fingerprint.len || !unchanged {
-        return Err(Refusal::new(
-            AnalysisFailure::SourceChanged,
-            "The file changed while Studio read it.",
-        ));
+    if digest.bytes != fingerprint.len {
+        return Err(changed());
     }
     if pass.outputs == 0 {
         return Err(Refusal::new(
@@ -187,6 +201,7 @@ fn describe_stream(
         ));
     }
     Ok(SideFacts {
+        y4m_header_proof: None,
         fingerprint,
         digest: Some(digest),
         outputs: Some(pass.outputs),
@@ -210,7 +225,11 @@ impl<R: Read> Read for Reported<'_, R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let count = self.inner.read(buffer)?;
         self.read += count as u64;
-        if self.sent.elapsed() >= PROGRESS_INTERVAL {
+        #[cfg(test)]
+        let report_first = crate::reference::REPORT_FIRST_PROGRESS.replace(false);
+        #[cfg(not(test))]
+        let report_first = false;
+        if report_first || self.sent.elapsed() >= PROGRESS_INTERVAL {
             (self.progress)(self.read, self.total);
             self.sent = Instant::now();
         }
@@ -353,6 +372,24 @@ impl Pass {
             ..found
         } != *domain;
     }
+}
+
+/// The numerical sample domain of one decoded output.
+pub(crate) fn picture_domain(picture: &Picture) -> Option<SampleDomain> {
+    let info = picture_info(picture)?;
+    let color = info.color;
+    Some(SampleDomain {
+        width: info.y.width,
+        height: info.y.height,
+        bit_depth: info.bit_depth,
+        chroma: info.chroma,
+        primaries: color.map(|c| c.primaries).filter(|&value| value != 2),
+        transfer: color.map(|c| c.transfer).filter(|&value| value != 2),
+        matrix: color.map(|c| c.matrix).filter(|&value| value != 2),
+        full_range: color.map(|c| c.full_range),
+        chroma_position: info.chroma_position.map(|p| (p.top, p.bottom)),
+        film_grain: info.film_grain,
+    })
 }
 
 #[cfg(test)]
@@ -685,6 +722,37 @@ mod tests {
             "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
         ))?;
         assert_eq!(single.operating_points, []);
+        Ok(())
+    }
+
+    /// A stop during the read of a stream does not hide a stream that grew
+    /// at the same time. Windows refuses the write while the stream is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_does_not_hide_a_stream_that_changed_during_the_read() -> TestResult {
+        let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+        let (_directory, path) = fixture(bytes)?;
+        let grown = std::cell::Cell::new(false);
+        let stopped = describe_stream(
+            &WirePath::from_path(&path),
+            LayerDecodeSelection::Default,
+            &|| {
+                if !grown.replace(true) {
+                    let mut file = std::fs::File::options().append(true).open(&path);
+                    assert!(
+                        file.as_mut()
+                            .is_ok_and(|file| io::Write::write_all(file, b"more").is_ok())
+                    );
+                }
+                true
+            },
+            &mut |_, _| {},
+        );
+        assert!(grown.get());
+        assert_eq!(
+            stopped.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
         Ok(())
     }
 

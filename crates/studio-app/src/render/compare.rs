@@ -7,10 +7,25 @@
 use slint::{ComponentHandle, SharedString};
 
 use super::model;
-use crate::compare::{Compare, SideActions};
+use crate::compare::{Compare, OperationKind, SideActions};
 use crate::present::compare::{self as text, SideText, State};
 use crate::session::Session;
 use crate::ui::{AppWindow, CompareActions, CompareSetting, CompareSide, CompareState, Comparison};
+
+const REFERENCE_EXAMPLE: &str = r#"{
+  "width": 64, "height": 48,
+  "sample_format": { "bit_depth": 8, "chroma": "yuv420" },
+  "storage_bits": 8, "endianness": "none",
+  "planes": [
+    { "name": "y", "width": 64, "height": 48, "row_bytes": 64 },
+    { "name": "u", "width": 32, "height": 24, "row_bytes": 32 },
+    { "name": "v", "width": 32, "height": 24, "row_bytes": 32 }
+  ],
+  "frame_bytes": 4608, "frames": 4,
+  "frame_rate": { "num": 25, "den": 1 },
+  "primaries": null, "transfer": null, "matrix": null,
+  "full_range": false, "chroma_position": null
+}"#;
 
 fn lines<T: AsRef<str>>(lines: &[T]) -> slint::ModelRc<SharedString> {
     model(lines.iter().map(|line| line.as_ref().into()).collect())
@@ -76,6 +91,31 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
         State::Failed => CompareState::Failed,
     });
     global.set_message(view.message.into());
+    let reference = compare.reference_draft();
+    window
+        .global::<crate::ui::ComparePictures>()
+        .set_focus_viewer_available(reference.is_none() && compare.running().is_none());
+    global.set_reference_setup(reference.is_some());
+    global.set_reference_awaits_b(compare.waiting_for_b());
+    let running = compare.running();
+    global.set_stop_label(running.map_or("", |running| running.stop_label()).into());
+    global.set_stop_description(
+        running
+            .map_or_else(String::new, |running| running.stop_description())
+            .into(),
+    );
+    global
+        .set_stop_takes_focus(running.is_some_and(|running| running.kind == OperationKind::Import));
+    global.set_setup_locked(running.is_some_and(|running| running.kind.locks_reference_setup()));
+    if reference.is_some() {
+        global.set_reference_example(REFERENCE_EXAMPLE.into());
+    }
+    global.set_reference_name(
+        reference
+            .map_or_default(|(path, _)| text::name_text(path))
+            .into(),
+    );
+    global.set_reference_error(reference.map_or("", |(_, error)| error).into());
     global.set_notice(view.notice.into());
     global.set_notice_problem(view.notice_problem);
     global.set_progress(view.progress.into());

@@ -73,6 +73,7 @@ fn domain() -> SampleDomain {
 
 fn facts(len: u64, outputs: u64, clock: Clock) -> SideFacts {
     SideFacts {
+        y4m_header_proof: None,
         fingerprint: fingerprint(len),
         digest: Some(SourceDigest {
             sha256: "ab".repeat(32),
@@ -146,6 +147,103 @@ fn an_encode_pairs_with_the_source_its_job_recorded() {
             undeclared: Vec::new()
         }
     );
+}
+
+/// The facts of an external reference must be what a complete engine read
+/// gives, and only the header of a Y4M reference on side A has a proof.
+#[test]
+fn an_external_reference_needs_the_facts_of_a_complete_read() -> serde_json::Result<()> {
+    let external = |format| {
+        ComparisonSetup::new(
+            Reference::External(ExternalReference {
+                path: WirePath::Utf8("/media/reference".into()),
+                grain: GrainPolicy::Skip,
+                format,
+            }),
+            stream("clip.ivf", None),
+        )
+    };
+    let y4m = external(ReferenceFormat::Y4m);
+    let raw = external(ReferenceFormat::Raw(serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/c01-reference-layout/layout-8bit.json"
+    ))?));
+    let mut a = facts(9_000, 10, Clock::constant(RATE));
+    a.y4m_header_proof = Some([1; 32]);
+    let b = facts(700, 10, clock((1, 25), 0..10));
+    let resolve = |setup: &ComparisonSetup, a: &SideFacts, b: &SideFacts| {
+        ComparisonSession::resolve(setup.clone(), "r".into(), a.clone(), b.clone()).map(|_| ())
+    };
+    assert_eq!(resolve(&y4m, &a, &b), Ok(()));
+    let unproved = SideFacts {
+        y4m_header_proof: None,
+        clock: Clock::Absent,
+        ..a.clone()
+    };
+    assert_eq!(resolve(&raw, &unproved, &b), Ok(()));
+
+    let proved_b = SideFacts {
+        y4m_header_proof: Some([1; 32]),
+        ..b.clone()
+    };
+    let (encode, source, result) = encode_pair(10);
+    let proved_source = SideFacts {
+        y4m_header_proof: Some([1; 32]),
+        ..source
+    };
+    let streams = ComparisonSetup::new(
+        Reference::Stream(stream("a.ivf", None)),
+        stream("b.ivf", None),
+    );
+    let proved_stream = SideFacts {
+        y4m_header_proof: Some([1; 32]),
+        ..b.clone()
+    };
+    let changed = |change: fn(&mut SideFacts)| {
+        let mut changed = a.clone();
+        change(&mut changed);
+        changed
+    };
+    for (setup, a, b) in [
+        (&y4m, &a, &proved_b),
+        (&raw, &a, &b),
+        (&encode, &proved_source, &result),
+        (&streams, &proved_stream, &b),
+        (&y4m, &changed(|a| a.digest = None), &b),
+        (
+            &y4m,
+            &changed(|a| {
+                if let Some(digest) = &mut a.digest {
+                    digest.bytes -= 1;
+                }
+            }),
+            &b,
+        ),
+        (&y4m, &changed(|a| a.outputs = Some(0)), &b),
+        (&y4m, &changed(|a| a.outputs = None), &b),
+        (&y4m, &changed(|a| a.domain = None), &b),
+        (
+            &y4m,
+            &changed(|a| a.operating_points = vec![LayerDecodeSelection::Default]),
+            &b,
+        ),
+        (&y4m, &changed(|a| a.clock = clock((1, 25), [0, 1, 3])), &b),
+        (
+            &y4m,
+            &changed(|a| {
+                a.clock = Clock::Unusable {
+                    fault: ClockFault::Repeated,
+                };
+            }),
+            &b,
+        ),
+    ] {
+        assert_eq!(
+            resolve(setup, a, b),
+            Err(PairingRefusal::UnverifiedReference),
+            "{a:?} {b:?}"
+        );
+    }
+    Ok(())
 }
 
 #[test]

@@ -6,8 +6,8 @@
 //!
 //! A [`ComparisonSetup`] names two immutable inputs and the policy the user
 //! chose. Side B is always an AV2 stream. Side A is another AV2 stream or the
-//! source that the encode job of side B read. No other source can be paired:
-//! a bitstream does not identify its original source.
+//! source that the encode job of side B read. It can also be an independently
+//! produced sample file with an explicit layout and alignment policy.
 //!
 //! The engine describes each side as [`SideFacts`]. [`ComparisonSession::resolve`]
 //! checks the facts against the encode provenance and refuses a pair whose
@@ -34,6 +34,7 @@ mod config;
 pub mod metrics;
 mod pictures;
 mod position;
+mod reference;
 pub mod task;
 
 use serde::{Deserialize, Serialize};
@@ -48,13 +49,17 @@ pub use self::config::{
 };
 pub use self::pictures::{
     DifferenceDisplay, DifferenceHeader, MAX_DIFFERENCE_GAIN, MAX_PAIR_BYTES, PairContent,
-    PairHeader, PairedOutput,
+    PairHeader, PairedOutput, SideRefusal,
 };
 pub use self::position::Position;
+pub use self::reference::{
+    ExternalReference, RawReferenceLayout, ReferenceEndianness, ReferenceFormat, ReferencePlane,
+};
 
 use crate::analysis::SourceDigest;
 use crate::job::{
-    ChromaLayout, JobPurpose, JobReport, JobSpec, PublishedFile, SourceFingerprint, WirePath,
+    ChromaLayout, JobPurpose, JobReport, JobSpec, PublishedFile, Rational, SourceFingerprint,
+    WirePath,
 };
 use crate::layers::LayerDecodeSelection;
 use crate::options::{EffectiveOption, OptionRequest};
@@ -180,6 +185,8 @@ pub enum Reference {
     EncodeSource,
     /// Another AV2 stream.
     Stream(StreamInput),
+    /// A local sample file supplied as the reference.
+    External(ExternalReference),
 }
 
 /// How output ordinals of side A map to those of side B.
@@ -221,6 +228,11 @@ pub enum DescribeInput {
         /// The source.
         source: SourceRef,
     },
+    /// A supplied reference, checked against its declared layout.
+    Reference {
+        /// The local sample file and layout.
+        reference: ExternalReference,
+    },
     /// An AV2 stream, decoded once from its first byte to its last.
     Stream {
         /// The local file.
@@ -228,6 +240,18 @@ pub enum DescribeInput {
         /// The decoder operating point.
         selection: LayerDecodeSelection,
     },
+}
+
+impl DescribeInput {
+    /// The local file this input names.
+    #[must_use]
+    pub const fn path(&self) -> &WirePath {
+        match self {
+            Self::Source { source } => &source.path,
+            Self::Reference { reference } => &reference.path,
+            Self::Stream { path, .. } => path,
+        }
+    }
 }
 
 impl ComparisonSetup {
@@ -260,6 +284,9 @@ impl ComparisonSetup {
         match (side, &self.a) {
             (Side::B, _) => Ok(stream(&self.b)),
             (Side::A, Reference::Stream(input)) => Ok(stream(input)),
+            (Side::A, Reference::External(reference)) => Ok(DescribeInput::Reference {
+                reference: reference.clone(),
+            }),
             (Side::A, Reference::EncodeSource) => self
                 .b
                 .encode
@@ -277,7 +304,7 @@ impl ComparisonSetup {
         match (side, &self.a) {
             (Side::B, _) => self.b.encode.as_deref(),
             (Side::A, Reference::Stream(input)) => input.encode.as_deref(),
-            (Side::A, Reference::EncodeSource) => None,
+            (Side::A, Reference::EncodeSource | Reference::External(_)) => None,
         }
     }
 
@@ -287,6 +314,7 @@ impl ComparisonSetup {
         let b = &self.b.encode.as_ref()?.source;
         match &self.a {
             Reference::EncodeSource => Some(b),
+            Reference::External(_) => None,
             Reference::Stream(input) => {
                 let a = &input.encode.as_ref()?.source;
                 (a == b).then_some(b)
@@ -322,50 +350,32 @@ pub struct SampleDomain {
 
 impl SampleDomain {
     /// Whether the declared domains of two sides allow a native comparison.
-    fn compatibility(self, b: Self, grain_policy: GrainPolicy) -> Compatibility {
-        let a = self;
-        let grain = |domain: SampleDomain| domain.film_grain && grain_policy == GrainPolicy::Apply;
-        let fixed = [
-            (DomainProperty::Width, a.width == b.width),
-            (DomainProperty::Height, a.height == b.height),
-            (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
-            (DomainProperty::Chroma, a.chroma == b.chroma),
-            (DomainProperty::Grain, grain(a) == grain(b)),
-        ];
-        let declared = [
-            (DomainProperty::Primaries, same(a.primaries, b.primaries)),
-            (DomainProperty::Transfer, same(a.transfer, b.transfer)),
-            (DomainProperty::Matrix, same(a.matrix, b.matrix)),
-            (DomainProperty::Range, same(a.full_range, b.full_range)),
-            (
-                DomainProperty::ChromaPosition,
-                same(a.chroma_position, b.chroma_position),
-            ),
-        ];
-        let reasons: Vec<_> = fixed
-            .into_iter()
-            .map(|(property, equal)| (property, Some(equal)))
-            .chain(declared)
-            .filter(|(_, equal)| *equal == Some(false))
-            .map(|(property, _)| DomainMismatch::Differs(property))
-            .collect();
-        if reasons.is_empty() {
-            Compatibility::Exact {
-                undeclared: declared
-                    .into_iter()
-                    .filter(|(_, equal)| equal.is_none())
-                    .map(|(property, _)| property)
-                    .collect(),
-            }
+    fn compatibility(
+        self,
+        b: Self,
+        grain: GrainPolicy,
+        reference_grain: Option<GrainPolicy>,
+    ) -> Compatibility {
+        let grain_a = reference_grain
+            .map_or(self.film_grain && grain == GrainPolicy::Apply, |policy| {
+                policy == GrainPolicy::Apply
+            });
+        let grain_b = if reference_grain.is_some() && !b.film_grain {
+            grain_a
         } else {
-            Compatibility::Refused { reasons }
-        }
+            b.film_grain && grain == GrainPolicy::Apply
+        };
+        sample_compatibility(self, b, grain_a, grain_b)
     }
 }
 
 /// What the engine read from one side.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SideFacts {
+    /// Binds the header of an external Y4M reference to its whole-file digest.
+    /// Used only during measurement preflight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y4m_header_proof: Option<[u8; 32]>,
     /// The file as it was read.
     pub fingerprint: SourceFingerprint,
     /// SHA-256 of the whole file. A source is not hashed.
@@ -407,6 +417,9 @@ pub enum PairingRefusal {
     /// The engine did not count the outputs of a stream.
     #[error("The output count of side {0} is unknown.")]
     Uncounted(Side),
+    /// The engine did not verify the reference identity and layout.
+    #[error("Read the complete reference file and its layout again.")]
+    UnverifiedReference,
 }
 
 /// The inputs that evidence was computed from, and the policy it used.
@@ -499,6 +512,15 @@ pub fn compare_sample_domains(
     b: Option<SampleDomain>,
     grain: GrainPolicy,
 ) -> Compatibility {
+    compare_with_reference_grain(a, b, grain, None)
+}
+
+fn compare_with_reference_grain(
+    a: Option<SampleDomain>,
+    b: Option<SampleDomain>,
+    grain: GrainPolicy,
+    reference_grain: Option<GrainPolicy>,
+) -> Compatibility {
     let (Some(a), Some(b)) = (a, b) else {
         let reasons = [(Side::A, a), (Side::B, b)]
             .into_iter()
@@ -507,7 +529,7 @@ pub fn compare_sample_domains(
             .collect();
         return Compatibility::Refused { reasons };
     };
-    a.compatibility(b, grain)
+    a.compatibility(b, grain, reference_grain)
 }
 
 /// A pair of inputs with the facts the engine read from them.
@@ -550,8 +572,44 @@ impl ComparisonSession {
             }
         };
         published(Side::B, &setup.b, &b)?;
+        // Only the header of an external Y4M reference has a proof.
+        let y4m_reference = matches!(
+            &setup.a,
+            Reference::External(ExternalReference {
+                format: ReferenceFormat::Y4m,
+                ..
+            })
+        );
+        if b.y4m_header_proof.is_some() || (a.y4m_header_proof.is_some() && !y4m_reference) {
+            return Err(PairingRefusal::UnverifiedReference);
+        }
         match &setup.a {
             Reference::Stream(input) => published(Side::A, input, &a)?,
+            Reference::External(_) => {
+                // The engine hashes every byte, counts at least one frame,
+                // and gives a constant rate or no clock.
+                let constant = match &a.clock {
+                    Clock::Absent => true,
+                    Clock::Exact { tick, .. } => {
+                        a.clock
+                            == Clock::constant(Rational {
+                                num: tick.den,
+                                den: tick.num,
+                            })
+                    }
+                    Clock::Unusable { .. } => false,
+                };
+                if a.digest
+                    .as_ref()
+                    .is_none_or(|digest| digest.bytes != a.fingerprint.len)
+                    || a.outputs.is_none_or(|outputs| outputs == 0)
+                    || a.domain.is_none()
+                    || !a.operating_points.is_empty()
+                    || !constant
+                {
+                    return Err(PairingRefusal::UnverifiedReference);
+                }
+            }
             Reference::EncodeSource => {
                 let encode = setup.b.encode.as_ref().ok_or(PairingRefusal::NoEncode)?;
                 // A source that counts its frames must still hold the frames the job read.
@@ -611,10 +669,32 @@ impl ComparisonSession {
         })
     }
 
+    /// Whether the declared or selected samples of this side include film grain.
+    #[must_use]
+    pub fn includes_grain(&self, side: Side) -> bool {
+        if let (Side::A, Reference::External(reference)) = (side, &self.setup.a) {
+            return reference.grain == GrainPolicy::Apply;
+        }
+        self.setup.grain == GrainPolicy::Apply
+            && self
+                .facts(side)
+                .domain
+                .is_some_and(|domain| domain.film_grain)
+    }
+
     /// Whether sample values of matched outputs can be compared as they are.
     #[must_use]
     pub fn compatibility(&self) -> Compatibility {
-        compare_sample_domains(self.a.domain, self.b.domain, self.setup.grain)
+        let reference_grain = match &self.setup.a {
+            Reference::External(reference) => Some(reference.grain),
+            _ => None,
+        };
+        compare_with_reference_grain(
+            self.a.domain,
+            self.b.domain,
+            self.setup.grain,
+            reference_grain,
+        )
     }
 
     fn track(&self, side: Side) -> Track<'_> {
@@ -674,6 +754,51 @@ impl ComparisonSession {
                 b: b.is_some(),
             },
         }
+    }
+}
+
+/// Compares two observed sample domains under their selected grain variants.
+#[must_use]
+pub fn sample_compatibility(
+    a: SampleDomain,
+    b: SampleDomain,
+    grain_a: bool,
+    grain_b: bool,
+) -> Compatibility {
+    let fixed = [
+        (DomainProperty::Width, a.width == b.width),
+        (DomainProperty::Height, a.height == b.height),
+        (DomainProperty::BitDepth, a.bit_depth == b.bit_depth),
+        (DomainProperty::Chroma, a.chroma == b.chroma),
+        (DomainProperty::Grain, grain_a == grain_b),
+    ];
+    let declared = [
+        (DomainProperty::Primaries, same(a.primaries, b.primaries)),
+        (DomainProperty::Transfer, same(a.transfer, b.transfer)),
+        (DomainProperty::Matrix, same(a.matrix, b.matrix)),
+        (DomainProperty::Range, same(a.full_range, b.full_range)),
+        (
+            DomainProperty::ChromaPosition,
+            same(a.chroma_position, b.chroma_position),
+        ),
+    ];
+    let reasons: Vec<_> = fixed
+        .into_iter()
+        .map(|(property, equal)| (property, Some(equal)))
+        .chain(declared)
+        .filter(|(_, equal)| *equal == Some(false))
+        .map(|(property, _)| DomainMismatch::Differs(property))
+        .collect();
+    if reasons.is_empty() {
+        Compatibility::Exact {
+            undeclared: declared
+                .into_iter()
+                .filter(|(_, equal)| equal.is_none())
+                .map(|(property, _)| property)
+                .collect(),
+        }
+    } else {
+        Compatibility::Refused { reasons }
     }
 }
 

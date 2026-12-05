@@ -1,0 +1,285 @@
+{
+  "vector": "c01-reference-layout",
+  "recipe_version": 1,
+  "provenance": {
+    "source": "Generated synthetic planar samples. No third-party media or decoder output is used.",
+    "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
+    "generator": "generate.py, Python 3 standard library",
+    "generator_sha256": "36bfa8d76bbeb5c6a626c793b41f2b149a1e83028c4efb133fea1ee5abee0141",
+    "oracle": "Independent arithmetic in this generator. No AV2 decoder is used.",
+    "parameters": {
+      "width": 64,
+      "height": 48,
+      "frames": 4,
+      "fps": "24/1",
+      "seed": null
+    },
+    "sample_rule": "Y=(x+3*y+7*output) mod 200 + 16; U=V=128. Ten-bit samples equal the eight-bit sample multiplied by four."
+  },
+  "comparison_policy": {
+    "reference_grain": "absent",
+    "av2_output_grain": "absent",
+    "alignment": "output index, no temporal offset"
+  },
+  "files": [
+    {
+      "file": "layout-8bit-a.yuv",
+      "bytes": 18432,
+      "sha256": "c83b5869659a1379a9482cd32aea2bb645bfc69773102d7b0be844f0a8111bb2"
+    },
+    {
+      "file": "layout-10bit-le-a.yuv",
+      "bytes": 36864,
+      "sha256": "022a9a58be1ce1c5fc13b6ff301237b1b274f4362491f6435d584fa2254fdb42"
+    },
+    {
+      "file": "layout-10bit-be-payload.yuv",
+      "bytes": 36864,
+      "sha256": "efa92c70427603471a0b6f50239b515d7d514760ff293fd100a3e21d43a762f9"
+    },
+    {
+      "file": "layout-8bit-truncated.yuv",
+      "bytes": 18431,
+      "sha256": "39da91c9aae4946d391abfb910e1142a45e8e7d1f6eddbaa9854e4d7c519d922"
+    },
+    {
+      "file": "replacement-before/reference.yuv",
+      "bytes": 18432,
+      "sha256": "c83b5869659a1379a9482cd32aea2bb645bfc69773102d7b0be844f0a8111bb2"
+    },
+    {
+      "file": "replacement-after/reference.yuv",
+      "bytes": 18432,
+      "sha256": "ed46f307dff47fd1ab4ac681fef7ca7fb896ad4ed6c5cfb7ac29f03b002a9ef8"
+    },
+    {
+      "file": "layout-8bit.json",
+      "bytes": 648,
+      "sha256": "a403f10fdbc6695725294d5c111d36537ffffb1ced1402cbefe199c2cb951083"
+    },
+    {
+      "file": "layout-10bit.json",
+      "bytes": 653,
+      "sha256": "d8e22b988c3bf006abb3b1181962806acb97da08716d3c8c430e2b4dfdde68a4"
+    },
+    {
+      "file": "layout-8bit-wrong-stride.json",
+      "bytes": 648,
+      "sha256": "325c765c2b7e0583596df34d8e5f7d88b749bccf132a4c7dd996a46b1623f3e7"
+    }
+  ],
+  "invalid_inputs": [
+    {
+      "id": "wrong-stride",
+      "file": "layout-8bit-a.yuv",
+      "descriptor": "layout-8bit-wrong-stride.json",
+      "expected": "Reject because the declared frame size does not match the file length."
+    },
+    {
+      "id": "wrong-endian-payload",
+      "file": "layout-10bit-be-payload.yuv",
+      "descriptor": "layout-10bit.json",
+      "expected": "Reject out-of-range 10-bit samples when little-endian words are read."
+    },
+    {
+      "id": "one-byte-truncation",
+      "file": "layout-8bit-truncated.yuv",
+      "descriptor": "layout-8bit.json",
+      "expected": "Reject because the final frame is incomplete by one byte."
+    },
+    {
+      "id": "changed-file-same-name",
+      "before": "replacement-before/reference.yuv",
+      "after": "replacement-after/reference.yuv",
+      "expected": "Invalidate prior evidence because the file hash changed, although the basename stayed the same."
+    }
+  ],
+  "cases": [
+    {
+      "id": "layout-8bit",
+      "descriptor": {
+        "width": 64,
+        "height": 48,
+        "sample_format": {
+          "bit_depth": 8,
+          "chroma": "yuv420"
+        },
+        "storage_bits": 8,
+        "endianness": "none",
+        "planes": [
+          {
+            "name": "y",
+            "width": 64,
+            "height": 48,
+            "row_bytes": 64
+          },
+          {
+            "name": "u",
+            "width": 32,
+            "height": 24,
+            "row_bytes": 32
+          },
+          {
+            "name": "v",
+            "width": 32,
+            "height": 24,
+            "row_bytes": 32
+          }
+        ],
+        "frame_bytes": 4608,
+        "frames": 4,
+        "frame_rate": {
+          "num": 24,
+          "den": 1
+        },
+        "primaries": 1,
+        "transfer": 1,
+        "matrix": 1,
+        "full_range": false,
+        "chroma_position": [
+          1,
+          1
+        ]
+      },
+      "expected": {
+        "frame_bytes": 4608,
+        "total_bytes_per_stream": 18432,
+        "plane_bytes_per_frame": {
+          "y": 3072,
+          "u": 768,
+          "v": 768
+        },
+        "samples": [
+          {
+            "output": 0,
+            "plane": "y",
+            "x": 0,
+            "y": 0,
+            "value": 16
+          },
+          {
+            "output": 2,
+            "plane": "y",
+            "x": 17,
+            "y": 9,
+            "value": 74
+          },
+          {
+            "output": 3,
+            "plane": "y",
+            "x": 63,
+            "y": 47,
+            "value": 41
+          },
+          {
+            "output": 0,
+            "plane": "u",
+            "x": 0,
+            "y": 0,
+            "value": 128
+          },
+          {
+            "output": 3,
+            "plane": "v",
+            "x": 31,
+            "y": 23,
+            "value": 128
+          }
+        ]
+      }
+    },
+    {
+      "id": "layout-10bit",
+      "descriptor": {
+        "width": 64,
+        "height": 48,
+        "sample_format": {
+          "bit_depth": 10,
+          "chroma": "yuv420"
+        },
+        "storage_bits": 16,
+        "endianness": "little",
+        "planes": [
+          {
+            "name": "y",
+            "width": 64,
+            "height": 48,
+            "row_bytes": 128
+          },
+          {
+            "name": "u",
+            "width": 32,
+            "height": 24,
+            "row_bytes": 64
+          },
+          {
+            "name": "v",
+            "width": 32,
+            "height": 24,
+            "row_bytes": 64
+          }
+        ],
+        "frame_bytes": 9216,
+        "frames": 4,
+        "frame_rate": {
+          "num": 24,
+          "den": 1
+        },
+        "primaries": 1,
+        "transfer": 1,
+        "matrix": 1,
+        "full_range": false,
+        "chroma_position": [
+          1,
+          1
+        ]
+      },
+      "expected": {
+        "frame_bytes": 9216,
+        "total_bytes_per_stream": 36864,
+        "plane_bytes_per_frame": {
+          "y": 6144,
+          "u": 1536,
+          "v": 1536
+        },
+        "samples": [
+          {
+            "output": 0,
+            "plane": "y",
+            "x": 0,
+            "y": 0,
+            "value": 64
+          },
+          {
+            "output": 2,
+            "plane": "y",
+            "x": 17,
+            "y": 9,
+            "value": 296
+          },
+          {
+            "output": 3,
+            "plane": "y",
+            "x": 63,
+            "y": 47,
+            "value": 164
+          },
+          {
+            "output": 0,
+            "plane": "u",
+            "x": 0,
+            "y": 0,
+            "value": 512
+          },
+          {
+            "output": 3,
+            "plane": "v",
+            "x": 31,
+            "y": 23,
+            "value": 512
+          }
+        ]
+      }
+    }
+  ]
+}

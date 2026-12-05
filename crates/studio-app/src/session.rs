@@ -135,6 +135,8 @@ pub enum UiEffect {
     /// Show the native Open dialog for one AV2 file of a comparison. Answer
     /// with [`Session::compare_picked`].
     ShowCompareDialog,
+    /// Choose a local Y4M or raw sample file for side A.
+    ShowReferenceDialog,
     /// Show the native Save dialog for a metric report. Answer with
     /// [`Session::metrics_export_picked`].
     ShowMetricsSaveDialog {
@@ -271,7 +273,8 @@ pub struct Session {
     decisions: crate::decisions::Decisions,
     trace_workers_started: u64,
     /// The Compare Open dialog is showing for this side.
-    compare_dialog: Option<studio_domain::compare::Side>,
+    compare_dialog: Option<compare::CompareDialog>,
+    compare_dialog_generation: u64,
     metrics: crate::metrics::Metrics,
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
@@ -378,6 +381,7 @@ impl Session {
             decisions: crate::decisions::Decisions::default(),
             trace_workers_started: 0,
             compare_dialog: None,
+            compare_dialog_generation: 0,
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
@@ -1008,8 +1012,8 @@ impl Session {
             }
             Some(Work::Validate(file)) => self.cancel_batch_file(file.id, now),
             Some(Work::Export(job)) => self.cancel_export_file(job.id, now),
-            Some(Work::Compare(_)) if self.compare.checking() => self.stop_compare_check(),
-            Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Close, now),
+            // The same stop as in Compare.
+            Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Stop, now),
             Some(Work::Measure(_)) => self.metrics_input(crate::metrics::Input::Stop),
             None => Outcome::nothing(),
         }

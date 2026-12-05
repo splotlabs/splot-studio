@@ -350,11 +350,19 @@ impl MetricRequest {
             return Err("Side B must be an AV2 stream.");
         }
         validate_shape(&self.format, &self.runs, self.coverage.pairs)?;
+        let reference_grain = match &self.identity.a.input {
+            DescribeInput::Reference { .. } if self.identity.a.digest.is_none() => {
+                return Err("The comparison has no reference digest.");
+            }
+            DescribeInput::Reference { reference } => Some(reference.grain),
+            _ => None,
+        };
         validate_structural(
             self.structural,
             self.native_domains,
             &self.format,
             self.identity.grain,
+            reference_grain,
         )
     }
 
@@ -437,6 +445,7 @@ pub(super) fn validate_structural(
     native_domains: Option<[SampleDomain; 2]>,
     format: &PictureFormat,
     grain: GrainPolicy,
+    reference_grain: Option<GrainPolicy>,
 ) -> Result<(), &'static str> {
     match (structural, native_domains) {
         (None, None) => {}
@@ -445,7 +454,10 @@ pub(super) fn validate_structural(
                 return Err("A plane is too small for the structural metric.");
             }
             if PictureFormat::of(&a) != *format
-                || !matches!(a.compatibility(b, grain), Compatibility::Exact { .. })
+                || !matches!(
+                    a.compatibility(b, grain, reference_grain),
+                    Compatibility::Exact { .. }
+                )
             {
                 return Err("The native sample domains do not match the request.");
             }

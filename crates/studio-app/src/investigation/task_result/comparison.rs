@@ -92,7 +92,9 @@ pub(super) fn import(report: TaskReport<MetricResult>) -> Result<Imported, FileE
                             reason,
                             a_domain.as_ref(),
                             b_domain.as_ref(),
-                            grain,
+                            [a_domain, b_domain].map(|domain| {
+                                grain == GrainPolicy::Apply && domain.is_some_and(|d| d.film_grain)
+                            }),
                         );
                         let _ = write!(text, "\n{reason}");
                     }
