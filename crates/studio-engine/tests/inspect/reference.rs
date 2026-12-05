@@ -676,11 +676,18 @@ fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
         let reference = external(&good, ReferenceFormat::Raw(invalid));
         assert_describe_refused(&mut inspect, reference, reason)?;
     }
-    for row_bytes in [127, u64::MAX] {
+    // 129 holds the 128-byte 10-bit luma row but splits a 16-bit word. An even
+    // stride near u64::MAX passes that check and overflows the plane size.
+    for (row_bytes, reason) in [
+        (127, stride),
+        (129, stride),
+        (u64::MAX, stride),
+        (u64::MAX - 1, "A reference frame exceeds the 64 MiB limit"),
+    ] {
         let mut invalid = layout.clone();
         invalid.planes[0].row_bytes = row_bytes;
         let reference = external(&good, ReferenceFormat::Raw(invalid));
-        assert_describe_refused(&mut inspect, reference, stride)?;
+        assert_describe_refused(&mut inspect, reference, reason)?;
     }
     let mut invalid = layout.clone();
     invalid.planes.swap(1, 2);
