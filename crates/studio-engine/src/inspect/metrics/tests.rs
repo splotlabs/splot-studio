@@ -78,6 +78,45 @@ fn request(a: &Path, b: &Path) -> Result<MetricRequest, Box<dyn Error>> {
     Ok(MetricRequest::of(&session(a, b)?, MetricRange::All)?)
 }
 
+pub(super) fn scan_request() -> Result<ScanRequest, Box<dyn Error>> {
+    let path = Path::new(FIXTURES).join("syn-4frame-dct-adst-tools-off-200x104.ivf");
+    Ok(ScanRequest::of(&session(&path, &path)?)?)
+}
+
+#[test]
+fn a_queued_scan_acknowledges_cancel_before_its_cancelled_reply() -> TestResult {
+    use crate::inspect::{Request as InspectRequest, route};
+    use studio_domain::compare::scan::ScanEnd;
+    use studio_domain::protocol::read_event;
+
+    let shared = Shared::new(Vec::new());
+    let (sender, queue) = std::sync::mpsc::sync_channel(1);
+    let scan = Command::CompareScan {
+        request: Box::new(scan_request()?),
+    };
+    route(&shared, &sender, 1, scan);
+    route(&shared, &sender, 2, Command::CompareScanCancel { scan: 1 });
+    let (id, _, InspectRequest::Metrics(request)) = queue.try_recv()? else {
+        return Err("Expected a queued scan.".into());
+    };
+    Archive::default().work(&shared, id, request);
+
+    let out = shared.out();
+    let mut bytes = out.writer.as_slice();
+    let (ack, _) = read_event(&mut bytes)?.ok_or("Missing cancel reply.")?;
+    assert_eq!((ack.request_id, ack.body), (2, Event::CancelRequested));
+    let (terminal, _) = read_event(&mut bytes)?.ok_or("Missing scan reply.")?;
+    assert_eq!(terminal.request_id, 1);
+    assert!(matches!(
+        terminal.body,
+        Event::CompareScanned {
+            end: ScanEnd::Cancelled
+        }
+    ));
+    assert!(read_event(&mut bytes)?.is_none());
+    Ok(())
+}
+
 /// Runs a measurement to its end and checks that the pages hold exactly its rows.
 fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
     measured_with(request, false)
@@ -106,6 +145,72 @@ fn measured_with(request: &MetricRequest, fails_after_pages: bool) -> (Vec<Metri
         assert_eq!(rows, []);
     }
     (rows, end)
+}
+
+#[cfg(unix)]
+#[test]
+fn verified_source_reader_refuses_a_replacement_with_the_same_fingerprint() -> TestResult {
+    use std::fs::FileTimes;
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir()?;
+    let original = dir.path().join("original.y4m");
+    let other = dir.path().join("replacement.y4m");
+    let chosen = dir.path().join("input.y4m");
+    let header = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n";
+    fs::write(&original, [&header[..], &[11; 4]].concat())?;
+    fs::write(&other, [&header[..], &[22; 4]].concat())?;
+    File::options()
+        .write(true)
+        .open(&other)?
+        .set_times(FileTimes::new().set_modified(fs::metadata(&original)?.modified()?))?;
+    symlink(&original, &chosen)?;
+    let fingerprint = SourceFingerprint::of(&fs::metadata(&original)?);
+    assert_eq!(fingerprint, SourceFingerprint::of(&fs::metadata(&other)?));
+    let source = SourceRef {
+        path: WirePath::from_path(&chosen),
+        fingerprint,
+        video_stream: 0,
+    };
+    let input = DescribeInput::Source {
+        source: source.clone(),
+    };
+    let (_, facts) = described(&input)?;
+    let identity = InputIdentity {
+        input,
+        fingerprint,
+        digest: facts.digest,
+    };
+    let mut verified = VerifiedFile::open(Side::A, &identity)
+        .map_err(|error| error.message)?
+        .ok_or("Open the native source for verification.")?;
+    let format = PictureFormat::of(&facts.domain.ok_or("Read the native sample format.")?);
+    let stop = AtomicBool::new(false);
+    let mut reader = SourceSide::open(&source, &format, None, &stop, Some(&verified.file))
+        .map_err(|error| error.message)?;
+    let Some((0, Held::Planes([y, _, _]))) = reader.next().map_err(|error| error.message)? else {
+        return Err("Read the first native source frame.".into());
+    };
+    assert_eq!(y, [11; 4]);
+    drop(reader);
+    let digest = verified
+        .digest_from_start(&|| false)
+        .map_err(|error| error.message)?;
+    verified.verify(&digest).map_err(|error| error.message)?;
+
+    fs::remove_file(&chosen)?;
+    symlink(&other, &chosen)?;
+    let mut ordinary =
+        SourceSide::open(&source, &format, None, &stop, None).map_err(|error| error.message)?;
+    let Some((0, Held::Planes([y, _, _]))) = ordinary.next().map_err(|error| error.message)? else {
+        return Err("Read the replacement frame through the ordinary source reader.".into());
+    };
+    assert_eq!(y, [22; 4]);
+    let refusal = SourceSide::open(&source, &format, None, &stop, Some(&verified.file))
+        .err()
+        .ok_or("Refuse to pair the verified file with the replacement.")?;
+    assert_eq!(refusal.code, AnalysisFailure::SourceChanged);
+    Ok(())
 }
 
 fn decibels(error: &studio_domain::compare::metrics::SampleError, peak: u32) -> f64 {
@@ -1449,6 +1554,146 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
     assert!(result.is_err());
     assert_eq!(fs::read(&raced)?, b"mine");
     assert_eq!(entries(directory.path())?, 2);
+    Ok(())
+}
+
+/// A scan still verifies the reference after an early mismatch.
+#[cfg(unix)]
+#[test]
+fn an_early_hit_refuses_a_replaced_reference_after_the_pair_read() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    let session = reference_session(&a, &b.path)?;
+    let request = ScanRequest::of(&session)?;
+    let mut bytes = fs::read(&a)?;
+    let tail = bytes.last_mut().ok_or("Read the last reference sample.")?;
+    *tail ^= 1;
+    fs::write(&replacement, bytes)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&a)?.modified()?)?;
+    let compared = Cell::new(false);
+    let tail_checks = Cell::new(0);
+    let ended = || {
+        if compared.get() {
+            tail_checks.set(tail_checks.get() + 1);
+            // The first stream-tail read is after the sample pass has stopped.
+            if tail_checks.get() == 2 {
+                assert!(fs::rename(&replacement, &a).is_ok());
+            }
+        }
+        false
+    };
+    let outcome = read_pairs(
+        &request.metrics,
+        session.a.y4m_header_proof,
+        &|| false,
+        &ended,
+        &AtomicBool::new(false),
+        &mut |_, _, _| {
+            assert!(!compared.replace(true));
+            Ok(false)
+        },
+    );
+    assert!(compared.get());
+    assert!(!replacement.exists());
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&a)?),
+        request.metrics.identity.a.fingerprint
+    );
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
+/// Replace a path when an early scan hit stops sample reads. The original
+/// handle still reads the expected bytes, but the result must be refused.
+#[cfg(unix)]
+#[test]
+fn an_early_hit_checks_the_current_input_paths() -> TestResult {
+    let a = copy("syn-frame-sef-families-64x64.ivf")?;
+    let b = copy("syn-mlayer2-derived-sef-8bit.obu")?;
+    let request = request(&a.path, &b.path)?;
+    let replacement = b.path.with_extension("replacement");
+    fs::copy(&b.path, &replacement)?;
+    let stamp = fs::metadata(&b.path)?.modified()?;
+    fs::File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(stamp)?;
+    let mut pairs = 0;
+    let outcome = read_pairs(
+        &request,
+        None,
+        &|| false,
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_, _, _| {
+            pairs += 1;
+            fs::rename(&replacement, &b.path)
+                .map_err(|error| Refusal::new(AnalysisFailure::Io, error.to_string()))?;
+            Ok(false)
+        },
+    );
+    assert_eq!(pairs, 1);
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
+/// A stop before a source on side A opens does not hide a side B that was
+/// replaced at the same time.
+#[cfg(unix)]
+#[test]
+fn a_stop_before_the_source_opens_does_not_hide_a_replaced_side_b() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let mut request = request(&b.path, &b.path)?;
+    let source_path = b.path.with_file_name("source.y4m");
+    fs::write(
+        &source_path,
+        b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x10\x10\x10\x10",
+    )?;
+    let fingerprint = SourceFingerprint::of(&fs::metadata(&source_path)?);
+    let input = DescribeInput::Source {
+        source: SourceRef {
+            path: WirePath::from_path(&source_path),
+            fingerprint,
+            video_stream: 0,
+        },
+    };
+    let (_, facts) = described(&input)?;
+    request.identity.a = InputIdentity {
+        input,
+        fingerprint,
+        digest: facts.digest,
+    };
+    let replacement = b.path.with_file_name("replacement.ivf");
+    fs::copy(&b.path, &replacement)?;
+    let replaced = Cell::new(false);
+    let outcome = run(
+        &request,
+        None,
+        &|| {
+            if !replaced.replace(true) {
+                assert!(fs::rename(&replacement, &b.path).is_ok());
+            }
+            true
+        },
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_| unreachable!("A stop before the source opens measures no row."),
+    );
+    assert!(replaced.get());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
     Ok(())
 }
 

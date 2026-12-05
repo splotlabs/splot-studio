@@ -10,19 +10,20 @@
 //! planes. It is not a codec algorithm. `splot_encode::stats::psnr` gives a
 //! floating-point PSNR of packed planes only, which cannot be aggregated.
 //!
-//! A stream or an external reference must still match the size, modification
-//! time and SHA-256 digest that the comparison recorded. A source must match its
-//! fingerprint. Rows from an input that changed are dropped. A stop does
-//! not skip the check for rows it keeps. A stop during reference preflight
-//! keeps no rows. When the process ends, it sends no terminal event.
+//! Each input must still have the fingerprint and the digest from the
+//! comparison. An older encode source can have only a fingerprint. When
+//! the user stops during reference preflight, the worker keeps no rows.
+//! The worker still checks the inputs for rows already measured. When the
+//! process ends, the worker sends no terminal event.
 //!
 //! The process keeps the rows of its newest measurement for the report.
 
 mod report;
+mod scan;
 mod structural;
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::SyncSender;
@@ -35,6 +36,7 @@ use studio_domain::compare::metrics::{
     MetricEnd, MetricReportFormat, MetricRequest, MetricRow, PictureFormat, StructuralMetric,
     StructuralScore, StructuralScores,
 };
+use studio_domain::compare::scan::ScanRequest;
 use studio_domain::compare::{
     DescribeInput, ExternalReference, InputIdentity, ReferenceFormat, SampleDomain, Side,
 };
@@ -56,6 +58,7 @@ use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decod
 #[derive(Debug)]
 pub(super) enum Request {
     Measure(Box<MetricRequest>, Option<[u8; 32]>),
+    Scan(Box<ScanRequest>),
     Export {
         measurement: u64,
         destination: WirePath,
@@ -66,6 +69,7 @@ pub(super) enum Request {
 impl Request {
     pub(super) fn from_command(command: &Command) -> Option<Self> {
         Some(match command {
+            Command::CompareScan { request } => Self::Scan(request.clone()),
             Command::CompareMeasure {
                 request,
                 y4m_header_proof,
@@ -91,9 +95,13 @@ pub(super) fn queue<W: Write>(
     request: Request,
 ) {
     let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let operation = match &request {
+        Request::Measure(..) => Some(Pending::Metrics(id)),
+        Request::Scan(_) => Some(Pending::CompareScan(id)),
+        Request::Export { .. } => None,
+    };
     let queued = (id, 0, super::Request::Metrics(request));
-    if matches!(queued.2, super::Request::Metrics(Request::Measure(..))) {
-        let operation = Pending::Metrics(id);
+    if let Some(operation) = operation {
         let mut ledger = shared.ledger();
         if ledger.contains(operation) {
             drop(ledger);
@@ -101,7 +109,7 @@ pub(super) fn queue<W: Write>(
                 id,
                 refusal(
                     ErrorCode::WrongState,
-                    "This measurement is already pending.",
+                    "This comparison operation is already pending.",
                 ),
             );
         } else if requests.try_send(queued).is_ok() {
@@ -132,6 +140,7 @@ struct Measured {
 impl Archive {
     pub(super) fn work<W: Write>(&mut self, shared: &Shared<W>, id: u64, request: Request) {
         match request {
+            Request::Scan(request) => scan::work(shared, id, &request),
             Request::Measure(request, y4m_header_proof) => {
                 let operation = Pending::Metrics(id);
                 self.newest = None;
@@ -305,6 +314,52 @@ fn run(
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
+    let mut ms_ssim = structural::MsSsim::default();
+    read_pairs(
+        request,
+        y4m_header_proof,
+        cancelled,
+        ended,
+        stop,
+        &mut |(a, b), frame_a, frame_b| {
+            let sse = pair_error(frame_a, frame_b)?;
+            let structural = request
+                .structural
+                .map(|metric| {
+                    pair_structural(
+                        metric,
+                        &request.format,
+                        frame_a,
+                        frame_b,
+                        &mut ms_ssim,
+                        cancelled,
+                    )
+                })
+                .transpose()?;
+            on_row(MetricRow {
+                a,
+                b,
+                sse,
+                structural,
+            });
+            Ok(true)
+        },
+    )
+}
+
+type ReadPair<'a> = dyn FnMut((u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
+
+/// Reads the matched pictures and checks the full identities of the inputs.
+/// Returning false from `on_pair` stops sample work, but still verifies both inputs.
+fn read_pairs(
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+    cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    on_pair: &mut ReadPair<'_>,
+) -> Result<Result<(), Refusal>, Refusal> {
+    let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
     if identity.codec_revision != env!("SPLOT_CODEC_REVISION") {
         return Err(invalid(
@@ -316,35 +371,27 @@ fn run(
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
-    let mut reference_a = reference
-        .map(|(input, digest)| {
-            reference::Reader::open_for_measurement(
-                input,
-                (identity.a.fingerprint, digest),
-                y4m_header_proof,
-                cancelled,
-                &mut request.pairs().map(|(a, _)| a),
-                |domain| {
-                    PictureFormat::of(&domain) == request.format
-                        && request
-                            .native_domains
-                            .is_none_or(|[expected, _]| domain == expected)
-                },
-            )
-        })
-        .transpose();
-    let mut hashed_a = file_a.as_mut().map(|file| file.hashed(ended));
+    let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
+    let source_a = open_source(request, file_a.as_ref(), cancelled, stop);
+    let has_source = matches!(identity.a.input, DescribeInput::Source { .. });
+    let mut hashed_a = if has_source {
+        None
+    } else {
+        file_a.as_mut().map(|file| file.hashed(ended))
+    };
     let mut hashed_b = file_b.hashed(ended);
     let outcome = match &mut reference_a {
-        Ok(reader) => pairs(
-            request,
-            hashed_a.as_mut(),
-            &mut hashed_b,
-            reader.as_mut(),
-            cancelled,
-            stop,
-            on_row,
-        ),
+        Ok(reader) => source_a.and_then(|source_a| {
+            pairs(
+                request,
+                hashed_a.as_mut(),
+                &mut hashed_b,
+                reader.as_mut(),
+                cancelled,
+                source_a,
+                on_pair,
+            )
+        }),
         Err(error) => Err(reference_refusal(error)),
     };
     // A setup failure can hide a changed stream. Keep the failure until the
@@ -357,13 +404,21 @@ fn run(
         _ => false,
     });
     // The bytes after the last measured picture are part of the identity.
+    // Before publication, verify the bytes after the last compared picture.
     // The end of the process ends the read of those bytes. A stop or a
     // failure does not: the rows before it must come from the compared files.
     let digests = if stopped_early || ended() {
         drop((hashed_a, hashed_b));
         None
     } else {
-        let digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
+        let mut digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
+        if has_source {
+            // The native reader shared this handle's cursor. It is now closed.
+            digest_a = file_a
+                .as_mut()
+                .map(|file| file.digest_from_start(ended))
+                .transpose();
+        }
         Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
@@ -417,6 +472,57 @@ fn run(
     })
 }
 
+/// Verifies the reference before reading the first pair. Keep the reader
+/// open until the stream's unread bytes have been checked too.
+fn open_reference(
+    request: &MetricRequest,
+    reference: Option<(reference::Input, &SourceDigest)>,
+    y4m_header_proof: Option<[u8; 32]>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<Option<reference::Reader>, reference::Error> {
+    reference
+        .map(|(input, digest)| {
+            reference::Reader::open_for_measurement(
+                input,
+                (request.identity.a.fingerprint, digest),
+                y4m_header_proof,
+                cancelled,
+                &mut request.pairs().map(|(a, _)| a),
+                |domain| {
+                    PictureFormat::of(&domain) == request.format
+                        && request
+                            .native_domains
+                            .is_none_or(|[expected, _]| domain == expected)
+                },
+            )
+        })
+        .transpose()
+}
+
+/// Opens a source side A on the verified handle, if there is one. A stop
+/// goes through the input checks of [`read_pairs`], like every other end.
+fn open_source(
+    request: &MetricRequest,
+    file_a: Option<&VerifiedFile>,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+) -> Result<Option<SourceSide>, Refusal> {
+    let DescribeInput::Source { source } = &request.identity.a.input else {
+        return Ok(None);
+    };
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    SourceSide::open(
+        source,
+        &request.format,
+        request.native_domains.map(|[a, _]| a),
+        stop,
+        file_a.map(|file| &file.file),
+    )
+    .map(Some)
+}
+
 /// Reject malformed reference requests before opening either file.
 fn reference_input(
     input: &InputIdentity,
@@ -458,8 +564,8 @@ fn pairs(
     stream_b: &mut Hashed<'_>,
     reference_a: Option<&mut reference::Reader>,
     cancelled: &dyn Fn() -> bool,
-    stop: &AtomicBool,
-    on_row: &mut dyn FnMut(MetricRow),
+    source_a: Option<SourceSide>,
+    on_pair: &mut ReadPair<'_>,
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
@@ -470,12 +576,9 @@ fn pairs(
         (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
             StreamSide::new(hashed, identity.grain, *selection)?,
         )),
-        (_, DescribeInput::Source { source }) => Pictures::Source(Box::new(SourceSide::open(
-            source,
-            &request.format,
-            domain_a,
-            stop,
-        )?)),
+        (_, DescribeInput::Source { .. }) => Pictures::Source(Box::new(
+            source_a.ok_or_else(|| invalid("Side A has no source."))?,
+        )),
         (_, DescribeInput::Reference { .. }) => {
             Pictures::Reference(reference_a.ok_or_else(|| invalid("Side A has no reference."))?)
         }
@@ -489,54 +592,40 @@ fn pairs(
         identity.grain,
         *selection,
     )?));
-    let mut ms_ssim = structural::MsSsim::default();
-    let measured = request.pairs().try_for_each(|(ordinal_a, ordinal_b)| {
-        let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
-        let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
-        if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
-            reference::check_pair(reader.domain(), picture)
-                .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
-        }
-        if request.structural.is_some()
-            && identity.grain == GrainPolicy::Apply
-            && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
-        {
-            let states = (a.film_grain_state(), b.film_grain_state());
-            if !matches!(
-                states,
-                (FilmGrainState::None, FilmGrainState::None)
-                    | (FilmGrainState::Applied, FilmGrainState::Applied)
-            ) {
-                return Err(Refusal::new(
-                    AnalysisFailure::Unsupported,
-                    "Film grain must be applied on both outputs or signaled on neither.",
-                ));
+    let measured = (|| {
+        for (ordinal_a, ordinal_b) in request.pairs() {
+            let held_a = a.picture(Side::A, ordinal_a, cancelled)?;
+            let held_b = b.picture(Side::B, ordinal_b, cancelled)?;
+            if let (Pictures::Reference(reader), Held::Picture(picture)) = (&a, &held_b) {
+                reference::check_pair(reader.domain(), picture)
+                    .map_err(|message| Refusal::new(AnalysisFailure::Unsupported, message))?;
+            }
+            if request.structural.is_some()
+                && identity.grain == GrainPolicy::Apply
+                && let (Held::Picture(a), Held::Picture(b)) = (&held_a, &held_b)
+            {
+                let states = (a.film_grain_state(), b.film_grain_state());
+                if !matches!(
+                    states,
+                    (FilmGrainState::None, FilmGrainState::None)
+                        | (FilmGrainState::Applied, FilmGrainState::Applied)
+                ) {
+                    return Err(Refusal::new(
+                        AnalysisFailure::Unsupported,
+                        "Film grain must be applied on both outputs or signaled on neither.",
+                    ));
+                }
+            }
+            if !on_pair(
+                (ordinal_a, ordinal_b),
+                &held_a.frame(Side::A, &request.format, domain_a)?,
+                &held_b.frame(Side::B, &request.format, domain_b)?,
+            )? {
+                break;
             }
         }
-        let frame_a = held_a.frame(Side::A, &request.format, domain_a)?;
-        let frame_b = held_b.frame(Side::B, &request.format, domain_b)?;
-        let sse = pair_error(&frame_a, &frame_b)?;
-        let structural = request
-            .structural
-            .map(|metric| {
-                pair_structural(
-                    metric,
-                    &request.format,
-                    &frame_a,
-                    &frame_b,
-                    &mut ms_ssim,
-                    cancelled,
-                )
-            })
-            .transpose()?;
-        on_row(MetricRow {
-            a: ordinal_a,
-            b: ordinal_b,
-            sse,
-            structural,
-        });
         Ok(())
-    });
+    })();
     // The source is checked after a stop or a failure too. A change of
     // either side wins over a source that cannot be inspected.
     let unchanged = match a.unchanged() {
@@ -608,7 +697,7 @@ fn rest(mut hashed: Hashed<'_>, cancelled: &dyn Fn() -> bool) -> Result<SourceDi
     Ok(hashed.finish())
 }
 
-/// A stream file that still has the fingerprint of the comparison.
+/// A file that still has the fingerprint of the comparison.
 struct VerifiedFile {
     side: Side,
     file: File,
@@ -620,10 +709,11 @@ struct VerifiedFile {
 }
 
 impl VerifiedFile {
-    /// `None` for a source: its own reader checks it.
     fn open(side: Side, identity: &InputIdentity) -> Result<Option<Self>, Refusal> {
-        let DescribeInput::Stream { path, .. } = &identity.input else {
-            return Ok(None);
+        let path = match &identity.input {
+            DescribeInput::Stream { path, .. } => path,
+            DescribeInput::Source { source } if identity.digest.is_some() => &source.path,
+            DescribeInput::Source { .. } | DescribeInput::Reference { .. } => return Ok(None),
         };
         let digest = identity.digest.clone().ok_or_else(|| {
             Refusal::new(
@@ -657,7 +747,17 @@ impl VerifiedFile {
         HashReader::new(Checked::new((&mut self.file).take(len), cancelled))
     }
 
-    /// The current path and open handle still identify the same file.
+    fn digest_from_start(&mut self, cancelled: &dyn Fn() -> bool) -> Result<SourceDigest, Refusal> {
+        self.file.rewind().map_err(|error| {
+            Refusal::new(
+                AnalysisFailure::Io,
+                format!("Cannot read the file. {error}"),
+            )
+        })?;
+        rest(self.hashed(cancelled), cancelled)
+    }
+
+    /// The current path and the open handle still identify the same file.
     fn unchanged(&self) -> Result<(), Refusal> {
         source::verified_file(
             &self.path,
@@ -875,14 +975,20 @@ impl SourceSide {
         format: &PictureFormat,
         domain: Option<SampleDomain>,
         stop: &AtomicBool,
+        verified: Option<&File>,
     ) -> Result<Self, Refusal> {
         let path = reference
             .path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let mut source =
-            source::open_compared(&path, reference.fingerprint, reference.video_stream)
-                .map_err(stopped)?;
+        let (fingerprint, stream) = (reference.fingerprint, reference.video_stream);
+        let mut source = match verified {
+            Some(file) => source::open_held(&path, fingerprint, stream, file),
+            None => source::open_compared(&path, fingerprint, stream, |path| {
+                source::read_options().open(path)
+            }),
+        }
+        .map_err(stopped)?;
         let facts = &source.facts;
         if (facts.width, facts.height, facts.bit_depth, facts.chroma)
             != (format.width, format.height, format.bit_depth, format.chroma)

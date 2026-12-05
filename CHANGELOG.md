@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(compare)* find the first differing native sample ([#357](https://github.com/splotlabs/splot-studio/pull/357))
 - *(compare)* import explicit YUV and Y4M references ([#355](https://github.com/splotlabs/splot-studio/pull/355))
 - *(compare)* select and compare structural quality metrics ([#366](https://github.com/splotlabs/splot-studio/pull/366))
 - *(compare)* measure native-plane Gaussian SSIM ([#362](https://github.com/splotlabs/splot-studio/pull/362))
