@@ -1088,10 +1088,13 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
                 compare.change_found();
             }
             assert_eq!(compare.saved(), saved);
-            assert_eq!(
-                compare.event(*request, facts(18_432, 4, a_hash)),
-                [Effect::Stop]
-            );
+            // The report does not refuse the read. Its evidence waits for a check.
+            let ended: &[Effect] = if refusal.is_empty() {
+                &[Effect::Stop, Effect::Changed]
+            } else {
+                &[Effect::Stop]
+            };
+            assert_eq!(compare.event(*request, facts(18_432, 4, a_hash)), ended);
         } else {
             assert_eq!(confirm, [Effect::Stop]);
         }
@@ -1836,7 +1839,7 @@ fn revised(answer: Event) -> Event {
 }
 
 /// A pair of two AV2 streams that declare the fixture operating points.
-fn layered_pair() -> Compare {
+pub(crate) fn layered_pair() -> Compare {
     let points = fixture_points();
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("one.obu", None));
@@ -1844,6 +1847,21 @@ fn layered_pair() -> Compare {
     compare.event(a, layered(500, 12, "aa", &points));
     compare.event(b, layered(600, 12, "bb", &points));
     compare
+}
+
+/// Selects operating point `index` of side B of `layered_pair` and answers
+/// its read. `report` is a change report of the picture views during the
+/// read. Gives the effects of the end of the read.
+pub(crate) fn select_b_point(compare: &mut Compare, index: usize, report: bool) -> Vec<Effect> {
+    let points = fixture_points();
+    let effects = compare.select(Side::B, points[index]);
+    let [Effect::Read(sent)] = effects.as_slice() else {
+        unreachable!("{effects:?}");
+    };
+    if report {
+        compare.change_found();
+    }
+    compare.event(sent[0].0, layered(600, 12, "bb", &points))
 }
 
 /// A model in which a read of `kind` runs, with an open reference setup.
