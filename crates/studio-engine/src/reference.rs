@@ -733,17 +733,33 @@ impl Input {
     }
 }
 
-/// The error of a failed open at `path`. Windows does not open a directory,
-/// so the handle check after an open cannot find that one replaced the file.
-fn open_error(path: &Path, expected: bool, error: io::Error) -> Error {
-    let nonregular = std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file());
-    if expected && (nonregular || error.kind() == io::ErrorKind::NotFound) {
-        Error::Changed
-    } else if nonregular {
-        Error::FileType
-    } else {
-        Error::Read(error)
+/// Opens the reference file at `path`. An accepted file, with an `expected`
+/// fingerprint, follows [`source::open_accepted`]. Windows does not open a
+/// directory, so the path also tells a new file of another type.
+fn open_reference(
+    path: &Path,
+    expected: Option<SourceFingerprint>,
+) -> Result<(File, std::fs::Metadata), Error> {
+    if let Some(expected) = expected {
+        return source::open_accepted(path, expected, source::open_verified).map_err(|error| {
+            match error {
+                source::Accepted::Changed => Error::Changed,
+                source::Accepted::Unreadable(error) => Error::Read(error),
+            }
+        });
     }
+    let file = source::open_verified(path).map_err(|error| {
+        if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
+            Error::FileType
+        } else {
+            Error::Read(error)
+        }
+    })?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(Error::FileType);
+    }
+    Ok((file, metadata))
 }
 
 pub(crate) struct Reader {
@@ -826,16 +842,8 @@ impl Reader {
         if let Some(parsed) = &raw_layout {
             check_layout(parsed.0)?;
         }
-        let mut file = source::open_verified(&path)
-            .map_err(|error| open_error(&path, expected.is_some(), error))?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(expected.map_or(Error::FileType, |_| Error::Changed));
-        }
+        let (mut file, metadata) = open_reference(&path, expected.map(|(expected, _)| expected))?;
         let fingerprint = SourceFingerprint::of(&metadata);
-        if expected.is_some_and(|(expected, _)| fingerprint != expected) {
-            return Err(Error::Changed);
-        }
         if let Some((_, _, _, size)) = &raw_layout
             && *size != fingerprint.len
         {
@@ -967,8 +975,7 @@ impl Reader {
             return Err(Error::Cancelled);
         }
         if self.file.is_none() {
-            let file = source::open_verified(&self.path)
-                .map_err(|error| open_error(&self.path, true, error))?;
+            let (file, _) = open_reference(&self.path, Some(self.fingerprint))?;
             if FileId::of_file(&file, &self.path)? != self.id {
                 return Err(Error::Changed);
             }
@@ -1963,6 +1970,23 @@ mod tests {
             drop(producer);
             let actual = Reader::open(&reference, expected, &|| false, &mut |_, _| {})?.facts();
             assert_eq!(actual, facts);
+        }
+        // A file that does not open is unreadable only while it is still the accepted one.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+            // A privileged user opens the file anyway.
+            if File::open(&path).is_err() {
+                let refused = Reader::open(&reference, expected, &|| false, &mut |_, _| {});
+                assert!(matches!(refused, Err(Error::Read(_))));
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644))?;
+                std::fs::write(&path, b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\n")?;
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+                let refused = Reader::open(&reference, expected, &|| false, &mut |_, _| {});
+                assert!(matches!(refused, Err(Error::Changed)));
+            }
         }
         std::fs::remove_file(&path)?;
         assert!(matches!(

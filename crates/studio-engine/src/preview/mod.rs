@@ -1178,16 +1178,16 @@ fn open<'a>(
         let mut entry = targets.remove(at);
         match entry.target.resume(context) {
             Ok(()) => targets.push(entry),
-            // The newer request verifies the entry again. Keep its index and pictures.
-            Err(Stopped::Superseded) => {
+            Err(stopped @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
+                cache.forget(target);
+                return Err(stopped);
+            }
+            // The next request verifies the entry again. Keep its index and pictures.
+            Err(stopped) => {
                 if let Target::Reference(open) = &mut entry.target {
                     open.reader.release();
                 }
                 targets.insert(at, entry);
-                return Err(Stopped::Superseded);
-            }
-            Err(stopped) => {
-                cache.forget(target);
                 return Err(stopped);
             }
         }
@@ -1907,6 +1907,35 @@ mod tests {
         );
         assert!(resumed.is_ok());
         assert!(previews.cache.get(&target, 0, display).is_some());
+
+        // An unchanged file that does not open keeps the index and pictures too.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            previews.release_references();
+            let path = directory.path().join("reference.yuv");
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+            // A privileged user opens the file anyway.
+            if std::fs::File::open(&path).is_err() {
+                let resumed = open(
+                    &mut previews.targets,
+                    &mut previews.cache,
+                    &target,
+                    &context(0),
+                );
+                assert!(
+                    matches!(
+                        resumed,
+                        Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+                    ),
+                    "{:?}",
+                    resumed.err()
+                );
+                assert_eq!(previews.targets.len(), 1);
+                assert!(previews.cache.get(&target, 0, display).is_some());
+            }
+        }
         Ok(())
     }
 

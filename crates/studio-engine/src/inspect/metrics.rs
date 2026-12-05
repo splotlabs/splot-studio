@@ -50,7 +50,7 @@ use crate::job::Stop;
 use crate::output::FileId;
 use crate::picture::{Frame, Plane};
 use crate::reference;
-use crate::source::{self, FileChangeStamp, Selection, Source};
+use crate::source::{self, FileChangeStamp, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
 #[derive(Debug)]
@@ -576,11 +576,16 @@ impl VerifiedFile {
         let path: PathBuf = path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let file = source::open_verified(&path).map_err(|_| changed(side))?;
-        let metadata = file.metadata().map_err(|_| changed(side))?;
-        if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
-            return Err(changed(side));
-        }
+        let (file, metadata) =
+            source::open_accepted(&path, identity.fingerprint, source::open_verified).map_err(
+                |error| match error {
+                    source::Accepted::Changed => changed(side),
+                    source::Accepted::Unreadable(error) => Refusal::new(
+                        AnalysisFailure::Io,
+                        format!("Cannot open the file of side {side}. {error}"),
+                    ),
+                },
+            )?;
         let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
         let verified = Self {
             side,
@@ -818,11 +823,9 @@ impl SourceSide {
             .path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let selection = Selection {
-            fingerprint: Some(reference.fingerprint),
-            video_stream: Some(reference.video_stream),
-        };
-        let mut source = source::open(&path, selection).map_err(stopped)?;
+        let mut source =
+            source::open_compared(&path, reference.fingerprint, reference.video_stream)
+                .map_err(stopped)?;
         let facts = &source.facts;
         if (facts.width, facts.height, facts.bit_depth, facts.chroma)
             != (format.width, format.height, format.bit_depth, format.chroma)

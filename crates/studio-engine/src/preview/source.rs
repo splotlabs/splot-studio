@@ -15,7 +15,7 @@
 use studio_domain::preview::{ColorMatrix, MediaTime, PictureFailure, SourceRef};
 
 use super::{Context, Decoded, Outcome, Stopped};
-use crate::source::{self, Selection, Source};
+use crate::source::{self, Source};
 
 /// A running media decode is read through, rather than restarted, for a
 /// request at most this many frames ahead.
@@ -39,14 +39,8 @@ impl SourcePictures {
             .path
             .to_path_buf()
             .map_err(|e| Stopped::unavailable(PictureFailure::Unreadable, e.to_string()))?;
-        let source = source::open(
-            &path,
-            Selection {
-                fingerprint: Some(reference.fingerprint),
-                video_stream: Some(reference.video_stream),
-            },
-        )
-        .map_err(Stopped::from_stop)?;
+        let source = source::open_compared(&path, reference.fingerprint, reference.video_stream)
+            .map_err(Stopped::from_stop)?;
         let sizes = source.header.plane_sizes();
         Ok(Self {
             count: source.frame_count(),

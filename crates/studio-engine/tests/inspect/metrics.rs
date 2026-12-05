@@ -164,6 +164,41 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
     Ok(())
 }
 
+#[cfg(unix)]
+#[test]
+fn an_unreadable_side_b_and_a_missing_source_keep_their_codes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "access", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let code = |end: &MetricEnd| match end {
+        MetricEnd::Failed { code, .. } => Some(*code),
+        _ => None,
+    };
+
+    // The unchanged file of side B does not open.
+    let b = job.destination.to_path_buf()?;
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o000))?;
+    // A privileged user opens the file anyway.
+    if fs::File::open(&b).is_err() {
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(rows, []);
+        assert_eq!(code(&end), Some(AnalysisFailure::Io), "{end:?}");
+    }
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o644))?;
+
+    fs::remove_file(job.source.to_path_buf()?)?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(code(&end), Some(AnalysisFailure::SourceChanged), "{end:?}");
+    Ok(())
+}
+
 #[test]
 fn structural_queries_check_the_decoded_native_domain() -> TestResult {
     let dir = tempfile::tempdir()?;

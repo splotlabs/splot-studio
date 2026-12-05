@@ -181,15 +181,40 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
     if !metadata.is_file() {
         return Err(not_a_file());
     }
-    let id = FileId::of_file(&file, path)
-        .map_err(|e| invalid(format!("cannot identify the source: {e}")))?;
-    let fingerprint = SourceFingerprint::of(&metadata);
     if selection
         .fingerprint
-        .is_some_and(|seen| seen != fingerprint)
+        .is_some_and(|seen| seen != SourceFingerprint::of(&metadata))
     {
         return Err(changed());
     }
+    opened(path, selection.video_stream, file, &metadata)
+}
+
+/// Opens the source of an accepted comparison like [`open`]. A source that
+/// is gone or replaced follows [`open_accepted`] and is a change.
+pub(crate) fn open_compared(
+    path: &Path,
+    fingerprint: SourceFingerprint,
+    video_stream: u32,
+) -> Result<Source, Stop> {
+    let (file, metadata) = open_accepted(path, fingerprint, |path| read_options().open(path))
+        .map_err(|error| match error {
+            Accepted::Changed => changed(),
+            Accepted::Unreadable(e) => invalid(format!("cannot open the source: {e}")),
+        })?;
+    opened(path, Some(video_stream), file, &metadata)
+}
+
+/// Routes an open regular file and checks it against the input contract.
+fn opened(
+    path: &Path,
+    video_stream: Option<u32>,
+    file: File,
+    metadata: &std::fs::Metadata,
+) -> Result<Source, Stop> {
+    let id = FileId::of_file(&file, path)
+        .map_err(|e| invalid(format!("cannot identify the source: {e}")))?;
+    let fingerprint = SourceFingerprint::of(metadata);
     if metadata.len() == 0 {
         return Err(invalid("the source is empty"));
     }
@@ -205,10 +230,10 @@ pub fn open(path: &Path, selection: Selection) -> Result<Source, Stop> {
         .starts_with(SIGNATURE);
     if !starts_y4m {
         let tool = media::tool()?;
-        let probed = media::probe::probe(tool, path, fingerprint, selection.video_stream)?;
+        let probed = media::probe::probe(tool, path, fingerprint, video_stream)?;
         return Ok(media_source(probed, id, path, identity_file));
     }
-    if selection.video_stream.is_some_and(|stream| stream != 0) {
+    if video_stream.is_some_and(|stream| stream != 0) {
         return Err(unsupported("a Y4M file has one video stream, stream 0"));
     }
     let (line, header) = read_header(&mut buffered)?;
@@ -645,6 +670,45 @@ pub(crate) fn open_verified(path: &Path) -> io::Result<File> {
     }
 }
 
+/// Why a file that the app accepted did not open.
+#[derive(Debug)]
+pub(crate) enum Accepted {
+    /// The path no longer names the accepted regular file.
+    Changed,
+    /// The accepted file is still at the path, but it does not open.
+    Unreadable(io::Error),
+}
+
+/// Opens the file the app accepted with `expected`, with `open`. A missing
+/// file, another object type or another fingerprint is a change. An open
+/// error is a change too, unless the path still names the expected file:
+/// Windows refuses to open a directory or a file that waits for deletion.
+pub(crate) fn open_accepted(
+    path: &Path,
+    expected: SourceFingerprint,
+    open: impl FnOnce(&Path) -> io::Result<File>,
+) -> Result<(File, std::fs::Metadata), Accepted> {
+    let named = |metadata: &std::fs::Metadata| {
+        metadata.is_file() && SourceFingerprint::of(metadata) == expected
+    };
+    // Before opening: opening a FIFO waits for a writer.
+    if !std::fs::metadata(path).is_ok_and(|metadata| named(&metadata)) {
+        return Err(Accepted::Changed);
+    }
+    let file = open(path).map_err(|error| {
+        if std::fs::metadata(path).is_ok_and(|metadata| named(&metadata)) {
+            Accepted::Unreadable(error)
+        } else {
+            Accepted::Changed
+        }
+    })?;
+    let metadata = file.metadata().map_err(Accepted::Unreadable)?;
+    if !named(&metadata) {
+        return Err(Accepted::Changed);
+    }
+    Ok((file, metadata))
+}
+
 /// Detects a Unix file change even if its modification time is restored.
 /// Windows readers use an open handle that denies write and delete access.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -904,6 +968,63 @@ fn invalid(message: impl Into<String>) -> Stop {
 
 fn unsupported(message: impl Into<String>) -> Stop {
     Stop::failed(FailureCode::UnsupportedSource, message)
+}
+
+#[cfg(test)]
+mod accepted_file_tests {
+    use super::*;
+
+    fn code(result: Result<Source, Stop>) -> Option<FailureCode> {
+        match result {
+            Err(Stop::Failed(failure)) => Some(failure.code),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn an_accepted_source_that_is_gone_or_replaced_changed() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.y4m");
+        std::fs::write(&path, b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\0\0\0\0\0\0")?;
+        let fingerprint = SourceFingerprint::of(&std::fs::metadata(&path)?);
+        let compared = |path: &Path| open_compared(path, fingerprint, 0);
+        let job = Selection {
+            fingerprint: Some(fingerprint),
+            video_stream: Some(0),
+        };
+        assert!(compared(&path).is_ok());
+        let longer = SourceFingerprint {
+            len: fingerprint.len + 1,
+            ..fingerprint
+        };
+        let open_file = |path: &Path| read_options().open(path);
+        assert!(matches!(
+            open_accepted(&path, longer, open_file),
+            Err(Accepted::Changed)
+        ));
+        let refused = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert!(matches!(
+            open_accepted(&path, fingerprint, refused),
+            Err(Accepted::Unreadable(_))
+        ));
+        // The path changes between the check and the open.
+        let replaced = |path: &Path| {
+            std::fs::write(path, b"other")?;
+            refused(path)
+        };
+        assert!(matches!(
+            open_accepted(&path, fingerprint, replaced),
+            Err(Accepted::Changed)
+        ));
+        // An encode job keeps its own code for a source that is gone.
+        std::fs::remove_file(&path)?;
+        assert_eq!(code(compared(&path)), Some(FailureCode::SourceChanged));
+        assert_eq!(code(open(&path, job)), Some(FailureCode::InvalidSource));
+        std::fs::create_dir(&path)?;
+        assert_eq!(code(compared(&path)), Some(FailureCode::SourceChanged));
+        assert_eq!(code(open(&path, job)), Some(FailureCode::InvalidSource));
+        Ok(())
+    }
 }
 
 #[cfg(all(test, windows))]
