@@ -674,7 +674,11 @@ impl Compare {
                         (!matches!(a, Reference::EncodeSource)).then(|| a.clone())
                     })
                     .or_else(|| self.picked.0.take());
-                self.set_picks(a, Some(input))
+                // The draft also stays when side A is a stream. Only Import replaces side A.
+                let draft = self.reference_path.take();
+                let effects = self.set_picks(a, Some(input));
+                self.reference_path = draft;
+                effects
             }
         }
     }

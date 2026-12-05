@@ -1261,6 +1261,37 @@ fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
     assert!(compare.importing_reference() && !compare.replacing_b());
 }
 
+/// Side B of a pair of AV2 streams changed, so a reference import refuses it.
+/// A new pick of side B keeps the reference draft, and the draft needs its own Import.
+#[test]
+fn correcting_side_b_of_a_stream_pair_keeps_the_reference_draft() {
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("left.ivf", None));
+    let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
+    compare.event(a, facts(500, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    let draft = WirePath::Utf8("/media/reference.y4m".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(600, 5, "cc"));
+    assert_eq!(compare.event(b, facts(700, 5, "dd")), [Effect::Stop]);
+    assert!(
+        compare
+            .reference_draft()
+            .is_some_and(|(_, error)| error.contains("Side B"))
+    );
+
+    let [a, b] = requests(&compare.pick(Side::B, stream("fixed.ivf", None)));
+    assert!(!compare.importing_reference());
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    compare.event(a, facts(500, 5, "aa"));
+    assert_eq!(compare.event(b, facts(700, 5, "ee")), [Effect::Stop]);
+    assert!(matches!(ready(&compare).setup.a, Reference::Stream(_)));
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    let [_, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert!(compare.importing_reference());
+}
+
 /// The declared operating points and output counts of the AV2 conformance fixture
 /// `syn-msdo-ops-random-access.obu` (`studio-engine/tests/preview/fixtures`):
 /// 12 pictures at the stream default, 6 at global set 0, point 1. No Studio
