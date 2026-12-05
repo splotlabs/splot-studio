@@ -438,8 +438,9 @@ mod tests {
         assert_eq!(session.compare.saved(), saved);
     }
 
-    /// An accepted external pair has no check. The picture views report a
-    /// change, and the user imports the same reference again. The import
+    /// An accepted external pair has no check. The user changes its policy,
+    /// the picture views report a change, and the user imports the same
+    /// reference again. The import
     /// finds the files as they were read, so the pictures and the
     /// measurement are usable again.
     #[test]
@@ -462,6 +463,9 @@ mod tests {
             Instant::now(),
         );
         session.compare = imported_reference_pair();
+        // The user changes the policy first. The files stay the same.
+        session.compare_input(Input::Grain(true), Instant::now());
+        session.compare_input(Input::Offset(0), Instant::now());
         let Status::Ready(accepted) = session.compare.status() else {
             unreachable!("the pair is accepted");
         };
@@ -470,13 +474,13 @@ mod tests {
         session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
         let kept = session.metrics.saved().cloned();
         let pictures = &mut session.compare_pictures;
-        let _ = pictures.input(PictureInput::Resized {
+        let mut asked = pictures.input(PictureInput::Resized {
             width: 716,
             height: 403,
             gap: 4,
         });
-        let generation = pictures
-            .sync(Some(accepted), true)
+        asked.extend(pictures.sync(Some(accepted), true));
+        let generation = asked
             .iter()
             .find_map(|effect| match effect {
                 PictureEffect::Send(_, Command::ComparePictures { generation, .. }) => {

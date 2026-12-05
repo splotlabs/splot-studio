@@ -1208,12 +1208,17 @@ pub(crate) fn import_again(compare: &mut Compare, report: bool) -> Vec<Effect> {
 }
 
 /// A replacement that finds the accepted files as they were read confirms
-/// them, as a check does. A change report during the read can come after
-/// the read of the changed file, so the replacement does not confirm then.
+/// them, as a check does, also after a policy edit. A change report during
+/// the read can come after the read of the changed file, so the
+/// replacement does not confirm then.
 #[test]
 fn a_replacement_with_the_same_files_confirms_the_accepted_pair() {
-    for report in [false, true] {
+    for (report, edited) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut compare = imported_reference_pair();
+        if edited {
+            compare.set_grain(GrainPolicy::Apply);
+            compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+        }
         let saved = compare.saved();
         let confirmed: &[Effect] = if report {
             &[Effect::Stop]
@@ -1233,8 +1238,37 @@ fn a_replacement_with_the_same_files_confirms_the_accepted_pair() {
             confirm(&mut compare, &second, facts(500, 5, "aa")),
             confirmed
         );
-        assert_eq!(compare.saved(), saved);
+        // A new side B starts with the default policy. The files stay.
+        let files = |saved: Option<SavedComparison>| {
+            saved
+                .and_then(|saved| saved.identity)
+                .map(|identity| (identity.codec_revision, identity.a, identity.b))
+        };
+        assert_eq!(files(compare.saved()), files(saved));
     }
+}
+
+/// A policy edit while a saved pair waits for its read changes no file.
+/// The journal records the policy in the identity too, and the read of the
+/// same files says nothing about a change.
+#[test]
+fn a_policy_edit_before_a_restore_is_not_a_changed_file() {
+    let mut restored = Compare::restored(imported_reference_pair().saved());
+    restored.set_grain(GrainPolicy::Apply);
+    restored.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    let recorded = restored.saved();
+    assert!(
+        recorded.as_ref().is_some_and(|saved| saved
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.grain == saved.setup.grain
+                && identity.basis == saved.setup.basis))
+    );
+    let [a, b] = requests(&restored.read_saved());
+    restored.event(a, facts(500, 5, "aa"));
+    assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+    assert_eq!(restored.notice(), None);
+    assert_eq!(restored.saved(), recorded);
 }
 
 #[test]

@@ -674,6 +674,11 @@ impl Compare {
             edit(setup);
             self.dirty = true;
         }
+        // The accepted identity follows the policy. Its files stay the same.
+        if let (Some(expected), Some(pair)) = (&mut self.expected, &self.pair) {
+            expected.grain = pair.setup().grain;
+            expected.basis = pair.setup().basis;
+        }
     }
 
     /// Changes the alignment policy of the pair.
@@ -989,11 +994,15 @@ impl Compare {
             );
         }
         // A replacement that found the accepted files as they were confirms
-        // them, as a check does.
+        // them, as a check does. The policy of the pair is not about files.
         let confirmed = operation.kind.replaces_accepted()
-            && identity.is_some()
-            && self.expected == identity
-            && !operation.change_reported;
+            && !operation.change_reported
+            && identity
+                .as_ref()
+                .zip(self.expected.as_ref())
+                .is_some_and(|(new, old)| {
+                    (&new.codec_revision, &new.a, &new.b) == (&old.codec_revision, &old.a, &old.b)
+                });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
         self.dirty = true;
