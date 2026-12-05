@@ -366,11 +366,12 @@ fn read_pairs(
             "Another codec revision read this comparison. Read both files again.",
         ));
     }
+    let reference = reference_input(&identity.a, y4m_header_proof)?;
     let mut file_a = VerifiedFile::open(Side::A, &identity.a)?;
     let mut file_b = VerifiedFile::open(Side::B, &identity.b)?
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
-    let mut reference_a = open_reference(request, y4m_header_proof, cancelled)?;
+    let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
     let source_a = match &identity.a.input {
         DescribeInput::Source { source } => {
             if cancelled() {
@@ -395,17 +396,20 @@ fn read_pairs(
         file_a.as_mut().map(|file| file.hashed(ended))
     };
     let mut hashed_b = file_b.hashed(ended);
-    let outcome = source_a.and_then(|source_a| {
-        pairs(
-            request,
-            hashed_a.as_mut(),
-            &mut hashed_b,
-            reference_a.as_mut(),
-            cancelled,
-            source_a,
-            on_pair,
-        )
-    });
+    let outcome = match &mut reference_a {
+        Ok(reader) => source_a.and_then(|source_a| {
+            pairs(
+                request,
+                hashed_a.as_mut(),
+                &mut hashed_b,
+                reader.as_mut(),
+                cancelled,
+                source_a,
+                on_pair,
+            )
+        }),
+        Err(error) => Err(reference_refusal(error)),
+    };
     // A setup failure can hide a changed stream. Keep the failure until the digest check.
     if let Err(error) = &outcome
         && matches!(
@@ -441,7 +445,7 @@ fn read_pairs(
         file.verify(&digest)?;
     }
     file_b.verify(&digest_b)?;
-    if let Some(reader) = &mut reference_a {
+    if let Ok(Some(reader)) = &mut reference_a {
         reader
             .verify_contents(ended)
             .map_err(|error| reference_refusal(&error))?;
@@ -449,7 +453,8 @@ fn read_pairs(
         file_b.unchanged()?;
     }
     // A setup failure did not complete the pair reader's own input checks.
-    let outcome = outcome?;
+    // A stop that came during the digest checks still ends it as a stop.
+    let outcome = outcome.map_err(|error| if cancelled() { cancelled_read() } else { error })?;
     // A stop can end a read or a decode with another code.
     Ok(if outcome.is_err() && cancelled() {
         Err(cancelled_read())
@@ -462,10 +467,34 @@ fn read_pairs(
 /// open until the stream's unread bytes have been checked too.
 fn open_reference(
     request: &MetricRequest,
+    reference: Option<(reference::Input, &SourceDigest)>,
     y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<reference::Reader>, Refusal> {
-    let input = &request.identity.a;
+) -> Result<Option<reference::Reader>, reference::Error> {
+    reference
+        .map(|(input, digest)| {
+            reference::Reader::open_for_measurement(
+                input,
+                (request.identity.a.fingerprint, digest),
+                y4m_header_proof,
+                cancelled,
+                &mut request.pairs().map(|(a, _)| a),
+                |domain| {
+                    PictureFormat::of(&domain) == request.format
+                        && request
+                            .native_domains
+                            .is_none_or(|[expected, _]| domain == expected)
+                },
+            )
+        })
+        .transpose()
+}
+
+/// Reject malformed reference requests before opening either file.
+fn reference_input(
+    input: &InputIdentity,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<Option<(reference::Input, &SourceDigest)>, Refusal> {
     if y4m_header_proof.is_some()
         && !matches!(
             &input.input,
@@ -491,21 +520,8 @@ fn open_reference(
             "The comparison has no reference digest.",
         )
     })?;
-    let reader = reference::Reader::open_for_measurement(
-        reference,
-        (input.fingerprint, digest),
-        y4m_header_proof,
-        cancelled,
-        &mut request.pairs().map(|(a, _)| a),
-        |domain| {
-            PictureFormat::of(&domain) == request.format
-                && request
-                    .native_domains
-                    .is_none_or(|[expected, _]| domain == expected)
-        },
-    )
-    .map_err(|error| reference_refusal(&error))?;
-    Ok(Some(reader))
+    let reference = reference::Input::new(reference).map_err(|error| reference_refusal(&error))?;
+    Ok(Some((reference, digest)))
 }
 
 /// Measures every pair of the request from the two open inputs.

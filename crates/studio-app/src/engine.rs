@@ -28,7 +28,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
-use studio_domain::compare::{DifferenceHeader, PairHeader};
+use studio_domain::compare::{DifferenceHeader, PairHeader, SideRefusal};
 use studio_domain::options::{EffectiveOption, FieldError, OptionDescriptor};
 use studio_domain::preview::PictureHeader;
 use studio_domain::protocol::{
@@ -133,6 +133,8 @@ pub struct PairPictures {
     pub b: Option<Picture>,
     /// The difference picture.
     pub difference: Option<DifferencePicture>,
+    /// Why side A, then side B, has no picture.
+    pub refused: [Option<SideRefusal>; 2],
 }
 
 /// A picture of exact sample differences.
@@ -179,6 +181,7 @@ impl PairPictures {
                     u32::from(header.height),
                 ),
             }),
+            refused: header.refused,
         })
     }
 
@@ -914,6 +917,7 @@ mod tests {
             a: None,
             b: None,
             difference: None,
+            refused: [None, None],
         };
         assert!(slot.put(row()));
         Delivery::Pairs(slot.clone()).discard();

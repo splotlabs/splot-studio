@@ -116,12 +116,23 @@ fn preview_request(
     loop {
         let (answer, pixels) = read_event(&mut preview.stdout)?.ok_or("Read the preview reply.")?;
         assert_eq!(answer.request_id, generation);
-        if let Event::PictureProgress {
-            generation: progress,
-            ..
-        } = answer.body
-        {
-            assert_eq!(progress, generation);
+        let reply_generation = match &answer.body {
+            Event::Picture { picture } => picture.generation,
+            Event::ComparePictures { pictures } => {
+                for picture in [&pictures.a, &pictures.b].into_iter().flatten() {
+                    assert_eq!(picture.generation, generation);
+                }
+                pictures.generation
+            }
+            Event::PictureProgress { generation, .. }
+            | Event::PictureSample { generation, .. }
+            | Event::CompareSample { generation, .. }
+            | Event::PictureUnavailable { generation, .. }
+            | Event::PlaybackEnded { generation, .. } => *generation,
+            other => return Err(format!("Unexpected preview reply: {other:?}").into()),
+        };
+        assert_eq!(reply_generation, generation);
+        if matches!(answer.body, Event::PictureProgress { .. }) {
             assert!(pixels.is_none());
         } else {
             return Ok((answer, pixels));
@@ -332,6 +343,49 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         ] {
             let sides = outputs(&pair, ordinal)?;
             assert_sample(&sample(&mut preview, &sides, point)?, point, expected);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn raw_reference_samples_distinguish_u_from_v_at_both_depths() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let mut inspect = Inspect::spawn()?;
+    let mut preview = Inspect::spawn_mode("preview")?;
+    for (depth, u, v, midpoint) in [(8, 63_u16, 197_u16, 128), (10, 301, 785, 512)] {
+        let mut layout = raw_layout(&format!("layout-{depth}bit.json"))?;
+        layout.frames = 1;
+        let sample_bytes = usize::from(layout.storage_bits / 8);
+        let mut frame = vec![0; usize::try_from(layout.frame_bytes)?];
+        for (start, value) in [(64 * 48, u), (64 * 48 + 32 * 24, v)] {
+            let offset = start * sample_bytes;
+            frame[offset..offset + sample_bytes]
+                .copy_from_slice(&value.to_le_bytes()[..sample_bytes]);
+        }
+        let path = dir.path().join(format!("distinct-chroma-{depth}.yuv"));
+        fs::write(&path, frame)?;
+        let pair = session(
+            &mut inspect,
+            setup(external(&path, ReferenceFormat::Raw(layout)), depth),
+        )?;
+        let sides = outputs(&pair, 0)?;
+        for (plane, value) in [(SamplePlane::U, u), (SamplePlane::V, v)] {
+            let point = SamplePoint { plane, x: 0, y: 0 };
+            let event = sample(&mut preview, &sides, point)?;
+            let Event::CompareSample {
+                point: answered,
+                a,
+                b,
+                difference,
+                ..
+            } = event
+            else {
+                return Err(format!("Expected a {plane:?} sample. Received {event:?}.").into());
+            };
+            assert_eq!(answered, point);
+            assert_eq!((a, b), (Some(value), Some(midpoint)));
+            assert_eq!(difference, Some(i32::from(value) - i32::from(midpoint)));
         }
     }
     Ok(())
@@ -785,19 +839,13 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         &fixture("layout-8bit-a.yuv"),
         ReferenceFormat::Raw(layout.clone()),
     );
-    let pair = session(&mut inspect, setup(reference, 8))?;
+    let stream = dir.path().join("side-b.ivf");
+    let mut setup = setup(reference, 8);
+    fs::copy(setup.b.path.to_path_buf()?, &stream)?;
+    setup.b.path = WirePath::from_path(&stream);
+    let pair = session(&mut inspect, setup)?;
     let mut request = MetricRequest::of(&pair, MetricRange::All)?;
     let mut transposed = layout.clone();
-    let (_, rows, end) =
-        super::super::metrics::measure_with_proof(&mut inspect, &request, Some([0; 32]))?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::InvalidRequest,
-            ..
-        }
-    ));
     std::mem::swap(&mut transposed.width, &mut transposed.height);
     for plane in &mut transposed.planes {
         std::mem::swap(&mut plane.width, &mut plane.height);
@@ -822,19 +870,72 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         }
     );
 
+    let modified = fs::metadata(&stream)?.modified()?;
+    let mut bytes = fs::read(&stream)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&stream, bytes)?;
+    File::options()
+        .write(true)
+        .open(&stream)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&stream)?),
+        request.identity.b.fingerprint
+    );
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: "The file of side B changed after Studio read it. Read both files again."
+                .into(),
+        }
+    );
+
     let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
         return Err("Select an external reference.".into());
     };
     reference.format = ReferenceFormat::Raw(layout);
     let (_, rows, end) = measure(&mut inspect, &request)?;
     assert_eq!(rows, [] as [MetricRow; 0]);
-    assert!(matches!(
+    assert_eq!(
         end,
         MetricEnd::Failed {
             code: AnalysisFailure::SourceChanged,
-            ..
+            message: "The reference file changed. Read the comparison again.".into(),
         }
-    ));
+    );
+
+    fs::remove_file(&stream)?;
+    // A malformed request sends no page, before or after its end.
+    let (_, pages, measured, end) =
+        super::super::metrics::measure_emitted(&mut inspect, &request, Some([0; 32]))?;
+    assert_eq!((pages, measured), (Vec::new(), 0));
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::InvalidRequest,
+            message: "Only an external Y4M reference can have a header proof.".into(),
+        }
+    );
+    let DescribeInput::Reference { reference } = &mut request.identity.a.input else {
+        return Err("Select an external reference.".into());
+    };
+    let ReferenceFormat::Raw(layout) = &mut reference.format else {
+        return Err("Select a raw descriptor.".into());
+    };
+    layout.frame_bytes = 0;
+    let (_, pages, measured, end) =
+        super::super::metrics::measure_emitted(&mut inspect, &request, None)?;
+    assert_eq!((pages, measured), (Vec::new(), 0));
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::Unsupported,
+            message: "Set frame_bytes to the sum of the stored plane sizes.".into(),
+        }
+    );
     Ok(())
 }
 

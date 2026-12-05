@@ -363,18 +363,14 @@ const STOP_LIMIT: Duration = Duration::from_secs(10);
 const EXIT_LIMIT: Duration = Duration::from_secs(10);
 const PROGRESS_LIMIT: Duration = Duration::from_secs(30);
 
-/// The read of a long stream sends progress as it reads. Closing the input
-/// during the read stops it: the process sends no facts and exits soon.
+/// The read of a long stream sends progress as it reads. Studio closes the
+/// input at the first event of the read. The process must then close stdout
+/// in [`STOP_LIMIT`] and exit in [`EXIT_LIMIT`].
 ///
-/// The first progress interval also holds the start of the decoder, so the
-/// premise uses the second one: the rest of the file must be at least four
-/// times the bytes read between the first and the second progress. At an
-/// equal rate, the rest of the read then takes four intervals or more, much
-/// longer than the close takes. A broken stop always fails: the read ends
-/// with facts, or the process does not exit in [`STOP_LIMIT`]. A much faster
-/// machine fails the premise. A slow or irregular runner can rarely fail a
-/// working stop, because the rate can change. Neither makes a broken stop
-/// pass.
+/// This test does not depend on the read rate. The read can end as cancelled,
+/// or with facts that it sent before the close took effect. No event can follow
+/// either end. `inspect::cancellation_tests` holds a stream read at its first
+/// progress and proves that the end of the input cancels it.
 #[test]
 fn closing_the_input_stops_the_read_of_a_long_stream() -> TestResult {
     let dir = tempfile::tempdir()?;
@@ -410,7 +406,7 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
     thread::scope(|scope| {
         let stdout = &mut inspect.stdout;
         let reader = scope.spawn(move || {
-            let result = read_two_progress_then_close(stdout, stdin, &sender, id, size);
+            let result = read_until_the_input_closes(stdout, stdin, &sender, id, size);
             let _ = sender.send(result);
         });
         let result = (|| -> TestResult {
@@ -438,52 +434,53 @@ fn assert_stops_after_progress(input: DescribeInput, size: u64) -> TestResult {
     })
 }
 
-fn read_two_progress_then_close(
+fn read_until_the_input_closes(
     stdout: &mut ChildStdout,
     stdin: ChildStdin,
     sender: &Sender<Result<(), io::Error>>,
     request_id: u64,
     size: u64,
 ) -> Result<(), io::Error> {
-    let read_progress = |stdout: &mut ChildStdout| -> io::Result<u64> {
-        let Some((envelope, _)) =
-            read_event(stdout).map_err(|error| io::Error::other(error.to_string()))?
-        else {
-            return Err(io::Error::other("stdout closed before progress"));
-        };
-        assert_eq!(envelope.request_id, request_id);
-        let Event::CompareProgress { read, total } = envelope.body else {
-            return Err(io::Error::other("expected progress event"));
-        };
-        assert_eq!(total, size);
-        Ok(read)
-    };
-    let first = read_progress(stdout)?;
-    let second = read_progress(stdout)?;
-    assert!(first > 0 && second > first && second <= size);
-    assert!(size - second >= 4 * (second - first));
-    sender
-        .send(Ok(()))
-        .map_err(|_| io::Error::other("controller stopped reading progress"))?;
-    drop(stdin);
-
-    let mut cancelled = false;
+    let mut stdin = Some(stdin);
+    let mut ended = false;
     while let Some((envelope, _)) =
         read_event(stdout).map_err(|error| io::Error::other(error.to_string()))?
     {
         assert_eq!(envelope.request_id, request_id);
-        assert!(!cancelled, "an event followed cancellation");
+        assert!(!ended, "an event followed the end of the read");
         match envelope.body {
             Event::CompareProgress { read, total } => {
                 assert_eq!(total, size);
-                assert!(read < total);
+                // The read that reaches the end can report progress before the facts.
+                assert!(read > 0 && read <= total);
             }
             Event::CompareFailed {
                 code: AnalysisFailure::Cancelled,
                 ..
-            } => cancelled = true,
+            } => {
+                assert!(stdin.is_none(), "the read stopped before the input closed");
+                ended = true;
+            }
+            // The read completed before the close took effect.
+            Event::CompareDescribed { facts, .. } => {
+                assert_eq!(facts.fingerprint.len, size);
+                assert_eq!(facts.digest.map(|digest| digest.bytes), Some(size));
+                ended = true;
+            }
             other => return Err(io::Error::other(format!("unexpected event: {other:?}"))),
         }
+        if let Some(input) = stdin.take() {
+            sender
+                .send(Ok(()))
+                .map_err(|_| io::Error::other("controller stopped reading progress"))?;
+            drop(input);
+        }
+    }
+    if stdin.is_some() {
+        return Err(io::Error::other("stdout closed before the first event"));
+    }
+    if !ended {
+        return Err(io::Error::other("stdout closed before the end of the read"));
     }
     Ok(())
 }

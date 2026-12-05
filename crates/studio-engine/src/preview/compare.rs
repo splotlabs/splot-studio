@@ -12,7 +12,7 @@
 //! two decoded frames, released when another kind of request arrives.
 
 use studio_domain::compare::{
-    DifferenceHeader, PairContent, PairHeader, PairedOutput, SampleDomain, Side,
+    DifferenceHeader, PairContent, PairHeader, PairedOutput, SampleDomain, Side, SideRefusal,
 };
 use studio_domain::preview::{
     GrainPolicy, PictureFailure, PictureHeader, PictureOptions, PictureTarget, SamplePlane,
@@ -303,23 +303,45 @@ impl Previews {
             a: None,
             b: None,
             difference: None,
+            refused: [None, None],
         };
         let mut pixels = Vec::new();
+        // The sides whose pictures are in the answer. Only their files are checked again.
+        let mut shown = sides.clone();
         match kind {
             PairContent::Sides => {
                 if sides.iter().all(Option::is_none) {
                     return Err(invalid("The row names no side."));
                 }
-                self.read_sides(sides, |previews, side, output| {
-                    let (picture, bytes) = previews.side_picture(context, side, output, display)?;
-                    pixels.extend_from_slice(&bytes);
-                    let picture = Some(Box::new(picture));
-                    match side {
-                        Side::A => header.a = picture,
-                        Side::B => header.b = picture,
+                for (side, output) in SIDES.into_iter().zip(sides) {
+                    let Some(output) = output else { continue };
+                    match of_side(side, self.side_picture(context, side, output, display)) {
+                        Ok((picture, bytes)) => {
+                            pixels.extend_from_slice(&bytes);
+                            let picture = Some(Box::new(picture));
+                            match side {
+                                Side::A => header.a = picture,
+                                Side::B => header.b = picture,
+                            }
+                        }
+                        // One side's refusal does not stop the other side. A newer
+                        // request and a changed file still end the whole request.
+                        Err(Stopped::Unavailable(code, message))
+                            if code != PictureFailure::SourceChanged =>
+                        {
+                            shown[side as usize] = None;
+                            header.refused[side as usize] = Some(SideRefusal { code, message });
+                        }
+                        Err(stopped) => return Err(stopped),
                     }
-                    Ok(())
-                })?;
+                }
+                if header.a.is_none() && header.b.is_none() {
+                    let refusal = header.refused.into_iter().flatten().next();
+                    return Err(refusal.map_or_else(
+                        || invalid("The row names no side."),
+                        |refusal| Stopped::Unavailable(refusal.code, refusal.message),
+                    ));
+                }
             }
             PairContent::Difference { display: shown } => {
                 let (Some(plane), [Some(_), Some(_)]) = (display.plane(), sides) else {
@@ -360,7 +382,7 @@ impl Previews {
             }
         }
         context.check()?;
-        self.check_references(sides)?;
+        self.check_references(&shown)?;
         self.release_references();
         context.pair(header, pixels);
         Ok(())

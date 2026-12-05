@@ -45,6 +45,21 @@ pub(super) fn measure_with_proof(
     request: &MetricRequest,
     y4m_header_proof: Option<[u8; 32]>,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    let (id, mut rows, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
+    // The end can discard rows of pages sent before it found a changed file.
+    rows.truncate(usize::try_from(measured)?);
+    assert_eq!(rows.len() as u64, measured);
+    Ok((id, rows, end))
+}
+
+/// The request id, every row of every page sent, the measured count and the end.
+type Emitted = (u64, Vec<MetricRow>, u64, MetricEnd);
+
+pub(super) fn measure_emitted(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<Emitted, Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
         y4m_header_proof,
         request: Box::new(request.clone()),
@@ -61,11 +76,7 @@ pub(super) fn measure_with_proof(
                 assert!(!page.is_empty() && page.len() <= request.rows_per_message());
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end } => {
-                rows.truncate(usize::try_from(measured)?);
-                assert_eq!(rows.len() as u64, measured);
-                return Ok((id, rows, end));
-            }
+            Event::CompareMeasured { measured, end } => return Ok((id, rows, measured, end)),
             other => return Err(format!("{other:?}").into()),
         }
     }
@@ -106,7 +117,7 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
     let session = session(&mut inspect, setup)?;
     let mut request = MetricRequest::of(&session, MetricRange::All)?;
     request.format.width = 80;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
+    let (id, rows, end) = measure(&mut inspect, &request)?;
     assert_eq!(rows, []);
     assert!(
         matches!(
@@ -118,6 +129,12 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
         ),
         "{end:?}"
     );
+
+    let report = dir.path().join("failed.json");
+    let (_, done) = export(&mut inspect, id, &report, MetricReportFormat::Json)?;
+    assert!(matches!(done, Event::CompareMetricsExported { .. }));
+    let data: serde_json::Value = serde_json::from_reader(fs::File::open(report)?)?;
+    assert_eq!(data["metadata"]["coverage"]["inputs_verified"], false);
 
     let path = job.destination.to_path_buf()?;
     let modified = fs::metadata(&path)?.modified()?;

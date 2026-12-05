@@ -1184,7 +1184,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Request::Compare(input) => {
                 #[cfg(test)]
                 if shared.reference_read_gate.is_some() {
-                    crate::reference::REPORT_FIRST_REFERENCE_RECORD.set(true);
+                    crate::reference::REPORT_FIRST_PROGRESS.set(true);
                 }
                 compare::describe(&input, &|| shared.stopped(), &mut |read, total| {
                     shared.send(id, Event::CompareProgress { read, total });

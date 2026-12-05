@@ -27,7 +27,8 @@
 
 use studio_domain::compare::{
     ComparisonSession, Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN,
-    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, StreamInput,
+    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideRefusal,
+    StreamInput,
 };
 use studio_domain::job::ChromaLayout;
 use studio_domain::preview::{
@@ -210,6 +211,29 @@ struct Key {
     content: PairContent,
     view: PictureView,
     size: PictureBox,
+}
+
+impl Key {
+    /// Whether a picture of `width` x `height` in `view` of a `frame` fits
+    /// the view and the box of this request.
+    fn fits(&self, view: PictureView, width: u16, height: u16, frame: (u32, u32)) -> bool {
+        let (x, y, factor) = match (self.view, view) {
+            (PictureView::Fit, PictureView::Fit) => (0, 0, 1),
+            (PictureView::Native { .. }, PictureView::Native { x, y }) => (x, y, 1),
+            (PictureView::Zoom { factor: asked, .. }, PictureView::Zoom { x, y, factor })
+                if asked == factor =>
+            {
+                (x, y, u32::from(factor))
+            }
+            _ => return false,
+        };
+        let (width, height) = (u32::from(width), u32::from(height));
+        width * factor <= u32::from(self.size.width)
+            && height * factor <= u32::from(self.size.height)
+            && (view == PictureView::Fit
+                || (x.checked_add(width).is_some_and(|end| end <= frame.0)
+                    && y.checked_add(height).is_some_and(|end| end <= frame.1)))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -1305,33 +1329,18 @@ impl Pictures {
         self.pump()
     }
 
-    /// Whether `pictures` are what the request of `key` named.
+    /// Whether `pictures` are what the request of `key` named. A side that
+    /// the row names has a picture or a refusal of that side only, not both.
     fn check(&self, key: &Key, pictures: &PairPictures) -> Result<(), &'static str> {
         const WRONG: &str = "The engine sent pictures that the request did not name.";
         let plan = self.plan.as_ref().ok_or(WRONG)?;
-        let fits = |view: PictureView, width: u16, height: u16, frame: (u32, u32)| {
-            let (x, y, factor) = match (key.view, view) {
-                (PictureView::Fit, PictureView::Fit) => (0, 0, 1),
-                (PictureView::Native { .. }, PictureView::Native { x, y }) => (x, y, 1),
-                (PictureView::Zoom { factor: asked, .. }, PictureView::Zoom { x, y, factor })
-                    if asked == factor =>
-                {
-                    (x, y, u32::from(factor))
-                }
-                _ => return false,
-            };
-            let (width, height) = (u32::from(width), u32::from(height));
-            width * factor <= u32::from(key.size.width)
-                && height * factor <= u32::from(key.size.height)
-                && (view == PictureView::Fit
-                    || (x.checked_add(width).is_some_and(|end| end <= frame.0)
-                        && y.checked_add(height).is_some_and(|end| end <= frame.1)))
-        };
         let side = |picture: &Option<crate::engine::Picture>,
+                    refused: &Option<SideRefusal>,
                     ordinal: Option<u64>,
                     target: &PictureTarget| {
             let (Some(picture), Some(ordinal)) = (picture, ordinal) else {
-                return picture.is_none() && ordinal.is_none();
+                let refusal = refused.as_ref().map(SideRefusal::is_side_only);
+                return picture.is_none() && refusal == ordinal.map(|_| true);
             };
             let header: &PictureHeader = &picture.header;
             let origin = match target {
@@ -1341,12 +1350,18 @@ impl Pictures {
                 PictureTarget::Document { .. } => PictureOrigin::Document,
                 PictureTarget::Result { .. } => PictureOrigin::Result,
             };
-            header.generation == pictures.generation
+            // A reference has one grain variant, and the engine reports it.
+            let grain = match target {
+                PictureTarget::Reference { reference, .. } => reference.grain,
+                _ => plan.grain,
+            };
+            refused.is_none()
+                && header.generation == pictures.generation
                 && header.frame == ordinal
                 && header.origin == origin
                 && header.output.is_none_or(|output| output.ordinal == ordinal)
-                && (header.options.surface, header.options.grain) == (key.surface, plan.grain)
-                && fits(
+                && (header.options.surface, header.options.grain) == (key.surface, grain)
+                && key.fits(
                     header.view,
                     header.width,
                     header.height,
@@ -1357,8 +1372,8 @@ impl Pictures {
         match key.content {
             PairContent::Sides => {
                 if pictures.difference.is_some()
-                    || !side(&pictures.a, key.position.a, a)
-                    || !side(&pictures.b, key.position.b, b)
+                    || !side(&pictures.a, &pictures.refused[0], key.position.a, a)
+                    || !side(&pictures.b, &pictures.refused[1], key.position.b, b)
                 {
                     return Err(WRONG);
                 }
@@ -1387,6 +1402,7 @@ impl Pictures {
                 let frame = (header.frame_width, header.frame_height);
                 if pictures.a.is_some()
                     || pictures.b.is_some()
+                    || pictures.refused.iter().any(Option::is_some)
                     || !plan.exact
                     || !key.position.is_matched()
                     || header.plane != plane(key.surface)
@@ -1395,7 +1411,7 @@ impl Pictures {
                     || plan
                         .common()
                         .is_none_or(|d| d.bit_depth != header.bit_depth)
-                    || !fits(header.view, header.width, header.height, frame)
+                    || !key.fits(header.view, header.width, header.height, frame)
                 {
                     return Err(WRONG);
                 }

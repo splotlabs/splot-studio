@@ -664,6 +664,35 @@ fn choosing_b_keeps_an_unsubmitted_draft_and_reads_the_selected_av2_pair() {
 }
 
 #[test]
+fn a_refused_layout_leaves_no_earlier_layout_for_the_b_pick() {
+    let layout = include_str!("../../../../tests/fixtures/c01-reference-layout/layout-8bit.json");
+    for refused in ["{", &" ".repeat(8193)] {
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.yuv".into())));
+        assert_eq!(
+            compare.import_reference(true, GrainPolicy::Skip, layout),
+            []
+        );
+        assert!(compare.waiting_for_b());
+        assert_eq!(
+            compare.import_reference(true, GrainPolicy::Skip, refused),
+            []
+        );
+        assert!(!compare.waiting_for_b());
+        assert!(
+            compare
+                .reference_draft()
+                .is_some_and(|(_, error)| !error.is_empty())
+        );
+        assert_eq!(compare.pick(Side::B, stream("clip.obu", None)), []);
+        assert!(!compare.importing_reference());
+        // The B pick waits for a layout that Studio accepts.
+        let [_, _] = requests(&compare.import_reference(true, GrainPolicy::Skip, layout));
+        assert!(compare.importing_reference());
+    }
+}
+
+#[test]
 fn cancelling_the_first_reference_import_keeps_b_for_retry() {
     let mut compare = Compare::default();
     let result = stream("clip.ivf", None);
@@ -981,6 +1010,57 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
 }
 
 #[test]
+fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("clip.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirm = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirm.as_slice() else {
+        unreachable!("{confirm:?}");
+    };
+    compare.event(sent[0].0, facts(500, 5, "aa"));
+    let saved = compare.saved();
+    assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
+
+    for (replace_b, stop) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut restored = Compare::restored(saved.clone());
+        let [restore_a, _] = requests(&restored.read_saved());
+        let change = if replace_b {
+            restored.pick(Side::B, stream("new.obu", None))
+        } else {
+            restored.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+            restored.import_reference(false, GrainPolicy::Skip, "")
+        };
+        let [a, _] = requests(&change);
+        assert_eq!(restored.saved(), saved);
+        let effects = if stop {
+            restored.stop_check()
+        } else {
+            restored.event(
+                a,
+                Event::CompareFailed {
+                    code: AnalysisFailure::Unsupported,
+                    message: "The file is truncated.".into(),
+                },
+            )
+        };
+        assert_eq!(effects, [Effect::Stop]);
+        assert!(!restored.reading());
+        assert!(matches!(restored.status(), Status::Reading(_)));
+        assert_eq!(restored.saved(), saved);
+        // The worker of the interrupted restore has stopped.
+        assert_eq!(restored.event(restore_a, facts(500, 5, "aa")), []);
+        // Studio reads the restored pair again.
+        let [a, b] = requests(&restored.read_saved());
+        restored.event(a, facts(500, 5, "aa"));
+        assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+        assert_eq!(restored.saved(), saved);
+    }
+}
+
+#[test]
 fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     let mut compare = Compare::default();
     compare.pick(Side::B, stream("old.obu", None));
@@ -997,6 +1077,11 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     for interrupt in [false, true] {
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
         assert_eq!(compare.saved(), saved);
+        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+        assert!(line.as_ref().is_some_and(|line| line.detail
+            == "Reading the new file for side B. Studio keeps the reference on side A."
+            && line.state == "Running"));
+        assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
         compare.event(a, facts(500, 5, "aa"));
         if interrupt {
             compare.interrupted("The worker exited.");
@@ -1021,7 +1106,8 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     assert!(
         compare
             .reference_draft()
-            .is_some_and(|(_, error)| error.contains("Side B"))
+            .is_some_and(|(_, error)| error.contains("Side B")
+                && error.contains("close the comparison and choose both files again"))
     );
     assert_eq!(compare.saved(), saved);
     // B matched its accepted digest, but a preview reported a change after that read.
@@ -1057,8 +1143,85 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
             compare.event(sent[0].0, facts(500, 5, "aa")),
             [Effect::Stop]
         );
-        assert_eq!(compare.saved() == saved, signal);
+        if signal {
+            assert_eq!(compare.saved(), saved);
+        } else {
+            let replaced = compare.saved().and_then(|replaced| replaced.identity);
+            let original = saved.as_ref().and_then(|saved| saved.identity.as_ref());
+            assert!(replaced.as_ref().is_some_and(|replaced| {
+                replaced.b.input
+                    == DescribeInput::Stream {
+                        path: WirePath::Utf8("/media/new.obu".into()),
+                        selection: LayerDecodeSelection::Default,
+                    }
+                    && replaced
+                        .b
+                        .digest
+                        .as_ref()
+                        .map(|digest| digest.sha256.as_str())
+                        == Some("dd".repeat(32).as_str())
+                    && Some(&replaced.a) == original.map(|original| &original.a)
+            }));
+        }
     }
+}
+
+/// The import of a new reference finds a changed side B. A new pick of side B
+/// keeps the reference draft, and the draft needs its own Import.
+#[test]
+fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
+    let mut compare = Compare::default();
+    compare.pick(Side::B, stream("old.obu", None));
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirmation = compare.event(b, facts(600, 5, "bb"));
+    let [Effect::Read(sent)] = confirmation.as_slice() else {
+        unreachable!("{confirmation:?}");
+    };
+    compare.event(sent[0].0, facts(500, 5, "aa"));
+    let accepted_a = compare
+        .saved()
+        .and_then(|saved| saved.identity)
+        .map(|identity| identity.a);
+    assert!(accepted_a.is_some());
+
+    let draft = WirePath::Utf8("/media/new.yuv".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "cc"));
+    assert_eq!(compare.event(b, facts(600, 5, "dd")), [Effect::Stop]);
+    assert!(
+        compare
+            .reference_draft()
+            .is_some_and(|(_, error)| error.contains("Side B"))
+    );
+
+    let [a, b] = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
+    assert!(compare.replacing_b());
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirmation = compare.event(b, facts(600, 5, "ee"));
+    let [Effect::Read(sent)] = confirmation.as_slice() else {
+        unreachable!("{confirmation:?}");
+    };
+    assert_eq!(
+        compare.event(sent[0].0, facts(500, 5, "aa")),
+        [Effect::Stop]
+    );
+    // Side B is replaced. Side A is still the accepted reference, not the draft.
+    let identity = compare.saved().and_then(|saved| saved.identity);
+    assert_eq!(
+        identity.as_ref().map(|identity| &identity.a),
+        accepted_a.as_ref()
+    );
+    assert_eq!(
+        identity.and_then(|identity| identity.b.digest.map(|digest| digest.sha256)),
+        Some("ee".repeat(32))
+    );
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert!(compare.importing_reference() && !compare.replacing_b());
 }
 
 /// The declared operating points and output counts of the AV2 conformance fixture
