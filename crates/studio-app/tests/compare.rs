@@ -973,6 +973,16 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     );
     let _ = rig.session.compare_input(Input::PairResult, Instant::now());
     reference::import_during(&mut rig, &scratch.media("second.y4m"), OperationKind::Check);
+    // The focus in the reference setup moved the page down past the picture
+    // area. The wheel over the side cards moves it back to the top.
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::PointerScrolled {
+            position: LogicalPosition::new(700.0, 300.0),
+            delta_x: 0.0,
+            delta_y: 2000.0,
+        });
+    rig.animate();
 
     // The pointer in the real window. The picture area is found by a click
     // that it answers: the cards above it have no fixed height. The click
