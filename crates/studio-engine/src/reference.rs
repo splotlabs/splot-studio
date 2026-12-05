@@ -35,6 +35,7 @@ const PROOF_PAGES: usize = 2;
 const RECORDS_PER_PAGE: usize = 128;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
+const NO_FRAME: Error = Error::Layout("Select a reference file with at least one complete frame.");
 const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
 
 #[derive(Debug, thiserror::Error)]
@@ -574,6 +575,16 @@ std::thread_local! {
     };
 }
 
+// Refuse a payload that cannot hold one record before the scan reads it.
+fn record_payload(geometry: &Geometry, file_bytes: u64) -> Result<u64, Error> {
+    match file_bytes.checked_sub(geometry.header_bytes) {
+        None => Err(Error::Changed),
+        Some(0) => Err(NO_FRAME),
+        Some(payload) if payload < geometry.record_bytes() => Err(INCOMPLETE_FRAME),
+        Some(payload) => Ok(payload),
+    }
+}
+
 fn index_records(
     geometry: &Geometry,
     file_bytes: u64,
@@ -582,8 +593,8 @@ fn index_records(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(RecordDigests, u64), Error> {
+    let payload = record_payload(geometry, file_bytes)?;
     let mut offset = geometry.header_bytes;
-    let payload = file_bytes.checked_sub(offset).ok_or(Error::Changed)?;
     let max_frames = payload / geometry.record_bytes();
     let mut records = RecordDigests::new(max_frames);
     let max_groups = usize::try_from(max_frames.div_ceil(records.records_per_group))
@@ -624,11 +635,6 @@ fn index_records(
         }
         records.hashes.push(record.finish_bytes().0);
     }
-    if frames == 0 {
-        return Err(Error::Layout(
-            "Select a reference file with at least one complete frame.",
-        ));
-    }
     Ok((records, frames))
 }
 
@@ -643,6 +649,7 @@ fn index_selected_records(
     ordinals: &mut dyn Iterator<Item = u64>,
     maximum: u64,
 ) -> Result<(Vec<SelectedRecord>, u64), Error> {
+    record_payload(geometry, file_bytes)?;
     let mut ordinals = ordinals.peekable();
     let mut records = Vec::new();
     let mut offset = geometry.header_bytes;
@@ -670,11 +677,6 @@ fn index_selected_records(
     }
     if let Some(ordinal) = ordinals.next() {
         return Err(Error::Ordinal(ordinal));
-    }
-    if frames == 0 {
-        return Err(Error::Layout(
-            "Select a reference file with at least one complete frame.",
-        ));
     }
     Ok((records, frames))
 }
@@ -1672,6 +1674,54 @@ mod tests {
             reader.verify_contents(&|| false),
             Err(Error::Changed)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn a_payload_shorter_than_one_record_is_refused_before_the_scan()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct Unread;
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("The scan read the payload."))
+            }
+        }
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
+        let geometry = Geometry {
+            header_bytes: 27,
+            marker: true,
+            ..geometry
+        };
+        let mut row = Vec::new();
+        // A header-only file and a single frame that is one byte short.
+        for (file_bytes, expected) in [
+            (geometry.offset(0), NO_FRAME),
+            (geometry.offset(1) - 1, INCOMPLETE_FRAME),
+        ] {
+            let all = index_records(
+                &geometry,
+                file_bytes,
+                &mut Unread,
+                &mut row,
+                &|| false,
+                &mut |_, _| {},
+            );
+            let selected = index_selected_records(
+                &geometry,
+                file_bytes,
+                &mut Unread,
+                &mut row,
+                &|| false,
+                &mut [0].into_iter(),
+                1,
+            );
+            assert_eq!(all.err().map(|e| e.to_string()), Some(expected.to_string()));
+            assert_eq!(
+                selected.err().map(|e| e.to_string()),
+                Some(expected.to_string())
+            );
+        }
         Ok(())
     }
 
