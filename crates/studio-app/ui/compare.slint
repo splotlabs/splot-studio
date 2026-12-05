@@ -725,8 +725,9 @@ export component CompareView inherits ScrollView {
             }
 
             // One control stops the read or closes the comparison, so the
-            // focus stays on it when a read starts or ends.
-            ActionButton {
+            // focus stays on it when a read starts or ends. An open reference
+            // setup shows the only stop control.
+            if Comparison.stop-label == "" || !Comparison.reference-setup: ActionButton {
                 property <bool> stops: Comparison.stop-label != "";
                 property <bool> setup-open: Comparison.reference-setup;
                 text: self.stops ? Comparison.stop-label : "Close Comparison";

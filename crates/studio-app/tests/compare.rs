@@ -1686,9 +1686,14 @@ fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path) {
         ANSWER_TIMEOUT,
         |_| true,
     );
+    side_b_read_keeps_the_focus_of_the_setup(rig);
     let invalid_layout = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
     let submit = reference_draft_after_focus(rig, &invalid_layout);
-    rig.inputs.borrow_mut().push(submit);
+    let _ = rig.session.compare_input(submit, Instant::now());
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.session.comparing() && rig.global().get_reference_setup());
+    assert_eq!(stop_controls(rig, "Stop Import"), 1);
     rig.settle("invalid raw reference stride", ANSWER_TIMEOUT, |s| {
         !s.comparing()
     });
@@ -2025,6 +2030,61 @@ fn focused(rig: &Rig, property: AccessibleStringProperty) -> Option<String> {
 /// The accessible label of the control that has the keyboard focus.
 fn focused_label(rig: &Rig) -> Option<String> {
     focused(rig, AccessibleStringProperty::Label)
+}
+
+/// The number of separate controls with `label` that Tab reaches.
+fn stop_controls(rig: &Rig, label: &str) -> usize {
+    let window = WindowInner::from_pub(rig.window.window());
+    let mut found = Vec::new();
+    for _ in 0..80 {
+        rig.press(Key::Tab);
+        let Some(item) = window.focus_item.borrow().upgrade() else {
+            continue;
+        };
+        let labelled = item
+            .accessible_string_property(AccessibleStringProperty::Label)
+            .is_some_and(|text| text == label);
+        if labelled && !found.contains(&item) {
+            found.push(item);
+        }
+    }
+    found.len()
+}
+
+/// A side B read that starts while a control of the open reference setup
+/// has the focus leaves it there. Only an import moves the focus.
+fn side_b_read_keeps_the_focus_of_the_setup(rig: &mut Rig) {
+    assert!(rig.global().get_reference_setup());
+    // The setup gives the focus to its format list, an item without a label.
+    let focus = |rig: &Rig| {
+        WindowInner::from_pub(rig.window.window())
+            .focus_item
+            .borrow()
+            .upgrade()
+    };
+    let format = focus(rig).unwrap_or_else(|| unreachable!("the format list has no focus"));
+    let b = rig
+        .session()
+        .setup
+        .b
+        .path
+        .to_path_buf()
+        .unwrap_or_else(|e| unreachable!("{e:?}"));
+    let outcome = rig
+        .session
+        .compare_input(Input::Pick(Side::B), Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
+    rig.session.compare_picked(Some(b));
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert_eq!(rig.global().get_stop_label(), "Stop Reading Side B");
+    assert!(focus(rig).is_some_and(|item| item == format));
+    let _ = rig.session.compare_input(Input::Stop, Instant::now());
+    rig.settle("the stopped side B read", ANSWER_TIMEOUT, |s| {
+        !s.comparing()
+    });
+    assert_eq!(rig.global().get_stop_label(), "");
+    assert!(focus(rig).is_some_and(|item| item == format));
 }
 
 /// Starts the read of `input` over a read pair with no reference setup open,

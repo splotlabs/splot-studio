@@ -529,9 +529,10 @@ fn a_lost_engine_fails_the_read_once() {
     assert_eq!(orphan.pair_encode(stream("clip.ivf", None)), [Effect::Stop]);
     assert_eq!(
         failure(&orphan),
-        "Studio did not read No source and clip.ivf. Side B has no recorded encode job. Studio \
-         cannot identify its source."
+        "Studio did not read clip.ivf. Side B has no recorded encode job. Studio cannot identify \
+         its source."
     );
+    assert_eq!(crate::present::compare::job(&orphan).0, "clip.ivf");
 }
 
 /// The engine reads the sides one after the other. The progress is that of

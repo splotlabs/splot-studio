@@ -850,17 +850,22 @@ pub(crate) fn summary(view: &View) -> String {
 
 /// The file names of side A and side B. The source of an encode names side A.
 #[must_use]
-pub(crate) fn names(setup: &ComparisonSetup) -> (String, String) {
+pub(crate) fn names(setup: &ComparisonSetup) -> (Option<String>, String) {
     let a = match &setup.a {
-        Reference::Stream(input) => name_text(&input.path),
-        Reference::External(reference) => name_text(&reference.path),
-        Reference::EncodeSource => setup
-            .b
-            .encode
-            .as_ref()
-            .map_or_else(|| "No source".to_owned(), |e| name_text(&e.source.path)),
+        Reference::Stream(input) => Some(name_text(&input.path)),
+        Reference::External(reference) => Some(name_text(&reference.path)),
+        Reference::EncodeSource => setup.b.encode.as_ref().map(|e| name_text(&e.source.path)),
     };
     (a, name_text(&setup.b.path))
+}
+
+/// The files of the pair, as the object of a sentence. A source that no
+/// encode job recorded has no file, so only side B is named.
+pub(crate) fn pair_text(setup: &ComparisonSetup) -> String {
+    match names(setup) {
+        (Some(a), b) => format!("{a} and {b}"),
+        (None, b) => b,
+    }
 }
 
 /// The name and the detail of the comparison read in Jobs. The running
@@ -882,8 +887,7 @@ pub fn job(compare: &Compare) -> (String, String) {
         (None, Status::Failed { message, .. }) => message.to_owned(),
         (None, Status::Empty(_) | Status::Reading(_)) => String::new(),
     };
-    let (a, b) = names(setup);
-    (format!("{a} and {b}"), detail)
+    (pair_text(setup), detail)
 }
 
 /// How far the engine has read the stream of the side it reads now.

@@ -8,7 +8,7 @@ use studio_domain::compare::{
     ComparisonSetup, EvidenceIdentity, InputIdentity, Reference, Side, SideFacts,
 };
 
-use crate::present::compare::names;
+use crate::present::compare::{names, pair_text};
 
 /// What a running read does. Compare stores the kind when the read starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,27 +60,27 @@ impl Running<'_> {
         }
     }
 
-    /// The file name of `side`.
+    /// The file name of `side`. Only side A of a new encode pair can have
+    /// no file, and the texts of that read name the pair with [`pair_text`].
     fn name(&self, side: Side) -> String {
         let (a, b) = names(self.setup);
         match side {
-            Side::A => a,
+            Side::A => a.unwrap_or_default(),
             Side::B => b,
         }
     }
 
     /// What the read reads, as the object of a sentence.
     fn object(&self) -> String {
-        let (a, b) = names(self.setup);
         match self.kind {
-            OperationKind::Import => format!("the reference {a}"),
-            OperationKind::ReplaceB => format!("{b} for side B"),
+            OperationKind::Import => format!("the reference {}", self.name(Side::A)),
+            OperationKind::ReplaceB => format!("{} for side B", self.name(Side::B)),
             OperationKind::OperatingPoint(side) => format!(
                 "side {side} {} at the selected operating point",
                 self.name(side)
             ),
             OperationKind::Restore | OperationKind::NewPair | OperationKind::Check => {
-                format!("{a} and {b}")
+                pair_text(self.setup)
             }
         }
     }
@@ -88,18 +88,17 @@ impl Running<'_> {
     /// What Studio does while the read runs.
     #[must_use]
     pub fn text(&self) -> String {
-        let (a, b) = names(self.setup);
+        let (a, b) = (self.name(Side::A), self.name(Side::B));
+        let pair = pair_text(self.setup);
         match self.kind {
             OperationKind::Restore => {
-                format!(
-                    "Studio reads the saved comparison of {a} and {b}. It decodes each stream once."
-                )
+                format!("Studio reads the saved comparison of {pair}. It decodes each stream once.")
             }
             OperationKind::NewPair => {
-                format!("Studio reads {a} and {b}. It decodes each stream once.")
+                format!("Studio reads {pair}. It decodes each stream once.")
             }
             OperationKind::Check => {
-                format!("Studio reads {a} and {b} again to check that they did not change.")
+                format!("Studio reads {pair} again to check that they did not change.")
             }
             OperationKind::Import => {
                 format!("Studio reads the reference {a} and side B {b} to import the reference.")
