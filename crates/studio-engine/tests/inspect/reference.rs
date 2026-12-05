@@ -901,6 +901,8 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
 
 #[test]
 fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() -> TestResult {
+    use super::super::metrics::measure_emitted;
+
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
     let layout = raw_layout("layout-8bit.json")?;
@@ -978,8 +980,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
 
     fs::remove_file(&stream)?;
     // A malformed request sends no page, before or after its end.
-    let (_, pages, measured, end) =
-        super::super::metrics::measure_emitted(&mut inspect, &request, Some([0; 32]))?;
+    let (_, pages, measured, end) = measure_emitted(&mut inspect, &request, Some([0; 32]))?;
     assert_eq!((pages, measured), (Vec::new(), 0));
     assert_eq!(
         end,
@@ -995,8 +996,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         return Err("Select a raw descriptor.".into());
     };
     layout.frame_bytes = 0;
-    let (_, pages, measured, end) =
-        super::super::metrics::measure_emitted(&mut inspect, &request, None)?;
+    let (_, pages, measured, end) = measure_emitted(&mut inspect, &request, None)?;
     assert_eq!((pages, measured), (Vec::new(), 0));
     assert_eq!(
         end,
@@ -1007,8 +1007,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
     );
     // Every answer of the next request has its own id, so a late page of
     // the request above cannot come before it.
-    let (_, pages, measured, _) =
-        super::super::metrics::measure_emitted(&mut inspect, &request, None)?;
+    let (_, pages, measured, _) = measure_emitted(&mut inspect, &request, None)?;
     assert_eq!((pages, measured), (Vec::new(), 0));
     Ok(())
 }
