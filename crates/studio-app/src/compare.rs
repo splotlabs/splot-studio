@@ -608,13 +608,16 @@ impl Compare {
 
     /// Starts a read of `kind`. A read that ran before is let go. A check
     /// that a change of the pair replaces says so: a new pair replaces
-    /// the pair that it checked.
+    /// the pair that it checked. A read that Studio starts by itself keeps
+    /// the end message of the read before it.
     fn begin(&mut self, kind: OperationKind, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
-        self.outcome = self
-            .running()
-            .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
-            .map(|running| running.replaced());
+        if !kind.automatic() {
+            self.outcome = self
+                .running()
+                .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
+                .map(|running| running.replaced());
+        }
         let requests = self.request_ids();
         let reads = Operation::first_reads(kind);
         let describes: Result<Vec<_>, _> = [Side::A, Side::B]
@@ -964,7 +967,9 @@ impl Compare {
         let identity = session.identity();
         self.notice = job_notice;
         self.notice_is_check = false;
-        self.outcome = None;
+        if !operation.kind.automatic() {
+            self.outcome = None;
+        }
         if operation.kind == OperationKind::Import {
             self.set_reference_draft(None);
         }

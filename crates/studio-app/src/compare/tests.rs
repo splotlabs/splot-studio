@@ -1145,13 +1145,28 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
         assert!(!restored.reading());
         assert!(matches!(restored.status(), Status::Reading(_)));
         assert_eq!(restored.saved(), saved);
+        // The end message of the change: a side B read has an outcome, an
+        // import has the error of its setup.
+        let ended = |compare: &Compare| {
+            let error = compare.reference_draft().map(|(_, error)| error.to_owned());
+            (compare.outcome().map(str::to_owned), error)
+        };
+        let message = ended(&restored);
+        assert!(if replace_b {
+            message.0.is_some()
+        } else {
+            message.1.as_deref().is_some_and(|e| !e.is_empty())
+        });
         // The worker of the interrupted restore has stopped.
         assert_eq!(restored.event(restore_a, facts(500, 5, "aa")), []);
-        // Studio reads the restored pair again.
+        // Studio reads the restored pair again. The end message of the
+        // change stays until the user acts.
         let [a, b] = requests(&restored.read_saved());
+        assert_eq!(ended(&restored), message);
         restored.event(a, facts(500, 5, "aa"));
         assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
         assert_eq!(restored.saved(), saved);
+        assert_eq!(ended(&restored), message);
     }
 }
 

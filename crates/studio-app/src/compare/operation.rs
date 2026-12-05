@@ -28,6 +28,13 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
+    /// Whether Studio starts the read without an action of the user. Such a
+    /// read keeps the end message of the read that the user started.
+    #[must_use]
+    pub const fn automatic(self) -> bool {
+        matches!(self, Self::Restore)
+    }
+
     /// Whether the read replaces the accepted pair only when it succeeds.
     /// Inputs that change the pair wait until it ends.
     #[must_use]
