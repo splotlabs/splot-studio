@@ -369,11 +369,16 @@ impl Compare {
     /// unless a file changed. A pair that failed is read again at the stream
     /// default. A pair that is read now stays as it is.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
-        let (mut effects, replaced) = if self.locked() {
-            let effects = self.stop(StopCause::Replaced);
-            (effects, self.outcome.take())
+        // The end message of the replaced read itself. The outcome can be
+        // older: an import keeps the end message of the check it replaced.
+        let replaced = self
+            .running()
+            .filter(|_| self.locked())
+            .map(|running| running.replaced());
+        let mut effects = if replaced.is_some() {
+            self.stop(StopCause::Replaced)
         } else {
-            (Vec::new(), None)
+            Vec::new()
         };
         let shown = self.status().setup().is_some_and(|setup| {
             setup.a == Reference::EncodeSource && setup.b.same_stream(&result)
@@ -384,8 +389,11 @@ impl Compare {
             Some(Pair::Ready(_) | Pair::Saved(_)) | None if shown => Vec::new(),
             _ => self.start(ComparisonSetup::new(Reference::EncodeSource, result)),
         });
-        // The next read keeps the reason why the replaced read ended.
-        if replaced.is_some() {
+        // The next read keeps the reason why the replaced read ended, unless
+        // the reference setup still shows it.
+        if replaced.is_some()
+            && self.reference_draft().map(|(_, error)| error) != replaced.as_deref()
+        {
             self.outcome = replaced;
         }
         effects

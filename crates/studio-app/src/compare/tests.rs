@@ -2178,3 +2178,40 @@ fn an_import_waits_for_the_read_of_a_new_pair() {
     assert_eq!(compare.interrupted("The worker exited."), [Effect::Stop]);
     assert_eq!(ready(&compare), &accepted);
 }
+
+/// Compare with Source of another result replaces an import that replaced
+/// a check. The new pair shows why the import ended, and nothing about the
+/// check of the earlier pair. The same result keeps the setup, which says
+/// why the import ended.
+#[test]
+fn compare_with_source_over_an_import_names_the_import() {
+    for other in [true, false] {
+        let mut compare = Compare::default();
+        let result = stream("clip.ivf", Some(job(5, 700)));
+        let [a, b] = requests(&compare.pair_encode(result.clone()));
+        compare.event(a, facts(9_000, 5, "aa"));
+        compare.event(b, facts(700, 5, "bb"));
+        let _ = requests(&compare.pair_encode(result.clone()));
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+        let _ = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+        assert_eq!(
+            compare.outcome(),
+            Some("Studio stopped the check of clip.y4m and clip.ivf to start another read.")
+        );
+        let stopped = "Studio stopped the import of the reference new.y4m to start another read.";
+        if other {
+            let _ = compare.pair_encode(stream("next.ivf", Some(job(5, 800))));
+            assert_eq!(compare.kind(), Some(OperationKind::NewPair));
+            assert_eq!(compare.reference_draft(), None);
+            assert_eq!(compare.outcome(), Some(stopped));
+        } else {
+            let _ = compare.pair_encode(result);
+            assert!(compare.checking());
+            assert_eq!(
+                compare.reference_draft().map(|(_, error)| error),
+                Some(stopped)
+            );
+            assert_eq!(compare.outcome(), None);
+        }
+    }
+}
