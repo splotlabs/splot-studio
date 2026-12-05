@@ -259,6 +259,8 @@ fn serve<'scope>(
             | Command::BatchExport { .. }
             | Command::BatchForget { .. }
             | Command::CompareDescribe { .. }
+            | Command::CompareScan { .. }
+            | Command::CompareScanCancel { .. }
             | Command::CompareMeasure { .. }
             | Command::CompareMeasureCancel { .. }
             | Command::CompareMetricsExport { .. }

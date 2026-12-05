@@ -38,11 +38,14 @@ pub(crate) fn document_decoder(
     grain: GrainPolicy,
     selection: LayerDecodeSelection,
 ) -> splot_decode::Result<Decoder> {
+    preview_decoder_for_selection(threads, document_limits(), grain, selection)
+}
+
+pub(crate) const fn document_limits() -> DecodeLimits {
     let limit = DecodeLimitThreshold::max(MAX_DOCUMENT_UNITS as u64);
-    let limits = DecodeLimits::DEFAULT
+    DecodeLimits::DEFAULT
         .with_max_frames_to_decode(limit)
-        .with_max_output_frames(limit);
-    preview_decoder_for_selection(threads, limits, grain, selection)
+        .with_max_output_frames(limit)
 }
 
 /// The most bytes of decoded frames a preview decoder may keep alive:

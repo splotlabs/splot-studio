@@ -433,6 +433,7 @@ enum Pending {
     Open(u64),
     BatchValidation(u64),
     Metrics(u64),
+    CompareScan(u64),
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -713,6 +714,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
     })
 }

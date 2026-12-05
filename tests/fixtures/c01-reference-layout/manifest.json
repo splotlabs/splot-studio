@@ -5,8 +5,18 @@
     "source": "Generated synthetic planar samples. No third-party media or decoder output is used.",
     "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
     "generator": "generate.py, Python 3 standard library",
-    "generator_sha256": "36bfa8d76bbeb5c6a626c793b41f2b149a1e83028c4efb133fea1ee5abee0141",
-    "oracle": "Independent arithmetic in this generator. No AV2 decoder is used.",
+    "generator_sha256": "455fd6f385b68df7d417db0204440893bb7e22bfc072c0cbe734d6880b18be6b",
+    "oracle": "Expected raw samples use independent arithmetic in this generator. AVM decodes the AV2 streams.",
+    "av2_oracle": {
+      "name": "AVM",
+      "version": "1.0.0-638-ga1ec4594d9",
+      "revision": "a1ec4594d97028ebc34083ec8346616d697c2fc9",
+      "command": "avmdec --codec=av2 --i420 --threads=1 --skip-film-grain --output-bit-depth=\"$depth\" --summary -o decoded.yuv \"$output\"",
+      "decoded_changed_output_sha256": {
+        "8bit": "a0377ba46f174aca5b07a6bfb635aa43ce60bd4ddd7db83c0c3304acb79826d0",
+        "10bit": "32467835c3c429d670220db79fdc17f0cc810d856eb636679ca249a82f826dbc"
+      }
+    },
     "parameters": {
       "width": 64,
       "height": 48,
@@ -21,6 +31,182 @@
     "av2_output_grain": "absent",
     "alignment": "output index, no temporal offset"
   },
+  "scan_cases": [
+    {
+      "id": "identity",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-a.yuv",
+      "expected": {
+        "outcome": "equal",
+        "verified_outputs": 4
+      }
+    },
+    {
+      "id": "canonical-first-and-later-difference-8bit",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-changed-b.yuv",
+      "expected": {
+        "outcome": "mismatch",
+        "first": {
+          "output": 2,
+          "plane": "y",
+          "x": 17,
+          "y": 9,
+          "a": 74,
+          "b": 75,
+          "delta_b_minus_a": 1
+        },
+        "later": {
+          "output": 3,
+          "plane": "u",
+          "x": 5,
+          "y": 4,
+          "a": 128,
+          "b": 129,
+          "delta_b_minus_a": 1
+        }
+      }
+    },
+    {
+      "id": "canonical-first-and-later-difference-10bit",
+      "a": "layout-10bit-le-a.yuv",
+      "b": "layout-10bit-le-changed-b.yuv",
+      "expected": {
+        "outcome": "mismatch",
+        "first": {
+          "output": 2,
+          "plane": "y",
+          "x": 17,
+          "y": 9,
+          "a": 296,
+          "b": 297,
+          "delta_b_minus_a": 1
+        },
+        "later": {
+          "output": 3,
+          "plane": "u",
+          "x": 5,
+          "y": 4,
+          "a": 512,
+          "b": 513,
+          "delta_b_minus_a": 1
+        }
+      }
+    },
+    {
+      "id": "earliest-sample",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-earliest-b.yuv",
+      "expected": {
+        "outcome": "mismatch",
+        "first": {
+          "output": 0,
+          "plane": "y",
+          "x": 0,
+          "y": 0,
+          "a": 16,
+          "b": 17,
+          "delta_b_minus_a": 1
+        }
+      }
+    },
+    {
+      "id": "final-sample",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-final-b.yuv",
+      "expected": {
+        "outcome": "mismatch",
+        "first": {
+          "output": 3,
+          "plane": "v",
+          "x": 31,
+          "y": 23,
+          "a": 128,
+          "b": 129,
+          "delta_b_minus_a": 1
+        }
+      }
+    },
+    {
+      "id": "swapped-sign",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-swapped-sign-b.yuv",
+      "expected": {
+        "outcome": "mismatch",
+        "first": {
+          "output": 2,
+          "plane": "y",
+          "x": 17,
+          "y": 9,
+          "a": 74,
+          "b": 73,
+          "delta_b_minus_a": -1
+        }
+      }
+    },
+    {
+      "id": "unequal-tail",
+      "a": "layout-8bit-a.yuv",
+      "b": "layout-8bit-unequal-tail-b.yuv",
+      "expected": {
+        "outcome": "unmatched-tail",
+        "matched_outputs": 3,
+        "unmatched_a_output": 3
+      }
+    },
+    {
+      "id": "crop-mismatch",
+      "a": {
+        "file": "layout-8bit-a.yuv",
+        "display_size": [
+          64,
+          48
+        ],
+        "bit_depth": 8
+      },
+      "b": {
+        "file": "layout-8bit-a.yuv",
+        "display_size": [
+          62,
+          48
+        ],
+        "bit_depth": 8,
+        "crop": [
+          1,
+          0,
+          1,
+          0
+        ]
+      },
+      "expected": {
+        "outcome": "incompatible",
+        "reason": "Different display geometry. Do not scan samples."
+      }
+    },
+    {
+      "id": "sample-domain-mismatch",
+      "a": {
+        "file": "layout-8bit-a.yuv",
+        "display_size": [
+          64,
+          48
+        ],
+        "bit_depth": 8
+      },
+      "b": {
+        "file": "layout-10bit-le-a.yuv",
+        "display_size": [
+          64,
+          48
+        ],
+        "bit_depth": 10
+      },
+      "expected": {
+        "outcome": "incompatible",
+        "reason": "Different bit depth and storage. Do not scan samples."
+      }
+    }
+  ],
   "files": [
     {
       "file": "layout-8bit-a.yuv",
@@ -41,6 +227,36 @@
       "file": "layout-8bit-truncated.yuv",
       "bytes": 18431,
       "sha256": "39da91c9aae4946d391abfb910e1142a45e8e7d1f6eddbaa9854e4d7c519d922"
+    },
+    {
+      "file": "layout-8bit-changed-b.yuv",
+      "bytes": 18432,
+      "sha256": "a0377ba46f174aca5b07a6bfb635aa43ce60bd4ddd7db83c0c3304acb79826d0"
+    },
+    {
+      "file": "layout-10bit-le-changed-b.yuv",
+      "bytes": 36864,
+      "sha256": "32467835c3c429d670220db79fdc17f0cc810d856eb636679ca249a82f826dbc"
+    },
+    {
+      "file": "layout-8bit-earliest-b.yuv",
+      "bytes": 18432,
+      "sha256": "ed46f307dff47fd1ab4ac681fef7ca7fb896ad4ed6c5cfb7ac29f03b002a9ef8"
+    },
+    {
+      "file": "layout-8bit-final-b.yuv",
+      "bytes": 18432,
+      "sha256": "e7b6aebc4dabccb489a8a62a175364458a1d457e181082ee751f3fb88a749513"
+    },
+    {
+      "file": "layout-8bit-swapped-sign-b.yuv",
+      "bytes": 18432,
+      "sha256": "a4e2b7006ae26f4eccb0a5e1411150ade3ecc85d8c6534619062c3bdb34dda31"
+    },
+    {
+      "file": "layout-8bit-unequal-tail-b.yuv",
+      "bytes": 13824,
+      "sha256": "2ccd12df1d83b3f8f54547f088cf05de72f9f7be745b4065a2e832ee1f276775"
     },
     {
       "file": "replacement-before/reference.yuv",

@@ -62,12 +62,20 @@ pub(super) fn stream(job: &JobSpec, encode: Option<EncodeProvenance>) -> StreamI
 }
 
 fn described(inspect: &mut Inspect, input: DescribeInput) -> Result<(String, SideFacts), String> {
-    match inspect.ask(Command::CompareDescribe { input }) {
-        Ok(Event::CompareDescribed {
-            codec_revision,
-            facts,
-        }) => Ok((codec_revision, *facts)),
-        other => Err(format!("{other:?}")),
+    let ids = inspect
+        .send(vec![Command::CompareDescribe { input }])
+        .map_err(|error| error.to_string())?;
+    loop {
+        let answer = inspect.next().map_err(|error| error.to_string())?;
+        assert_eq!(ids, [answer.request_id]);
+        match answer.body {
+            Event::CompareProgress { .. } => {}
+            Event::CompareDescribed {
+                codec_revision,
+                facts,
+            } => return Ok((codec_revision, *facts)),
+            other => return Err(format!("{other:?}")),
+        }
     }
 }
 
@@ -82,6 +90,81 @@ pub(super) fn session(
     let (revision, a) = side(inspect, Side::A)?;
     let (_, b) = side(inspect, Side::B)?;
     ComparisonSession::resolve(setup, revision, a, b).map_err(|e| e.to_string())
+}
+
+fn assert_source_ssim(
+    inspect: &mut Inspect,
+    session: &ComparisonSession,
+    outputs: usize,
+) -> TestResult {
+    use studio_domain::compare::metrics::{
+        MetricEnd, MetricRange, MetricRequest, StructuralMetric,
+    };
+
+    let request = MetricRequest::of_with_structural(
+        session,
+        MetricRange::All,
+        Some(StructuralMetric::SsimWang2004Gaussian11V1),
+    )?;
+    let (_, rows, end) = super::metrics::measure(inspect, &request)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), outputs);
+    assert!(rows.iter().all(|row| row.structural.is_some()));
+    Ok(())
+}
+
+#[test]
+fn container_encode_source_keeps_measurement_without_a_verified_scan() -> TestResult {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::metrics::{MetricEnd, MetricRange, MetricRefusal, MetricRequest};
+    use studio_domain::compare::scan::{ScanEnd, ScanRequest};
+
+    let dir = tempfile::tempdir()?;
+    let source = dir.path().join("source.mkv");
+    let output = dir.path().join("encode.ivf");
+    let clip = Clip::new(64, 48, "420", 3);
+    super::common::make(&clip, dir.path(), &["-c:v", "ffv1"], &source)?;
+    let job = spec(&source, &output, OutputKind::Ivf);
+    let (_, end) = run_job(job.clone(), |_, _| {});
+    let Event::Completed { report } = end else {
+        return Err(format!("{end:?}").into());
+    };
+    let provenance =
+        EncodeProvenance::of(&job, &report, &[]).ok_or("Read the encode provenance.")?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let pair = session(&mut inspect, setup)?;
+    assert_eq!(pair.a.fingerprint, job.fingerprint);
+    assert_eq!(pair.a.digest, None);
+    assert_eq!(pair.alignment()?.matched(), 3);
+    assert_eq!(ScanRequest::of(&pair), Err(MetricRefusal::UnverifiedSource));
+
+    let mut request = MetricRequest::of(&pair, MetricRange::All)?;
+    let (_, rows, end) = super::metrics::measure(&mut inspect, &request)?;
+    assert_eq!(end, MetricEnd::Complete);
+    assert_eq!(rows.len(), 3);
+    assert_source_ssim(&mut inspect, &pair, 3)?;
+
+    request.identity.a.digest = Some(SourceDigest {
+        sha256: "00".repeat(32),
+        bytes: job.fingerprint.len,
+    });
+    let event = inspect.ask(Command::CompareScan {
+        request: Box::new(ScanRequest {
+            setup: pair.setup,
+            metrics: request,
+        }),
+    })?;
+    assert!(
+        matches!(
+            event,
+            Event::CompareScanned {
+                end: ScanEnd::Failed { code: AnalysisFailure::Unsupported, ref message }
+            } if message.contains("native Y4M encode source")
+        ),
+        "{event:?}"
+    );
+    Ok(())
 }
 
 #[test]
@@ -100,7 +183,10 @@ fn an_encode_pairs_with_its_verified_source_in_both_framings() -> TestResult {
 
         // The source is the file the job read, and the result the file it published.
         assert_eq!(session.a.fingerprint, job.fingerprint);
-        assert_eq!(session.a.digest, None);
+        assert_eq!(
+            session.a.digest.as_ref().map(|digest| digest.bytes),
+            Some(fs::metadata(job.source.to_path_buf()?)?.len())
+        );
         assert_eq!(
             session.b.digest.as_ref().map(|digest| digest.bytes),
             Some(fs::metadata(job.destination.to_path_buf()?)?.len())
@@ -138,6 +224,7 @@ fn an_encode_pairs_with_its_verified_source_in_both_framings() -> TestResult {
             ConfigComparison::Unknown { a: false, b: true }
         );
         assert!(session.identity().is_some());
+        assert_source_ssim(&mut inspect, &session, 5)?;
     }
     Ok(())
 }
