@@ -334,7 +334,7 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
             note: String::new(),
             target: Target::Mismatch {
                 name: "b.ivf".into(),
-                result: Box::new(forged),
+                result: Box::new(forged.clone()),
             },
         }],
     };
@@ -361,6 +361,14 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
 
     assert!(text.contains("Evidence: not verified. Open the comparison for this bookmark"));
     assert!(!text.contains("A 231. B 232."));
+    // No new scan confirms the bookmark, so its saved locator is not reported.
+    assert!(text.contains("b.ivf, first difference\n"), "{text}");
+    assert!(!text.contains("b.ivf, first difference, "), "{text}");
+    let text = report_with(&forged);
+    assert!(
+        text.contains("b.ivf, first difference, Output 0 \u{b7} Y (1, 1)\n"),
+        "{text}"
+    );
     let mut changed = result.clone();
     changed.identity.a.digest = Some(digest("cd", 500));
     let text = report_with(&changed);

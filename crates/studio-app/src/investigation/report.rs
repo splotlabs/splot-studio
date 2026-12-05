@@ -391,15 +391,17 @@ fn bookmark(
             }
         }
         Target::Mismatch { result, .. } => {
-            let _ = writeln!(
-                text,
-                "{name}, first difference, {}",
-                mismatch_location(result)
-            );
+            // The saved locator is evidence only after a new scan confirms it.
             if verified == Some(result.as_ref()) {
+                let _ = writeln!(
+                    text,
+                    "{name}, first difference, {}",
+                    mismatch_location(result)
+                );
                 first_difference(text, result);
                 "verified in this session. The current scan confirms this bookmark.".to_owned()
             } else {
+                let _ = writeln!(text, "{name}, first difference");
                 "not verified. Open the comparison for this bookmark and run Find First Difference."
                     .to_owned()
             }
