@@ -1304,3 +1304,43 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
         difference.message
     );
 }
+
+fn side_a_refusal(code: PictureFailure) -> Option<SideRefusal> {
+    Some(SideRefusal {
+        code,
+        message: "Side A: refused.".into(),
+    })
+}
+
+/// The app does not rely on the wire checks alone: a side with a picture
+/// and a refusal is a wrong answer.
+#[test]
+fn a_side_with_a_picture_and_a_refusal_is_a_wrong_answer() {
+    let (mut pictures, effects) = shown(&alike(0));
+    let request = asked(&effects);
+    pictures.pictures(PairPictures {
+        refused: [side_a_refusal(PictureFailure::Unsupported), None],
+        ..answer(&request, FRAME)
+    });
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    assert!(pictures.shown.is_none());
+}
+
+/// A changed file ends the whole request. As the refusal of one side it is
+/// a wrong answer, so the picture of side B does not stay on screen.
+#[test]
+fn a_changed_file_as_a_side_refusal_is_a_wrong_answer() {
+    let (mut pictures, effects) = shown(&alike(0));
+    let request = asked(&effects);
+    pictures.pictures(PairPictures {
+        a: None,
+        refused: [side_a_refusal(PictureFailure::SourceChanged), None],
+        ..answer(&request, FRAME)
+    });
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    assert!(pictures.shown.is_none());
+    // The same answer with a refusal of side A only is shown.
+    let request = asked(&pictures.input(Input::Step(1)));
+    pictures.pictures(without_side_a(&request));
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+}

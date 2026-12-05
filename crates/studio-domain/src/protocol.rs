@@ -1744,6 +1744,17 @@ mod tests {
                 refused: [Some(refusal()), None],
                 ..pair(None, None, None)
             },
+            // A changed file ends the whole request: it is no refusal of one side.
+            PairHeader {
+                refused: [
+                    None,
+                    Some(crate::compare::SideRefusal {
+                        code: PictureFailure::SourceChanged,
+                        ..refusal()
+                    }),
+                ],
+                ..pair(Some((4, 2)), None, None)
+            },
         ];
         for header in bad {
             assert_eq!(header.payload_lens(), None, "{header:?}");

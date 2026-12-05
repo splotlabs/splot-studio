@@ -98,6 +98,15 @@ pub struct SideRefusal {
     pub message: String,
 }
 
+impl SideRefusal {
+    /// Whether the refusal can apply to one side only. A changed file ends
+    /// the whole request, so no picture of the other side stays on screen.
+    #[must_use]
+    pub fn is_side_only(&self) -> bool {
+        self.code != PictureFailure::SourceChanged
+    }
+}
+
 /// Describes the pictures of one comparison row. On the wire their pixels
 /// follow immediately, in the order side A, side B, difference.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,14 +128,15 @@ impl PairHeader {
     /// The payload lengths of side A, side B and the difference, or `None`
     /// when a size is outside the supported range, the header names no
     /// picture, a side has a picture and a refusal, a difference has a
-    /// refusal, or the sum exceeds [`MAX_PAIR_BYTES`]. Checked before
-    /// anything is allocated or read.
+    /// refusal, a refusal must end the whole request, or the sum exceeds
+    /// [`MAX_PAIR_BYTES`]. Checked before anything is allocated or read.
     #[must_use]
     pub fn payload_lens(&self) -> Option<[u32; 3]> {
         let [refused_a, refused_b] = self.refused.each_ref().map(Option::is_some);
         if (refused_a && self.a.is_some())
             || (refused_b && self.b.is_some())
             || ((refused_a || refused_b) && self.difference.is_some())
+            || !self.refused.iter().flatten().all(SideRefusal::is_side_only)
         {
             return None;
         }

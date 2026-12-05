@@ -213,6 +213,29 @@ struct Key {
     size: PictureBox,
 }
 
+impl Key {
+    /// Whether a picture of `width` x `height` in `view` of a `frame` fits
+    /// the view and the box of this request.
+    fn fits(&self, view: PictureView, width: u16, height: u16, frame: (u32, u32)) -> bool {
+        let (x, y, factor) = match (self.view, view) {
+            (PictureView::Fit, PictureView::Fit) => (0, 0, 1),
+            (PictureView::Native { .. }, PictureView::Native { x, y }) => (x, y, 1),
+            (PictureView::Zoom { factor: asked, .. }, PictureView::Zoom { x, y, factor })
+                if asked == factor =>
+            {
+                (x, y, u32::from(factor))
+            }
+            _ => return false,
+        };
+        let (width, height) = (u32::from(width), u32::from(height));
+        width * factor <= u32::from(self.size.width)
+            && height * factor <= u32::from(self.size.height)
+            && (view == PictureView::Fit
+                || (x.checked_add(width).is_some_and(|end| end <= frame.0)
+                    && y.checked_add(height).is_some_and(|end| end <= frame.1)))
+    }
+}
+
 #[derive(Debug, Clone)]
 struct Shown {
     key: Key,
@@ -1272,34 +1295,17 @@ impl Pictures {
     }
 
     /// Whether `pictures` are what the request of `key` named. A side that
-    /// the row names has a picture or a refusal.
+    /// the row names has a picture or a refusal of that side only, not both.
     fn check(&self, key: &Key, pictures: &PairPictures) -> Result<(), &'static str> {
         const WRONG: &str = "The engine sent pictures that the request did not name.";
         let plan = self.plan.as_ref().ok_or(WRONG)?;
-        let fits = |view: PictureView, width: u16, height: u16, frame: (u32, u32)| {
-            let (x, y, factor) = match (key.view, view) {
-                (PictureView::Fit, PictureView::Fit) => (0, 0, 1),
-                (PictureView::Native { .. }, PictureView::Native { x, y }) => (x, y, 1),
-                (PictureView::Zoom { factor: asked, .. }, PictureView::Zoom { x, y, factor })
-                    if asked == factor =>
-                {
-                    (x, y, u32::from(factor))
-                }
-                _ => return false,
-            };
-            let (width, height) = (u32::from(width), u32::from(height));
-            width * factor <= u32::from(key.size.width)
-                && height * factor <= u32::from(key.size.height)
-                && (view == PictureView::Fit
-                    || (x.checked_add(width).is_some_and(|end| end <= frame.0)
-                        && y.checked_add(height).is_some_and(|end| end <= frame.1)))
-        };
         let side = |picture: &Option<crate::engine::Picture>,
                     refused: &Option<SideRefusal>,
                     ordinal: Option<u64>,
                     target: &PictureTarget| {
             let (Some(picture), Some(ordinal)) = (picture, ordinal) else {
-                return picture.is_none() && refused.is_some() == ordinal.is_some();
+                let refusal = refused.as_ref().map(SideRefusal::is_side_only);
+                return picture.is_none() && refusal == ordinal.map(|_| true);
             };
             let header: &PictureHeader = &picture.header;
             let origin = match target {
@@ -1314,12 +1320,13 @@ impl Pictures {
                 PictureTarget::Reference { reference, .. } => reference.grain,
                 _ => plan.grain,
             };
-            header.generation == pictures.generation
+            refused.is_none()
+                && header.generation == pictures.generation
                 && header.frame == ordinal
                 && header.origin == origin
                 && header.output.is_none_or(|output| output.ordinal == ordinal)
                 && (header.options.surface, header.options.grain) == (key.surface, grain)
-                && fits(
+                && key.fits(
                     header.view,
                     header.width,
                     header.height,
@@ -1369,7 +1376,7 @@ impl Pictures {
                     || plan
                         .common()
                         .is_none_or(|d| d.bit_depth != header.bit_depth)
-                    || !fits(header.view, header.width, header.height, frame)
+                    || !key.fits(header.view, header.width, header.height, frame)
                 {
                     return Err(WRONG);
                 }

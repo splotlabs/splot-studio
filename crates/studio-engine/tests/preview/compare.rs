@@ -576,6 +576,32 @@ fn a_changed_side_is_refused_even_when_its_picture_is_cached() -> TestResult {
     rows.worker.finish()
 }
 
+/// Side A renders from its file, not from the cache. Side B changed before
+/// its first read. The change still ends the whole row: no picture of side A
+/// is answered beside it.
+#[cfg(unix)]
+#[test]
+fn a_changed_side_ends_the_row_after_the_other_side_rendered() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let a = IVF_10.write(dir.path(), 1)?;
+    let copy = dir.path().join("b.ivf");
+    fs::write(&copy, IVF_10.input)?;
+    let b = fixture_target(&copy, 2)?;
+    corrupt(&copy)?;
+    let mut rows = Rows::open()?;
+    let refused = rows.pictures(
+        Some((&a, 1)),
+        Some((&b, 1)),
+        PictureSurface::Rgb,
+        PairContent::Sides,
+        NATIVE,
+    )?;
+    let (failure, message) = refused.err().ok_or("a changed file was shown")?;
+    assert_eq!(failure, PictureFailure::SourceChanged);
+    assert!(message.starts_with("Side B: "), "{message}");
+    rows.worker.finish()
+}
+
 #[test]
 fn a_newer_row_supersedes_older_rows_and_answers_stay_in_order() -> TestResult {
     let dir = tempfile::tempdir()?;
