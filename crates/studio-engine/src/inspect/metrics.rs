@@ -372,22 +372,7 @@ fn read_pairs(
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
-    let source_a = match &identity.a.input {
-        // A stop goes through the input checks below, like every other end.
-        DescribeInput::Source { .. } if cancelled() => Err(cancelled_read()),
-        DescribeInput::Source { source } => {
-            let verified = file_a.as_ref().map(|file| &file.file);
-            SourceSide::open(
-                source,
-                &request.format,
-                request.native_domains.map(|[a, _]| a),
-                stop,
-                verified,
-            )
-            .map(Some)
-        }
-        _ => Ok(None),
-    };
+    let source_a = open_source(request, file_a.as_ref(), cancelled, stop);
     let has_source = matches!(identity.a.input, DescribeInput::Source { .. });
     let mut hashed_a = if has_source {
         None
@@ -512,6 +497,30 @@ fn open_reference(
             )
         })
         .transpose()
+}
+
+/// Opens a source side A on the verified handle, if there is one. A stop
+/// goes through the input checks of [`read_pairs`], like every other end.
+fn open_source(
+    request: &MetricRequest,
+    file_a: Option<&VerifiedFile>,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+) -> Result<Option<SourceSide>, Refusal> {
+    let DescribeInput::Source { source } = &request.identity.a.input else {
+        return Ok(None);
+    };
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    SourceSide::open(
+        source,
+        &request.format,
+        request.native_domains.map(|[a, _]| a),
+        stop,
+        file_a.map(|file| &file.file),
+    )
+    .map(Some)
 }
 
 /// Reject malformed reference requests before opening either file.
