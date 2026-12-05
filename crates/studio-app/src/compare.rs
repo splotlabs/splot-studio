@@ -140,9 +140,9 @@ pub(crate) enum Effect {
     /// A check read both files of the shown session again and found the
     /// facts it was made from. Evidence of its identity applies again.
     Checked,
-    /// A read that kept both files of the shown session ended after the
-    /// picture views reported a change. The files can differ from the facts
-    /// of the session, so its evidence does not apply until a check.
+    /// A read ended after the picture views reported a change. A file of
+    /// the shown session can differ from its facts, so its evidence does
+    /// not apply until a check.
     Changed,
 }
 
@@ -1018,10 +1018,11 @@ impl Compare {
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
         self.dirty = true;
-        // An operating point reads the same files. The report can be about
-        // either of them.
-        let changed =
-            operation.change_reported && matches!(operation.kind, OperationKind::OperatingPoint(_));
+        // A change report during the read can be about a file that the new
+        // pair keeps, from before its read. The evidence of the new pair
+        // waits for a check, also when the report was about a file that the
+        // read discards.
+        let changed = operation.change_reported;
         if confirmed {
             vec![Effect::Stop, Effect::Checked]
         } else if changed {

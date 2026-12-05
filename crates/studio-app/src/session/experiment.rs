@@ -554,8 +554,8 @@ impl Session {
                     self.lab_worker = None;
                     Ok(())
                 }
-                // Only a check or an operating point of a shown session says
-                // this. A trial read is neither.
+                // Only a read of a shown session says this. A trial read has
+                // no picture views.
                 compare::Effect::Checked | compare::Effect::Changed => Ok(()),
             };
             if let Err(error) = sent {

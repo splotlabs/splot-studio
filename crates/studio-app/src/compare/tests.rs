@@ -1205,10 +1205,38 @@ pub(crate) fn imported_reference_pair() -> Compare {
 /// same files. `report` is a change report of the picture views during the
 /// read. Gives the effects of the end of the import.
 pub(crate) fn import_again(compare: &mut Compare, report: bool) -> Vec<Effect> {
-    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    import_reference_as(compare, "reference.y4m", "aa", report)
+}
+
+/// Imports `/media/{name}` with the digest `sha` as side A of a pair whose
+/// side B is `old.obu`. `report` is as for `import_again`.
+pub(crate) fn import_reference_as(
+    compare: &mut Compare,
+    name: &str,
+    sha: &str,
+    report: bool,
+) -> Vec<Effect> {
+    compare.set_reference_draft(Some(WirePath::Utf8(format!("/media/{name}"))));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "aa"));
+    compare.event(a, facts(500, 5, sha));
     let second = compare.event(b, facts(600, 5, "bb"));
+    if report {
+        compare.change_found();
+    }
+    confirm(compare, &second, facts(500, 5, sha))
+}
+
+/// Replaces side B of `imported_reference_pair` with `name` and the digest
+/// `sha`. `report` is as for `import_again`.
+pub(crate) fn replace_b_as(
+    compare: &mut Compare,
+    name: &str,
+    sha: &str,
+    report: bool,
+) -> Vec<Effect> {
+    let [a, b] = requests(&compare.pick(Side::B, stream(name, None)));
+    compare.event(a, facts(500, 5, "aa"));
+    let second = compare.event(b, facts(600, 5, sha));
     if report {
         compare.change_found();
     }
@@ -1229,7 +1257,7 @@ fn a_replacement_with_the_same_files_confirms_the_accepted_pair() {
         }
         let saved = compare.saved();
         let confirmed: &[Effect] = if report {
-            &[Effect::Stop]
+            &[Effect::Stop, Effect::Changed]
         } else {
             &[Effect::Stop, Effect::Checked]
         };
@@ -1298,14 +1326,15 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     // B matches its accepted digest. The picture views report a change of
     // the accepted pair, but the protocol does not say which file changed.
     // The report does not refuse the import: it may be about the reference
-    // that the import discards, and the import reads its own files.
+    // that the import discards, and the import reads its own files. The
+    // evidence of the new pair waits for a check.
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     compare.event(a, facts(500, 5, "cc"));
     let second = compare.event(b, facts(600, 5, "bb"));
     compare.change_found();
     assert_eq!(
         confirm(&mut compare, &second, facts(500, 5, "cc")),
-        [Effect::Stop]
+        [Effect::Stop, Effect::Changed]
     );
     let imported = compare.saved().and_then(|imported| imported.identity);
     assert!(imported.as_ref().is_some_and(|imported| {
@@ -1333,10 +1362,12 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         if signal {
             compare.change_found();
         }
-        assert_eq!(
-            confirm(&mut compare, &second, facts(500, 5, "aa")),
-            [Effect::Stop]
-        );
+        let ended: &[Effect] = if signal {
+            &[Effect::Stop, Effect::Changed]
+        } else {
+            &[Effect::Stop]
+        };
+        assert_eq!(confirm(&mut compare, &second, facts(500, 5, "aa")), ended);
         assert_eq!(compare.outcome(), None);
         let replaced = compare.saved().and_then(|replaced| replaced.identity);
         assert!(replaced.as_ref().is_some_and(|replaced| {
