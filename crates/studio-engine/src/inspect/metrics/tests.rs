@@ -282,14 +282,18 @@ fn a_stream_against_itself_has_no_error_at_both_depths() -> TestResult {
 /// An encode of `frames` small moving pictures by the job path, in its own
 /// directory.
 fn encoded(frames: usize) -> Result<Copy, Box<dyn Error>> {
-    use std::collections::BTreeMap;
-
-    use studio_domain::job::{JobPurpose, JobSpec};
-    use studio_domain::options::OptionRequest;
-    use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
-
     let directory = tempfile::tempdir()?;
     let source = directory.path().join("source.y4m");
+    moving_y4m(&source, frames)?;
+    let (_, path, _) = encode_job(&source)?;
+    Ok(Copy {
+        _directory: directory,
+        path,
+    })
+}
+
+/// `frames` small moving pictures in a Y4M file.
+fn moving_y4m(path: &Path, frames: usize) -> TestResult {
     let mut bytes = b"YUV4MPEG2 W16 H16 F30:1 Ip C420\n".to_vec();
     for frame in 0..frames {
         bytes.extend_from_slice(b"FRAME\n");
@@ -297,12 +301,31 @@ fn encoded(frames: usize) -> Result<Copy, Box<dyn Error>> {
             bytes.push(u8::try_from((at + 3 * frame) % 200 + 16)?);
         }
     }
-    fs::write(&source, bytes)?;
-    let facts = crate::source::probe(&source, None)?;
-    let path = directory.path().join("output.ivf");
+    Ok(fs::write(path, bytes)?)
+}
+
+/// Encodes `source` by the job path to `output.ivf` next to it.
+fn encode_job(
+    source: &Path,
+) -> Result<
+    (
+        studio_domain::job::JobSpec,
+        PathBuf,
+        studio_domain::job::JobReport,
+    ),
+    Box<dyn Error>,
+> {
+    use std::collections::BTreeMap;
+
+    use studio_domain::job::{JobPurpose, JobSpec};
+    use studio_domain::options::OptionRequest;
+    use studio_domain::settings::{Crf, EncoderSettings, OutputKind, SpeedPreset};
+
+    let facts = crate::source::probe(source, None)?;
+    let path = source.with_file_name("output.ivf");
     let job = JobSpec {
         purpose: JobPurpose::Encode,
-        source: WirePath::from_path(&source),
+        source: WirePath::from_path(source),
         fingerprint: facts.fingerprint,
         video_stream: facts.video_stream,
         omissions_acknowledged: false,
@@ -321,10 +344,7 @@ fn encoded(frames: usize) -> Result<Copy, Box<dyn Error>> {
         trace: None,
     };
     match crate::job::run(&job, &AtomicBool::new(false), &mut |_| {}) {
-        Event::Completed { .. } => Ok(Copy {
-            _directory: directory,
-            path,
-        }),
+        Event::Completed { report } => Ok((job, path, report)),
         end => Err(format!("{end:?}").into()),
     }
 }
@@ -1509,5 +1529,74 @@ fn an_unreadable_side_hides_neither_a_change_nor_a_stop() -> TestResult {
             assert_eq!(end, expected);
         }
     }
+    Ok(())
+}
+
+/// A stop during the scan of an encode source does not hide side B bytes
+/// that changed while the size and the modification time stayed.
+#[test]
+fn a_stop_in_a_source_scan_still_checks_the_digest_of_side_b() -> TestResult {
+    use studio_domain::compare::{EncodeProvenance, Side};
+
+    let directory = tempfile::tempdir()?;
+    let y4m = directory.path().join("source.y4m");
+    moving_y4m(&y4m, 3)?;
+    // A source that is not Y4M is scanned before its frames are read.
+    let source = directory.path().join("source.mkv");
+    let converted = std::process::Command::new("ffmpeg")
+        .args(["-v", "error", "-i"])
+        .arg(&y4m)
+        .args(["-c:v", "ffv1"])
+        .arg(&source)
+        .status()?;
+    assert!(converted.success());
+    let (job, b, report) = encode_job(&source)?;
+    let encode = EncodeProvenance::of(&job, &report, &[]).ok_or("Record the encode.")?;
+    let mut setup = ComparisonSetup::new(
+        Reference::EncodeSource,
+        StreamInput {
+            path: WirePath::from_path(&b),
+            selection: LayerDecodeSelection::Default,
+            encode: Some(Box::new(encode)),
+        },
+    );
+    setup.grain = GrainPolicy::Skip;
+    let (revision, facts_a) = described(&setup.describe(Side::A)?)?;
+    let (_, facts_b) = described(&setup.describe(Side::B)?)?;
+    let session = ComparisonSession::resolve(setup, revision, facts_a, facts_b)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+
+    let modified = fs::metadata(&b)?.modified()?;
+    let mut bytes = fs::read(&b)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&b, bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&b)?
+        .set_modified(modified)?;
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&b)?),
+        request.identity.b.fingerprint
+    );
+
+    let measured = measure(
+        &request,
+        None,
+        &|| true,
+        &|| false,
+        &AtomicBool::new(true),
+        &mut |_, _| {},
+    );
+    let Some((rows, end, _)) = measured else {
+        return Err("The measurement must end.".into());
+    };
+    assert_eq!(rows, []);
+    assert_eq!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: changed(Side::B).message,
+        }
+    );
     Ok(())
 }

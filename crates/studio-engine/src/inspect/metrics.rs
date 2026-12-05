@@ -347,12 +347,14 @@ fn run(
         ),
         Err(error) => Err(reference_refusal(error)),
     };
-    // A setup failure can hide a changed stream. Keep the failure until the digest check.
-    let stopped_early = outcome.as_ref().is_err_and(|error| {
-        matches!(
-            error.code,
-            AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
-        )
+    // A setup failure can hide a changed stream. Keep the failure until the
+    // digest check. Only a change, or a stop of the reference preflight, ends
+    // before it: that preflight reads no stream and holds no rows. Another
+    // stop, such as one during a source scan, must not hide a changed stream.
+    let stopped_early = outcome.as_ref().is_err_and(|error| match error.code {
+        AnalysisFailure::SourceChanged => true,
+        AnalysisFailure::Cancelled => reference_a.is_err(),
+        _ => false,
     });
     // The bytes after the last measured picture are part of the identity.
     // The end of the process ends the read of those bytes. A stop or a
