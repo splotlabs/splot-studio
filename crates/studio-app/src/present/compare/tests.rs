@@ -85,6 +85,7 @@ fn facts(len: u64, outputs: u64, clock: Clock) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace723b4a6c98".into(),
         facts: Box::new(SideFacts {
+            y4m_header_proof: None,
             fingerprint: fingerprint(len),
             digest: Some(SourceDigest {
                 sha256: "ab".repeat(32),
@@ -120,8 +121,19 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
     let Some(Effect::Read(requests)) = effects.last() else {
         unreachable!("{effects:?}")
     };
-    compare.event(requests[0].0, a);
-    compare.event(requests[1].0, b);
+    compare.event(requests[0].0, a.clone());
+    let after_b = compare.event(requests[1].0, b);
+    // A new reference or a new side B reads side A again.
+    if let [Effect::Read(confirm)] = after_b.as_slice() {
+        let [(request, input)] = confirm.as_slice() else {
+            unreachable!("{confirm:?}");
+        };
+        assert_eq!(
+            input, &requests[0].1,
+            "the second read describes side A again"
+        );
+        assert_eq!(compare.event(*request, a), [Effect::Stop]);
+    }
     view(compare)
 }
 
@@ -203,6 +215,160 @@ fn a_source_pair_says_what_was_read_and_what_was_declared() {
             "Read 5 pictures of side A and 5 pictures of side B.".to_owned()
         )
     );
+}
+
+#[test]
+fn an_external_reference_reports_applicable_chroma_siting_in_its_card_and_summary() {
+    for (chroma, declared, expected) in [
+        (
+            ChromaLayout::Yuv420,
+            None,
+            Some("Chroma sample position: not declared"),
+        ),
+        (
+            ChromaLayout::Yuv422,
+            None,
+            Some("Chroma sample position: not declared"),
+        ),
+        (
+            ChromaLayout::Yuv420,
+            Some((2, 2)),
+            Some("Chroma sample position 2"),
+        ),
+        (ChromaLayout::Yuv444, None, None),
+        (ChromaLayout::Monochrome, None, None),
+    ] {
+        let mut reference = facts(9000, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut reference
+            && let Some(domain) = &mut facts.domain
+        {
+            domain.bit_depth = 8;
+            domain.chroma = chroma;
+            domain.chroma_position = declared;
+        }
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, GrainPolicy::Skip, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        let view = read(
+            &mut compare,
+            &effects,
+            reference,
+            facts(700, 5, ticks(25, 5)),
+        );
+        assert!(view.verdict_problem, "the depth differs");
+        assert_eq!(
+            view.a
+                .lines
+                .iter()
+                .map(String::as_str)
+                .find(|line| line.starts_with("Chroma sample position")),
+            expected
+        );
+        assert_eq!(
+            view.summary
+                .lines()
+                .take_while(|line| !line.starts_with("Side B:"))
+                .map(str::trim_start)
+                .find(|line| line.starts_with("Chroma sample position")),
+            expected
+        );
+    }
+}
+
+#[test]
+fn external_grain_mismatch_uses_each_side_variant_and_offers_recovery() {
+    for (reference_grain, decoded_grain, expected, recovery) in [
+        (
+            GrainPolicy::Apply,
+            GrainPolicy::Skip,
+            "The film grain differs: side A has synthesized grain, side B has no synthesized grain.",
+            "Select Apply film grain to match side A.",
+        ),
+        (
+            GrainPolicy::Skip,
+            GrainPolicy::Apply,
+            "The film grain differs: side A has no synthesized grain, side B has synthesized grain.",
+            "Clear Apply film grain to match side A.",
+        ),
+    ] {
+        let grain_facts = |len, film_grain| {
+            let mut answer = facts(len, 5, ticks(25, 5));
+            if let Event::CompareDescribed { facts, .. } = &mut answer
+                && let Some(domain) = &mut facts.domain
+            {
+                domain.film_grain = film_grain;
+            }
+            answer
+        };
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, reference_grain, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        compare.set_grain(decoded_grain);
+        let before = read(
+            &mut compare,
+            &effects,
+            grain_facts(9000, reference_grain == GrainPolicy::Apply),
+            grain_facts(700, true),
+        );
+        assert!(before.verdict_problem);
+        assert_eq!(before.verdict_details, [expected, recovery, NO_CONVERSION]);
+
+        compare.set_grain(reference_grain);
+        assert!(!view(&compare).verdict_problem);
+    }
+}
+
+#[test]
+fn a_reference_with_applied_grain_offers_no_toggle_without_a_grain_signal() {
+    for (depth, refusal) in [
+        (Some(10), None),
+        (
+            Some(8),
+            Some("The bit depth differs: side A has 10-bit, side B has 8-bit."),
+        ),
+        (
+            None,
+            Some("The sample format changes inside the stream of side B."),
+        ),
+    ] {
+        let mut a = facts(9000, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut a
+            && let Some(domain) = &mut facts.domain
+        {
+            domain.film_grain = true;
+        }
+        let mut b = facts(700, 5, ticks(25, 5));
+        if let Event::CompareDescribed { facts, .. } = &mut b {
+            facts.domain = depth.and_then(|bit_depth| {
+                facts.domain.map(|domain| SampleDomain {
+                    bit_depth,
+                    ..domain
+                })
+            });
+        }
+        let mut compare = Compare::default();
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+        compare.import_reference(false, GrainPolicy::Apply, "");
+        let effects = compare.pick(Side::B, stream("clip.ivf", None));
+        compare.set_grain(GrainPolicy::Apply);
+        let actual = read(&mut compare, &effects, a, b);
+        assert!(actual.grain);
+        assert_eq!(actual.verdict_problem, refusal.is_some());
+        if let Some(refusal) = refusal {
+            assert_eq!(actual.verdict_details, [refusal, NO_CONVERSION]);
+        } else {
+            assert!(
+                actual
+                    .verdict_details
+                    .iter()
+                    .all(|detail| !detail.contains("Apply film grain")),
+                "{:?}",
+                actual.verdict_details
+            );
+        }
+    }
 }
 
 #[test]

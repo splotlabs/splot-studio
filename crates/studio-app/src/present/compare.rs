@@ -10,16 +10,16 @@ use std::fmt::Write as _;
 use studio_domain::compare::{
     AlignmentBasis, Clock, ClockFault, ComparisonSession, ComparisonSetup, Compatibility,
     ConfigCell, ConfigComparison, ConfigDifference, ConfigPair, DomainMismatch, DomainProperty,
-    EncodeProvenance, MAX_OPERATING_POINTS, Mapping, Reference, SampleDomain, Segment, Side,
-    SideFacts, StreamInput,
+    EncodeProvenance, ExternalReference, MAX_OPERATING_POINTS, Mapping, Reference, ReferenceFormat,
+    SampleDomain, Segment, Side, SideFacts, StreamInput,
 };
-use studio_domain::job::{Rational, WirePath};
+use studio_domain::job::{ChromaLayout, Rational, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 
 use super::{bytes, chroma, file_name, frame_rate};
 use crate::analysis::layers::selection_name;
-use crate::compare::{Compare, ReadProgress, Status};
+use crate::compare::{Compare, OperationKind, ReadProgress, Status};
 
 /// The most alignment segments listed.
 const SEGMENT_LINES: usize = 6;
@@ -110,8 +110,9 @@ pub struct View {
     pub alignment_problem: bool,
     /// The first segments of the mapping.
     pub segments: Vec<String>,
-    /// Film grain is applied.
+    /// The decoder applies film grain when the stream signals it.
     pub grain: bool,
+    grain_summary: &'static str,
     /// What is known about the settings of both sides.
     pub settings_status: String,
     /// The settings that differ.
@@ -156,7 +157,7 @@ fn path_text(path: &WirePath) -> String {
     )
 }
 
-fn name_text(path: &WirePath) -> String {
+pub(crate) fn name_text(path: &WirePath) -> String {
     path.to_path_buf()
         .map_or_else(|_| "Unreadable path".to_owned(), |path| file_name(&path))
 }
@@ -368,7 +369,7 @@ pub fn point_at(compare: &Compare, side: Side, index: usize) -> Option<LayerDeco
     let input = match (side, &session.setup.a) {
         (Side::B, _) => &session.setup.b,
         (Side::A, Reference::Stream(input)) => input,
-        (Side::A, Reference::EncodeSource) => return None,
+        (Side::A, Reference::EncodeSource | Reference::External(_)) => return None,
     };
     choices(input, session.facts(side)).get(index).copied()
 }
@@ -421,11 +422,55 @@ fn source_side(encode: Option<&EncodeProvenance>, facts: Option<(&SideFacts, u64
     }
 }
 
+fn reference_side(reference: &ExternalReference, facts: Option<(&SideFacts, u64)>) -> SideText {
+    let format = match &reference.format {
+        ReferenceFormat::Y4m => "Y4M",
+        ReferenceFormat::Raw(_) => "Raw planes",
+    };
+    let grain = match reference.grain {
+        GrainPolicy::Apply => "signaled film grain applied",
+        GrainPolicy::Skip => "before film grain",
+    };
+    let mut lines = vec![
+        format!("Independent reference · {format}"),
+        format!("Declared sample variant · {grain}"),
+    ];
+    let mut exact = vec![path_text(&reference.path)];
+    if let Some((facts, outputs)) = facts {
+        let domain = facts.domain.map(|domain| SampleDomain {
+            film_grain: false,
+            ..domain
+        });
+        lines.extend(domain_lines(domain.as_ref()));
+        if domain.is_some_and(|domain| {
+            matches!(domain.chroma, ChromaLayout::Yuv420 | ChromaLayout::Yuv422)
+                && domain.chroma_position.is_none()
+        }) {
+            lines.push("Chroma sample position: not declared".into());
+        }
+        lines.push(format!(
+            "{} · {}",
+            pictures(outputs),
+            source_rate(&facts.clock)
+        ));
+        if let Some(digest) = &facts.digest {
+            exact.push(format!("SHA-256 {}", digest.sha256));
+        }
+    }
+    SideText {
+        name: name_text(&reference.path),
+        lines,
+        exact,
+        ..SideText::default()
+    }
+}
+
 fn sides(setup: &ComparisonSetup, session: Option<&ComparisonSession>) -> (SideText, SideText) {
     let facts = |side| session.map(|session| (session.facts(side), session.outputs(side)));
     let a = match &setup.a {
         Reference::EncodeSource => source_side(setup.b.encode.as_deref(), facts(Side::A)),
         Reference::Stream(input) => stream_side(input, facts(Side::A)),
+        Reference::External(reference) => reference_side(reference, facts(Side::A)),
     };
     (a, stream_side(&setup.b, facts(Side::B)))
 }
@@ -458,7 +503,7 @@ fn property_name(property: DomainProperty) -> &'static str {
     }
 }
 
-fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainPolicy) -> String {
+fn property_value(property: DomainProperty, domain: &SampleDomain, includes_grain: bool) -> String {
     match property {
         DomainProperty::Width => domain.width.to_string(),
         DomainProperty::Height => domain.height.to_string(),
@@ -473,7 +518,7 @@ fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainP
             None => "not declared".to_owned(),
         },
         DomainProperty::ChromaPosition => position(domain.chroma_position),
-        DomainProperty::Grain => if domain.film_grain && grain == GrainPolicy::Apply {
+        DomainProperty::Grain => if includes_grain {
             "synthesized grain"
         } else {
             "no synthesized grain"
@@ -482,27 +527,37 @@ fn property_value(property: DomainProperty, domain: &SampleDomain, grain: GrainP
     }
 }
 
+fn grain_recovery(session: &ComparisonSession) -> &'static str {
+    match &session.setup.a {
+        Reference::External(reference) if reference.grain == GrainPolicy::Skip => {
+            "Clear Apply film grain to match side A."
+        }
+        Reference::External(_) => "Select Apply film grain to match side A.",
+        _ => "Clear Apply film grain to compare the pictures before grain.",
+    }
+}
+
 pub(crate) fn sample_mismatch_text(
     reason: DomainMismatch,
     a: Option<&SampleDomain>,
     b: Option<&SampleDomain>,
-    grain: GrainPolicy,
+    grain: [bool; 2],
 ) -> String {
     match reason {
         DomainMismatch::FormatVaries(side) => {
             format!("The sample format changes inside the stream of side {side}.")
         }
         DomainMismatch::Differs(property) => {
-            let value = |domain: Option<&SampleDomain>| {
+            let value = |domain: Option<&SampleDomain>, includes_grain| {
                 domain.map_or_else(String::new, |domain| {
-                    property_value(property, domain, grain)
+                    property_value(property, domain, includes_grain)
                 })
             };
             format!(
                 "The {} differs: side A has {}, side B has {}.",
                 property_name(property),
-                value(a),
-                value(b)
+                value(a, grain[0]),
+                value(b, grain[1])
             )
         }
     }
@@ -534,12 +589,12 @@ fn verdict(session: &ComparisonSession) -> (String, bool, Vec<String>) {
                         reason,
                         session.a.domain.as_ref(),
                         session.b.domain.as_ref(),
-                        session.setup.grain,
+                        [Side::A, Side::B].map(|side| session.includes_grain(side)),
                     )
                 })
                 .collect();
             if reasons.contains(&DomainMismatch::Differs(DomainProperty::Grain)) {
-                details.push("Clear Apply film grain to compare the pictures before grain.".into());
+                details.push(grain_recovery(session).into());
             }
             details.push(NO_CONVERSION.to_owned());
             (
@@ -769,11 +824,7 @@ pub(crate) fn summary(view: &View) -> String {
     for line in &view.verdict_details {
         let _ = writeln!(text, "  {line}");
     }
-    let _ = writeln!(
-        text,
-        "Film grain: {}",
-        if view.grain { "applied" } else { "not applied" }
-    );
+    let _ = writeln!(text, "{}", view.grain_summary);
     let basis = view
         .basis_labels
         .get(view.basis_index)
@@ -797,38 +848,54 @@ pub(crate) fn summary(view: &View) -> String {
     text
 }
 
-/// The name and the detail of the comparison read in Jobs.
+/// The file names of side A and side B. The source of an encode names side A.
+#[must_use]
+pub(crate) fn names(setup: &ComparisonSetup) -> (Option<String>, String) {
+    let a = match &setup.a {
+        Reference::Stream(input) => Some(name_text(&input.path)),
+        Reference::External(reference) => Some(name_text(&reference.path)),
+        Reference::EncodeSource => setup.b.encode.as_ref().map(|e| name_text(&e.source.path)),
+    };
+    (a, name_text(&setup.b.path))
+}
+
+/// The files of the pair, as the object of a sentence. A source that no
+/// encode job recorded has no file, so only side B is named.
+pub(crate) fn pair_text(setup: &ComparisonSetup) -> String {
+    match names(setup) {
+        (Some(a), b) => format!("{a} and {b}"),
+        (None, b) => b,
+    }
+}
+
+/// The name and the detail of the comparison read in Jobs. The running
+/// read names the files that it reads, not the accepted pair.
 #[must_use]
 pub fn job(compare: &Compare) -> (String, String) {
     let status = compare.status();
-    let Some(setup) = status.setup() else {
+    let running = compare.running();
+    let Some(setup) = running.map(|running| running.setup).or(status.setup()) else {
         return (String::new(), String::new());
     };
-    let a = match &setup.a {
-        Reference::Stream(input) => name_text(&input.path),
-        Reference::EncodeSource => setup
-            .b
-            .encode
-            .as_ref()
-            .map_or_else(|| "No source".to_owned(), |e| name_text(&e.source.path)),
-    };
-    let detail = match status {
-        Status::Ready(session) => format!(
+    let detail = match (running, status) {
+        (Some(running), _) => running.text(),
+        (None, Status::Ready(session)) => format!(
             "Read {} of side A and {} of side B.",
             pictures(session.outputs(Side::A)),
             pictures(session.outputs(Side::B))
         ),
-        Status::Failed { message, .. } => message.to_owned(),
-        _ => reading_text(compare),
+        (None, Status::Failed { message, .. }) => message.to_owned(),
+        (None, Status::Empty(_) | Status::Reading(_)) => String::new(),
     };
-    (format!("{a} and {}", name_text(&setup.b.path)), detail)
-}
-
-fn reading_text(compare: &Compare) -> String {
-    compare.reading_again().map_or_else(
-        || "Studio reads both files. It decodes each stream once.".to_owned(),
-        |side| format!("Studio reads side {side} again at the selected operating point."),
-    )
+    // A read that ended and kept the pair says why, next to the pair.
+    let outcome = compare.outcome().filter(|_| running.is_none());
+    let detail = [detail.as_str()]
+        .into_iter()
+        .chain(outcome)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    (pair_text(setup), detail)
 }
 
 /// How far the engine has read the stream of the side it reads now.
@@ -848,11 +915,16 @@ mod tests;
 /// The text of the whole workspace.
 #[must_use]
 pub fn view(compare: &Compare) -> View {
+    let running = compare.running();
     let mut view = View {
         state: State::Empty,
         message: String::new(),
-        notice: compare.notice().unwrap_or_default().to_owned(),
-        notice_problem: compare.notice_is_problem(),
+        notice: [compare.outcome(), compare.notice()]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" "),
+        notice_problem: compare.outcome().is_some() || compare.notice_is_problem(),
         progress: compare.progress().map_or_default(progress),
         a: SideText::default(),
         b: SideText::default(),
@@ -867,41 +939,56 @@ pub fn view(compare: &Compare) -> View {
         alignment_problem: false,
         segments: Vec::new(),
         grain: false,
+        grain_summary: "",
         settings_status: String::new(),
         settings: Vec::new(),
         summary: String::new(),
     };
     match compare.status() {
-        Status::Empty([a, b]) => {
-            (view.a, view.b) = (picked(a), picked(b));
-            if a.is_some() || b.is_some() {
-                "Choose the other AV2 file."
+        Status::Empty((a, b)) => {
+            view.a = match a {
+                Some(Reference::External(reference)) => reference_side(reference, None),
+                Some(Reference::Stream(input)) => picked(Some(input)),
+                _ => picked(None),
+            };
+            view.b = picked(b);
+            if b.is_some() && compare.reference_draft().is_some() {
+                "Complete the reference setup for side A."
+            } else if a.is_some() {
+                "Choose an AV2 file for side B."
+            } else if b.is_some() {
+                "Choose an AV2 file or import a reference for side A."
             } else {
-                "In Encode, select a converted file and use Compare with Source. Or choose two AV2 files here."
+                "Choose two AV2 files or import a reference for side A. In Encode, use Compare with Source to compare a converted file with its source."
             }
             .clone_into(&mut view.message);
         }
-        Status::Reading(setup) => {
-            view.state = State::Reading;
-            (view.a, view.b) = sides(setup, None);
-            view.message = reading_text(compare);
-        }
-        Status::Failed { setup, message } => {
+        Status::Failed { setup, message } if running.is_none() => {
             view.state = State::Failed;
             (view.a, view.b) = sides(setup, None);
             message.clone_into(&mut view.message);
         }
+        // A new pair, or a new side B or reference over a pair that failed.
+        Status::Reading(setup) | Status::Failed { setup, .. } => {
+            view.state = State::Reading;
+            (view.a, view.b) = sides(setup, None);
+            view.message = running.map_or_else(String::new, |running| running.text());
+        }
         Status::Ready(session) => {
             view.state = State::Ready;
             (view.a, view.b) = sides(&session.setup, Some(session));
-            // The check reads the files at their selections: a choice now
-            // would not apply to the read that is under way.
-            if compare.checking() {
+            // A choice now would not apply to the read that is under way.
+            if let Some(running) = running {
+                view.message = running.text();
+                let reason = if running.kind == OperationKind::Check {
+                    "Studio checks the files again. Choose an operating point when the check is done."
+                } else {
+                    "Choose an operating point when the read is done."
+                };
                 for side in [&mut view.a, &mut view.b] {
                     if side.can_choose_point {
                         side.can_choose_point = false;
-                        "Studio checks the files again. Choose an operating point when the check is done."
-                            .clone_into(&mut side.point_reason);
+                        reason.clone_into(&mut side.point_reason);
                     }
                 }
             }
@@ -918,6 +1005,12 @@ pub fn view(compare: &Compare) -> View {
             view.offset_limit = session.outputs(Side::A).max(session.outputs(Side::B));
             (view.alignment, view.alignment_problem, view.segments) = alignment(session);
             view.grain = session.setup.grain == GrainPolicy::Apply;
+            view.grain_summary = match (&session.setup.a, view.grain) {
+                (Reference::External(_), true) => "Side B film grain: apply when signaled",
+                (Reference::External(_), false) => "Side B film grain: skip",
+                (_, true) => "Film grain: applied",
+                (_, false) => "Film grain: not applied",
+            };
             (view.settings_status, view.settings) = settings(session);
             view.summary = summary(&view);
         }

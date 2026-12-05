@@ -116,8 +116,12 @@ struct Live {
 
 impl Live {
     fn spawn() -> Result<Self, Box<dyn Error>> {
+        Self::spawn_mode("worker")
+    }
+
+    fn spawn_mode(mode: &str) -> Result<Self, Box<dyn Error>> {
         let mut child = Process::new(BIN)
-            .arg("worker")
+            .arg(mode)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())

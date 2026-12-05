@@ -267,10 +267,88 @@ fn a_saved_investigation_opens_with_the_same_view() -> TestResult {
 }
 
 #[test]
+fn a_raw_reference_and_structural_measurement_require_format_10() -> TestResult {
+    use studio_domain::compare::{
+        DescribeInput, ExternalReference, RawReferenceLayout, ReferenceFormat,
+    };
+    use studio_domain::preview::GrainPolicy;
+
+    let dir = Scratch::new("external-reference-version");
+    let mut snapshot = snapshot(&dir.0);
+    let comparison = snapshot
+        .view
+        .comparison
+        .as_mut()
+        .unwrap_or_else(|| unreachable!("the fixture needs a comparison"));
+    let mut layout: RawReferenceLayout = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/c01-reference-layout/layout-10bit.json"
+    ))?;
+    layout.frames = 6;
+    let bytes = layout.frames * layout.frame_bytes;
+    let height = layout.height;
+    let reference = ExternalReference {
+        path: WirePath::from_path(&dir.path("reference.yuv")),
+        grain: GrainPolicy::Apply,
+        format: ReferenceFormat::Raw(layout),
+    };
+    comparison.setup.a = Reference::External(reference.clone());
+    let mut metrics = saved_metrics(&dir.0);
+    metrics.request.format.height = height;
+    metrics.request.identity.a.input = DescribeInput::Reference {
+        reference: reference.clone(),
+    };
+    metrics.request.identity.a.fingerprint = fingerprint(bytes);
+    metrics.request.identity.a.digest = Some(digest("cd", bytes));
+    let mut metrics = crate::metrics::tests::with_ssim(metrics);
+    metrics.request.identity.grain = GrainPolicy::Apply;
+    // The producer applied grain. Side B has no grain signal to synthesize.
+    metrics
+        .request
+        .native_domains
+        .as_mut()
+        .ok_or("missing SSIM domains")?[0]
+        .film_grain = true;
+    comparison.setup.grain = metrics.request.identity.grain;
+    comparison.identity = Some(metrics.request.identity.clone());
+    snapshot.view.metrics = Some(metrics.clone());
+    let path = dir.path("reference.json");
+    save(&path, snapshot, None)?;
+    let loaded = load(&path)?;
+    assert_eq!(loaded.refused, 0);
+    assert_eq!(
+        loaded.view.comparison.map(|saved| saved.setup.a),
+        Some(Reference::External(reference))
+    );
+    assert_eq!(loaded.view.metrics, Some(metrics));
+    let mut value: Value = serde_json::from_slice(&fs::read(path)?)?;
+    assert_eq!(value["version"], json!(10));
+    // A measured layout has the limit of a layout that the user enters.
+    let mut long = value.clone();
+    let planes = long
+        .pointer_mut("/view/metrics/request/identity/a/input/reference/format/planes")
+        .and_then(Value::as_array_mut)
+        .ok_or("missing measured planes")?;
+    let plane = planes[0].clone();
+    planes.resize(200, plane);
+    assert!(matches!(
+        parse_value(&long, &dir.0),
+        Err(FileError::Limit("a raw reference layout that is too long"))
+    ));
+    value["version"] = json!(9);
+    assert!(matches!(
+        parse_value(&value, &dir.0),
+        Err(FileError::Limit(
+            "an external reference in a format that has none"
+        ))
+    ));
+    Ok(())
+}
+
+#[test]
 fn a_file_of_an_older_format_opens_without_a_measurement() -> TestResult {
     let dir = Scratch::new("investigation-older-format");
     let mut value = saved_json(&dir)?;
-    assert_eq!(value["version"], json!(VERSION));
+    assert_eq!(value["version"], json!(9));
     if let Some(view) = value["view"].as_object_mut() {
         view.remove("metrics");
     }

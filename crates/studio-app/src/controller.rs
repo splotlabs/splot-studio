@@ -607,7 +607,8 @@ impl Controller {
                 UiEffect::ShowOpenDialog => self.show_open_dialog(&window),
                 UiEffect::ShowAnalyzeDialog => self.show_analyze_dialog(&window),
                 UiEffect::ShowLocateDialog => self.show_locate_dialog(&window),
-                UiEffect::ShowCompareDialog => self.show_compare_dialog(&window),
+                UiEffect::ShowCompareDialog => self.show_compare_dialog(&window, false),
+                UiEffect::ShowReferenceDialog => self.show_compare_dialog(&window, true),
                 UiEffect::ShowMetricsSaveDialog { file_name, format } => {
                     self.show_metrics_save_dialog(&window, &file_name, format);
                 }

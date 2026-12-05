@@ -7,6 +7,7 @@ use serde::Serialize;
 use splot_core::headers::metadata::MetadataPayload;
 use splot_decode::{Picture, PictureFrame};
 use splot_recon::{BitDepth, DecodedFrame, DecodedFrameHashInput, PixelFormat, ReconSample};
+use studio_domain::compare::{RawReferenceLayout, ReferenceEndianness, ReferencePlane};
 use studio_domain::export::{ExportLayer, ExportSampleFormat};
 use studio_domain::job::{ChromaLayout, FailureCode, Rational};
 use studio_domain::preview::{PictureChromaPosition, PictureColor, SamplePlane};
@@ -18,18 +19,10 @@ pub(super) struct Layout {
     pub width: u32,
     pub height: u32,
     storage_bits: u8,
-    endianness: &'static str,
+    endianness: ReferenceEndianness,
     padding: &'static str,
-    planes: Vec<PlaneLayout>,
+    planes: Vec<ReferencePlane>,
     pub frame_bytes: u64,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-struct PlaneLayout {
-    name: SamplePlane,
-    width: u32,
-    height: u32,
-    row_bytes: u64,
 }
 
 impl Layout {
@@ -51,7 +44,7 @@ impl Layout {
                 let visible = plane.visible_size();
                 let width = dimension(visible.width())?;
                 let height = dimension(visible.height())?;
-                layout.push(PlaneLayout {
+                layout.push(ReferencePlane {
                     name,
                     width,
                     height,
@@ -67,14 +60,42 @@ impl Layout {
             height: dimension(y.height())?,
             storage_bits: bytes_per_sample * 8,
             endianness: if bytes_per_sample == 1 {
-                "none"
+                ReferenceEndianness::None
             } else {
-                "little"
+                ReferenceEndianness::Little
             },
             padding: "none",
             planes: layout,
             frame_bytes: frame_bytes as u64,
         })
+    }
+
+    pub fn reference(
+        &self,
+        sample_format: ExportSampleFormat,
+        frames: u64,
+        frame_rate: Option<Rational>,
+        interpretation: ReferenceInterpretation,
+    ) -> RawReferenceLayout {
+        let color = interpretation.color;
+        RawReferenceLayout {
+            width: self.width,
+            height: self.height,
+            sample_format,
+            storage_bits: self.storage_bits,
+            endianness: self.endianness,
+            planes: self.planes.clone(),
+            frame_bytes: self.frame_bytes,
+            frames,
+            frame_rate,
+            primaries: color.map(|color| color.primaries),
+            transfer: color.map(|color| color.transfer),
+            matrix: color.map(|color| color.matrix),
+            full_range: color.map(|color| color.full_range),
+            chroma_position: interpretation
+                .chroma_position
+                .map(|position| (position.top, position.bottom)),
+        }
     }
 }
 
@@ -96,6 +117,12 @@ struct ScanStructure {
     picture_structure: u8,
     source_scan_type: u8,
     duplicate: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct ReferenceInterpretation {
+    color: Option<PictureColor>,
+    chroma_position: Option<PictureChromaPosition>,
 }
 
 impl Metadata {
@@ -139,6 +166,23 @@ impl Metadata {
             scan_type: content.map(|c| c.scan_type_idc.get()),
             sample_aspect_ratio,
         }
+    }
+
+    pub fn reference(self) -> Option<ReferenceInterpretation> {
+        if matches!(self.scan_type, Some(2 | 3))
+            || self
+                .scan_structure
+                .is_some_and(|scan| scan.picture_structure != 0)
+            || self
+                .sample_aspect_ratio
+                .is_some_and(|aspect| aspect.num != aspect.den)
+        {
+            return None;
+        }
+        Some(ReferenceInterpretation {
+            color: self.color,
+            chroma_position: self.chroma_position,
+        })
     }
 
     pub fn check_y4m(self) -> Result<(), Stop> {

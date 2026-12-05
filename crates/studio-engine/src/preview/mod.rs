@@ -65,6 +65,7 @@ use self::document::{DocumentPicture, Recent};
 use crate::job::{JOB_STACK_BYTES, Stop};
 use crate::media::process::Killer;
 use crate::picture::{self, Frame};
+use crate::reference;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
 
@@ -302,13 +303,26 @@ struct Display {
 
 impl Display {
     fn check(self, target: &PictureTarget) -> Outcome<()> {
-        if self.options != PictureOptions::default()
-            && !matches!(target, PictureTarget::Document { .. })
-        {
-            return Err(Stopped::unavailable(
-                PictureFailure::InvalidRequest,
-                "Plane and grain controls require a document.",
-            ));
+        match target {
+            PictureTarget::Document { .. } => {}
+            PictureTarget::Reference { reference, .. } => {
+                // The default option leaves the imported samples as they are.
+                if self.options.grain != GrainPolicy::default()
+                    && self.options.grain != reference.grain
+                {
+                    return Err(Stopped::unavailable(
+                        PictureFailure::InvalidRequest,
+                        "A reference has one film grain variant. Use the imported variant.",
+                    ));
+                }
+            }
+            _ if self.options != PictureOptions::default() => {
+                return Err(Stopped::unavailable(
+                    PictureFailure::InvalidRequest,
+                    "Plane and grain controls require a document or reference.",
+                ));
+            }
+            _ => {}
         }
         self.check_view()
     }
@@ -592,6 +606,22 @@ impl Stopped {
         Self::Unavailable(code, message.into())
     }
 
+    fn from_reference(error: &reference::Error) -> Self {
+        let code = match error {
+            reference::Error::Cancelled => return Self::Superseded,
+            reference::Error::Changed => PictureFailure::SourceChanged,
+            reference::Error::Ordinal(_) => PictureFailure::OutOfRange,
+            reference::Error::Path | reference::Error::MeasurementLayout => {
+                PictureFailure::InvalidRequest
+            }
+            reference::Error::Layout(_)
+            | reference::Error::Y4m(_)
+            | reference::Error::Sample(_) => PictureFailure::Unsupported,
+            reference::Error::Read(_) | reference::Error::FileType => PictureFailure::Unreadable,
+        };
+        Self::unavailable(code, error.to_string())
+    }
+
     /// A source failure, as the picture failure it means.
     fn from_stop(stop: Stop) -> Self {
         use studio_domain::job::FailureCode;
@@ -804,6 +834,7 @@ fn work(shared: &Shared) {
             } => previews.pair_sample(&context, &sides, grain, point, difference),
             Request::Stop => continue,
         };
+        previews.release_references();
         if let Err(Stopped::Unavailable(code, message)) = answer {
             match &target {
                 Some(target) if code == PictureFailure::SourceChanged => {
@@ -854,7 +885,15 @@ impl Decoded {
 /// An open file pictures are taken from.
 enum Target {
     Source(Box<source::SourcePictures>),
+    Reference(Box<ReferencePictures>),
     Result(Box<result::ResultPictures>),
+}
+
+struct ReferencePictures {
+    reader: reference::Reader,
+    next: u64,
+    /// The film grain variant of the imported samples.
+    grain: GrainPolicy,
 }
 
 impl Target {
@@ -862,6 +901,24 @@ impl Target {
         match target {
             PictureTarget::Source { source } => {
                 source::SourcePictures::open(source).map(|s| Self::Source(Box::new(s)))
+            }
+            PictureTarget::Reference {
+                reference,
+                fingerprint,
+                digest,
+            } => {
+                let reader = reference::Reader::open(
+                    reference,
+                    Some((*fingerprint, digest)),
+                    &|| context.superseded(),
+                    &mut |read, total| context.progress(PictureStage::Scan, read, Some(total)),
+                )
+                .map_err(|error| Stopped::from_reference(&error))?;
+                Ok(Self::Reference(Box::new(ReferencePictures {
+                    reader,
+                    next: 0,
+                    grain: reference.grain,
+                })))
             }
             PictureTarget::Result { path, source } => {
                 result::ResultPictures::open(path, source.as_ref(), None, context)
@@ -878,10 +935,33 @@ impl Target {
         }
     }
 
+    /// Reopens an idle reference or checks the current file.
+    fn resume(&mut self, context: &Context<'_>) -> Outcome<()> {
+        match self {
+            Self::Reference(open) => open
+                .reader
+                .resume(&|| context.superseded())
+                .map_err(|error| Stopped::from_reference(&error)),
+            _ => self.check(),
+        }
+    }
+
+    /// Checks reference bytes before using a cached frame from them.
+    fn verify_cached_frame(&mut self, index: u64, context: &Context<'_>) -> Outcome<()> {
+        if let Self::Reference(reference) = self {
+            reference
+                .reader
+                .verify_record(index, &|| context.superseded())
+                .map_err(|error| Stopped::from_reference(&error))?;
+        }
+        Ok(())
+    }
+
     /// Releases the decoding session, keeping the file open.
     fn rest(&mut self) {
         match self {
             Self::Source(s) => s.rest(),
+            Self::Reference(_) => {}
             Self::Result(r) => r.rest(),
         }
     }
@@ -890,13 +970,17 @@ impl Target {
     fn check(&self) -> Outcome<()> {
         match self {
             Self::Source(s) => s.check(),
+            Self::Reference(r) => r
+                .reader
+                .unchanged()
+                .map_err(|error| Stopped::from_reference(&error)),
             Self::Result(r) => r.check(),
         }
     }
 
     const fn origin(&self) -> PictureOrigin {
         match self {
-            Self::Source(_) => PictureOrigin::Source,
+            Self::Source(_) | Self::Reference(_) => PictureOrigin::Source,
             Self::Result(r) if r.is_document() => PictureOrigin::Document,
             Self::Result(_) => PictureOrigin::Result,
         }
@@ -904,6 +988,7 @@ impl Target {
 
     fn check_document(&self) -> Outcome<()> {
         match self {
+            Self::Reference(_) => self.check(),
             Self::Result(r) if r.is_document() => r.check(),
             _ => Ok(()),
         }
@@ -912,6 +997,7 @@ impl Target {
     fn frame_count(&self) -> Option<u64> {
         match self {
             Self::Source(s) => s.frame_count(),
+            Self::Reference(r) => Some(r.reader.frames()),
             Self::Result(r) => r.frame_count(),
         }
     }
@@ -919,6 +1005,7 @@ impl Target {
     fn time(&self, index: u64) -> Option<MediaTime> {
         match self {
             Self::Source(s) => s.time(index),
+            Self::Reference(r) => r.reader.time(index),
             Self::Result(r) => r.time(index),
         }
     }
@@ -928,6 +1015,21 @@ impl Target {
         let matrix = match (self, decoded) {
             (_, Decoded::Document(picture)) => picture.matrix()?,
             (Self::Source(s), _) => s.matrix(),
+            (Self::Reference(r), _) => {
+                let domain = r.reader.domain();
+                let full_range = domain.full_range.ok_or_else(|| {
+                    Stopped::unavailable(
+                        PictureFailure::Unsupported,
+                        "RGB preview requires a declared color range. Select a native plane to inspect samples.",
+                    )
+                })?;
+                document::display_matrix(
+                    full_range,
+                    domain.transfer.unwrap_or(2),
+                    domain.matrix.unwrap_or(2),
+                    frame.chroma.is_none(),
+                )?
+            }
             (Self::Result(r), _) => r.matrix(),
         };
         Ok(picture::basis(
@@ -942,6 +1044,7 @@ impl Target {
     fn second(&self) -> u64 {
         match self {
             Self::Source(s) => s.second(),
+            Self::Reference(r) => r.reader.second(),
             Self::Result(r) => r.second(),
         }
     }
@@ -956,6 +1059,13 @@ impl Target {
     fn seek(&mut self, context: &Context<'_>, index: u64, grain: GrainPolicy) -> Outcome<()> {
         match self {
             Self::Source(s) => s.seek(context, index),
+            Self::Reference(r) => {
+                if index >= r.reader.frames() {
+                    return Err(out_of_range(index, Some(r.reader.frames())));
+                }
+                r.next = index;
+                Ok(())
+            }
             Self::Result(r) => r.seek(context, index, grain),
         }
     }
@@ -981,6 +1091,28 @@ impl Target {
     fn next(&mut self, context: &Context<'_>) -> Outcome<Option<(u64, Decoded)>> {
         match self {
             Self::Source(s) => s.next(context),
+            Self::Reference(r) => {
+                let ordinal = r.next;
+                if ordinal >= r.reader.frames() {
+                    return Ok(None);
+                }
+                let planes = r
+                    .reader
+                    .read_at(ordinal, &|| context.superseded())
+                    .map_err(|error| Stopped::from_reference(&error))?;
+                r.next += 1;
+                let format = r.reader.format();
+                Ok(Some((
+                    ordinal,
+                    Decoded::Planes {
+                        planes,
+                        sizes: format
+                            .plane_sizes()
+                            .map(|(width, height)| (width as usize, height as usize)),
+                        bit_depth: format.bit_depth,
+                    },
+                )))
+            }
             Self::Result(r) => r.next(context),
         }
     }
@@ -1023,6 +1155,9 @@ struct Entry {
     target: Target,
     /// The poster's index, once chosen.
     poster: Option<u64>,
+    /// Unique to this open. A frame decoded by an earlier open of the same
+    /// path can come from another file.
+    opening: u64,
 }
 
 #[derive(Default)]
@@ -1043,19 +1178,35 @@ fn open<'a>(
     context: &Context<'_>,
 ) -> Outcome<&'a mut Entry> {
     if let Some(at) = targets.iter().position(|entry| entry.key == *target) {
-        let entry = targets.remove(at);
-        if let Err(stopped) = entry.target.check() {
-            cache.forget(target);
-            return Err(stopped);
+        let mut entry = targets.remove(at);
+        match entry.target.resume(context) {
+            Ok(()) => targets.push(entry),
+            Err(stopped) => {
+                // The next request verifies a reference again. Keep its index and pictures.
+                // Another target answers a change as unreadable, so it opens again.
+                if let Target::Reference(open) = &mut entry.target
+                    && !matches!(
+                        stopped,
+                        Stopped::Unavailable(PictureFailure::SourceChanged, _)
+                    )
+                {
+                    open.reader.release();
+                    targets.insert(at, entry);
+                } else {
+                    cache.forget(target);
+                }
+                return Err(stopped);
+            }
         }
-        targets.push(entry);
     } else {
+        static OPENINGS: AtomicU64 = AtomicU64::new(0);
         let opened = Target::open(target, context)?;
         cache.forget(target);
         targets.push(Entry {
             key: target.clone(),
             target: opened,
             poster: None,
+            opening: OPENINGS.fetch_add(1, Ordering::Relaxed),
         });
         if targets.len() > OPEN_TARGETS {
             // Closing kills its `ffmpeg` and stops its decoder.
@@ -1074,6 +1225,15 @@ fn open<'a>(
 }
 
 impl Previews {
+    // Close reference handles before the caller can act on the reply.
+    fn release_references(&mut self) {
+        for entry in &mut self.targets {
+            if let Target::Reference(reference) = &mut entry.target {
+                reference.reader.release();
+            }
+        }
+    }
+
     fn close_document(&mut self, document: u64) {
         let matches = |target: &PictureTarget| matches!(target, PictureTarget::Document { document: id, .. } if *id == document);
         self.targets.retain(|entry| !matches(&entry.key));
@@ -1106,15 +1266,21 @@ impl Previews {
             }
         };
         if let Some((mut header, pixels)) = self.cache.get(target, index, display) {
+            open.verify_cached_frame(index, context)?;
             header.generation = context.generation;
             header.frame_count = open.frame_count();
             open.check_document()?;
+            self.release_references();
             context.picture(header, pixels);
             return Ok(());
         }
-        let decoded = match decoded.or_else(|| self.recent.get(target, index, grain)) {
-            Some(decoded) => decoded,
-            None => open.decode_at(context, index, grain)?,
+        let decoded = if let Some(decoded) = decoded {
+            decoded
+        } else if let Some(cached) = self.recent.get(target, index, grain) {
+            open.verify_cached_frame(index, context)?;
+            cached
+        } else {
+            open.decode_at(context, index, grain)?
         };
         context.check()?;
         open.check_document()?;
@@ -1122,6 +1288,7 @@ impl Previews {
         let (header, pixels) = render(open, index, &decoded, display, context.generation)?;
         open.check_document()?;
         self.cache.put(target.clone(), display, &header, &pixels);
+        self.release_references();
         context.picture(header, pixels);
         Ok(())
     }
@@ -1174,11 +1341,39 @@ impl Previews {
         from: u64,
         display: Display,
     ) -> Outcome<()> {
+        self.play_with(context, target, from, display, &mut |header, pixels| {
+            context.picture(header, pixels);
+        })
+    }
+
+    fn play_with(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        from: u64,
+        display: Display,
+        show: &mut dyn FnMut(PictureHeader, Vec<u8>),
+    ) -> Outcome<()> {
         let mut last = None;
-        let played = self.playback(context, target, from, display, &mut last);
+        let played = self.playback(context, target, from, display, &mut last, show);
+        self.finish_playback(context, target, last, played)
+    }
+
+    fn finish_playback(
+        &mut self,
+        context: &Context<'_>,
+        target: &PictureTarget,
+        last: Option<u64>,
+        played: Outcome<()>,
+    ) -> Outcome<()> {
+        self.release_references();
         match played {
             Err(error @ Stopped::Unavailable(..))
-                if last.is_none() || matches!(target, PictureTarget::Document { .. }) =>
+                if last.is_none()
+                    || matches!(
+                        target,
+                        PictureTarget::Document { .. } | PictureTarget::Reference { .. }
+                    ) =>
             {
                 Err(error)
             }
@@ -1201,21 +1396,31 @@ impl Previews {
         from: u64,
         display: Display,
         last: &mut Option<u64>,
+        show: &mut dyn FnMut(PictureHeader, Vec<u8>),
     ) -> Outcome<()> {
         let grain = display.options.grain;
         self.recent.prepare(target, grain);
         display.check(target)?;
         let open = &mut open(&mut self.targets, &mut self.cache, target, context)?.target;
         open.prepare(grain);
+        // A reference knows its frame count. A start outside it is not a timing problem.
+        if matches!(open, Target::Reference(_))
+            && open.frame_count().is_some_and(|count| from >= count)
+        {
+            return Err(out_of_range(from, open.frame_count()));
+        }
         let mut clock = if open.origin() == PictureOrigin::Document {
             PlayClock::Document(DocumentClock::default())
         } else if let Some(start) = open.time(from) {
             PlayClock::Indexed(start)
         } else {
-            return Err(Stopped::unavailable(
-                PictureFailure::NoTiming,
-                "The stream has no playback timing. Provide the source for an Annex B result.",
-            ));
+            let message = match target {
+                PictureTarget::Reference { .. } => {
+                    "The reference has no declared playback timing. You can still inspect individual frames."
+                }
+                _ => "The stream has no playback timing. Provide the source for an Annex B result.",
+            };
+            return Err(Stopped::unavailable(PictureFailure::NoTiming, message));
         };
         open.seek(context, from, grain)?;
         let started = Instant::now();
@@ -1231,7 +1436,7 @@ impl Previews {
                         render(open, index, &decoded, display, context.generation)?;
                     open.check_document()?;
                     self.recent.keep(target, grain, &decoded);
-                    context.picture(header, pixels);
+                    show(header, pixels);
                     *last = Some(index);
                 }
                 open.check_document()?;
@@ -1258,7 +1463,7 @@ impl Previews {
                 return Err(Stopped::Superseded);
             }
             open.check_document()?;
-            context.picture(header, pixels);
+            show(header, pixels);
             *last = Some(index);
             shown = Instant::now();
         }
@@ -1369,8 +1574,12 @@ fn render(
     let Display {
         view,
         size,
-        options,
+        mut options,
     } = display;
+    // The default request reads the one imported variant. Report that variant.
+    if let Target::Reference(reference) = open {
+        options.grain = reference.grain;
+    }
     let (rendered, (w, h), basis) = if let Some(channel) = display.plane() {
         let plane = frame.plane(channel).ok_or_else(|| {
             Stopped::unavailable(
@@ -1448,77 +1657,4 @@ fn out_of_range(index: u64, count: Option<u64>) -> Stopped {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn superseded_samples_are_not_queued() {
-        let shared = Shared::default();
-        let context = Context {
-            shared: &shared,
-            serial: 0,
-            request_id: 1,
-            generation: 1,
-            last_progress: Cell::default(),
-        };
-        shared.submit(2, Request::Stop);
-        context.event(Event::PictureSample {
-            generation: 1,
-            ordinal: 0,
-            grain: GrainPolicy::Skip,
-            point: SamplePoint {
-                plane: SamplePlane::Y,
-                x: 0,
-                y: 0,
-            },
-            value: 17,
-        });
-        assert!(shared.lock().queue.is_empty());
-
-        context.event(Event::PlaybackEnded {
-            generation: 1,
-            frame: None,
-        });
-        assert!(matches!(
-            shared.lock().queue.front(),
-            Some(Item::Event(Envelope {
-                body: Event::PlaybackEnded { .. },
-                ..
-            }))
-        ));
-    }
-
-    #[test]
-    fn a_reversed_pts_does_not_delay_later_pictures() {
-        let mut clock = DocumentClock::default();
-        for (unit, pts, due) in [(0, 0, 0), (1, 2, 2), (2, 1, 2), (3, 3, 3)] {
-            assert_eq!(
-                clock.advance(unit, Some(MediaTime { num: pts, den: 1 }), None),
-                Duration::from_secs(due)
-            );
-        }
-    }
-
-    #[test]
-    fn document_clock_uses_exact_pts_or_signaled_intervals() {
-        let ms = |num| Some(MediaTime { num, den: 1000 });
-        let mut ivf = DocumentClock::default();
-        assert_eq!(ivf.advance(44, ms(120), None), Duration::ZERO);
-        assert_eq!(ivf.advance(44, ms(120), None), Duration::ZERO);
-        assert_eq!(ivf.advance(92, ms(147), None), Duration::from_millis(27));
-        assert_eq!(ivf.advance(61, ms(180), None), Duration::from_millis(60));
-
-        let mut annex_b = DocumentClock::default();
-        assert_eq!(annex_b.advance(0, None, ms(40)), Duration::ZERO);
-        assert_eq!(annex_b.advance(0, None, ms(40)), Duration::ZERO);
-        assert_eq!(
-            annex_b.advance(100, None, ms(40)),
-            Duration::from_millis(40)
-        );
-
-        let mut untimed = DocumentClock::default();
-        assert_eq!(untimed.advance(0, None, None), Duration::ZERO);
-        assert_eq!(untimed.advance(0, None, None), ASSUMED_INTERVAL);
-        assert_eq!(untimed.advance(100, None, None), ASSUMED_INTERVAL * 2);
-    }
-}
+mod tests;

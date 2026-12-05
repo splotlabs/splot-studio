@@ -6,8 +6,9 @@
 //! comparison, the notes, the bookmarks and the last quality measurement)
 //! and where it was saved. Format 3 adds the measurement. Format 7 adds
 //! the experiment. Format 8 adds the published file of an encode job.
-//! Format 9 adds structural quality policies and measurements. Older
-//! formats open with the data their versions support.
+//! Format 9 adds structural quality policies and measurements. Format 10
+//! adds external reference inputs. Older formats open with the data their
+//! versions support.
 //!
 //! A file to open is untrusted data. [`load`] only reads: it runs nothing,
 //! fetches nothing and writes nothing. It refuses a file that is too large,
@@ -41,7 +42,9 @@ use serde::de::{IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
-use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
+use studio_domain::compare::{
+    DescribeInput, EncodeProvenance, ExternalReference, Reference, ReferenceFormat, StreamInput,
+};
 use studio_domain::job::WirePath;
 use studio_domain::task::MAX_TASK_REPORT_BYTES;
 
@@ -53,7 +56,10 @@ use crate::metrics::SavedMetrics;
 use crate::publish::new_file;
 use crate::recovery::{self, RestoredView};
 
-/// The investigation file format this build writes. Format 2 adds the
+const PRE_REFERENCE_VERSION: u32 = 9;
+const EXTERNAL_REFERENCE_VERSION: u32 = 10;
+
+/// The newest investigation file format this build reads. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
 /// measurement. Format 4 adds decision bookmarks. Format 5 adds the details
 /// tab, the operating point and the film grain policy of each document, the
@@ -63,8 +69,9 @@ use crate::recovery::{self, RestoredView};
 /// Format 7 adds the experiment with its trials and results. Format 8 adds
 /// the published file of an encode job: its size, modification time,
 /// native identity and digest. Format 9 adds structural quality policies
-/// and measurements to Compare and experiments.
-pub const VERSION: u32 = 9;
+/// and measurements to Compare and experiments. Format 10 adds external
+/// reference inputs. Studio writes format 9 without those inputs.
+pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -253,7 +260,11 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: VERSION,
+        version: if view.has_external_reference() {
+            EXTERNAL_REFERENCE_VERSION
+        } else {
+            PRE_REFERENCE_VERSION
+        },
         app_version: env!("CARGO_PKG_VERSION").to_owned(),
         codec_revision,
         root: WirePath::from_path(root),
@@ -578,20 +589,14 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a published file in a format that has none",
         ));
     }
-    let structural = |metrics: &SavedMetrics| metrics.request.structural.is_some();
-    if version < 9
-        && (file.view.metrics.as_ref().is_some_and(structural)
-            || file.view.experiment.as_ref().is_some_and(|experiment| {
-                experiment.structural.is_some()
-                    || experiment
-                        .trials
-                        .iter()
-                        .filter_map(|trial| trial.metrics.as_ref())
-                        .any(structural)
-            }))
-    {
+    if version < PRE_REFERENCE_VERSION && file.view.has_structural_metrics() {
         return Err(FileError::Limit(
             "a structural quality metric in a format that has none",
+        ));
+    }
+    if version < EXTERNAL_REFERENCE_VERSION && file.view.has_external_reference() {
+        return Err(FileError::Limit(
+            "an external reference in a format that has none",
         ));
     }
     Ok(())
@@ -602,7 +607,7 @@ fn encode_jobs(view: &JournalView) -> impl Iterator<Item = &EncodeProvenance> {
     let compared = view.comparison.iter().flat_map(|saved| {
         let a = match &saved.setup.a {
             Reference::Stream(a) => Some(a),
-            Reference::EncodeSource => None,
+            Reference::EncodeSource | Reference::External(_) => None,
         };
         a.into_iter().chain([&saved.setup.b])
     });
@@ -677,10 +682,19 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         }
         check_target(target)?;
     }
+    // The same limit as a layout that the user enters to import a reference.
+    let layout_fits = |reference: &ExternalReference| match &reference.format {
+        ReferenceFormat::Raw(layout) => serde_json::to_vec(layout)
+            .is_ok_and(|json| json.len() <= crate::compare::MAX_LAYOUT_BYTES),
+        ReferenceFormat::Y4m => true,
+    };
+    if !view.external_references().all(layout_fits) {
+        return Err(FileError::Limit("a raw reference layout that is too long"));
+    }
     if let Some(saved) = &view.comparison {
         let streams = match &saved.setup.a {
             Reference::Stream(a) => vec![a, &saved.setup.b],
-            Reference::EncodeSource => vec![&saved.setup.b],
+            Reference::EncodeSource | Reference::External(_) => vec![&saved.setup.b],
         };
         for job in streams.iter().filter_map(|s| s.encode.as_deref()) {
             if job.requested.values.len() > MAX_OPTIONS || job.effective.len() > MAX_OPTIONS {
@@ -917,8 +931,10 @@ fn comparison_paths(saved: &mut SavedComparison) -> Vec<&mut WirePath> {
     }
     let mut paths = Vec::new();
     stream(&mut saved.setup.b, &mut paths);
-    if let Reference::Stream(a) = &mut saved.setup.a {
-        stream(a, &mut paths);
+    match &mut saved.setup.a {
+        Reference::Stream(a) => stream(a, &mut paths),
+        Reference::External(reference) => paths.push(&mut reference.path),
+        Reference::EncodeSource => {}
     }
     paths
 }
@@ -939,6 +955,7 @@ const fn input_path(input: &mut DescribeInput) -> &mut WirePath {
     match input {
         DescribeInput::Source { source } => &mut source.path,
         DescribeInput::Stream { path, .. } => path,
+        DescribeInput::Reference { reference } => &mut reference.path,
     }
 }
 

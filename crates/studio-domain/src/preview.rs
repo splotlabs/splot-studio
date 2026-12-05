@@ -225,6 +225,15 @@ pub enum PictureTarget {
         /// The source.
         source: SourceRef,
     },
+    /// Exact samples from an independently produced reference file.
+    Reference {
+        /// The local file and its explicit layout.
+        reference: Box<crate::compare::ExternalReference>,
+        /// The file metadata from the comparison pass.
+        fingerprint: SourceFingerprint,
+        /// The complete file digest from the comparison pass.
+        digest: Box<SourceDigest>,
+    },
     /// An AV2 stream opened in Analyze.
     Document {
         /// The ID of the open document.

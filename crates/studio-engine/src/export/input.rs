@@ -3,7 +3,7 @@
 
 //! Authenticated input and sequential decoding in display order.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::PathBuf;
 
@@ -45,20 +45,12 @@ pub(super) struct Output {
 impl<'a> Source<'a> {
     pub fn open(declared: &'a ExportSource) -> Result<Self, Stop> {
         let path = declared.path.to_path_buf().map_err(invalid)?;
-        let named = fs::metadata(&path).map_err(|_| changed())?;
-        if !named.is_file() {
-            return Err(invalid("Select a regular AV2 file."));
-        }
-        let file = crate::source::read_options()
-            .open(&path)
-            .map_err(|_| changed())?;
-        let actual = file.metadata().map_err(|_| changed())?;
-        if !actual.is_file()
-            || studio_domain::job::SourceFingerprint::of(&actual) != declared.fingerprint
-        {
-            return Err(changed());
-        }
-        let id = FileId::of_file(&file, &path).map_err(|_| changed())?;
+        let (file, _) = crate::source::open_accepted(&path, declared.fingerprint, |path| {
+            crate::source::read_options().open(path)
+        })
+        .map_err(accepted)?;
+        let id = FileId::of_file(&file, &path)
+            .map_err(|error| accepted(crate::source::accepted_error(error)))?;
         let source = Self {
             path,
             file,
@@ -70,8 +62,26 @@ impl<'a> Source<'a> {
     }
 
     pub fn check(&self) -> Result<(), Stop> {
-        crate::source::still_the_same(&self.path, &self.id, self.declared.fingerprint)
-            .map_err(|_| changed())
+        crate::source::still_the_same(&self.path, &self.id, self.declared.fingerprint).map_err(
+            |stop| match stop {
+                Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {
+                    Stop::Failed(failure)
+                }
+                _ => changed(),
+            },
+        )
+    }
+
+    /// The check after a read: a change wins over a stop, and a stop over a
+    /// source that cannot be inspected.
+    pub fn check_at_end(&self, cancelled: bool) -> Result<(), Stop> {
+        match self.check() {
+            Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
+                Err(Stop::Failed(failure))
+            }
+            _ if cancelled => Err(Stop::Cancelled),
+            checked => checked,
+        }
     }
 
     /// Decode the necessary prefix and verify the actual bytes from this handle.
@@ -107,8 +117,7 @@ impl<'a> Source<'a> {
         if hashed.finish() != self.declared.digest {
             return Err(changed());
         }
-        self.check()?;
-        check_cancelled(control)?;
+        self.check_at_end(control.cancelled())?;
         Ok(count)
     }
 }
@@ -247,6 +256,17 @@ fn ivf_base(header: IvfHeader) -> Result<Rational, Stop> {
     })
 }
 
+/// A file that is gone, replaced or another object is a change. Another
+/// error leaves the source unreadable.
+fn accepted(error: crate::source::Accepted) -> Stop {
+    match error {
+        crate::source::Accepted::Changed => changed(),
+        crate::source::Accepted::Unreadable(error) => {
+            invalid(format!("Cannot inspect the source. {error}"))
+        }
+    }
+}
+
 fn changed() -> Stop {
     Stop::failed(
         FailureCode::SourceChanged,
@@ -283,4 +303,68 @@ pub(super) fn decode_failed(error: &DecodeError) -> Stop {
         _ => FailureCode::InvalidSource,
     };
     Stop::failed(code, format!("Cannot decode the AV2 source. {error}"))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::{SourceFingerprint, WirePath};
+
+    use super::*;
+
+    fn code(result: Result<(), Stop>) -> Option<FailureCode> {
+        match result {
+            Err(Stop::Failed(failure)) => Some(failure.code),
+            _ => None,
+        }
+    }
+
+    /// A stat that the system refuses is not a change. A removed source is.
+    #[test]
+    fn a_refused_stat_leaves_the_source_unreadable() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder)?;
+        let path = folder.join("source.obu");
+        fs::write(&path, b"source")?;
+        let declared = ExportSource {
+            path: WirePath::from_path(&path),
+            fingerprint: SourceFingerprint::of(&fs::metadata(&path)?),
+            digest: SourceDigest {
+                sha256: String::new(),
+                bytes: 6,
+            },
+            framing: Framing::AnnexB,
+        };
+        let source = Source::open(&declared).map_err(|_| io::Error::other("Open the source."))?;
+        let search = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+        search(0o000)?;
+        // A privileged user searches the folder anyway.
+        let refused = fs::metadata(&path).is_err();
+        let opened = code(Source::open(&declared).map(|_| ()));
+        let checked = code(source.check());
+        let stopped = source.check_at_end(true);
+        search(0o700)?;
+        if refused {
+            assert_eq!(opened, Some(FailureCode::InvalidSource));
+            assert_eq!(checked, Some(FailureCode::InvalidSource));
+            // A stop wins over a source that cannot be inspected.
+            assert!(matches!(stopped, Err(Stop::Cancelled)), "{stopped:?}");
+        }
+        fs::remove_file(&path)?;
+        assert_eq!(code(source.check()), Some(FailureCode::SourceChanged));
+        // A change wins over a stop.
+        assert_eq!(
+            code(source.check_at_end(true)),
+            Some(FailureCode::SourceChanged)
+        );
+        assert_eq!(
+            code(Source::open(&declared).map(|_| ())),
+            Some(FailureCode::SourceChanged)
+        );
+        Ok(())
+    }
 }

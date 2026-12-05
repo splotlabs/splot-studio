@@ -87,7 +87,7 @@ pub enum Input {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Effect {
     /// Start a new inspect process and send this measurement under this ID.
-    Start(u64, Box<MetricRequest>),
+    Start(u64, Box<Command>),
     /// Send a command to the process of the measurement.
     Send(u64, Box<Command>),
     /// Let the process go.
@@ -467,7 +467,13 @@ impl Metrics {
             phase: Phase::Running,
             held: true,
         });
-        Ok(vec![Effect::Start(id, Box::new(request))])
+        Ok(vec![Effect::Start(
+            id,
+            Box::new(Command::CompareMeasure {
+                request: Box::new(request),
+                y4m_header_proof: session.a.y4m_header_proof,
+            }),
+        )])
     }
 
     /// Stops the running measurement.
@@ -539,10 +545,14 @@ impl Metrics {
     /// now. Its ended form stays kept for its identity, and comes back
     /// only after the files are read again with that identity.
     pub(crate) fn invalidate(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
-        if identity.is_none() || (self.measurement.is_none() && self.saved.is_none()) {
+        if identity.is_none() {
             return Vec::new();
         }
+        // A kept measurement of `identity` does not come back either.
         self.changed = identity.cloned();
+        if self.measurement.is_none() && self.saved.is_none() {
+            return Vec::new();
+        }
         self.measurement = None;
         if let Some(saved) = self.saved.take() {
             self.keep(saved);
