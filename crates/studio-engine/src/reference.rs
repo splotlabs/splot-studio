@@ -873,21 +873,19 @@ impl Reader {
             && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
         let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
             // A changed file can fail layout validation before its digest is complete.
-            io::copy(&mut buffer, &mut io::sink()).map(|_| ())
+            io::copy(&mut buffer, &mut io::sink())
         } else {
-            Ok(())
+            Ok(0)
         };
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
         let digest = hashed.finish();
-        source::still_verified(&path, &id, fingerprint, &file, stamp)
-            .map_err(|_| Error::Changed)?;
-        rest?;
-        if !header_refusal && expected.is_some_and(|(_, want)| *want != digest) {
-            return Err(Error::Changed);
-        }
-        let (domain, geometry, records, rate, frames) = parsed?;
+        let (domain, geometry, records, rate, frames) = settle(
+            source::still_verified(&path, &id, fingerprint, &file, stamp)
+                .map_err(|_| Error::Changed),
+            cancelled(),
+            rest,
+            header_refusal || expected.is_none_or(|(_, want)| *want == digest),
+            parsed,
+        )?;
         if digest.bytes != fingerprint.len {
             return Err(Error::Changed);
         }
@@ -1000,14 +998,14 @@ impl Reader {
         file.seek(SeekFrom::Start(0))?;
         let mut hashed = HashReader::new(Checked::new(file.take(len), cancelled));
         let read = io::copy(&mut hashed, &mut io::sink());
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
-        read?;
-        if hashed.finish_bytes() != (self.geometry.header_sha256, len) {
-            return Err(Error::Changed);
-        }
-        Ok(())
+        let found = hashed.finish_bytes();
+        settle(
+            self.unchanged(),
+            cancelled(),
+            read,
+            found == (self.geometry.header_sha256, len),
+            Ok(()),
+        )
     }
 
     /// Checks the byte range that authorizes a cached picture or sample.
@@ -1141,17 +1139,15 @@ impl Reader {
             Ok::<(), Error>(())
         })();
         let rest = io::copy(&mut group, &mut io::sink());
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
         let found = group.finish_bytes();
-        self.unchanged()?;
-        rest?;
         // Never keep record proofs from a group with different bytes.
-        if found != (hash, length) {
-            return Err(Error::Changed);
-        }
-        parsed?;
+        settle(
+            self.unchanged(),
+            cancelled(),
+            rest,
+            found == (hash, length),
+            parsed,
+        )?;
         if self.proof_pages.len() == PROOF_PAGES {
             self.proof_pages.pop_front();
         }
@@ -1219,16 +1215,14 @@ impl Reader {
         // A changed frame can fail parsing. Authenticate its complete bytes
         // before reporting a layout or sample error.
         let rest = io::copy(&mut hashed, &mut io::sink());
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
         let found = hashed.finish_bytes();
-        self.unchanged()?;
-        rest?;
-        if found != (record.digest, record.bytes) {
-            return Err(Error::Changed);
-        }
-        parsed
+        settle(
+            self.unchanged(),
+            cancelled(),
+            rest,
+            found == (record.digest, record.bytes),
+            parsed,
+        )
     }
 
     /// Checks every byte before a measurement or scan publishes trusted evidence.
@@ -1239,17 +1233,36 @@ impl Reader {
         let length = self.fingerprint.len;
         let mut hashed = HashReader::new(Checked::new(file.take(length), cancelled));
         let read = io::copy(&mut hashed, &mut io::sink());
-        if cancelled() {
-            return Err(Error::Cancelled);
-        }
         let digest = hashed.finish();
-        self.unchanged()?;
-        read?;
-        if digest != self.digest {
-            return Err(Error::Changed);
-        }
-        Ok(())
+        settle(
+            self.unchanged(),
+            cancelled(),
+            read,
+            digest == self.digest,
+            Ok(()),
+        )
     }
+}
+
+/// Ends every hashed reference read in one order. A changed file wins over
+/// a stop, a stop over a read error, and different bytes over the parse
+/// result, because a changed file can fail to parse.
+fn settle<T>(
+    unchanged: Result<(), Error>,
+    cancelled: bool,
+    read: io::Result<u64>,
+    same_bytes: bool,
+    parsed: Result<T, Error>,
+) -> Result<T, Error> {
+    unchanged?;
+    if cancelled {
+        return Err(Error::Cancelled);
+    }
+    read?;
+    if !same_bytes {
+        return Err(Error::Changed);
+    }
+    parsed
 }
 
 // Model a write that the operating system did not report. Keep the original record digests.
@@ -2009,6 +2022,74 @@ mod tests {
                 Err(Error::Changed)
             ));
         }
+        Ok(())
+    }
+
+    // Windows denies the replacement while the verified handle is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_a_read_does_not_hide_a_replaced_file() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let spare = directory.path().join("spare");
+        // Replace the file at stop check `at`, and stop from that check on.
+        let replace_at = |path: &Path, at: u32| {
+            let path = path.to_path_buf();
+            let spare = spare.clone();
+            let calls = Cell::new(0);
+            move || {
+                calls.set(calls.get() + 1);
+                if calls.get() == at {
+                    assert!(std::fs::copy(&path, &spare).is_ok());
+                    assert!(std::fs::rename(&spare, &path).is_ok());
+                }
+                calls.get() >= at
+            }
+        };
+
+        let raw = directory.path().join("grouped.yuv");
+        let mut layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        layout.frames = MAX_RECORD_GROUPS + 1;
+        std::fs::write(
+            &raw,
+            vec![0; usize::try_from(layout.frames * layout.frame_bytes)?],
+        )?;
+        let raw = ExternalReference {
+            path: WirePath::from_path(&raw),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        };
+        let raw_path = raw.path.to_path_buf()?;
+        let open = |reference: &ExternalReference| {
+            Reader::open(reference, None, &|| false, &mut |_, _| {})
+        };
+        // The index read after the two entry checks.
+        let index = Reader::open(&raw, None, &replace_at(&raw_path, 3), &mut |_, _| {});
+        assert!(matches!(index, Err(Error::Changed)));
+        // A coarse group read after the entry check.
+        let group = open(&raw)?.read_at(0, &replace_at(&raw_path, 2));
+        assert!(matches!(group, Err(Error::Changed)));
+        // A record read from a proof page after the entry check.
+        let mut reader = open(&raw)?;
+        reader.read_at(0, &|| false)?;
+        let record = reader.read_at(1, &replace_at(&raw_path, 2));
+        assert!(matches!(record, Err(Error::Changed)));
+        let contents = open(&raw)?.verify_contents(&replace_at(&raw_path, 1));
+        assert!(matches!(contents, Err(Error::Changed)));
+
+        let y4m = directory.path().join("reference.y4m");
+        std::fs::write(
+            &y4m,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let y4m = ExternalReference {
+            path: WirePath::from_path(&y4m),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        // The header check after the entry check.
+        let header = open(&y4m)?.resume(&replace_at(&y4m.path.to_path_buf()?, 2));
+        assert!(matches!(header, Err(Error::Changed)));
         Ok(())
     }
 
