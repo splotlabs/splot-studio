@@ -1894,6 +1894,23 @@ mod tests {
         let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
         let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
         let expected = Some((facts.fingerprint, digest));
+        // A hash of the file would find this digest different and give Changed.
+        let other = SourceDigest {
+            sha256: "00".repeat(32),
+            bytes: 16,
+        };
+        let refused = |layout: RawReferenceLayout| {
+            let invalid = ExternalReference {
+                format: ReferenceFormat::Raw(layout),
+                ..reference.clone()
+            };
+            Reader::open(
+                &invalid,
+                Some((facts.fingerprint, &other)),
+                &|| false,
+                &mut |_, _| {},
+            )
+        };
         for invalid in [
             RawReferenceLayout {
                 endianness: ReferenceEndianness::Big,
@@ -1904,26 +1921,21 @@ mod tests {
                 ..layout.clone()
             },
             RawReferenceLayout {
-                frames: 1,
+                frames: u64::MAX,
                 ..layout.clone()
             },
-            RawReferenceLayout {
-                frames: u64::MAX,
-                ..layout
-            },
         ] {
-            let invalid = ExternalReference {
-                format: ReferenceFormat::Raw(invalid),
-                ..reference.clone()
-            };
-            let checks = Cell::new(0);
-            let cancelled = || {
-                checks.set(checks.get() + 1);
-                checks.get() >= 3
-            };
-            let result = Reader::open(&invalid, expected, &cancelled, &mut |_, _| {});
-            assert!(matches!(result, Err(Error::Layout(_))));
+            assert!(matches!(refused(invalid), Err(Error::Layout(_))));
         }
+        // A valid descriptor for another length is refused after the open, before a hash.
+        let shorter = RawReferenceLayout {
+            frames: 1,
+            ..layout
+        };
+        assert!(matches!(
+            refused(shorter),
+            Err(Error::Layout(message)) if message.starts_with("The file length does not match")
+        ));
 
         // A sample error can still be evidence of changed contents.
         let modified = std::fs::metadata(&path)?.modified()?;

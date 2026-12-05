@@ -580,6 +580,50 @@ fn raw_export_includes_a_layout_compare_can_import() -> TestResult {
     Ok(())
 }
 
+/// A raw export of non-square samples has no layout for Compare: the layout
+/// states only progressive square samples. Studio refuses to encode such a
+/// source, so the codec encoder writes the stream.
+#[test]
+fn raw_export_of_non_square_samples_has_no_compare_layout() -> TestResult {
+    use splot_encode::{Config, Encoder, SourceFrame};
+    use studio_domain::settings::OutputKind;
+    use studio_engine::output::PacketSink;
+
+    let dir = tempfile::tempdir()?;
+    for (name, aspect, layout) in [("square", (1, 1), true), ("anamorphic", (8, 9), false)] {
+        let mut config = Config::new(16, 16);
+        config.content.sample_aspect_ratio = Some(aspect);
+        let mut encoder = Encoder::new(config.clone())?;
+        let source = dir.path().join(format!("{name}.obu"));
+        let mut sink = PacketSink::new(OutputKind::Av2AnnexB, fs::File::create(&source)?, &config)?;
+        for frame in 0..2 {
+            let planes = [vec![128; 256], vec![128; 64], vec![128; 64]];
+            encoder.send_frame(SourceFrame::new(&config, frame, planes)?)?;
+            while let Some(packet) = encoder.receive_packet()? {
+                sink.write(&packet)?;
+            }
+        }
+        encoder.flush()?;
+        while let Some(packet) = encoder.receive_packet()? {
+            sink.write(&packet)?;
+        }
+        sink.finish()?.sync_all()?;
+
+        let samples = dir.path().join(format!("{name}.yuv"));
+        let description = dir.path().join(format!("{name}.json"));
+        let export = request(
+            &source,
+            8,
+            ChromaLayout::Yuv420,
+            raw(&samples, &description),
+        )?;
+        done(&run(export)?, 2, 2);
+        let report: serde_json::Value = serde_json::from_reader(fs::File::open(description)?)?;
+        assert_eq!(report.get("compare_layout").is_some(), layout, "{name}");
+    }
+    Ok(())
+}
+
 fn read_exported_reference_sample(
     reference: studio_domain::compare::ExternalReference,
     fingerprint: studio_domain::job::SourceFingerprint,
