@@ -1225,9 +1225,18 @@ fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
             .is_some_and(|(_, error)| error.contains("Side B"))
     );
 
-    let [a, b] = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
+    let _ = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
     assert!(compare.replacing_b());
     assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    // Stop Import in the open setup stops the B read and keeps the draft.
+    assert_eq!(compare.cancel_reference(), [Effect::Stop]);
+    assert!(!compare.reading());
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    assert_eq!(
+        compare.notice(),
+        Some("You stopped the read of the new side B.")
+    );
+    let [a, b] = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
     compare.event(a, facts(500, 5, "aa"));
     let confirmation = compare.event(b, facts(600, 5, "ee"));
     let [Effect::Read(sent)] = confirmation.as_slice() else {

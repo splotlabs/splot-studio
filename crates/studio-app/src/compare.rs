@@ -537,6 +537,10 @@ impl Compare {
     }
 
     pub(crate) fn cancel_reference(&mut self) -> Vec<Effect> {
+        // The B read is not the import of the open draft. The draft stays for its own Import.
+        if self.replacing_b() {
+            return self.stop_check();
+        }
         let effects = if self.importing_reference() {
             let effects = self.stop_check();
             // The form closes. Keep its stop message in the workspace.
