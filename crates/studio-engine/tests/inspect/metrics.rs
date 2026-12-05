@@ -46,9 +46,17 @@ pub(super) fn measure_with_proof(
     y4m_header_proof: Option<[u8; 32]>,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
     let (id, mut rows, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
-    // The end can discard rows of pages sent before it found a changed file.
-    rows.truncate(usize::try_from(measured)?);
-    assert_eq!(rows.len() as u64, measured);
+    // Only a changed file discards rows of pages sent before the end.
+    if matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ) {
+        rows.truncate(usize::try_from(measured)?);
+    }
+    assert_eq!(rows.len() as u64, measured, "{end:?}");
     Ok((id, rows, end))
 }
 

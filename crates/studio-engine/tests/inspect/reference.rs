@@ -998,6 +998,11 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
             message: "Set frame_bytes to the sum of the stored plane sizes.".into(),
         }
     );
+    // Every answer of the next request has its own id, so a late page of
+    // the request above cannot come before it.
+    let (_, pages, measured, _) =
+        super::super::metrics::measure_emitted(&mut inspect, &request, None)?;
+    assert_eq!((pages, measured), (Vec::new(), 0));
     Ok(())
 }
 
@@ -1118,21 +1123,36 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
         x: 0,
         y: 0,
     };
-    let mut warm = Inspect::spawn_mode("preview")?;
-    let mut rendered = Inspect::spawn_mode("preview")?;
-    // Repeat the requests to exercise rendered pictures and held samples from the caches.
-    for _ in 0..2 {
-        let (answer, pixels) = preview_request(&mut warm, |generation| Command::ComparePictures {
+    let pair = |preview: &mut Inspect, row: &[PairedOutput; 2]| {
+        preview_request(preview, |generation| Command::ComparePictures {
             generation,
-            a: Some(old_row[0].clone()),
-            b: Some(old_row[1].clone()),
+            a: Some(row[0].clone()),
+            b: Some(row[1].clone()),
             grain: GRAIN,
             surface: PictureSurface::Y,
             content: PairContent::Sides,
             view: PictureView::Native { x: 0, y: 0 },
             size: PictureBox::clamped(1, 1),
-        })?;
-        assert!(matches!(answer.body, Event::ComparePictures { .. }));
+        })
+    };
+    let frames = |event: &Event| match event {
+        Event::ComparePictures { pictures } => Some((
+            pictures.a.as_ref().map(|picture| picture.frame),
+            pictures.b.as_ref().map(|picture| picture.frame),
+        )),
+        _ => None,
+    };
+    let mut warm = Inspect::spawn_mode("preview")?;
+    let mut rendered = Inspect::spawn_mode("preview")?;
+    // Repeat the requests to exercise rendered pictures and held samples from the caches.
+    for _ in 0..2 {
+        let (answer, pixels) = pair(&mut warm, &old_row)?;
+        assert_eq!(
+            frames(&answer.body),
+            Some((Some(old_row[0].ordinal), Some(old_row[1].ordinal))),
+            "{:?}",
+            answer.body
+        );
         assert_eq!(pixels.ok_or("Read the paired planes.")?, [16; 6]);
         assert_sample(&sample(&mut warm, &old_row, point)?, point, 16);
         limited_rgb(&mut rendered, &old_row[0])?;
@@ -1174,6 +1194,20 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     assert_sample_refused(&answer.body, PictureFailure::SourceChanged);
     assert!(pixels.is_none());
     limited_rgb(&mut rendered, &outputs(&new, 0)?[0])?;
+
+    // The warmed pair request ends as a whole, and the new pair renders.
+    let (answer, pixels) = pair(&mut warm, &old_row)?;
+    assert_sample_refused(&answer.body, PictureFailure::SourceChanged);
+    assert!(pixels.is_none());
+    let new_row = outputs(&new, 0)?;
+    let (answer, pixels) = pair(&mut warm, &new_row)?;
+    assert_eq!(
+        frames(&answer.body),
+        Some((Some(new_row[0].ordinal), Some(new_row[1].ordinal))),
+        "{:?}",
+        answer.body
+    );
+    assert!(pixels.is_some());
     Ok(())
 }
 
@@ -1333,7 +1367,9 @@ fn mixed_grain_outputs_require_matching_policies_only_on_signaled_pictures() -> 
 
         request.identity.grain = opposite;
         let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert_eq!(rows.len(), 4);
+        // The four grain-free pairs before the signaled picture, in order.
+        let ordinals: Vec<_> = rows.iter().map(|row| (row.a, row.b)).collect();
+        assert_eq!(ordinals, [(0, 0), (1, 1), (2, 2), (3, 3)]);
         assert!(rows.iter().all(|row| row.sse == [0; 3]));
         assert!(matches!(
             end,
