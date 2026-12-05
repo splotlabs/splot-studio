@@ -88,8 +88,7 @@ pub(crate) fn run(request: &ExportRequest, control: &dyn ExportControl) -> Resul
     progress.exported = selected_count;
     progress.bytes_written = verified.iter().map(|artifact| artifact.bytes).sum();
     control.progress(progress);
-    source.check()?;
-    check_cancelled(control)?;
+    source.check_at_end(control.cancelled())?;
     control.claim_publish(progress.exported)?;
     // Publication permission can wait on the application journal.
     source.check()?;

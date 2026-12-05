@@ -139,9 +139,12 @@ impl ResultPictures {
             source::still_verified(&path, &id, fingerprint, &file, stamp)
                 .map_err(Stopped::from_stop)?;
             let header =
-                verify_document_bytes(reader, digest, digest.bytes < fingerprint.len, context)?;
-            source::still_verified(&path, &id, fingerprint, &file, stamp)
-                .map_err(Stopped::from_stop)?;
+                verify_document_bytes(reader, digest, digest.bytes < fingerprint.len, context);
+            let header = changed_first(
+                header,
+                source::still_verified(&path, &id, fingerprint, &file, stamp)
+                    .map_err(Stopped::from_stop),
+            )?;
             if header.is_some_and(|header| header.fourcc != *b"AV02") {
                 return Err(Stopped::unavailable(
                     PictureFailure::Unsupported,
@@ -200,18 +203,37 @@ impl ResultPictures {
         }
     }
 
+    /// A single picture answers a changed output as unreadable, so the next
+    /// request opens it again.
     pub fn check(&self) -> Outcome<()> {
+        self.check_as(PictureFailure::Unreadable)
+    }
+
+    /// The end of a pair row answers a changed or removed output as a change.
+    pub fn check_row(&self) -> Outcome<()> {
+        self.check_as(PictureFailure::SourceChanged)
+    }
+
+    /// Only a missing path or another fingerprint is a change of an output
+    /// that is not a document. Another stat error is unreadable.
+    fn check_as(&self, change: PictureFailure) -> Outcome<()> {
         if let Some((id, stamp)) = &self.document_id {
             return source::still_verified(&self.path, id, self.fingerprint, &self.file, *stamp)
                 .map_err(Stopped::from_stop);
         }
-        let now = std::fs::metadata(&self.path)
-            .map(|m| SourceFingerprint::of(&m))
-            .map_err(|e| unreadable(format!("the output is gone: {e}")))?;
-        if now == self.fingerprint {
-            Ok(())
-        } else {
-            Err(unreadable("the output file changed; open it again"))
+        match std::fs::metadata(&self.path).map_err(source::accepted_error) {
+            Ok(now) if SourceFingerprint::of(&now) == self.fingerprint => Ok(()),
+            Ok(_) => Err(Stopped::unavailable(
+                change,
+                "the output file changed; open it again",
+            )),
+            Err(source::Accepted::Changed) => Err(Stopped::unavailable(
+                change,
+                "the output is gone; open it again",
+            )),
+            Err(source::Accepted::Unreadable(error)) => {
+                Err(unreadable(format!("Cannot inspect the output. {error}")))
+            }
         }
     }
 
@@ -594,6 +616,16 @@ struct Damage {
 
 type Index = (Vec<Unit>, Option<Damage>, Option<(u32, u32)>);
 
+/// A change found after a read wins over the result of the read. Then the
+/// read result, with its stop, wins over a file that cannot be inspected.
+fn changed_first<T>(read: Outcome<T>, after: Outcome<()>) -> Outcome<T> {
+    if let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) = after {
+        return Err(changed);
+    }
+    let read = read?;
+    after.map(|()| read)
+}
+
 fn verify_document_bytes(
     file: File,
     digest: &SourceDigest,
@@ -753,6 +785,25 @@ mod tests {
 
     use super::*;
     use crate::output::PacketSink;
+
+    #[test]
+    fn a_change_after_a_read_wins_then_a_stop_then_an_unreadable_file() {
+        let refused = || Err::<(), _>(unreadable("Cannot inspect the file."));
+        let failed_read = Err::<(), _>(unreadable("Cannot verify the document bytes."));
+        assert!(matches!(
+            changed_first(failed_read, Err(changed())),
+            Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+        ));
+        assert!(matches!(
+            changed_first::<()>(Err(Stopped::Superseded), refused()),
+            Err(Stopped::Superseded)
+        ));
+        assert!(matches!(
+            changed_first(Ok(()), refused()),
+            Err(Stopped::Unavailable(PictureFailure::Unreadable, message))
+                if message == "Cannot inspect the file."
+        ));
+    }
 
     /// Nine 16x16 frames with key frames every four, in both formats; the
     /// key frames the encoder reports.

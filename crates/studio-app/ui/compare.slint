@@ -94,8 +94,8 @@ export global Comparison {
     in property <string> stop-description;
     // An import takes the focus to its stop control, as the Import button had it.
     in property <bool> stop-takes-focus;
-    // A running read replaces the accepted pair only when it succeeds.
-    in property <bool> pair-locked;
+    // The reference setup waits until the running read ends.
+    in property <bool> setup-locked;
     in property <string> reference-name;
     in property <string> reference-error;
     in property <string> reference-example;
@@ -332,7 +332,7 @@ component Section inherits PanelCard {
 component ReferenceSetup inherits Section {
     title: "Reference setup";
     status: Comparison.reference-awaits-b ? "Choose the AV2 file for side B to start the import." : "";
-    private property <bool> editable: !Comparison.reference-awaits-b && !Comparison.pair-locked;
+    private property <bool> editable: !Comparison.reference-awaits-b && !Comparison.setup-locked;
     private property <int> format-index;
     private property <int> grain-index;
     private property <string> layout;
@@ -451,16 +451,18 @@ component ReferenceSetup inherits Section {
         // stays on it when a read starts or ends.
         ActionButton {
             property <bool> stops: Comparison.stop-label != "";
+            // An import moves the focus from the Import button, which it
+            // disables. It can start while another read runs.
+            property <bool> takes-focus: self.stops && Comparison.stop-takes-focus;
             text: self.stops ? Comparison.stop-label : "Cancel";
             description: self.stops ? Comparison.stop-description : "Close the reference setup.";
             init => {
-                if self.stops && Comparison.stop-takes-focus {
+                if self.takes-focus {
                     self.focus();
                 }
             }
-            // The import moves the focus from the Import button, which it disables.
-            changed stops => {
-                if self.stops && Comparison.stop-takes-focus {
+            changed takes-focus => {
+                if self.takes-focus {
                     self.focus();
                 }
             }
@@ -489,7 +491,7 @@ component ReferenceSetup inherits Section {
 
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
-    property <bool> busy: Comparison.state == CompareState.reading || Comparison.pair-locked;
+    property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
     property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
         && Comparison.state == CompareState.ready && ComparePictures.available;

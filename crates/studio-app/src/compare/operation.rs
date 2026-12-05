@@ -28,6 +28,21 @@ pub enum OperationKind {
 }
 
 impl OperationKind {
+    /// Whether the reference setup waits until the read ends. An import
+    /// over a new pair that is not read yet would lose its side A when the
+    /// import fails.
+    #[must_use]
+    pub const fn locks_reference_setup(self) -> bool {
+        self.replaces_accepted() || matches!(self, Self::NewPair)
+    }
+
+    /// Whether Studio starts the read without an action of the user. Such a
+    /// read keeps the end message of the read that the user started.
+    #[must_use]
+    pub const fn automatic(self) -> bool {
+        matches!(self, Self::Restore)
+    }
+
     /// Whether the read replaces the accepted pair only when it succeeds.
     /// Inputs that change the pair wait until it ends.
     #[must_use]
@@ -362,7 +377,7 @@ pub(super) struct Operation {
     pub(super) kind: OperationKind,
     pub(super) setup: ComparisonSetup,
     pub(super) rounds: Rounds,
-    /// The picture views found a changed file while a check ran. The check
+    /// The picture views found a changed file while the read ran. The read
     /// may have read the files before that change.
     pub(super) change_reported: bool,
 }

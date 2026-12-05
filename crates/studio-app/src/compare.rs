@@ -369,11 +369,16 @@ impl Compare {
     /// unless a file changed. A pair that failed is read again at the stream
     /// default. A pair that is read now stays as it is.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
-        let (mut effects, replaced) = if self.locked() {
-            let effects = self.stop(StopCause::Replaced);
-            (effects, self.outcome.take())
+        // The end message of the replaced read itself. The outcome can be
+        // older: an import keeps the end message of the check it replaced.
+        let replaced = self
+            .running()
+            .filter(|_| self.locked())
+            .map(|running| running.replaced());
+        let mut effects = if replaced.is_some() {
+            self.stop(StopCause::Replaced)
         } else {
-            (Vec::new(), None)
+            Vec::new()
         };
         let shown = self.status().setup().is_some_and(|setup| {
             setup.a == Reference::EncodeSource && setup.b.same_stream(&result)
@@ -384,8 +389,11 @@ impl Compare {
             Some(Pair::Ready(_) | Pair::Saved(_)) | None if shown => Vec::new(),
             _ => self.start(ComparisonSetup::new(Reference::EncodeSource, result)),
         });
-        // The next read keeps the reason why the replaced read ended.
-        if replaced.is_some() {
+        // The next read keeps the reason why the replaced read ended, unless
+        // the reference setup still shows it.
+        if replaced.is_some()
+            && self.reference_draft().map(|(_, error)| error) != replaced.as_deref()
+        {
             self.outcome = replaced;
         }
         effects
@@ -443,7 +451,11 @@ impl Compare {
         grain: GrainPolicy,
         layout: &str,
     ) -> Vec<Effect> {
-        let Some(path) = self.reference_path.clone().filter(|_| !self.locked()) else {
+        let setup_locked = self
+            .running
+            .as_ref()
+            .is_some_and(|operation| operation.kind.locks_reference_setup());
+        let Some(path) = self.reference_path.clone().filter(|_| !setup_locked) else {
             return Vec::new();
         };
         let format = if raw {
@@ -608,13 +620,16 @@ impl Compare {
 
     /// Starts a read of `kind`. A read that ran before is let go. A check
     /// that a change of the pair replaces says so: a new pair replaces
-    /// the pair that it checked.
+    /// the pair that it checked. A read that Studio starts by itself keeps
+    /// the end message of the read before it.
     fn begin(&mut self, kind: OperationKind, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
-        self.outcome = self
-            .running()
-            .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
-            .map(|running| running.replaced());
+        if !kind.automatic() {
+            self.outcome = self
+                .running()
+                .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
+                .map(|running| running.replaced());
+        }
         let requests = self.request_ids();
         let reads = Operation::first_reads(kind);
         let describes: Result<Vec<_>, _> = [Side::A, Side::B]
@@ -666,6 +681,11 @@ impl Compare {
         for setup in accepted.into_iter().chain(running) {
             edit(setup);
             self.dirty = true;
+        }
+        // The accepted identity follows the policy. Its files stay the same.
+        if let (Some(expected), Some(pair)) = (&mut self.expected, &self.pair) {
+            expected.grain = pair.setup().grain;
+            expected.basis = pair.setup().basis;
         }
     }
 
@@ -760,13 +780,12 @@ impl Compare {
     }
 
     /// The picture views found that a file of the accepted pair changed
-    /// after Studio read it. Only a check reads the files of the accepted
-    /// pair: its facts may come from a read before the change. A read that
-    /// replaces the accepted pair relies on its own rounds of reads.
+    /// after Studio read it. The facts of the running read may come from a
+    /// read before the change. Only a check refuses on it: a read that
+    /// replaces the accepted pair relies on its own rounds of reads, but it
+    /// does not confirm the accepted files.
     pub(crate) fn change_found(&mut self) {
-        if let Some(operation) = &mut self.running
-            && operation.kind == OperationKind::Check
-        {
+        if let Some(operation) = &mut self.running {
             operation.change_reported = true;
         }
     }
@@ -964,7 +983,9 @@ impl Compare {
         let identity = session.identity();
         self.notice = job_notice;
         self.notice_is_check = false;
-        self.outcome = None;
+        if !operation.kind.automatic() {
+            self.outcome = None;
+        }
         if operation.kind == OperationKind::Import {
             self.set_reference_draft(None);
         }
@@ -980,10 +1001,24 @@ impl Compare {
                     .into(),
             );
         }
+        // A replacement that found the accepted files as they were confirms
+        // them, as a check does. The policy of the pair is not about files.
+        let confirmed = operation.kind.replaces_accepted()
+            && !operation.change_reported
+            && identity
+                .as_ref()
+                .zip(self.expected.as_ref())
+                .is_some_and(|(new, old)| {
+                    (&new.codec_revision, &new.a, &new.b) == (&old.codec_revision, &old.a, &old.b)
+                });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
         self.dirty = true;
-        vec![Effect::Stop]
+        if confirmed {
+            vec![Effect::Stop, Effect::Checked]
+        } else {
+            vec![Effect::Stop]
+        }
     }
 
     /// Ends the check of the accepted session once both sides are read again.

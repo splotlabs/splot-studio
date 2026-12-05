@@ -129,9 +129,17 @@ fn confirm(compare: &mut Compare, effects: &[Effect], a: Event) -> Vec<Effect> {
     let [Effect::Read(sent)] = effects else {
         unreachable!("{effects:?}");
     };
-    let [(request, _)] = sent.as_slice() else {
+    let [(request, input)] = sent.as_slice() else {
         unreachable!("{sent:?}");
     };
+    let side_a = compare
+        .running()
+        .map(|running| running.setup.describe(Side::A));
+    assert_eq!(
+        side_a,
+        Some(Ok(input.clone())),
+        "the request describes side A"
+    );
     compare.event(*request, a)
 }
 
@@ -1145,18 +1153,38 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
         assert!(!restored.reading());
         assert!(matches!(restored.status(), Status::Reading(_)));
         assert_eq!(restored.saved(), saved);
+        // The end message of the change: a side B read has an outcome, an
+        // import has the error of its setup.
+        let ended = |compare: &Compare| {
+            let error = compare.reference_draft().map(|(_, error)| error.to_owned());
+            (compare.outcome().map(str::to_owned), error)
+        };
+        let message = ended(&restored);
+        assert!(if replace_b {
+            message.0.is_some()
+        } else {
+            message.1.as_deref().is_some_and(|e| !e.is_empty())
+        });
         // The worker of the interrupted restore has stopped.
         assert_eq!(restored.event(restore_a, facts(500, 5, "aa")), []);
-        // Studio reads the restored pair again.
+        // Studio reads the restored pair again. The end message of the
+        // change stays until the user acts.
         let [a, b] = requests(&restored.read_saved());
+        assert_eq!(ended(&restored), message);
         restored.event(a, facts(500, 5, "aa"));
         assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+        // The retry made the pair ready. A failed restore would also keep it.
+        assert_eq!(
+            ready(&restored).identity(),
+            saved.as_ref().and_then(|saved| saved.identity.clone())
+        );
         assert_eq!(restored.saved(), saved);
+        assert_eq!(ended(&restored), message);
     }
 }
 
 /// A pair of an imported Y4M reference and `old.obu` that Studio accepted.
-fn imported_reference_pair() -> Compare {
+pub(crate) fn imported_reference_pair() -> Compare {
     let mut compare = Compare::default();
     compare.pick(Side::B, stream("old.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
@@ -1168,6 +1196,84 @@ fn imported_reference_pair() -> Compare {
     };
     compare.event(sent[0].0, facts(500, 5, "aa"));
     compare
+}
+
+/// Imports the reference of `imported_reference_pair` again and reads the
+/// same files. `report` is a change report of the picture views during the
+/// read. Gives the effects of the end of the import.
+pub(crate) fn import_again(compare: &mut Compare, report: bool) -> Vec<Effect> {
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "aa"));
+    let second = compare.event(b, facts(600, 5, "bb"));
+    if report {
+        compare.change_found();
+    }
+    confirm(compare, &second, facts(500, 5, "aa"))
+}
+
+/// A replacement that finds the accepted files as they were read confirms
+/// them, as a check does, also after a policy edit. A change report during
+/// the read can come after the read of the changed file, so the
+/// replacement does not confirm then.
+#[test]
+fn a_replacement_with_the_same_files_confirms_the_accepted_pair() {
+    for (report, edited) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut compare = imported_reference_pair();
+        if edited {
+            compare.set_grain(GrainPolicy::Apply);
+            compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+        }
+        let saved = compare.saved();
+        let confirmed: &[Effect] = if report {
+            &[Effect::Stop]
+        } else {
+            &[Effect::Stop, Effect::Checked]
+        };
+        assert_eq!(import_again(&mut compare, report), confirmed);
+        assert_eq!(compare.saved(), saved);
+        assert_eq!(compare.reference_draft(), None);
+        let [a, b] = requests(&compare.pick(Side::B, stream("old.obu", None)));
+        compare.event(a, facts(500, 5, "aa"));
+        let second = compare.event(b, facts(600, 5, "bb"));
+        if report {
+            compare.change_found();
+        }
+        assert_eq!(
+            confirm(&mut compare, &second, facts(500, 5, "aa")),
+            confirmed
+        );
+        // A new side B starts with the default policy. The files stay.
+        let files = |saved: Option<SavedComparison>| {
+            saved
+                .and_then(|saved| saved.identity)
+                .map(|identity| (identity.codec_revision, identity.a, identity.b))
+        };
+        assert_eq!(files(compare.saved()), files(saved));
+    }
+}
+
+/// A policy edit while a saved pair waits for its read changes no file.
+/// The journal records the policy in the identity too, and the read of the
+/// same files says nothing about a change.
+#[test]
+fn a_policy_edit_before_a_restore_is_not_a_changed_file() {
+    let mut restored = Compare::restored(imported_reference_pair().saved());
+    restored.set_grain(GrainPolicy::Apply);
+    restored.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
+    let recorded = restored.saved();
+    assert!(
+        recorded.as_ref().is_some_and(|saved| saved
+            .identity
+            .as_ref()
+            .is_some_and(|identity| identity.grain == saved.setup.grain
+                && identity.basis == saved.setup.basis))
+    );
+    let [a, b] = requests(&restored.read_saved());
+    restored.event(a, facts(500, 5, "aa"));
+    assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+    assert_eq!(restored.notice(), None);
+    assert_eq!(restored.saved(), recorded);
 }
 
 #[test]
@@ -1213,18 +1319,22 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     );
 
     // The same for a new side B: the report may be about the side B that
-    // the read discards. Side A is read again in the second round.
+    // the read discards. Side A is read again in the second round. Each
+    // case starts from the original side B.
     for signal in [true, false] {
+        let mut compare = imported_reference_pair();
+        let original = compare.saved().and_then(|original| original.identity);
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
-        compare.event(a, facts(500, 5, "cc"));
+        compare.event(a, facts(500, 5, "aa"));
         let second = compare.event(b, facts(600, 5, "dd"));
         if signal {
             compare.change_found();
         }
         assert_eq!(
-            confirm(&mut compare, &second, facts(500, 5, "cc")),
+            confirm(&mut compare, &second, facts(500, 5, "aa")),
             [Effect::Stop]
         );
+        assert_eq!(compare.outcome(), None);
         let replaced = compare.saved().and_then(|replaced| replaced.identity);
         assert!(replaced.as_ref().is_some_and(|replaced| {
             replaced.b.input
@@ -1238,7 +1348,7 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
                     .as_ref()
                     .map(|digest| digest.sha256.as_str())
                     == Some("dd".repeat(32).as_str())
-                && Some(&replaced.a) == imported.as_ref().map(|imported| &imported.a)
+                && Some(&replaced.a) == original.as_ref().map(|original| &original.a)
         }));
     }
 }
@@ -1283,6 +1393,15 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
         assert!(!compare.reading());
         assert_eq!(compare.outcome(), Some(notice));
         assert_eq!(compare.saved(), saved);
+        // Jobs shows the kept pair and why the read of the new side B ended.
+        let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
+        assert!(
+            line.as_ref().is_some_and(|line| line.state == "Completed"
+                && line.name == "reference.y4m and old.obu"
+                && line.detail.starts_with("Read ")
+                && line.detail.ends_with(&format!(" {notice}"))),
+            "{line:?}"
+        );
         assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
     }
     // Side A keeps its digest, but its second read does not match its first.
@@ -2050,4 +2169,63 @@ fn an_import_waits_for_an_operating_point_read_of_a_stream_pair() {
     assert_eq!(ready(&compare), &accepted);
     assert_eq!(compare.saved(), saved);
     assert_eq!(compare.reference_draft(), Some((&draft, "")));
+}
+
+/// An import waits while a new pair is read: a failed import would lose the
+/// side A that the user picked.
+#[test]
+fn an_import_waits_for_the_read_of_a_new_pair() {
+    let mut compare = Compare::default();
+    compare.pick(Side::A, stream("left.ivf", None));
+    let draft = WirePath::Utf8("/media/reference.y4m".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
+    assert_eq!(compare.import_reference(false, GrainPolicy::Skip, ""), []);
+    assert_eq!(compare.kind(), Some(OperationKind::NewPair));
+    assert_eq!(compare.reference_draft(), Some((&draft, "")));
+    compare.event(a, facts(500, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    let accepted = ready(&compare).clone();
+    // After the read, the import starts. A failed import keeps the new pair.
+    let [_, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert_eq!(compare.kind(), Some(OperationKind::Import));
+    assert_eq!(compare.interrupted("The worker exited."), [Effect::Stop]);
+    assert_eq!(ready(&compare), &accepted);
+}
+
+/// Compare with Source of another result replaces an import that replaced
+/// a check. The new pair shows why the import ended, and nothing about the
+/// check of the earlier pair. The same result keeps the setup, which says
+/// why the import ended.
+#[test]
+fn compare_with_source_over_an_import_names_the_import() {
+    for other in [true, false] {
+        let mut compare = Compare::default();
+        let result = stream("clip.ivf", Some(job(5, 700)));
+        let [a, b] = requests(&compare.pair_encode(result.clone()));
+        compare.event(a, facts(9_000, 5, "aa"));
+        compare.event(b, facts(700, 5, "bb"));
+        let _ = requests(&compare.pair_encode(result.clone()));
+        compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
+        let _ = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+        assert_eq!(
+            compare.outcome(),
+            Some("Studio stopped the check of clip.y4m and clip.ivf to start another read.")
+        );
+        let stopped = "Studio stopped the import of the reference new.y4m to start another read.";
+        if other {
+            let _ = compare.pair_encode(stream("next.ivf", Some(job(5, 800))));
+            assert_eq!(compare.kind(), Some(OperationKind::NewPair));
+            assert_eq!(compare.reference_draft(), None);
+            assert_eq!(compare.outcome(), Some(stopped));
+        } else {
+            let _ = compare.pair_encode(result);
+            assert!(compare.checking());
+            assert_eq!(
+                compare.reference_draft().map(|(_, error)| error),
+                Some(stopped)
+            );
+            assert_eq!(compare.outcome(), None);
+        }
+    }
 }

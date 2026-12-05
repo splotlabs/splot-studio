@@ -106,7 +106,7 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     );
     global
         .set_stop_takes_focus(running.is_some_and(|running| running.kind == OperationKind::Import));
-    global.set_pair_locked(running.is_some_and(|running| running.kind.replaces_accepted()));
+    global.set_setup_locked(running.is_some_and(|running| running.kind.locks_reference_setup()));
     if reference.is_some() {
         global.set_reference_example(REFERENCE_EXAMPLE.into());
     }

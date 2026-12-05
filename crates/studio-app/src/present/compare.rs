@@ -887,6 +887,14 @@ pub fn job(compare: &Compare) -> (String, String) {
         (None, Status::Failed { message, .. }) => message.to_owned(),
         (None, Status::Empty(_) | Status::Reading(_)) => String::new(),
     };
+    // A read that ended and kept the pair says why, next to the pair.
+    let outcome = compare.outcome().filter(|_| running.is_none());
+    let detail = [detail.as_str()]
+        .into_iter()
+        .chain(outcome)
+        .filter(|text| !text.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     (pair_text(setup), detail)
 }
 

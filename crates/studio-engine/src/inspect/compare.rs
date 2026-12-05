@@ -240,20 +240,26 @@ fn describe_stream(
         progress,
     });
     let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, limits, cancelled);
+    let digest = hashed.finish();
+    let changed = || {
+        Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "The file changed while Studio read it.",
+        )
+    };
+    // A change wins over a stop and over the result of the read.
+    let after = file.metadata().map(|after| SourceFingerprint::of(&after));
+    if after.as_ref().is_ok_and(|after| *after != fingerprint) {
+        return Err(changed());
+    }
     if cancelled() {
         return Err(cancelled_read());
     }
     let pass = decoded?;
+    after.map_err(|e| io("Cannot inspect the file", e))?;
     // The demuxer stops at the end of the file, so every byte is hashed.
-    let digest = hashed.finish();
-    let unchanged = file
-        .metadata()
-        .is_ok_and(|after| SourceFingerprint::of(&after) == fingerprint);
-    if digest.bytes != fingerprint.len || !unchanged {
-        return Err(Refusal::new(
-            AnalysisFailure::SourceChanged,
-            "The file changed while Studio read it.",
-        ));
+    if digest.bytes != fingerprint.len {
+        return Err(changed());
     }
     if pass.outputs == 0 {
         return Err(Refusal::new(
@@ -827,6 +833,37 @@ mod tests {
             "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
         ))?;
         assert_eq!(single.operating_points, []);
+        Ok(())
+    }
+
+    /// A stop during the read of a stream does not hide a stream that grew
+    /// at the same time.
+    #[test]
+    fn a_stop_does_not_hide_a_stream_that_changed_during_the_read() -> TestResult {
+        let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+        let (_directory, path) = fixture(bytes)?;
+        let grown = std::cell::Cell::new(false);
+        let stopped = describe_stream(
+            &WirePath::from_path(&path),
+            LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
+            &|| {
+                if !grown.replace(true) {
+                    let mut file = std::fs::File::options().append(true).open(&path);
+                    assert!(
+                        file.as_mut()
+                            .is_ok_and(|file| io::Write::write_all(file, b"more").is_ok())
+                    );
+                }
+                true
+            },
+            &mut |_, _| {},
+        );
+        assert!(grown.get());
+        assert_eq!(
+            stopped.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
         Ok(())
     }
 

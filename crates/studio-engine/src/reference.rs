@@ -35,6 +35,7 @@ const PROOF_PAGES: usize = 2;
 const RECORDS_PER_PAGE: usize = 128;
 const FRAME_MARKER: &[u8; 6] = b"FRAME\n";
 const INCOMPLETE_FRAME: Error = Error::Layout("The Y4M file has an incomplete frame record.");
+const NO_FRAME: Error = Error::Layout("Select a reference file with at least one complete frame.");
 const PLANES: [SamplePlane; 3] = [SamplePlane::Y, SamplePlane::U, SamplePlane::V];
 
 #[derive(Debug, thiserror::Error)]
@@ -574,6 +575,16 @@ std::thread_local! {
     };
 }
 
+// Refuse a payload that cannot hold one record before the scan reads it.
+fn record_payload(geometry: &Geometry, file_bytes: u64) -> Result<u64, Error> {
+    match file_bytes.checked_sub(geometry.header_bytes) {
+        None => Err(Error::Changed),
+        Some(0) => Err(NO_FRAME),
+        Some(payload) if payload < geometry.record_bytes() => Err(INCOMPLETE_FRAME),
+        Some(payload) => Ok(payload),
+    }
+}
+
 fn index_records(
     geometry: &Geometry,
     file_bytes: u64,
@@ -582,8 +593,8 @@ fn index_records(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<(RecordDigests, u64), Error> {
+    let payload = record_payload(geometry, file_bytes)?;
     let mut offset = geometry.header_bytes;
-    let payload = file_bytes.checked_sub(offset).ok_or(Error::Changed)?;
     let max_frames = payload / geometry.record_bytes();
     let mut records = RecordDigests::new(max_frames);
     let max_groups = usize::try_from(max_frames.div_ceil(records.records_per_group))
@@ -624,11 +635,6 @@ fn index_records(
         }
         records.hashes.push(record.finish_bytes().0);
     }
-    if frames == 0 {
-        return Err(Error::Layout(
-            "Select a reference file with at least one complete frame.",
-        ));
-    }
     Ok((records, frames))
 }
 
@@ -643,6 +649,7 @@ fn index_selected_records(
     ordinals: &mut dyn Iterator<Item = u64>,
     maximum: u64,
 ) -> Result<(Vec<SelectedRecord>, u64), Error> {
+    record_payload(geometry, file_bytes)?;
     let mut ordinals = ordinals.peekable();
     let mut records = Vec::new();
     let mut offset = geometry.header_bytes;
@@ -670,11 +677,6 @@ fn index_selected_records(
     }
     if let Some(ordinal) = ordinals.next() {
         return Err(Error::Ordinal(ordinal));
-    }
-    if frames == 0 {
-        return Err(Error::Layout(
-            "Select a reference file with at least one complete frame.",
-        ));
     }
     Ok((records, frames))
 }
@@ -733,6 +735,13 @@ impl Input {
     }
 }
 
+fn accepted(error: source::Accepted) -> Error {
+    match error {
+        source::Accepted::Changed => Error::Changed,
+        source::Accepted::Unreadable(error) => Error::Read(error),
+    }
+}
+
 /// Opens the reference file at `path`. An accepted file, with an `expected`
 /// fingerprint, follows [`source::open_accepted`]. Windows does not open a
 /// directory, so the path also tells a new file of another type.
@@ -741,12 +750,7 @@ fn open_reference(
     expected: Option<SourceFingerprint>,
 ) -> Result<(File, std::fs::Metadata), Error> {
     if let Some(expected) = expected {
-        return source::open_accepted(path, expected, source::open_verified).map_err(|error| {
-            match error {
-                source::Accepted::Changed => Error::Changed,
-                source::Accepted::Unreadable(error) => Error::Read(error),
-            }
-        });
+        return source::open_accepted(path, expected, source::open_verified).map_err(accepted);
     }
     let file = source::open_verified(path).map_err(|error| {
         if std::fs::metadata(path).is_ok_and(|metadata| !metadata.is_file()) {
@@ -887,8 +891,7 @@ impl Reader {
         };
         let digest = hashed.finish();
         let (domain, geometry, records, rate, frames) = settle(
-            source::still_verified(&path, &id, fingerprint, &file, stamp)
-                .map_err(|_| Error::Changed),
+            source::verified_file(&path, &id, fingerprint, &file, stamp).map_err(accepted),
             cancelled(),
             rest,
             header_refusal || expected.is_none_or(|(_, want)| *want == digest),
@@ -986,14 +989,15 @@ impl Reader {
     }
 
     pub(crate) fn unchanged(&self) -> Result<(), Error> {
-        source::still_verified(
-            &self.path,
-            &self.id,
-            self.fingerprint,
-            self.file.as_ref().ok_or(Error::Changed)?,
-            self.stamp,
-        )
-        .map_err(|_| Error::Changed)
+        match &self.file {
+            Some(file) => {
+                source::verified_file(&self.path, &self.id, self.fingerprint, file, self.stamp)
+            }
+            // A released reader has no handle. The path must still name the
+            // verified file; the next resume checks its bytes again.
+            None => source::same_file(&self.path, &self.id, self.fingerprint),
+        }
+        .map_err(accepted)
     }
 
     fn verify_header(&mut self, cancelled: &dyn Fn() -> bool) -> Result<(), Error> {
@@ -1252,8 +1256,9 @@ impl Reader {
 }
 
 /// Ends every hashed reference read in one order. A changed file wins over
-/// a stop, a stop over a read error, and different bytes over the parse
-/// result, because a changed file can fail to parse.
+/// a stop, a stop over a read error, and different bytes over a file that
+/// cannot be inspected and over the parse result, because a changed file
+/// can fail to parse.
 fn settle<T>(
     unchanged: Result<(), Error>,
     cancelled: bool,
@@ -1261,7 +1266,9 @@ fn settle<T>(
     same_bytes: bool,
     parsed: Result<T, Error>,
 ) -> Result<T, Error> {
-    unchanged?;
+    if let Err(Error::Changed) = unchanged {
+        return Err(Error::Changed);
+    }
     if cancelled {
         return Err(Error::Cancelled);
     }
@@ -1269,6 +1276,7 @@ fn settle<T>(
     if !same_bytes {
         return Err(Error::Changed);
     }
+    unchanged?;
     parsed
 }
 
@@ -1675,6 +1683,54 @@ mod tests {
     }
 
     #[test]
+    fn a_payload_shorter_than_one_record_is_refused_before_the_scan()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct Unread;
+        impl Read for Unread {
+            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+                Err(io::Error::other("The scan read the payload."))
+            }
+        }
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
+        let geometry = Geometry {
+            header_bytes: 27,
+            marker: true,
+            ..geometry
+        };
+        let mut row = Vec::new();
+        // A header-only file and a single frame that is one byte short.
+        for (file_bytes, expected) in [
+            (geometry.offset(0), NO_FRAME),
+            (geometry.offset(1) - 1, INCOMPLETE_FRAME),
+        ] {
+            let all = index_records(
+                &geometry,
+                file_bytes,
+                &mut Unread,
+                &mut row,
+                &|| false,
+                &mut |_, _| {},
+            );
+            let selected = index_selected_records(
+                &geometry,
+                file_bytes,
+                &mut Unread,
+                &mut row,
+                &|| false,
+                &mut [0].into_iter(),
+                1,
+            );
+            assert_eq!(all.err().map(|e| e.to_string()), Some(expected.to_string()));
+            assert_eq!(
+                selected.err().map(|e| e.to_string()),
+                Some(expected.to_string())
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn measurement_index_checks_the_selection_limit_and_cancellation()
     -> Result<(), Box<dyn std::error::Error>> {
         let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
@@ -1955,6 +2011,109 @@ mod tests {
             Err(Error::Changed)
         ));
         Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_refused_folder_search_leaves_a_reference_unreadable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let directory = tempfile::tempdir()?;
+        let folder = directory.path().join("folder");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        let facts = reader.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let search =
+            |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        search(0o000)?;
+        // A privileged user searches the folder anyway.
+        let refused = std::fs::metadata(&path).is_err();
+        let checked = reader.unchanged();
+        let reopened = Reader::open(
+            &reference,
+            Some((facts.fingerprint, digest)),
+            &|| false,
+            &mut |_, _| {},
+        );
+        search(0o700)?;
+        if refused {
+            assert!(matches!(checked, Err(Error::Read(_))), "{checked:?}");
+            assert!(matches!(reopened, Err(Error::Read(_))));
+        }
+        assert!(reader.unchanged().is_ok());
+
+        // A stop during the read wins over a stat that becomes refused.
+        let mut reader = reader;
+        let stopped = reader.verify_contents(&|| {
+            assert!(search(0o000).is_ok());
+            true
+        });
+        let refused = std::fs::metadata(&path).is_err();
+        search(0o700)?;
+        if refused {
+            assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_released_reader_is_changed_only_by_a_replacement() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04";
+        std::fs::write(&path, bytes)?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let mut reader = Reader::open(&reference, None, &|| false, &mut |_, _| {})?;
+        reader.release();
+        assert!(reader.unchanged().is_ok());
+        let replacement = directory.path().join("replacement.y4m");
+        std::fs::write(&replacement, bytes)?;
+        std::fs::rename(&replacement, &path)?;
+        assert!(matches!(reader.unchanged(), Err(Error::Changed)));
+        Ok(())
+    }
+
+    #[test]
+    fn a_settled_read_reports_a_change_then_a_stop_then_an_unreadable_file() {
+        let unreadable = || {
+            Err(Error::Read(io::Error::from(
+                io::ErrorKind::PermissionDenied,
+            )))
+        };
+        let layout = || Err::<(), _>(Error::Layout("A layout refusal."));
+        assert!(matches!(
+            settle(unreadable(), true, Ok(0), true, layout()),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            settle(unreadable(), false, Ok(0), false, layout()),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(
+            settle(unreadable(), false, Ok(0), true, layout()),
+            Err(Error::Read(_))
+        ));
+        assert!(matches!(
+            settle(Err(Error::Changed), true, Ok(0), true, Ok(())),
+            Err(Error::Changed)
+        ));
     }
 
     #[test]
