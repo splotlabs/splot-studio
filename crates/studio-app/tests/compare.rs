@@ -32,7 +32,7 @@ use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
 use studio_app::compare::pictures::{self, Input as PictureInput};
-use studio_app::compare::{Input, Status};
+use studio_app::compare::{Input, OperationKind, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
 use studio_app::metrics::Input as MetricInput;
@@ -972,6 +972,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         read,
         Some((jobs::State::Completed, "first.y4m and first.ivf".to_owned()))
     );
+    let _ = rig.session.compare_input(Input::PairResult, Instant::now());
+    reference::import_during(&mut rig, &scratch.media("second.y4m"), OperationKind::Check);
 
     // The pointer in the real window. The picture area is found by a click
     // that it answers: the cards above it have no fixed height. The click
@@ -1215,6 +1217,14 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(reopened.row_unmatched, "{}", reopened.row_status);
     assert_eq!(reopened.panes[0].label, "Side B · output 6");
     assert!(reopened.panes[0].pixels.is_some());
+    // An import also takes the focus while the opened comparison is read.
+    let loaded = studio_app::investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.investigation_opened(loaded, Instant::now());
+    reference::import_during(
+        &mut rig,
+        &scratch.media("second.y4m"),
+        OperationKind::Restore,
+    );
 
     // A stream that no job of the list published, with another picture size.
     rig.picks.push_back(foreign.clone());

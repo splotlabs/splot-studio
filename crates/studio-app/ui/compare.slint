@@ -451,16 +451,18 @@ component ReferenceSetup inherits Section {
         // stays on it when a read starts or ends.
         ActionButton {
             property <bool> stops: Comparison.stop-label != "";
+            // An import moves the focus from the Import button, which it
+            // disables. It can start while another read runs.
+            property <bool> takes-focus: self.stops && Comparison.stop-takes-focus;
             text: self.stops ? Comparison.stop-label : "Cancel";
             description: self.stops ? Comparison.stop-description : "Close the reference setup.";
             init => {
-                if self.stops && Comparison.stop-takes-focus {
+                if self.takes-focus {
                     self.focus();
                 }
             }
-            // The import moves the focus from the Import button, which it disables.
-            changed stops => {
-                if self.stops && Comparison.stop-takes-focus {
+            changed takes-focus => {
+                if self.takes-focus {
                     self.focus();
                 }
             }

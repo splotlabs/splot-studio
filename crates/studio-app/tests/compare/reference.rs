@@ -4,7 +4,6 @@
 //! The external reference scenarios of the Compare workspace test. They
 //! use the window and the session of the [`Rig`] of the parent test.
 
-use studio_app::compare::OperationKind;
 use studio_domain::compare::{AlignmentRefusal, Position};
 use studio_domain::protocol::Event;
 
@@ -771,4 +770,62 @@ fn submit_raw_reference(rig: &Rig) -> Input {
         }
     }
     unreachable!("Import must be available by keyboard");
+}
+
+/// Starts an import from the reference setup by keyboard while a read of
+/// `running` runs. The import disables the Import button, so its stop
+/// control takes the focus. That control stops the import, and the setup
+/// stays with its message.
+pub(super) fn import_during(rig: &mut Rig, reference: &Path, running: OperationKind) {
+    assert_eq!(
+        rig.session.compare().running().map(|read| read.kind),
+        Some(running)
+    );
+    let outcome = rig
+        .session
+        .compare_input(Input::PickReference, Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowReferenceDialog));
+    rig.session.compare_picked(Some(reference.to_path_buf()));
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert_eq!(
+        rig.session.compare().running().map(|read| read.kind),
+        Some(running)
+    );
+    // Setup focuses the format. Select Y4M and Before film grain.
+    rig.press(Key::DownArrow);
+    rig.press(Key::Tab);
+    rig.press(Key::DownArrow);
+    let submit = submit_raw_reference(rig);
+    assert_eq!(
+        submit,
+        Input::ImportReference {
+            raw: false,
+            grain: GrainPolicy::Skip,
+            layout: String::new(),
+        }
+    );
+    let _ = rig.session.compare_input(submit, Instant::now());
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert_eq!(
+        rig.session.compare().running().map(|read| read.kind),
+        Some(OperationKind::Import)
+    );
+    assert_eq!(focused_label(rig).as_deref(), Some("Stop Import"));
+    rig.press(Key::Return);
+    assert_eq!(rig.inputs.borrow().as_slice(), [Input::Stop]);
+    rig.settle("the stopped import", ANSWER_TIMEOUT, |s| {
+        !s.comparing() && s.compare().running().is_none()
+    });
+    assert!(
+        rig.global()
+            .get_reference_error()
+            .starts_with("You stopped the import"),
+        "{}",
+        rig.global().get_reference_error()
+    );
+    rig.inputs.borrow_mut().push(Input::CancelReference);
+    rig.settle("the closed setup", ANSWER_TIMEOUT, |_| true);
+    assert!(!rig.global().get_reference_setup());
 }
