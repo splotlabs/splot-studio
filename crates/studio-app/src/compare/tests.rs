@@ -1173,6 +1173,11 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
         assert_eq!(ended(&restored), message);
         restored.event(a, facts(500, 5, "aa"));
         assert_eq!(restored.event(b, facts(600, 5, "bb")), [Effect::Stop]);
+        // The retry made the pair ready. A failed restore would also keep it.
+        assert_eq!(
+            ready(&restored).identity(),
+            saved.as_ref().and_then(|saved| saved.identity.clone())
+        );
         assert_eq!(restored.saved(), saved);
         assert_eq!(ended(&restored), message);
     }
