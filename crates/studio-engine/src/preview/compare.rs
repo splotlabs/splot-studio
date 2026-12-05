@@ -95,15 +95,21 @@ fn invalid(message: &str) -> Stopped {
     Stopped::unavailable(PictureFailure::InvalidRequest, message)
 }
 
-/// Refuses a row with the external reference on side B, also a row with one side.
+/// Refuses a row with the external reference on side B, also a row with one
+/// side, and a reference on side A with a side B that is not an AV2 stream.
 fn check_reference_side(sides: &Sides) -> Outcome<()> {
-    if sides[1]
-        .as_ref()
-        .is_some_and(|output| matches!(output.target, PictureTarget::Reference { .. }))
-    {
-        return Err(invalid("The external reference must be on side A."));
+    let [a, b] = sides
+        .each_ref()
+        .map(|output| output.as_ref().map(|output| &output.target));
+    match (a, b) {
+        (_, Some(PictureTarget::Reference { .. })) => {
+            Err(invalid("The external reference must be on side A."))
+        }
+        (Some(PictureTarget::Reference { .. }), Some(PictureTarget::Source { .. })) => {
+            Err(invalid("Side B must be an AV2 stream."))
+        }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn incomparable(message: &str) -> Stopped {

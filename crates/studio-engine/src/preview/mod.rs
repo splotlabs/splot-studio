@@ -2054,6 +2054,78 @@ mod tests {
         Ok(())
     }
 
+    /// A reference on side A needs an AV2 stream on side B. The row is
+    /// refused before either file opens.
+    #[test]
+    fn a_reference_with_a_source_on_side_b_is_refused_before_any_open()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use studio_domain::compare::{DifferenceDisplay, PairedOutput};
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::preview::SourceRef;
+
+        let directory = tempfile::tempdir()?;
+        let a = PairedOutput {
+            target: clockless_raw_target(&directory.path().join("reference.yuv"))?,
+            ordinal: 0,
+        };
+        let b = PairedOutput {
+            target: PictureTarget::Source {
+                source: SourceRef {
+                    path: WirePath::from_path(&directory.path().join("source.y4m")),
+                    fingerprint: SourceFingerprint {
+                        len: 1,
+                        modified: None,
+                    },
+                    video_stream: 0,
+                },
+            },
+            ordinal: 0,
+        };
+        let sides = [Some(a), Some(b)];
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let display = Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions {
+                surface: PictureSurface::Y,
+                grain: GrainPolicy::Skip,
+            },
+        };
+        let difference = PairContent::Difference {
+            display: DifferenceDisplay {
+                signed: true,
+                gain: 1,
+            },
+        };
+        let point = SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0,
+        };
+        let mut previews = Previews::default();
+        for answer in [
+            previews.pair_pictures(&context, &sides, PairContent::Sides, display),
+            previews.pair_pictures(&context, &sides, difference, display),
+            previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
+            previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, true),
+        ] {
+            assert!(
+                matches!(&answer, Err(Stopped::Unavailable(PictureFailure::InvalidRequest, message))
+                    if message == "Side B must be an AV2 stream."),
+                "{answer:?}"
+            );
+        }
+        assert!(previews.targets.is_empty());
+        Ok(())
+    }
+
     /// The end of a row checks only the sides this request opened, and a
     /// newer request passes without a check.
     #[cfg(unix)]
