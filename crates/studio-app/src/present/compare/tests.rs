@@ -125,9 +125,13 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
     let after_b = compare.event(requests[1].0, b);
     // A new reference or a new side B reads side A again.
     if let [Effect::Read(confirm)] = after_b.as_slice() {
-        let [(request, _)] = confirm.as_slice() else {
+        let [(request, input)] = confirm.as_slice() else {
             unreachable!("{confirm:?}");
         };
+        assert_eq!(
+            input, &requests[0].1,
+            "the second read describes side A again"
+        );
         assert_eq!(compare.event(*request, a), [Effect::Stop]);
     }
     view(compare)
