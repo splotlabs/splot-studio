@@ -1255,8 +1255,9 @@ impl Reader {
 }
 
 /// Ends every hashed reference read in one order. A changed file wins over
-/// a stop, a stop over a read error, and different bytes over the parse
-/// result, because a changed file can fail to parse.
+/// a stop, a stop over a read error, and different bytes over a file that
+/// cannot be inspected and over the parse result, because a changed file
+/// can fail to parse.
 fn settle<T>(
     unchanged: Result<(), Error>,
     cancelled: bool,
@@ -1264,7 +1265,9 @@ fn settle<T>(
     same_bytes: bool,
     parsed: Result<T, Error>,
 ) -> Result<T, Error> {
-    unchanged?;
+    if let Err(Error::Changed) = unchanged {
+        return Err(Error::Changed);
+    }
     if cancelled {
         return Err(Error::Cancelled);
     }
@@ -1272,6 +1275,7 @@ fn settle<T>(
     if !same_bytes {
         return Err(Error::Changed);
     }
+    unchanged?;
     parsed
 }
 
@@ -2048,7 +2052,45 @@ mod tests {
             assert!(matches!(reopened, Err(Error::Read(_))));
         }
         assert!(reader.unchanged().is_ok());
+
+        // A stop during the read wins over a stat that becomes refused.
+        let mut reader = reader;
+        let stopped = reader.verify_contents(&|| {
+            assert!(search(0o000).is_ok());
+            true
+        });
+        let refused = std::fs::metadata(&path).is_err();
+        search(0o700)?;
+        if refused {
+            assert!(matches!(stopped, Err(Error::Cancelled)), "{stopped:?}");
+        }
         Ok(())
+    }
+
+    #[test]
+    fn a_settled_read_reports_a_change_then_a_stop_then_an_unreadable_file() {
+        let unreadable = || {
+            Err(Error::Read(io::Error::from(
+                io::ErrorKind::PermissionDenied,
+            )))
+        };
+        let layout = || Err::<(), _>(Error::Layout("A layout refusal."));
+        assert!(matches!(
+            settle(unreadable(), true, Ok(0), true, layout()),
+            Err(Error::Cancelled)
+        ));
+        assert!(matches!(
+            settle(unreadable(), false, Ok(0), false, layout()),
+            Err(Error::Changed)
+        ));
+        assert!(matches!(
+            settle(unreadable(), false, Ok(0), true, layout()),
+            Err(Error::Read(_))
+        ));
+        assert!(matches!(
+            settle(Err(Error::Changed), true, Ok(0), true, Ok(())),
+            Err(Error::Changed)
+        ));
     }
 
     #[test]

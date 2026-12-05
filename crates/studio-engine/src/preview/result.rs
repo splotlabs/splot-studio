@@ -139,9 +139,12 @@ impl ResultPictures {
             source::still_verified(&path, &id, fingerprint, &file, stamp)
                 .map_err(Stopped::from_stop)?;
             let header =
-                verify_document_bytes(reader, digest, digest.bytes < fingerprint.len, context)?;
-            source::still_verified(&path, &id, fingerprint, &file, stamp)
-                .map_err(Stopped::from_stop)?;
+                verify_document_bytes(reader, digest, digest.bytes < fingerprint.len, context);
+            let header = changed_first(
+                header,
+                source::still_verified(&path, &id, fingerprint, &file, stamp)
+                    .map_err(Stopped::from_stop),
+            )?;
             if header.is_some_and(|header| header.fourcc != *b"AV02") {
                 return Err(Stopped::unavailable(
                     PictureFailure::Unsupported,
@@ -613,6 +616,16 @@ struct Damage {
 
 type Index = (Vec<Unit>, Option<Damage>, Option<(u32, u32)>);
 
+/// A change found after a read wins over the result of the read. Then the
+/// read result, with its stop, wins over a file that cannot be inspected.
+fn changed_first<T>(read: Outcome<T>, after: Outcome<()>) -> Outcome<T> {
+    if let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) = after {
+        return Err(changed);
+    }
+    let read = read?;
+    after.map(|()| read)
+}
+
 fn verify_document_bytes(
     file: File,
     digest: &SourceDigest,
@@ -772,6 +785,25 @@ mod tests {
 
     use super::*;
     use crate::output::PacketSink;
+
+    #[test]
+    fn a_change_after_a_read_wins_then_a_stop_then_an_unreadable_file() {
+        let refused = || Err::<(), _>(unreadable("Cannot inspect the file."));
+        let failed_read = Err::<(), _>(unreadable("Cannot verify the document bytes."));
+        assert!(matches!(
+            changed_first(failed_read, Err(changed())),
+            Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+        ));
+        assert!(matches!(
+            changed_first::<()>(Err(Stopped::Superseded), refused()),
+            Err(Stopped::Superseded)
+        ));
+        assert!(matches!(
+            changed_first(Ok(()), refused()),
+            Err(Stopped::Unavailable(PictureFailure::Unreadable, message))
+                if message == "Cannot inspect the file."
+        ));
+    }
 
     /// Nine 16x16 frames with key frames every four, in both formats; the
     /// key frames the encoder reports.

@@ -1456,3 +1456,58 @@ fn a_refused_folder_search_is_not_a_change() -> TestResult {
     assert!(file.unchanged().is_ok());
     Ok(())
 }
+
+/// At the end of a measurement, a file that cannot be inspected does not
+/// hide a replaced file of the other side, and it does not hide a stop.
+#[cfg(unix)]
+#[test]
+fn an_unreadable_side_hides_neither_a_change_nor_a_stop() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    const FIXTURE: &str = "syn-4frame-dct-adst-tools-off-200x104.ivf";
+    for stop in [false, true] {
+        let (a, b) = (copy(FIXTURE)?, copy(FIXTURE)?);
+        let request = request(&a.path, &b.path)?;
+        let folder = a.path.parent().ok_or("Find the folder of side A.")?;
+        let search = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode));
+        let replacement = b.path.with_file_name("replacement.ivf");
+        fs::copy(&b.path, &replacement)?;
+        let first = Cell::new(true);
+        let poll = || {
+            if first.replace(false) {
+                assert!(search(0o000).is_ok());
+                if !stop {
+                    assert!(fs::rename(&replacement, &b.path).is_ok());
+                }
+            }
+            stop
+        };
+        let measured = measure(
+            &request,
+            None,
+            &poll,
+            &|| false,
+            &AtomicBool::new(false),
+            &mut |_, _| {},
+        );
+        // A privileged user searches the folder anyway.
+        let refused = fs::metadata(&a.path).is_err();
+        search(0o700)?;
+        let Some((rows, end, _)) = measured else {
+            return Err("The measurement must end.".into());
+        };
+        if refused {
+            assert_eq!(rows, []);
+            let expected = if stop {
+                MetricEnd::Cancelled
+            } else {
+                MetricEnd::Failed {
+                    code: AnalysisFailure::SourceChanged,
+                    message: changed(Side::B).message,
+                }
+            };
+            assert_eq!(end, expected);
+        }
+    }
+    Ok(())
+}

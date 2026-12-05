@@ -774,12 +774,24 @@ pub(crate) fn verified_file(
     file: &File,
     stamp: FileChangeStamp,
 ) -> Result<(), Accepted> {
-    same_file(path, id, fingerprint)?;
-    let metadata = file.metadata().map_err(Accepted::Unreadable)?;
-    if FileChangeStamp::of(&metadata) != stamp || SourceFingerprint::of(&metadata) != fingerprint {
-        return Err(Accepted::Changed);
+    let handle = file
+        .metadata()
+        .map_err(Accepted::Unreadable)
+        .and_then(|metadata| {
+            if FileChangeStamp::of(&metadata) == stamp
+                && SourceFingerprint::of(&metadata) == fingerprint
+            {
+                Ok(())
+            } else {
+                Err(Accepted::Changed)
+            }
+        });
+    // A change seen by either check wins over the other check's error.
+    match (handle, same_file(path, id, fingerprint)) {
+        (Err(Accepted::Changed), _) | (_, Err(Accepted::Changed)) => Err(Accepted::Changed),
+        (Err(error), _) | (_, Err(error)) => Err(error),
+        (Ok(()), Ok(())) => Ok(()),
     }
-    Ok(())
 }
 
 /// The tools open the file by name; it must still be the one probed.
@@ -795,12 +807,12 @@ pub(crate) fn still_the_same(
 /// classified by [`accepted_error`].
 fn same_file(path: &Path, id: &FileId, seen: SourceFingerprint) -> Result<(), Accepted> {
     let now = std::fs::metadata(path).map_err(accepted_error)?;
-    let same_file = FileId::of_path(path).map_err(accepted_error)? == *id;
-    if same_file && SourceFingerprint::of(&now) == seen {
-        Ok(())
-    } else {
-        Err(Accepted::Changed)
+    // Another fingerprint is a change, whatever the identity lookup gives.
+    if SourceFingerprint::of(&now) != seen || FileId::of_path(path).map_err(accepted_error)? != *id
+    {
+        return Err(Accepted::Changed);
     }
+    Ok(())
 }
 
 /// Reads and parses one stream header line, keeping its bytes.
@@ -1098,6 +1110,38 @@ mod accepted_file_tests {
             );
         }
         assert!(opened.unchanged().is_ok());
+        Ok(())
+    }
+
+    /// A change that the open handle shows wins over a refused stat of the path.
+    #[cfg(unix)]
+    #[test]
+    fn a_change_of_the_handle_wins_over_a_refused_stat() -> io::Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let folder = dir.path().join("folder");
+        std::fs::create_dir(&folder)?;
+        let path = folder.join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let file = read_options().open(&path)?;
+        let metadata = file.metadata()?;
+        let (fingerprint, stamp) = (
+            SourceFingerprint::of(&metadata),
+            FileChangeStamp::of(&metadata),
+        );
+        let id = FileId::of_file(&file, &path)?;
+        std::fs::write(&path, b"changed in place")?;
+        let search =
+            |mode| std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode));
+        search(0o000)?;
+        // A privileged user searches the folder anyway.
+        let refused = std::fs::metadata(&path).is_err();
+        let verified = verified_file(&path, &id, fingerprint, &file, stamp);
+        search(0o700)?;
+        if refused {
+            assert!(matches!(verified, Err(Accepted::Changed)), "{verified:?}");
+        }
         Ok(())
     }
 }
