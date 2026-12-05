@@ -48,6 +48,7 @@ mod compare;
 mod compare_pictures;
 mod decisions;
 mod destinations;
+mod difference;
 mod experiment;
 mod export;
 mod files;
@@ -88,6 +89,8 @@ pub enum Route {
     Compare(u64),
     /// The process that measures a comparison, by spawn number.
     Metrics(u64),
+    /// The process that scans a comparison for its first difference.
+    Difference(u64),
     /// The preview process of a comparison, by spawn number.
     ComparePictures(u64),
     /// The process that checks a decision trace, by spawn number.
@@ -279,6 +282,9 @@ pub struct Session {
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
     metrics_workers_started: u64,
+    difference: difference::Difference,
+    difference_worker: Option<(u64, Worker)>,
+    difference_workers_started: u64,
     compare_pictures: crate::compare::pictures::Pictures,
     /// The preview process of the comparison, with its spawn number.
     compare_previewer: Option<(u64, Worker)>,
@@ -385,6 +391,9 @@ impl Session {
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
+            difference: difference::Difference::default(),
+            difference_worker: None,
+            difference_workers_started: 0,
             compare_pictures: crate::compare::pictures::Pictures::default(),
             compare_previewer: None,
             compare_previewers_started: 0,
@@ -483,6 +492,9 @@ impl Session {
                     | preview::Input::End
                     | preview::Input::SeekOutput(_)
             );
+        if navigating {
+            self.cancel_mismatch_analysis_sample();
+        }
         let effects = self.preview.input(input);
         self.send_preview(effects);
         self.sync_live();
@@ -591,11 +603,15 @@ impl Session {
             }
         }
         if self.state.workspace() != workspace {
+            if workspace == Workspace::Analyze && self.can_return_to_comparison() {
+                self.leave_mismatch_analysis();
+                outcome.compare = true;
+            }
             self.read_if_shown();
             self.auto_init_analyze();
             outcome.analysis |= self.analysis.take_dirty();
             outcome.compare |= self.compare.take_dirty();
-            outcome.pictures |= self.sync_compare_pictures();
+            outcome.merge(self.sync_compare_pictures());
         }
         if outcome.changed == Changed::Phase || self.state.workspace() != workspace {
             self.sync_preview();
@@ -769,6 +785,7 @@ impl Session {
 
     fn sync_block_overlay(&mut self) {
         let block_picture = if self.state.workspace() == Workspace::Analyze {
+            self.sync_mismatch_analysis_sample();
             self.preview.block_picture()
         } else {
             None
@@ -839,6 +856,9 @@ impl Session {
                 | preview::FilmstripInput::Step(_)
                 | preview::FilmstripInput::JumpEnd(_)
         );
+        if navigating {
+            self.cancel_mismatch_analysis_sample();
+        }
         let effects = self.preview.filmstrip_input(input);
         self.send_preview(effects);
         if navigating
@@ -924,6 +944,17 @@ impl Session {
                 .and_then(|document| self.preview.history_view(document.id()));
             self.analysis.save_reference_view(view);
         }
+        if matches!(
+            input,
+            analysis::Input::TimelineSelect(_)
+                | analysis::Input::TimelineStep(_)
+                | analysis::Input::TimelineCancel
+                | analysis::Input::Back
+                | analysis::Input::Forward
+                | analysis::Input::Show(_)
+        ) {
+            self.cancel_mismatch_analysis_sample();
+        }
         let effects = self.analysis.input(input);
         self.send_inspect(effects);
         // A document shown now, or relinked, may not be read yet.
@@ -954,6 +985,7 @@ impl Session {
         jobs.extend(self.exports.rows().iter().map(jobs::export));
         jobs.extend(jobs::comparison(&self.compare));
         jobs.extend(jobs::measurement(&self.metrics));
+        jobs.extend(self.difference_job());
         jobs
     }
 
@@ -974,7 +1006,7 @@ impl Session {
                 }
                 return outcome;
             }
-            Some(Work::Compare(_) | Work::Measure(_)) => {
+            Some(Work::Compare(_) | Work::Measure(_) | Work::Difference(_)) => {
                 return self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
             }
             Some(Work::Convert(item)) => Some((Workspace::Encode, self.index_of_item(item.id()))),
@@ -1015,6 +1047,7 @@ impl Session {
             // The same stop as in Compare.
             Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Stop, now),
             Some(Work::Measure(_)) => self.metrics_input(crate::metrics::Input::Stop),
+            Some(Work::Difference(_)) => self.stop_first_difference(),
             None => Outcome::nothing(),
         }
     }
@@ -1167,7 +1200,8 @@ impl Session {
     /// this session saves no journal.
     pub fn deliver(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
         let announced = record::announced(&delivery);
-        let outcome = self.deliver_to(route, delivery, now);
+        let mut outcome = self.deliver_to(route, delivery, now);
+        outcome.compare |= self.take_difference_dirty();
         if !self.shut_down && matches!(route, Route::Batch(_) | Route::Metrics(_)) {
             self.persist_staged();
         }
@@ -1228,6 +1262,7 @@ impl Session {
             Route::Batch(spawn) => self.deliver_batch(spawn, delivery, now),
             Route::Compare(spawn) => self.deliver_compare(spawn, delivery),
             Route::Metrics(spawn) => self.deliver_metrics(spawn, delivery),
+            Route::Difference(spawn) => self.deliver_difference(spawn, delivery),
             Route::ComparePictures(spawn) => self.deliver_compare_pictures(spawn, delivery),
             Route::Trace(spawn) => self.deliver_trace(spawn, delivery),
             Route::Export(id) => self.deliver_export(id, delivery, now),
@@ -1725,6 +1760,7 @@ impl Session {
             || self.compare_worker.is_some()
             || self.metrics.update_busy()
             || self.lab_worker.is_some()
+            || self.difference_worker.is_some()
             || self.analysis.waiting()
             || matches!(
                 self.trace.last_verdict(),
@@ -1834,6 +1870,7 @@ impl Session {
             self.batch_worker.take().map(|(_, w)| w),
             self.compare_worker.take().map(|(_, w)| w),
             self.metrics_worker.take().map(|(_, w)| w),
+            self.difference_worker.take().map(|(_, w)| w),
             self.compare_previewer.take().map(|(_, w)| w),
             self.trace_worker.take().map(|(_, w)| w),
             self.lab_worker.take().map(|(_, w)| w),

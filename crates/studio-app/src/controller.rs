@@ -262,6 +262,7 @@ impl Controller {
         render(window, session.state(), Instant::now());
         render_analysis(window, session.analysis());
         render_compare(window, session.compare());
+        crate::render_first_difference(window, &session);
         render_metrics(window, session.compare(), session.metrics());
         render_compare_pictures(window, session.compare_pictures());
         crate::render_compare_actions(window, &session);

@@ -603,10 +603,12 @@ export component ComparePicturesPanel inherits FocusScope {
     VerticalLayout {
         spacing: Tokens.space-2;
 
-        // Primary toolbar: view mode, surface, Select/Pan, zoom controls, Focus, 1:1.
-        HorizontalLayout {
+        // Wrap in control order so zoom and Focus remain visible at minimum width.
+        FlexboxLayout {
             alignment: start;
-            spacing: Tokens.space-1;
+            cross-axis-alignment: center;
+            spacing-horizontal: Tokens.space-1;
+            spacing-vertical: Tokens.space-1;
 
             ComboBox {
                 min-width: root.compact-toolbar ? 116px : 132px;
@@ -774,7 +776,7 @@ export component ComparePicturesPanel inherits FocusScope {
             }
         }
 
-        // Secondary responsive row when width < 920px so zero controls clip at 716px min-width.
+        // Give the current view's controls their own row on compact toolbars.
         if root.compact-toolbar && (ComparePictures.single || ComparePictures.difference): HorizontalLayout {
             alignment: start;
             spacing: Tokens.space-2;

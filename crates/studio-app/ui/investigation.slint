@@ -15,6 +15,7 @@ export struct BookmarkRow {
     title: string,
     state: string,
     note: string,
+    workspace: string,
     usable: bool,
 }
 
@@ -400,7 +401,7 @@ export component InvestigationPanel inherits Rectangle {
                             compact: true;
                             text: "Add Bookmark";
                             description: Investigation.can-bookmark
-                                ? "Bookmark the element that is selected in Analyze"
+                                ? "Bookmark the selected evidence"
                                 : Investigation.bookmark-hint;
                             enabled: Investigation.can-bookmark;
                             clicked => {
@@ -449,7 +450,7 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 text: "Go to";
                                 description: mark.usable
-                                    ? "Show bookmark " + (i + 1) + " in Analyze"
+                                    ? "Show bookmark " + (i + 1) + " in " + mark.workspace
                                     : mark.state;
                                 enabled: mark.usable;
                                 clicked => {

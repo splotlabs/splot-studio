@@ -1,0 +1,478 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Owns the first-difference job and the transition between Compare and Analyze.
+
+use std::time::Instant;
+
+use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::scan::{ScanEnd, ScanOutcome, ScanRequest, ScanResult};
+use studio_domain::compare::{EvidenceIdentity, Position, Side};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{GrainPolicy, SamplePlane, SamplePoint};
+use studio_domain::protocol::{Command, Event};
+
+use super::{Delivery, Intent, Outcome, Role, Route, Session, Workspace, ending_text};
+use crate::compare::Status;
+use crate::jobs::{Job, State, Work};
+
+const SCAN: u64 = 1;
+const CANCEL: u64 = 2;
+
+#[derive(Default)]
+pub(super) struct Difference {
+    state: Option<State>,
+    message: String,
+    identity: Option<EvidenceIdentity>,
+    result: Option<Box<ScanResult>>,
+    restored: Option<Box<ScanResult>>,
+    rechecking: Option<Box<ScanResult>>,
+    return_from_side: Option<Side>,
+    sample: Option<AnalyzeSample>,
+    dirty: bool,
+}
+
+pub(super) struct AnalyzeSample {
+    pub document: u64,
+    pub digest: SourceDigest,
+    pub selection: LayerDecodeSelection,
+    pub output: u64,
+    pub point: SamplePoint,
+    pub grain: GrainPolicy,
+}
+
+impl Session {
+    /// Returns the verified scan result for the current comparison.
+    #[must_use]
+    pub fn first_difference(&self) -> Option<&ScanResult> {
+        let result = self.difference.result.as_deref()?;
+        let Status::Ready(compared) = self.compare.status() else {
+            return None;
+        };
+        (!self.compare_pictures.changed() && compared.identity().as_ref() == Some(&result.identity))
+            .then_some(result)
+    }
+
+    pub(crate) fn first_difference_applies(&self, result: &ScanResult) -> bool {
+        self.difference_request()
+            .is_ok_and(|request| result.applies(&request))
+    }
+
+    pub(super) fn restore_first_difference(&mut self, saved: Option<ScanResult>) {
+        self.difference_worker = None;
+        self.difference = Difference {
+            restored: saved.map(Box::new),
+            ..Difference::default()
+        };
+    }
+
+    pub(crate) fn difference_request(&self) -> Result<ScanRequest, String> {
+        let Status::Ready(compared) = self.compare.status() else {
+            return Err("Choose two inputs and complete the comparison.".into());
+        };
+        if self.compare_pictures.changed() {
+            return Err("An input changed. Read the comparison again.".into());
+        }
+        ScanRequest::of(compared).map_err(|why| why.to_string())
+    }
+
+    pub(crate) fn difference_job(&self) -> Option<Job<'_>> {
+        Some(Job {
+            state: self.difference.state?,
+            work: Work::Difference(self.difference.message.as_str()),
+        })
+    }
+
+    pub(crate) fn difference_message(&self) -> &str {
+        &self.difference.message
+    }
+
+    pub(crate) const fn can_return_to_comparison(&self) -> bool {
+        self.difference.return_from_side.is_some()
+    }
+
+    pub(crate) const fn mismatch_analysis_side(&self) -> Option<Side> {
+        self.difference.return_from_side
+    }
+
+    /// Starts a first-difference job for the current comparison.
+    pub fn find_first_difference(&mut self) -> Outcome {
+        if self.shut_down || self.difference_worker.is_some() {
+            return Outcome::nothing();
+        }
+        let Ok(request) = self.difference_request() else {
+            return Outcome::nothing();
+        };
+        self.difference.restored = None;
+        self.start_difference(request)
+    }
+
+    fn start_difference(&mut self, request: ScanRequest) -> Outcome {
+        self.difference.result = None;
+        self.difference.identity = Some(request.metrics.identity.clone());
+        let message = if self.difference.rechecking.is_some() {
+            "Studio checks the saved result."
+        } else {
+            "Studio scans the matched outputs."
+        };
+        self.set_difference_state(State::Running, message.into());
+        let spawn = self.difference_workers_started;
+        self.difference_workers_started += 1;
+        let worker = self
+            .spawn_as(Role::Inspect, Route::Difference(spawn))
+            .and_then(|mut worker| {
+                worker
+                    .send(
+                        SCAN,
+                        Command::CompareScan {
+                            request: Box::new(request),
+                        },
+                    )
+                    .map_err(|why| format!("Cannot send the scan request. {why}"))?;
+                Ok(worker)
+            });
+        match worker {
+            Ok(worker) => self.difference_worker = Some((spawn, worker)),
+            Err(why) => self.set_difference_state(State::Interrupted, why),
+        }
+        difference_update()
+    }
+
+    /// Requests cancellation of the first-difference job.
+    pub fn stop_first_difference(&mut self) -> Outcome {
+        if self.difference.state != Some(State::Running) {
+            return Outcome::nothing();
+        }
+        let Some((_, worker)) = &mut self.difference_worker else {
+            return Outcome::nothing();
+        };
+        if let Err(why) = worker.send(CANCEL, Command::CompareScanCancel { scan: SCAN }) {
+            self.difference_worker = None;
+            self.set_difference_state(State::Interrupted, format!("Cannot stop the scan. {why}"));
+        } else {
+            self.set_difference_state(State::Cancelling, "Studio stops the scan.".into());
+        }
+        difference_update()
+    }
+
+    pub(super) fn deliver_difference(&mut self, spawn: u64, delivery: Delivery) -> Outcome {
+        if self
+            .difference_worker
+            .as_ref()
+            .is_none_or(|(current, _)| *current != spawn)
+        {
+            return Outcome::nothing();
+        }
+        match delivery {
+            Delivery::Event(envelope) if envelope.request_id == SCAN => match envelope.body {
+                Event::CompareScanProgress {
+                    scanned_pairs,
+                    scanned_samples,
+                } if self.difference.state == Some(State::Running) => {
+                    self.difference.message =
+                        format!("Compared {scanned_pairs} pairs and {scanned_samples} samples.");
+                }
+                Event::CompareScanned { end } => return self.finish_difference(end),
+                Event::Error { message, .. } => {
+                    self.difference_worker = None;
+                    self.set_difference_state(State::Failed, message);
+                }
+                _ => return Outcome::nothing(),
+            },
+            Delivery::Ended(ending) => {
+                self.difference_worker = None;
+                self.set_difference_state(State::Interrupted, ending_text(&ending));
+            }
+            _ => return Outcome::nothing(),
+        }
+        difference_update()
+    }
+
+    fn finish_difference(&mut self, end: ScanEnd) -> Outcome {
+        self.difference_worker = None;
+        let rechecking = self.difference.rechecking.take();
+        if self.difference.state == Some(State::Cancelling) {
+            self.set_difference_state(State::Cancelled, "The scan stopped.".into());
+            return difference_update();
+        }
+        match end {
+            ScanEnd::Verified { result } if self.first_difference_applies(&result) => {
+                if rechecking.as_ref().is_some_and(|saved| **saved != *result) {
+                    self.set_difference_state(
+                        State::Stopped,
+                        "The saved result does not match the scan. Use Find First Difference to scan again.".into(),
+                    );
+                    return difference_update();
+                }
+                let sample = match result.outcome {
+                    ScanOutcome::FirstMismatch { sample } => Some(sample),
+                    _ => None,
+                };
+                self.accept_difference(result);
+                let mut outcome = difference_update();
+                if self.state.workspace() == Workspace::Compare
+                    && let Some(sample) = sample
+                {
+                    outcome.merge(self.select_mismatch_sample(
+                        Position {
+                            a: Some(sample.output_a),
+                            b: Some(sample.output_b),
+                        },
+                        sample.point,
+                        rechecking.is_none(),
+                    ));
+                }
+                outcome
+            }
+            ScanEnd::Verified { .. } => {
+                self.set_difference_state(
+                    State::Failed,
+                    "The result does not apply to this comparison. Scan again.".into(),
+                );
+                difference_update()
+            }
+            ScanEnd::Cancelled => {
+                self.set_difference_state(State::Cancelled, "The scan stopped.".into());
+                difference_update()
+            }
+            ScanEnd::Failed { message, .. } => {
+                self.set_difference_state(State::Failed, message);
+                difference_update()
+            }
+        }
+    }
+
+    fn accept_difference(&mut self, result: Box<ScanResult>) {
+        let coverage = result.coverage;
+        let conclusion = match &result.outcome {
+            ScanOutcome::FirstMismatch { sample } => format!(
+                "First differing output sample. A output {}, B output {} (zero-based). {:?} ({}, {}). A {}, B {}, B−A {:+}.",
+                sample.output_a,
+                sample.output_b,
+                sample.point.plane,
+                sample.point.x,
+                sample.point.y,
+                sample.a,
+                sample.b,
+                sample.delta,
+            ),
+            ScanOutcome::NoMismatch => "No difference in the verified scope.".into(),
+            ScanOutcome::Unmatched => {
+                "No difference in the matched pairs. Some outputs have no match.".into()
+            }
+        };
+        self.set_difference_state(State::Completed, format!(
+            "{conclusion} Compared {} of {} pairs in full and {} samples. Unmatched outputs: A {}, B {}.",
+            result.scanned_pairs, coverage.pairs, result.scanned_samples, coverage.only_a, coverage.only_b,
+        ));
+        self.difference.identity = Some(result.identity.clone());
+        self.difference.result = Some(result);
+    }
+
+    fn set_difference_state(&mut self, state: State, message: String) {
+        if !state.is_active() {
+            self.difference.rechecking = None;
+        }
+        self.difference.state = Some(state);
+        self.difference.message = message;
+    }
+
+    pub(super) fn sync_first_difference(&mut self) -> Outcome {
+        let identity = match self.compare.status() {
+            Status::Ready(compared) if !self.compare_pictures.changed() => compared.identity(),
+            _ => None,
+        };
+        let mut outcome = Outcome::nothing();
+        if self.difference.identity.is_some() && self.difference.identity != identity {
+            self.difference_worker = None;
+            self.difference.identity = None;
+            self.difference.result = None;
+            self.difference.rechecking = None;
+            self.difference.return_from_side = None;
+            self.difference.sample = None;
+            self.set_difference_state(State::Stopped, "The comparison changed. Scan again.".into());
+            outcome.compare = true;
+        }
+
+        if !matches!(self.compare.status(), Status::Reading(_))
+            && let Some(result) = self.difference.restored.take()
+        {
+            if let Ok(request) = self.difference_request()
+                && result.applies(&request)
+            {
+                self.difference.rechecking = Some(result);
+                outcome.merge(self.start_difference(request));
+            } else {
+                self.set_difference_state(
+                    State::Stopped,
+                    "The saved result does not apply to these inputs. Scan again.".into(),
+                );
+            }
+            outcome.compare = true;
+        }
+        outcome
+    }
+
+    /// Selects the exact row, plane, and sample of the current result.
+    pub fn jump_to_first_difference(&mut self) -> Outcome {
+        let Some(result) = self.first_difference() else {
+            return Outcome::nothing();
+        };
+        let ScanOutcome::FirstMismatch { sample } = result.outcome else {
+            return Outcome::nothing();
+        };
+        self.select_mismatch_sample(
+            Position {
+                a: Some(sample.output_a),
+                b: Some(sample.output_b),
+            },
+            sample.point,
+            true,
+        )
+    }
+
+    pub(super) fn jump_to_mismatch(&mut self, saved: &ScanResult) -> Outcome {
+        let ScanOutcome::FirstMismatch { sample } = saved.outcome else {
+            return Outcome::nothing();
+        };
+        if self.first_difference() != Some(saved) {
+            return Outcome::nothing();
+        }
+        self.select_mismatch_sample(
+            Position {
+                a: Some(sample.output_a),
+                b: Some(sample.output_b),
+            },
+            sample.point,
+            true,
+        )
+    }
+
+    pub(crate) fn can_analyze_mismatch(&self, side: Side) -> bool {
+        matches!(
+            self.first_difference().map(|result| &result.outcome),
+            Some(ScanOutcome::FirstMismatch { .. })
+        ) && self.compared_stream(side).is_some()
+    }
+
+    /// Opens the output and sample of the specified AV2 side in Analyze.
+    pub fn analyze_mismatch(&mut self, side: Side, now: Instant) -> Outcome {
+        if !self.can_analyze_mismatch(side) {
+            return Outcome::nothing();
+        }
+        let Some(result) = self.first_difference() else {
+            return Outcome::nothing();
+        };
+        let ScanOutcome::FirstMismatch { sample } = result.outcome else {
+            return Outcome::nothing();
+        };
+        let output = match side {
+            Side::A => sample.output_a,
+            Side::B => sample.output_b,
+        };
+        let location = (sample.point, result.identity.grain);
+        self.difference.return_from_side = Some(side);
+        let mut outcome = self.analyze_compared_at(side, output, Some(location), now);
+        outcome.compare = true;
+        outcome
+    }
+
+    /// Returns to Compare after inspecting a difference in Analyze.
+    pub fn return_to_mismatch_comparison(&mut self, now: Instant) -> Outcome {
+        if !self.can_return_to_comparison() {
+            return Outcome::nothing();
+        }
+        self.leave_mismatch_analysis();
+        let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Compare), now);
+        outcome.compare = true;
+        outcome
+    }
+
+    pub(super) fn leave_mismatch_analysis(&mut self) {
+        self.difference.sample = None;
+        self.difference.return_from_side = None;
+    }
+
+    pub(super) const fn take_difference_dirty(&mut self) -> bool {
+        std::mem::replace(&mut self.difference.dirty, false)
+    }
+
+    pub(super) fn cancel_mismatch_analysis_sample(&mut self) {
+        self.difference.sample = None;
+    }
+
+    pub(super) fn set_mismatch_analysis_sample(&mut self, sample: AnalyzeSample) {
+        self.difference.sample = Some(sample);
+    }
+
+    pub(super) fn sync_mismatch_analysis_sample(&mut self) {
+        let Some(sample) = self.difference.sample.as_ref() else {
+            return;
+        };
+        let Some(document) = self
+            .analysis
+            .shown()
+            .filter(|doc| doc.id() == sample.document)
+        else {
+            return;
+        };
+        if document
+            .digest()
+            .is_some_and(|digest| digest != &sample.digest)
+            || matches!(document.phase(), crate::analysis::Phase::Changed { .. })
+        {
+            self.difference.sample = None;
+            self.difference.result = None;
+            self.set_difference_state(
+                State::Stopped,
+                "The AV2 file changed. Read the comparison again.".into(),
+            );
+            self.difference.dirty = true;
+            return;
+        }
+        if document.digest() != Some(&sample.digest)
+            || document.layer_decode_selection() != sample.selection
+            || document
+                .timeline()
+                .selection()
+                .and_then(|selection| selection.output_ordinal)
+                != Some(sample.output)
+            || !self.preview.shows_mismatch_sample(
+                sample.document,
+                sample.output,
+                sample.point,
+                sample.grain,
+            )
+        {
+            return;
+        }
+        let document = sample.document;
+        let point = sample.point;
+        let picture = self.preview.block_picture();
+        self.difference.sample = None;
+        let effects = self.preview.input(crate::preview::Input::ReadSample {
+            x: Some(point.x),
+            y: Some(point.y),
+        });
+        self.send_preview(effects);
+        let view = self.preview.history_view(document);
+        let effects = self.analysis.select_mismatch_block(picture, point, view);
+        self.send_inspect(effects);
+    }
+}
+
+fn difference_update() -> Outcome {
+    Outcome {
+        compare: true,
+        ..Outcome::nothing()
+    }
+}
+
+pub(super) const fn plane_surface(plane: SamplePlane) -> studio_domain::preview::PictureSurface {
+    use studio_domain::preview::PictureSurface;
+    match plane {
+        SamplePlane::Y => PictureSurface::Y,
+        SamplePlane::U => PictureSurface::U,
+        SamplePlane::V => PictureSurface::V,
+    }
+}

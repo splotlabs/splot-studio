@@ -75,6 +75,8 @@ pub enum Work<'a> {
     Compare(&'a crate::compare::Compare),
     /// The quality measurement of the comparison.
     Measure(&'a crate::metrics::Measurement),
+    /// The first-difference scan of the comparison.
+    Difference(&'a str),
 }
 
 /// One job.
@@ -133,7 +135,11 @@ impl Job<'_> {
         match self.work {
             Work::Validate(file) => file.can_open_report(),
             Work::Export(file) => file.reveal_path().is_some(),
-            Work::Convert(_) | Work::Inspect(..) | Work::Compare(_) | Work::Measure(_) => true,
+            Work::Convert(_)
+            | Work::Inspect(..)
+            | Work::Compare(_)
+            | Work::Measure(_)
+            | Work::Difference(_) => true,
         }
     }
 
@@ -155,7 +161,7 @@ impl Job<'_> {
         match self.work {
             // Cancel stops the converting file; a queued one is removed in
             // Encode instead.
-            Work::Convert(_) | Work::Compare(_) | Work::Measure(_) => {
+            Work::Convert(_) | Work::Compare(_) | Work::Measure(_) | Work::Difference(_) => {
                 matches!(self.state, State::Running)
             }
             Work::Export(file) => matches!(
