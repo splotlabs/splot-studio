@@ -562,6 +562,73 @@ mod tests {
         assert_eq!(session.metrics.saved().cloned(), kept);
     }
 
+    /// A replacement installs the files of a measured pair again. A change
+    /// report during its read can be about a file that it keeps, so the
+    /// kept scores come back only after a check. `replace` is the read of
+    /// the other file and then of the measured file again.
+    fn kept_scores_wait_for_a_check(replace: fn(&mut Compare, bool, bool) -> Vec<Effect>) {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::tests::imported_reference_pair;
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = imported_reference_pair();
+        let Status::Ready(measured_pair) = session.compare.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = measured_pair.identity().unwrap_or_else(|| unreachable!());
+        let rows: Vec<_> = (0..5).map(|n| row(n, [n, 0, 0])).collect();
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let effects = replace(&mut session.compare, false, false);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+
+        // The measured files again. The picture views report a change.
+        let effects = replace(&mut session.compare, true, true);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+        session.metrics.confirm(&identity);
+        session.sync_metrics();
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
+    #[test]
+    fn a_reimport_after_a_change_report_keeps_the_scores_unavailable() {
+        use crate::compare::tests::import_reference_as;
+
+        kept_scores_wait_for_a_check(|compare, measured, report| {
+            if measured {
+                import_reference_as(compare, "reference.y4m", "aa", report)
+            } else {
+                import_reference_as(compare, "other.y4m", "cc", report)
+            }
+        });
+    }
+
+    #[test]
+    fn a_side_b_replacement_after_a_change_report_keeps_the_scores_unavailable() {
+        use crate::compare::tests::replace_b_as;
+
+        kept_scores_wait_for_a_check(|compare, measured, report| {
+            if measured {
+                replace_b_as(compare, "old.obu", "bb", report)
+            } else {
+                replace_b_as(compare, "new.obu", "dd", report)
+            }
+        });
+    }
+
     /// The state of Compare that a stop must give the same way from each control.
     type Draft = Option<(WirePath, String)>;
 
