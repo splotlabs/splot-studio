@@ -1,0 +1,927 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+use super::*;
+
+#[test]
+fn superseded_samples_are_not_queued() {
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    shared.submit(2, Request::Stop);
+    context.event(Event::PictureSample {
+        generation: 1,
+        ordinal: 0,
+        grain: GrainPolicy::Skip,
+        point: SamplePoint {
+            plane: SamplePlane::Y,
+            x: 0,
+            y: 0,
+        },
+        value: 17,
+    });
+    assert!(shared.lock().queue.is_empty());
+
+    context.event(Event::PlaybackEnded {
+        generation: 1,
+        frame: None,
+    });
+    assert!(matches!(
+        shared.lock().queue.front(),
+        Some(Item::Event(Envelope {
+            body: Event::PlaybackEnded { .. },
+            ..
+        }))
+    ));
+}
+
+fn reference_target(
+    path: &std::path::Path,
+    reference: studio_domain::compare::ExternalReference,
+    bytes: &[u8],
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    std::fs::write(path, bytes)?;
+    let facts = reference::Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+    Ok(PictureTarget::Reference {
+        reference: Box::new(reference),
+        fingerprint: facts.fingerprint,
+        digest: Box::new(facts.digest.ok_or("Read the reference digest.")?),
+    })
+}
+
+fn y4m_reference_target(
+    path: &std::path::Path,
+    frame_rate: Option<studio_domain::job::Rational>,
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    use studio_domain::compare::{ExternalReference, ReferenceFormat};
+    use studio_domain::job::WirePath;
+
+    let mut bytes = match frame_rate {
+        Some(rate) => format!(
+            "YUV4MPEG2 W2 H2 F{}:{} Ip C420 XCOLORRANGE=LIMITED\n",
+            rate.num, rate.den
+        )
+        .into_bytes(),
+        None => b"YUV4MPEG2 W2 H2 F0:0 Ip C420 XCOLORRANGE=LIMITED\n".to_vec(),
+    };
+    bytes.extend_from_slice(b"FRAME\n\x10\x10\x10\x10\x80\x80FRAME\n\x11\x11\x11\x11\x80\x80");
+    reference_target(
+        path,
+        ExternalReference {
+            path: WirePath::from_path(path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        },
+        &bytes,
+    )
+}
+
+fn clockless_raw_target(
+    path: &std::path::Path,
+) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    use studio_domain::compare::{ExternalReference, RawReferenceLayout, ReferenceFormat};
+    use studio_domain::job::WirePath;
+    let mut layout: RawReferenceLayout = serde_json::from_str(include_str!(
+        "../../../../tests/fixtures/c01-reference-layout/layout-8bit.json"
+    ))?;
+    layout.frame_rate = None;
+    reference_target(
+        path,
+        ExternalReference {
+            path: WirePath::from_path(path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Raw(layout),
+        },
+        include_bytes!("../../../../tests/fixtures/c01-reference-layout/layout-8bit-a.yuv"),
+    )
+}
+
+#[test]
+fn cached_reference_pictures_and_samples_check_record_bytes()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::PairedOutput;
+
+    let directory = tempfile::tempdir()?;
+    let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+    let sides = [
+        Some(PairedOutput {
+            target: target.clone(),
+            ordinal: 0,
+        }),
+        None,
+    ];
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(2, 2),
+        options: PictureOptions {
+            surface: PictureSurface::Y,
+            grain: GrainPolicy::Skip,
+        },
+    };
+    let mut previews = Previews::default();
+    // This keeps both the rendered picture and the decoded frame for a sample request.
+    let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    assert!(warm.is_ok(), "{warm:?}");
+    assert!(previews.cache.get(&target, 0, display).is_some());
+    let [
+        Entry {
+            target: Target::Reference(open),
+            ..
+        },
+    ] = previews.targets.as_mut_slice()
+    else {
+        return Err("Expected the warm reference reader.".into());
+    };
+    reference::replace_bytes(&mut open.reader, 0, &[17])?;
+    open.reader.resume(&|| false)?;
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 0,
+        y: 0,
+    };
+    for outcome in [
+        previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display),
+        previews.pair_pictures(&context, &sides, PairContent::Sides, display),
+        previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
+    ] {
+        assert!(
+            matches!(
+                outcome,
+                Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+            ),
+            "{outcome:?}"
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn a_reference_picture_reports_its_imported_grain_variant() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    // The fixture reference was imported with GrainPolicy::Skip.
+    let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(2, 2),
+        options: PictureOptions::default(),
+    };
+    assert_eq!(display.options.grain, GrainPolicy::Apply);
+    let mut previews = Previews::default();
+    let shown = previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display);
+    assert!(shown.is_ok(), "{shown:?}");
+    let (header, _) = previews
+        .cache
+        .get(&target, 0, display)
+        .ok_or("Expected the rendered reference picture.")?;
+    assert_eq!(header.options.grain, GrainPolicy::Skip);
+    Ok(())
+}
+
+#[test]
+fn a_superseded_reference_resume_keeps_the_verified_index() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
+    let shared = Shared::default();
+    let context = |serial| Context {
+        shared: &shared,
+        serial,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(2, 2),
+        options: PictureOptions {
+            surface: PictureSurface::Y,
+            grain: GrainPolicy::Skip,
+        },
+    };
+    let mut previews = Previews::default();
+    let warm = previews.picture(
+        &context(0),
+        &target,
+        PictureFrame::Index { index: 0 },
+        display,
+    );
+    assert!(warm.is_ok(), "{warm:?}");
+    previews.release_references();
+
+    // A newer request arrived before this one resumed the idle reference.
+    let resumed = open(
+        &mut previews.targets,
+        &mut previews.cache,
+        &target,
+        &context(1),
+    );
+    assert!(matches!(resumed, Err(Stopped::Superseded)));
+    let [
+        Entry {
+            target: Target::Reference(kept),
+            ..
+        },
+    ] = previews.targets.as_slice()
+    else {
+        return Err("Expected the verified reference to stay open.".into());
+    };
+    assert!(!kept.reader.has_open_file());
+    assert!(previews.cache.get(&target, 0, display).is_some());
+
+    // The next request verifies the kept reader again and keeps its rendered pictures.
+    let resumed = open(
+        &mut previews.targets,
+        &mut previews.cache,
+        &target,
+        &context(0),
+    );
+    assert!(resumed.is_ok());
+    assert!(previews.cache.get(&target, 0, display).is_some());
+
+    // An unchanged file that does not open keeps the index and pictures too.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        previews.release_references();
+        let path = directory.path().join("reference.yuv");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000))?;
+        // A privileged user opens the file anyway.
+        if std::fs::File::open(&path).is_err() {
+            let resumed = open(
+                &mut previews.targets,
+                &mut previews.cache,
+                &target,
+                &context(0),
+            );
+            assert!(
+                matches!(
+                    resumed,
+                    Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+                ),
+                "{:?}",
+                resumed.err()
+            );
+            assert_eq!(previews.targets.len(), 1);
+            assert!(previews.cache.get(&target, 0, display).is_some());
+        }
+    }
+    Ok(())
+}
+
+/// A result answers a replaced file as unreadable. The entry closes, so
+/// the next request opens the new file.
+#[test]
+fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::job::WirePath;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("result.ivf");
+    std::fs::write(
+        &path,
+        include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf"),
+    )?;
+    let target = PictureTarget::Result {
+        path: WirePath::from_path(&path),
+        source: None,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    let frame = PictureFrame::Index { index: 0 };
+    let mut previews = Previews::default();
+    let first = previews.picture(&context, &target, frame, display);
+    assert!(first.is_ok(), "{first:?}");
+
+    std::fs::write(
+        &path,
+        include_bytes!(
+            "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
+        ),
+    )?;
+    let changed = previews.picture(&context, &target, frame, display);
+    assert!(
+        matches!(
+            changed,
+            Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+        ),
+        "{changed:?}"
+    );
+    let reopened = previews.picture(&context, &target, frame, display);
+    assert!(reopened.is_ok(), "{reopened:?}");
+    Ok(())
+}
+
+/// A change of any file the row opened ends the row, also after the
+/// other side failed. A side that did not open keeps its refusal.
+#[cfg(unix)]
+#[test]
+fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use studio_domain::compare::{DifferenceDisplay, PairedOutput, Side};
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::preview::SourceRef;
+
+    type Ask = fn(&mut Previews, &Context<'_>, &compare::Sides, Display) -> Outcome<()>;
+
+    // A failed test on this thread can leave its hook.
+    compare::BEFORE_OPEN.set(None);
+    let directory = tempfile::tempdir()?;
+    let reference = directory.path().join("reference.y4m");
+    let source = directory.path().join("source.y4m");
+    let mut source_bytes = b"YUV4MPEG2 W16 H16 F24:1 Ip C420\nFRAME\n".to_vec();
+    source_bytes.resize(source_bytes.len() + 16 * 16 * 3 / 2, 0x40);
+    // Side B never opens. It is refused on its own.
+    let b = PairedOutput {
+        target: PictureTarget::Result {
+            path: WirePath::from_path(&directory.path().join("missing.ivf")),
+            source: None,
+        },
+        ordinal: 0,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(16, 16),
+        options: PictureOptions {
+            surface: PictureSurface::Y,
+            grain: GrainPolicy::Skip,
+        },
+    };
+    let refused = |outcome: Outcome<()>, code, side: Side| match outcome {
+        Err(Stopped::Unavailable(found, message)) => {
+            found == code && message.starts_with(&format!("Side {side}: "))
+        }
+        _ => false,
+    };
+    let only_b = [None, Some(b.clone())];
+    let answer = Previews::default().pair_pictures(&context, &only_b, PairContent::Sides, display);
+    assert!(refused(answer, PictureFailure::Unreadable, Side::B));
+
+    let asks: [Ask; 3] = [
+        |previews, context, sides, display| {
+            previews.pair_pictures(context, sides, PairContent::Sides, display)
+        },
+        |previews, context, sides, display| {
+            let difference = PairContent::Difference {
+                display: DifferenceDisplay {
+                    signed: true,
+                    gain: 1,
+                },
+            };
+            previews.pair_pictures(context, sides, difference, display)
+        },
+        |previews, context, sides, _| {
+            let point = SamplePoint {
+                plane: SamplePlane::Y,
+                x: 0,
+                y: 0,
+            };
+            previews.pair_sample(context, sides, GrainPolicy::Skip, point, true)
+        },
+    ];
+    for ask in asks {
+        let a_reference = y4m_reference_target(&reference, None)?;
+        std::fs::write(&source, &source_bytes)?;
+        let a_source = PictureTarget::Source {
+            source: SourceRef {
+                path: WirePath::from_path(&source),
+                fingerprint: SourceFingerprint::of(&std::fs::metadata(&source)?),
+                video_stream: 0,
+            },
+        };
+        for (target, path) in [(a_reference, reference.clone()), (a_source, source.clone())] {
+            let sides = [Some(PairedOutput { target, ordinal: 0 }), Some(b.clone())];
+            let change: Box<dyn FnOnce()> =
+                Box::new(move || assert!(std::fs::write(path, b"changed").is_ok()));
+            compare::BEFORE_OPEN.set(Some((Side::B, change)));
+            let answer = ask(&mut Previews::default(), &context, &sides, display);
+            assert!(refused(answer, PictureFailure::SourceChanged, Side::A));
+        }
+    }
+
+    // A kept reader that did not open in this request has no file to check.
+    let a = PairedOutput {
+        target: y4m_reference_target(&reference, None)?,
+        ordinal: 0,
+    };
+    let sides = [Some(a), Some(b)];
+    let mut previews = Previews::default();
+    let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    assert!(warm.is_ok(), "{warm:?}");
+    previews.release_references();
+    std::fs::set_permissions(&reference, std::fs::Permissions::from_mode(0o000))?;
+    // A privileged user opens the file anyway.
+    if std::fs::File::open(&reference).is_err() {
+        let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(refused(answer, PictureFailure::Unreadable, Side::A));
+    }
+    Ok(())
+}
+
+/// A reference on side A needs an AV2 stream on side B. The row is
+/// refused before either file opens.
+#[test]
+fn a_reference_with_a_source_on_side_b_is_refused_before_any_open()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::{DifferenceDisplay, PairedOutput};
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::preview::SourceRef;
+
+    let directory = tempfile::tempdir()?;
+    let a = PairedOutput {
+        target: clockless_raw_target(&directory.path().join("reference.yuv"))?,
+        ordinal: 0,
+    };
+    let b = PairedOutput {
+        target: PictureTarget::Source {
+            source: SourceRef {
+                path: WirePath::from_path(&directory.path().join("source.y4m")),
+                fingerprint: SourceFingerprint {
+                    len: 1,
+                    modified: None,
+                },
+                video_stream: 0,
+            },
+        },
+        ordinal: 0,
+    };
+    let sides = [Some(a), Some(b)];
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(2, 2),
+        options: PictureOptions {
+            surface: PictureSurface::Y,
+            grain: GrainPolicy::Skip,
+        },
+    };
+    let difference = PairContent::Difference {
+        display: DifferenceDisplay {
+            signed: true,
+            gain: 1,
+        },
+    };
+    let point = SamplePoint {
+        plane: SamplePlane::Y,
+        x: 0,
+        y: 0,
+    };
+    let mut previews = Previews::default();
+    for answer in [
+        previews.pair_pictures(&context, &sides, PairContent::Sides, display),
+        previews.pair_pictures(&context, &sides, difference, display),
+        previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
+        previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, true),
+    ] {
+        assert!(
+            matches!(&answer, Err(Stopped::Unavailable(PictureFailure::InvalidRequest, message))
+                if message == "Side B must be an AV2 stream."),
+            "{answer:?}"
+        );
+    }
+    assert!(previews.targets.is_empty());
+    Ok(())
+}
+
+/// The end of a row checks only the sides this request opened, and a
+/// newer request passes without a check.
+#[cfg(unix)]
+#[test]
+fn the_end_of_a_row_checks_only_opened_sides() -> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::PairedOutput;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("reference.y4m");
+    let a = PairedOutput {
+        target: y4m_reference_target(&path, None)?,
+        ordinal: 0,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut previews = Previews::default();
+    let sides = [Some(a.clone()), None];
+    let error = || -> Outcome<()> {
+        Err(Stopped::unavailable(
+            PictureFailure::OutOfRange,
+            "Side B: The sample coordinate is outside the visible plane.",
+        ))
+    };
+    let kept = |outcome: Outcome<()>| {
+        matches!(outcome, Err(Stopped::Unavailable(PictureFailure::OutOfRange, message))
+            if message.starts_with("Side B: "))
+    };
+    let opened = open(
+        &mut previews.targets,
+        &mut previews.cache,
+        &a.target,
+        &context,
+    );
+    assert!(opened.is_ok());
+    let opened = [true, false];
+    assert!(kept(previews.finish(
+        &context,
+        &sides,
+        opened,
+        error(),
+        drop
+    )));
+    std::fs::remove_file(&path)?;
+    assert!(kept(previews.finish(
+        &context,
+        &sides,
+        [false; 2],
+        error(),
+        drop
+    )));
+    let changed = previews.finish(&context, &sides, opened, error(), drop);
+    assert!(
+        matches!(&changed, Err(Stopped::Unavailable(PictureFailure::SourceChanged, message))
+            if message.starts_with("Side A: ")),
+        "{changed:?}"
+    );
+    let superseded: Outcome<()> = Err(Stopped::Superseded);
+    assert!(matches!(
+        previews.finish(&context, &sides, opened, superseded, drop),
+        Err(Stopped::Superseded)
+    ));
+    Ok(())
+}
+
+/// A progressive Y4M reference without `XCOLORRANGE` has no RGB picture.
+/// The AV2 stream of side B still renders, at both depths.
+#[test]
+fn a_reference_without_a_declared_range_keeps_side_b_in_rgb()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::{ExternalReference, PairedOutput, ReferenceFormat, SideRefusal};
+    use studio_domain::job::WirePath;
+
+    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/c01-reference-layout");
+    let directory = tempfile::tempdir()?;
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    let shared = Shared::default();
+    // Six samples of one 4:2:0 frame of 2x2, each 64.
+    for (stream, header, sample) in [
+        ("c01-reference-layout-8bit.ivf", "C420", &[0x40][..]),
+        (
+            "c01-reference-layout-10bit.ivf",
+            "C420p10",
+            &[0x40, 0x00][..],
+        ),
+    ] {
+        let path = directory.path().join(format!("{header}.y4m"));
+        let mut bytes = format!("YUV4MPEG2 W2 H2 F24:1 Ip {header}\nFRAME\n").into_bytes();
+        bytes.extend(sample.repeat(6));
+        let a = PairedOutput {
+            target: reference_target(
+                &path,
+                ExternalReference {
+                    path: WirePath::from_path(&path),
+                    grain: GrainPolicy::Skip,
+                    format: ReferenceFormat::Y4m,
+                },
+                &bytes,
+            )?,
+            ordinal: 0,
+        };
+        let b = PairedOutput {
+            target: PictureTarget::Result {
+                path: WirePath::from_path(&fixtures.join(stream)),
+                source: None,
+            },
+            ordinal: 0,
+        };
+        let sides = [Some(a), Some(b)];
+        let context = |serial| Context {
+            shared: &shared,
+            serial,
+            request_id: 1,
+            generation: 1,
+            last_progress: Cell::default(),
+        };
+        let mut previews = Previews::default();
+        let outcome = previews.pair_pictures(&context(0), &sides, PairContent::Sides, display);
+        assert!(outcome.is_ok(), "{stream}: {outcome:?}");
+        let (_, header, pixels) = shared.lock().pair.take().ok_or("Expected a row.")?;
+        assert!(header.a.is_none(), "{stream}");
+        let picture_b = header.b.ok_or("Expected the picture of side B.")?;
+        assert_eq!(
+            Some(pixels.len()),
+            picture_b.payload_len().map(|len| len as usize)
+        );
+        assert!(
+            matches!(
+                &header.refused,
+                [Some(SideRefusal { code: PictureFailure::Unsupported, message }), None]
+                    if message.starts_with("Side A: ")
+                        && message.contains("declared color range")
+            ),
+            "{stream}: {:?}",
+            header.refused
+        );
+
+        // A newer request still ends the whole row: no side is answered.
+        let outcome = previews.pair_pictures(&context(1), &sides, PairContent::Sides, display);
+        assert!(matches!(outcome, Err(Stopped::Superseded)), "{outcome:?}");
+        assert!(shared.lock().pair.is_none());
+    }
+    Ok(())
+}
+
+#[test]
+fn playback_releases_the_retained_reference_handle_at_end() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let target = y4m_reference_target(
+        &directory.path().join("reference.y4m"),
+        Some(studio_domain::job::Rational { num: 24, den: 1 }),
+    )?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut previews = Previews::default();
+    let mut frames = Vec::new();
+    let outcome = previews.play_with(
+        &context,
+        &target,
+        0,
+        Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions::default(),
+        },
+        &mut |header, _| frames.push(header.frame),
+    );
+    assert!(outcome.is_ok(), "{outcome:?}");
+    assert_eq!(frames, [0, 1]);
+    assert!(matches!(
+        shared.lock().queue.back(),
+        Some(Item::Event(Envelope {
+            body: Event::PlaybackEnded { frame: Some(1), .. },
+            ..
+        }))
+    ));
+    let [
+        Entry {
+            target: Target::Reference(reference),
+            ..
+        },
+    ] = previews.targets.as_slice()
+    else {
+        return Err("The reference reader was not retained.".into());
+    };
+    assert!(!reference.reader.has_open_file());
+    Ok(())
+}
+
+#[test]
+fn playback_reports_a_reference_read_error_after_the_first_picture()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let target = y4m_reference_target(
+        &directory.path().join("reference.y4m"),
+        Some(studio_domain::job::Rational { num: 24, den: 1 }),
+    )?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut previews = Previews::default();
+    let interrupted = reference::Error::Read(std::io::Error::other("The reference read failed."));
+    let outcome = previews.finish_playback(
+        &context,
+        &target,
+        Some(0),
+        Err(Stopped::from_reference(&interrupted)),
+    );
+    assert!(matches!(
+        outcome,
+        Err(Stopped::Unavailable(PictureFailure::Unreadable, _))
+    ));
+    assert!(shared.lock().queue.is_empty());
+    Ok(())
+}
+
+#[test]
+fn playback_reports_clockless_reference_timing_guidance() -> Result<(), Box<dyn std::error::Error>>
+{
+    let directory = tempfile::tempdir()?;
+    let y4m = y4m_reference_target(&directory.path().join("reference.y4m"), None)?;
+    let raw = clockless_raw_target(&directory.path().join("reference.raw"))?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    for target in [y4m, raw] {
+        let outcome = Previews::default().play_with(
+            &context,
+            &target,
+            0,
+            Display {
+                view: PictureView::Fit,
+                size: PictureBox::clamped(2, 2),
+                options: PictureOptions::default(),
+            },
+            &mut |_, _| {},
+        );
+        assert!(matches!(
+            outcome,
+            Err(Stopped::Unavailable(PictureFailure::NoTiming, message))
+                if message == "The reference has no declared playback timing. You can still inspect individual frames."
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::job::Rational;
+
+    let directory = tempfile::tempdir()?;
+    // Two frames each. 48:2 overflows the start time of u64::MAX.
+    let timed = y4m_reference_target(
+        &directory.path().join("timed.y4m"),
+        Some(Rational { num: 48, den: 2 }),
+    )?;
+    let clockless = y4m_reference_target(&directory.path().join("clockless.y4m"), None)?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    for (target, from) in [(&timed, u64::MAX), (&timed, 2), (&clockless, u64::MAX)] {
+        let outcome = Previews::default().play_with(
+            &context,
+            target,
+            from,
+            Display {
+                view: PictureView::Fit,
+                size: PictureBox::clamped(2, 2),
+                options: PictureOptions::default(),
+            },
+            &mut |_, _| {},
+        );
+        assert!(
+            matches!(
+                outcome,
+                Err(Stopped::Unavailable(PictureFailure::OutOfRange, _))
+            ),
+            "{from}: {outcome:?}"
+        );
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn playback_reports_a_reference_change_after_the_first_picture()
+-> Result<(), Box<dyn std::error::Error>> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("reference.y4m");
+    let replacement = directory.path().join("replacement.y4m");
+    let target = y4m_reference_target(
+        &path,
+        Some(studio_domain::job::Rational { num: 24, den: 1 }),
+    )?;
+    std::fs::copy(&path, &replacement)?;
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let mut replaced = None;
+    let result = Previews::default().play_with(
+        &context,
+        &target,
+        0,
+        Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions::default(),
+        },
+        &mut |header, pixels| {
+            assert_eq!(header.frame, 0);
+            context.picture(header, pixels);
+            replaced = Some(std::fs::rename(&replacement, &path));
+        },
+    );
+    replaced.ok_or("The first picture was not emitted.")??;
+    assert!(matches!(
+        result,
+        Err(Stopped::Unavailable(PictureFailure::SourceChanged, _))
+    ));
+    assert!(shared.lock().queue.is_empty());
+    Ok(())
+}
+
+#[test]
+fn a_reversed_pts_does_not_delay_later_pictures() {
+    let mut clock = DocumentClock::default();
+    for (unit, pts, due) in [(0, 0, 0), (1, 2, 2), (2, 1, 2), (3, 3, 3)] {
+        assert_eq!(
+            clock.advance(unit, Some(MediaTime { num: pts, den: 1 }), None),
+            Duration::from_secs(due)
+        );
+    }
+}
+
+#[test]
+fn document_clock_uses_exact_pts_or_signaled_intervals() {
+    let ms = |num| Some(MediaTime { num, den: 1000 });
+    let mut ivf = DocumentClock::default();
+    assert_eq!(ivf.advance(44, ms(120), None), Duration::ZERO);
+    assert_eq!(ivf.advance(44, ms(120), None), Duration::ZERO);
+    assert_eq!(ivf.advance(92, ms(147), None), Duration::from_millis(27));
+    assert_eq!(ivf.advance(61, ms(180), None), Duration::from_millis(60));
+
+    let mut annex_b = DocumentClock::default();
+    assert_eq!(annex_b.advance(0, None, ms(40)), Duration::ZERO);
+    assert_eq!(annex_b.advance(0, None, ms(40)), Duration::ZERO);
+    assert_eq!(
+        annex_b.advance(100, None, ms(40)),
+        Duration::from_millis(40)
+    );
+
+    let mut untimed = DocumentClock::default();
+    assert_eq!(untimed.advance(0, None, None), Duration::ZERO);
+    assert_eq!(untimed.advance(0, None, None), ASSUMED_INTERVAL);
+    assert_eq!(untimed.advance(100, None, None), ASSUMED_INTERVAL * 2);
+}
