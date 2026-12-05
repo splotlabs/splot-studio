@@ -1155,6 +1155,9 @@ struct Entry {
     target: Target,
     /// The poster's index, once chosen.
     poster: Option<u64>,
+    /// Unique to this open. A frame decoded by an earlier open of the same
+    /// path can come from another file.
+    opening: u64,
 }
 
 #[derive(Default)]
@@ -1196,12 +1199,14 @@ fn open<'a>(
             }
         }
     } else {
+        static OPENINGS: AtomicU64 = AtomicU64::new(0);
         let opened = Target::open(target, context)?;
         cache.forget(target);
         targets.push(Entry {
             key: target.clone(),
             target: opened,
             poster: None,
+            opening: OPENINGS.fetch_add(1, Ordering::Relaxed),
         });
         if targets.len() > OPEN_TARGETS {
             // Closing kills its `ffmpeg` and stops its decoder.

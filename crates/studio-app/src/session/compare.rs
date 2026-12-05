@@ -348,6 +348,15 @@ impl Session {
                     self.confirm_compare();
                     continue;
                 }
+                Effect::Changed => {
+                    let identity = match self.compare.status() {
+                        Status::Ready(session) => session.identity(),
+                        _ => None,
+                    };
+                    let effects = self.metrics.invalidate(identity.as_ref());
+                    self.run_metrics(effects);
+                    continue;
+                }
             };
             let spawn = self.compare_workers_started;
             self.compare_workers_started += 1;
@@ -505,6 +514,51 @@ mod tests {
             shown.message
         );
         assert_eq!(session.metrics.notice(), None);
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
+    /// An operating-point read keeps both files. A change that the picture
+    /// views report during it can be about either file, so the scores of
+    /// the new selection stay unavailable until a check finds the files as
+    /// they were read.
+    #[test]
+    fn a_change_report_during_an_operating_point_read_keeps_the_scores_unavailable() {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::tests::{layered_pair, select_b_point};
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = layered_pair();
+        let effects = select_b_point(&mut session.compare, 0, false);
+        let _ = session.perform_compare(effects);
+        let rows: Vec<_> = (0..12).map(|n| row(n, [n, 0, 0])).collect();
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let Status::Ready(measured_pair) = session.compare.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = measured_pair.identity().unwrap_or_else(|| unreachable!());
+        let effects = select_b_point(&mut session.compare, 1, false);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+
+        // Back to the measured point. The picture views report a change.
+        let effects = select_b_point(&mut session.compare, 0, true);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+        // A check that finds the files as they were read gives them back.
+        session.metrics.confirm(&identity);
+        session.sync_metrics();
         assert_eq!(session.metrics.saved().cloned(), kept);
     }
 
