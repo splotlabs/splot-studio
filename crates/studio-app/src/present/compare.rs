@@ -852,7 +852,8 @@ pub(crate) fn summary(view: &View) -> String {
 #[must_use]
 pub fn job(compare: &Compare) -> (String, String) {
     let status = compare.status();
-    let Some(setup) = status.setup() else {
+    // The running job names the files that it reads, not the accepted pair.
+    let Some(setup) = compare.changing_setup().or(status.setup()) else {
         return (String::new(), String::new());
     };
     let a = match &setup.a {

@@ -359,6 +359,14 @@ impl Compare {
         }
     }
 
+    /// The inputs that a pending change reads. [`Self::status`] shows the
+    /// accepted pair until the change succeeds.
+    #[must_use]
+    pub fn changing_setup(&self) -> Option<&ComparisonSetup> {
+        self.pending_change.as_ref()?;
+        self.pair.as_ref().map(Pair::setup)
+    }
+
     /// A message about the pair that is not a failure.
     #[must_use]
     pub fn notice(&self) -> Option<&str> {

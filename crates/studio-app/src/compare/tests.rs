@@ -1080,6 +1080,7 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
         assert!(line.as_ref().is_some_and(|line| line.detail
             == "Reading the new file for side B. Studio keeps the reference on side A."
+            && line.name == "reference.y4m and new.obu"
             && line.state == "Running"));
         assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
         compare.event(a, facts(500, 5, "aa"));
