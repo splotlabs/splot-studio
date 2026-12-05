@@ -863,8 +863,12 @@ impl Compare {
         self.changed_during_check |= self.checking() || self.pending_change.is_some();
     }
 
-    /// Stops a check, reference import or verified pair's operating-point read.
+    /// Stops a check, a reference import, a side-B replacement or the
+    /// operating-point read of a verified pair.
     pub(crate) fn stop_check(&mut self) -> Vec<Effect> {
+        if self.replacing_b() {
+            return self.fail("You stopped the read of the new side B.".into());
+        }
         if self.importing_reference() {
             return self.fail("You stopped the reference import.".into());
         }
@@ -895,6 +899,11 @@ impl Compare {
 
     /// The inspect process could not start or ended while it read.
     pub(crate) fn interrupted(&mut self, detail: &str) -> Vec<Effect> {
+        if self.replacing_b() {
+            return self.fail(format!(
+                "The engine stopped before it read the new side B. {detail}"
+            ));
+        }
         if self.importing_reference() {
             return self.fail(format!(
                 "The engine stopped during the reference import. {detail}"
@@ -1019,10 +1028,10 @@ impl Compare {
             return Vec::new();
         };
         if reference_before_check.is_some_and(|previous| previous != a) {
-            let message = if self.selecting_reference_point() {
-                "Side A changed. Import the reference again."
-            } else {
+            let message = if self.change() == Some(Change::Import) {
                 "The reference changed during import. Select it again."
+            } else {
+                "Side A changed. Import the reference again."
             };
             return self.reject_read(Some(setup), message.into());
         }

@@ -1074,7 +1074,7 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     compare.event(sent[0].0, facts(500, 5, "aa"));
     let saved = compare.saved();
     assert!(saved.is_some());
-    for interrupt in [false, true] {
+    for ending in ["refused", "interrupted", "stopped"] {
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
         assert_eq!(compare.saved(), saved);
         let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
@@ -1084,19 +1084,29 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
             && line.state == "Running"));
         assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
         compare.event(a, facts(500, 5, "aa"));
-        if interrupt {
-            compare.interrupted("The worker exited.");
-        } else {
-            compare.event(
-                b,
-                Event::CompareFailed {
-                    code: AnalysisFailure::Unsupported,
-                    message: "Invalid stream.".into(),
-                },
-            );
-        }
+        let notice = match ending {
+            "interrupted" => {
+                compare.interrupted("The worker exited.");
+                "The engine stopped before it read the new side B. The worker exited."
+            }
+            "stopped" => {
+                compare.stop_check();
+                "You stopped the read of the new side B."
+            }
+            _ => {
+                compare.event(
+                    b,
+                    Event::CompareFailed {
+                        code: AnalysisFailure::Unsupported,
+                        message: "Invalid stream.".into(),
+                    },
+                );
+                "Studio cannot read side B. Invalid stream."
+            }
+        };
         assert!(!compare.reading());
         assert!(compare.notice_is_problem());
+        assert_eq!(compare.notice(), Some(notice));
         assert_eq!(compare.saved(), saved);
         assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
     }
@@ -1165,6 +1175,23 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
             }));
         }
     }
+    // Side A keeps its digest, but its second read does not match its first.
+    let replaced = compare.saved();
+    let [a, b] = requests(&compare.pick(Side::B, stream("other.obu", None)));
+    compare.event(a, facts(500, 5, "aa"));
+    let confirm = compare.event(b, facts(600, 5, "ee"));
+    let [Effect::Read(sent)] = confirm.as_slice() else {
+        unreachable!("{confirm:?}")
+    };
+    assert_eq!(
+        compare.event(sent[0].0, facts(500, 6, "aa")),
+        [Effect::Stop]
+    );
+    assert_eq!(compare.saved(), replaced);
+    assert_eq!(
+        compare.notice(),
+        Some("Side A changed. Import the reference again.")
+    );
 }
 
 /// The import of a new reference finds a changed side B. A new pick of side B
