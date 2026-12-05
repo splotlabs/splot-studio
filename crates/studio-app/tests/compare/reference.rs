@@ -170,10 +170,16 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
     assert!(rig.global().get_reference_setup());
     assert_eq!(rig.global().get_a().name, "reference.yuv");
     stop_initial_reference(rig, stream);
-    rig.picks.push_back(path.clone());
-    rig.global().invoke_pick_reference();
-    rig.settle("retry the cancelled reference", ANSWER_TIMEOUT, |_| true);
-    rig.global().invoke_import_reference(true, 1, layout.into());
+    // Return on the focused Import starts it again with the kept form values.
+    rig.press(Key::Return);
+    assert_eq!(
+        rig.inputs.borrow().as_slice(),
+        [Input::ImportReference {
+            raw: true,
+            grain: GrainPolicy::Skip,
+            layout: layout.into(),
+        }]
+    );
     rig.compared("external reference");
     // The setup closed with the focus on its stop control. The bottom
     // control of the comparison has it now.
