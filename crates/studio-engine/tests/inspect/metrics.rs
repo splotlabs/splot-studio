@@ -46,9 +46,17 @@ pub(super) fn measure_with_proof(
     y4m_header_proof: Option<[u8; 32]>,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
     let (id, mut rows, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
-    // The end can discard rows of pages sent before it found a changed file.
-    rows.truncate(usize::try_from(measured)?);
-    assert_eq!(rows.len() as u64, measured);
+    // Only a changed file discards rows of pages sent before the end.
+    if matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ) {
+        rows.truncate(usize::try_from(measured)?);
+    }
+    assert_eq!(rows.len() as u64, measured, "{end:?}");
     Ok((id, rows, end))
 }
 
@@ -161,6 +169,41 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
         ),
         "{end:?}"
     );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_side_b_and_a_missing_source_keep_their_codes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "access", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let code = |end: &MetricEnd| match end {
+        MetricEnd::Failed { code, .. } => Some(*code),
+        _ => None,
+    };
+
+    // The unchanged file of side B does not open.
+    let b = job.destination.to_path_buf()?;
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o000))?;
+    // A privileged user opens the file anyway.
+    if fs::File::open(&b).is_err() {
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(rows, []);
+        assert_eq!(code(&end), Some(AnalysisFailure::Io), "{end:?}");
+    }
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o644))?;
+
+    fs::remove_file(job.source.to_path_buf()?)?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(code(&end), Some(AnalysisFailure::SourceChanged), "{end:?}");
     Ok(())
 }
 

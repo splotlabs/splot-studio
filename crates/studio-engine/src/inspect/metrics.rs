@@ -52,7 +52,7 @@ use crate::job::Stop;
 use crate::output::FileId;
 use crate::picture::{Frame, Plane};
 use crate::reference;
-use crate::source::{self, FileChangeStamp, Selection, Source};
+use crate::source::{self, FileChangeStamp, Source};
 use crate::stream::{self, MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, document_decoder};
 
 #[derive(Debug)]
@@ -372,23 +372,7 @@ fn read_pairs(
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
-    let source_a = match &identity.a.input {
-        DescribeInput::Source { source } => {
-            if cancelled() {
-                return Err(cancelled_read());
-            }
-            let verified = file_a.as_ref().map(|file| &file.file);
-            SourceSide::open(
-                source,
-                &request.format,
-                request.native_domains.map(|[a, _]| a),
-                stop,
-                verified,
-            )
-            .map(Some)
-        }
-        _ => Ok(None),
-    };
+    let source_a = open_source(request, file_a.as_ref(), cancelled, stop);
     let has_source = matches!(identity.a.input, DescribeInput::Source { .. });
     let mut hashed_a = if has_source {
         None
@@ -410,18 +394,20 @@ fn read_pairs(
         }),
         Err(error) => Err(reference_refusal(error)),
     };
-    // A setup failure can hide a changed stream. Keep the failure until the digest check.
-    if let Err(error) = &outcome
-        && matches!(
-            error.code,
-            AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
-        )
-    {
-        return outcome;
-    }
+    // A setup failure can hide a changed stream. Keep the failure until the
+    // digest check. Only a change, or a stop of the reference preflight, ends
+    // before it: that preflight reads no stream and holds no rows. Another
+    // stop, such as one during a source scan, must not hide a changed stream.
+    let stopped_early = outcome.as_ref().is_err_and(|error| match error.code {
+        AnalysisFailure::SourceChanged => true,
+        AnalysisFailure::Cancelled => reference_a.is_err(),
+        _ => false,
+    });
     // The bytes after the last measured picture are part of the identity.
     // Before publication, verify the bytes after the last compared picture.
-    let digests = if ended() {
+    // The end of the process ends the read of those bytes. A stop or a
+    // failure does not: the rows before it must come from the compared files.
+    let digests = if stopped_early || ended() {
         drop((hashed_a, hashed_b));
         None
     } else {
@@ -436,22 +422,45 @@ fn read_pairs(
         Some(digest_a.and_then(|a| Ok((a, rest(hashed_b, ended)?))))
     };
     // A changed input comes before every other end: its rows are dropped.
-    if let Some(file) = &file_a {
-        file.unchanged()?;
+    // Then a stop, then a file that cannot be inspected.
+    let unchanged = match first_end([
+        file_a.as_ref().map_or(Ok(()), VerifiedFile::unchanged),
+        file_b.unchanged(),
+        match &reference_a {
+            Ok(Some(reader)) => reader
+                .unchanged()
+                .map_err(|error| reference_refusal(&error)),
+            _ => Ok(()),
+        },
+    ]) {
+        Err(error) if is_change(&error) => return Err(error),
+        unchanged => unchanged,
+    };
+    if stopped_early {
+        return outcome;
     }
-    file_b.unchanged()?;
     let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
-    if let (Some(file), Some(digest)) = (&file_a, digest_a) {
-        file.verify(&digest)?;
-    }
-    file_b.verify(&digest_b)?;
-    if let Ok(Some(reader)) = &mut reference_a {
-        reader
-            .verify_contents(ended)
-            .map_err(|error| reference_refusal(&error))?;
+    let verified = first_end([
+        match (&file_a, digest_a) {
+            (Some(file), Some(digest)) => file.verify(&digest),
+            _ => Ok(()),
+        },
+        file_b.verify(&digest_b),
+        match &mut reference_a {
+            Ok(Some(reader)) => reader
+                .verify_contents(ended)
+                .map_err(|error| reference_refusal(&error)),
+            _ => Ok(()),
+        },
         // Side B must still name the verified stream after the reference hash.
-        file_b.unchanged()?;
+        file_b.unchanged(),
+        unchanged,
+    ]);
+    // A stop wins over a file that cannot be inspected. The rows are dropped.
+    if verified.as_ref().is_err_and(|error| !is_change(error)) && cancelled() {
+        return Err(cancelled_read());
     }
+    verified?;
     // A setup failure did not complete the pair reader's own input checks.
     // A stop that came during the digest checks still ends it as a stop.
     let outcome = outcome.map_err(|error| if cancelled() { cancelled_read() } else { error })?;
@@ -488,6 +497,30 @@ fn open_reference(
             )
         })
         .transpose()
+}
+
+/// Opens a source side A on the verified handle, if there is one. A stop
+/// goes through the input checks of [`read_pairs`], like every other end.
+fn open_source(
+    request: &MetricRequest,
+    file_a: Option<&VerifiedFile>,
+    cancelled: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+) -> Result<Option<SourceSide>, Refusal> {
+    let DescribeInput::Source { source } = &request.identity.a.input else {
+        return Ok(None);
+    };
+    if cancelled() {
+        return Err(cancelled_read());
+    }
+    SourceSide::open(
+        source,
+        &request.format,
+        request.native_domains.map(|[a, _]| a),
+        stop,
+        file_a.map(|file| &file.file),
+    )
+    .map(Some)
 }
 
 /// Reject malformed reference requests before opening either file.
@@ -593,16 +626,51 @@ fn pairs(
         }
         Ok(())
     })();
-    // Check an input that uses its own reader after a stop or failure too.
-    a.unchanged()?;
+    // The source is checked after a stop or a failure too. A change of
+    // either side wins over a source that cannot be inspected.
+    let unchanged = match a.unchanged() {
+        Err(error) if is_change(&error) => return Err(error),
+        unchanged => unchanged,
+    };
     match measured {
-        Err(error) if error.code == AnalysisFailure::SourceChanged => Err(error),
-        outcome => Ok(outcome),
+        Err(error) if is_change(&error) => Err(error),
+        outcome => unchanged.map(|()| outcome),
     }
+}
+
+const fn is_change(refusal: &Refusal) -> bool {
+    matches!(refusal.code, AnalysisFailure::SourceChanged)
+}
+
+/// The refusal that ends the request: the first change, then the first
+/// stop, then the first other refusal. Every check runs before the call, so
+/// a refusal of one check cannot hide a change that another check shows.
+fn first_end<const N: usize>(checks: [Result<(), Refusal>; N]) -> Result<(), Refusal> {
+    let rank = |refusal: &Refusal| match refusal.code {
+        AnalysisFailure::SourceChanged => 0,
+        AnalysisFailure::Cancelled => 1,
+        _ => 2,
+    };
+    // `min_by_key` keeps the first of equal ranks.
+    checks
+        .into_iter()
+        .filter_map(Result::err)
+        .min_by_key(rank)
+        .map_or(Ok(()), Err)
 }
 
 fn cancelled_read() -> Refusal {
     Refusal::new(AnalysisFailure::Cancelled, "The measurement was stopped.")
+}
+
+fn accepted(side: Side, action: &str, error: source::Accepted) -> Refusal {
+    match error {
+        source::Accepted::Changed => changed(side),
+        source::Accepted::Unreadable(error) => Refusal::new(
+            AnalysisFailure::Io,
+            format!("Cannot {action} the file of side {side}. {error}"),
+        ),
+    }
 }
 
 fn changed(side: Side) -> Refusal {
@@ -656,12 +724,11 @@ impl VerifiedFile {
         let path: PathBuf = path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let file = source::open_verified(&path).map_err(|_| changed(side))?;
-        let metadata = file.metadata().map_err(|_| changed(side))?;
-        if !metadata.is_file() || SourceFingerprint::of(&metadata) != identity.fingerprint {
-            return Err(changed(side));
-        }
-        let id = FileId::of_file(&file, &path).map_err(|_| changed(side))?;
+        let (file, metadata) =
+            source::open_accepted(&path, identity.fingerprint, source::open_verified)
+                .map_err(|error| accepted(side, "open", error))?;
+        let id = FileId::of_file(&file, &path)
+            .map_err(|error| accepted(side, "identify", source::accepted_error(error)))?;
         let verified = Self {
             side,
             file,
@@ -692,14 +759,14 @@ impl VerifiedFile {
 
     /// The current path and the open handle still identify the same file.
     fn unchanged(&self) -> Result<(), Refusal> {
-        source::still_verified(
+        source::verified_file(
             &self.path,
             &self.id,
             self.fingerprint,
             &self.file,
             self.stamp,
         )
-        .map_err(|_| changed(self.side))
+        .map_err(|error| accepted(self.side, "inspect", error))
     }
 
     /// The bytes read have the digest of the comparison.
@@ -761,7 +828,12 @@ impl<R: Read> Pictures<'_, R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
-            Self::Source(source) => source.source.unchanged().map_err(|_| changed(Side::A)),
+            Self::Source(source) => source.source.unchanged().map_err(|stop| match stop {
+                Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {
+                    Refusal::new(AnalysisFailure::Io, failure.message)
+                }
+                _ => changed(Side::A),
+            }),
             Self::Stream(_) | Self::Reference(_) => Ok(()),
         }
     }
@@ -909,13 +981,12 @@ impl SourceSide {
             .path
             .to_path_buf()
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-        let selection = Selection {
-            fingerprint: Some(reference.fingerprint),
-            video_stream: Some(reference.video_stream),
-        };
+        let (fingerprint, stream) = (reference.fingerprint, reference.video_stream);
         let mut source = match verified {
-            Some(file) => source::open_comparison(&path, selection, Some(file)),
-            None => source::open(&path, selection),
+            Some(file) => source::open_held(&path, fingerprint, stream, file),
+            None => source::open_compared(&path, fingerprint, stream, |path| {
+                source::read_options().open(path)
+            }),
         }
         .map_err(stopped)?;
         let facts = &source.facts;

@@ -45,6 +45,12 @@ export struct CompareSetting {
     difference: string,
 }
 
+// Whether the stop or cancel control of the reference setup has the focus.
+// When the setup closes, the bottom control of the comparison takes it.
+global SetupFocus {
+    in-out property <bool> held;
+}
+
 export global Comparison {
     in property <CompareState> state;
     // The reading and failed states, and the empty state's guidance.
@@ -83,9 +89,14 @@ export global Comparison {
 
     in property <bool> reference-setup;
     in property <bool> reference-awaits-b;
-    in property <bool> reference-importing;
-    in property <bool> reference-replacing-b;
-    in property <bool> reference-selecting-point;
+    // The label of the control that stops the running read; empty when no read runs.
+    in property <string> stop-label;
+    // What the stop control does.
+    in property <string> stop-description;
+    // An import takes the focus to its stop control, as the Import button had it.
+    in property <bool> stop-takes-focus;
+    // The reference setup waits until the running read ends.
+    in property <bool> setup-locked;
     in property <string> reference-name;
     in property <string> reference-error;
     in property <string> reference-example;
@@ -97,6 +108,7 @@ export global Comparison {
     callback choose-basis(int);
     callback edit-offset(int);
     callback set-grain(bool);
+    callback stop();
     callback close();
     // Side 0 is A, side 1 is B.
     callback choose-point(int, int);
@@ -320,10 +332,8 @@ component Section inherits PanelCard {
 
 component ReferenceSetup inherits Section {
     title: "Reference setup";
-    status: Comparison.reference-awaits-b ? "Choose the AV2 file for side B to start the import."
-        : Comparison.reference-replacing-b ? "Studio reads the new file for side B. Import this reference after that read."
-        : Comparison.reference-importing ? "Studio checks " + Comparison.reference-name + "." : "";
-    private property <bool> editable: !Comparison.reference-awaits-b && !Comparison.reference-importing;
+    status: Comparison.reference-awaits-b ? "Choose the AV2 file for side B to start the import." : "";
+    private property <bool> editable: !Comparison.reference-awaits-b && !Comparison.setup-locked;
     private property <int> format-index;
     private property <int> grain-index;
     private property <string> layout;
@@ -438,25 +448,39 @@ component ReferenceSetup inherits Section {
             }
         }
 
-        if Comparison.reference-importing: ActionButton {
-            text: "Stop Import";
-            description: "Stop reading the reference and the AV2 file.";
-            init => { self.focus(); }
-            clicked => { Comparison.cancel-reference(); }
-        }
-
-        if !Comparison.reference-importing: ActionButton {
-            text: "Cancel";
-            description: "Close the reference setup.";
+        // One control stops the read or closes the setup, so the focus
+        // stays on it when a read starts or ends.
+        ActionButton {
+            property <bool> stops: Comparison.stop-label != "";
+            // An import moves the focus from the Import button, which it
+            // disables. It can start while another read runs.
+            property <bool> takes-focus: self.stops && Comparison.stop-takes-focus;
+            text: self.stops ? Comparison.stop-label : "Cancel";
+            description: self.stops ? Comparison.stop-description : "Close the reference setup.";
+            init => {
+                if self.takes-focus {
+                    self.focus();
+                }
+            }
+            changed takes-focus => {
+                if self.takes-focus {
+                    self.focus();
+                }
+            }
+            changed has-focus => { SetupFocus.held = self.has-focus; }
             clicked => {
-                Comparison.cancel-reference();
+                if self.stops {
+                    Comparison.stop();
+                } else {
+                    Comparison.cancel-reference();
+                }
             }
         }
 
         submit := ActionButton {
             text: "Import";
             primary: true;
-            enabled: root.editable && !Comparison.reference-selecting-point
+            enabled: root.editable
                 && root.format-index > 0 && root.grain-index > 0 && (root.format-index != 2 || root.layout != "");
             description: "Read the reference with the selected format and film grain variant.";
             clicked => {
@@ -468,8 +492,7 @@ component ReferenceSetup inherits Section {
 
 export component CompareView inherits ScrollView {
     in property <bool> modal-open;
-    property <bool> busy: Comparison.state == CompareState.reading
-        || Comparison.reference-importing || Comparison.reference-selecting-point;
+    property <bool> busy: Comparison.state == CompareState.reading || Comparison.setup-locked;
     private property <bool> focus-viewer-available: ComparePictures.focus-viewer-available;
     property <bool> focus-active: ComparePictures.focus-viewer && root.focus-viewer-available
         && Comparison.state == CompareState.ready && ComparePictures.available;
@@ -706,20 +729,34 @@ export component CompareView inherits ScrollView {
                 }
             }
 
-            if Comparison.reference-importing && !Comparison.reference-setup: ActionButton {
-                text: "Stop Import";
-                description: "Stop reading the reference and the AV2 file.";
-                init => { self.focus(); }
-                clicked => {
-                    Comparison.cancel-reference();
+            // One control stops the read or closes the comparison, so the
+            // focus stays on it when a read starts or ends. An open reference
+            // setup shows the only stop control.
+            if Comparison.stop-label == "" || !Comparison.reference-setup: ActionButton {
+                property <bool> stops: Comparison.stop-label != "";
+                property <bool> setup-open: Comparison.reference-setup;
+                text: self.stops ? Comparison.stop-label : "Close Comparison";
+                description: self.stops ? Comparison.stop-description
+                    : "Close this comparison. The files and jobs stay as they are.";
+                // The focus leaves a reference setup that closes to this control.
+                init => {
+                    if !self.setup-open && SetupFocus.held {
+                        SetupFocus.held = false;
+                        self.focus();
+                    }
                 }
-            }
-
-            if !Comparison.reference-importing: ActionButton {
-                text: Comparison.state == CompareState.reading ? "Stop" : "Close Comparison";
-                description: "Close this comparison. The files and jobs stay as they are.";
+                changed setup-open => {
+                    if !self.setup-open && SetupFocus.held {
+                        SetupFocus.held = false;
+                        self.focus();
+                    }
+                }
                 clicked => {
-                    Comparison.close();
+                    if self.stops {
+                        Comparison.stop();
+                    } else {
+                        Comparison.close();
+                    }
                 }
             }
         }

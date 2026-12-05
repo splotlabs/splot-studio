@@ -1044,14 +1044,8 @@ impl Session {
             }
             Some(Work::Validate(file)) => self.cancel_batch_file(file.id, now),
             Some(Work::Export(job)) => self.cancel_export_file(job.id, now),
-            Some(Work::Compare(_))
-                if self.compare.checking()
-                    || self.compare.importing_reference()
-                    || self.compare.selecting_reference_point() =>
-            {
-                self.stop_compare_check()
-            }
-            Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Close, now),
+            // The same stop as in Compare.
+            Some(Work::Compare(_)) => self.compare_input(crate::compare::Input::Stop, now),
             Some(Work::Measure(_)) => self.metrics_input(crate::metrics::Input::Stop),
             Some(Work::Difference(_)) => self.stop_first_difference(),
             None => Outcome::nothing(),

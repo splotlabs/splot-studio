@@ -545,10 +545,14 @@ impl Metrics {
     /// now. Its ended form stays kept for its identity, and comes back
     /// only after the files are read again with that identity.
     pub(crate) fn invalidate(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
-        if identity.is_none() || (self.measurement.is_none() && self.saved.is_none()) {
+        if identity.is_none() {
             return Vec::new();
         }
+        // A kept measurement of `identity` does not come back either.
         self.changed = identity.cloned();
+        if self.measurement.is_none() && self.saved.is_none() {
+            return Vec::new();
+        }
         self.measurement = None;
         if let Some(saved) = self.saved.take() {
             self.keep(saved);

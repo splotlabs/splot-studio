@@ -43,7 +43,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::scan::{ScanOutcome, ScanResult};
-use studio_domain::compare::{DescribeInput, EncodeProvenance, Reference, StreamInput};
+use studio_domain::compare::{
+    DescribeInput, EncodeProvenance, ExternalReference, Reference, ReferenceFormat, StreamInput,
+};
 use studio_domain::job::WirePath;
 use studio_domain::task::MAX_TASK_REPORT_BYTES;
 
@@ -718,6 +720,15 @@ fn check(file: &InvestigationFile) -> Result<(), FileError> {
         if let Target::Mismatch { result, .. } = target {
             check_scan(result)?;
         }
+    }
+    // The same limit as a layout that the user enters to import a reference.
+    let layout_fits = |reference: &ExternalReference| match &reference.format {
+        ReferenceFormat::Raw(layout) => serde_json::to_vec(layout)
+            .is_ok_and(|json| json.len() <= crate::compare::MAX_LAYOUT_BYTES),
+        ReferenceFormat::Y4m => true,
+    };
+    if !view.external_references().all(layout_fits) {
+        return Err(FileError::Limit("a raw reference layout that is too long"));
     }
     if let Some(result) = &file.first_difference {
         if view.comparison.is_none() {

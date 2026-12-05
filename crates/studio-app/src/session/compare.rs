@@ -16,7 +16,7 @@ use studio_domain::protocol::Command;
 
 use super::{Delivery, Intent, Outcome, Role, Route, Session, UiEffect, Workspace, ending_text};
 use crate::analysis::{Origin, OutputTarget};
-use crate::compare::{Compare, Effect, Input, SideActions, Status};
+use crate::compare::{Compare, Effect, Input, SideActions, Status, StopCause};
 use crate::present::compare::basis_at;
 use crate::state::RelatedAction;
 
@@ -45,7 +45,10 @@ impl Session {
         if self.shut_down {
             return outcome;
         }
-        if (self.compare.importing_reference() || self.compare.selecting_reference_point())
+        if self
+            .compare
+            .running()
+            .is_some_and(|running| running.kind.replaces_accepted())
             && matches!(
                 input,
                 Input::Pick(_)
@@ -120,6 +123,7 @@ impl Session {
                     None => return outcome,
                 }
             }
+            Input::Stop => self.compare.stop(StopCause::User),
             Input::Close => {
                 self.compare_dialog = None;
                 self.compare.close()
@@ -325,17 +329,10 @@ impl Session {
             Delivery::Event(envelope) => self.compare.event(envelope.request_id, envelope.body),
             Delivery::Ended(ending) => {
                 self.compare_worker = None;
-                self.compare.interrupted(&ending_text(&ending))
+                self.compare.stop(StopCause::Engine(&ending_text(&ending)))
             }
             _ => return Outcome::nothing(),
         };
-        self.perform_compare(effects)
-    }
-
-    /// Stops a recheck or reference import from Jobs. Any verified pair,
-    /// its position and its measurement stay.
-    pub(super) fn stop_compare_check(&mut self) -> Outcome {
-        let effects = self.compare.stop_check();
         self.perform_compare(effects)
     }
 
@@ -378,6 +375,15 @@ impl Session {
                     self.confirm_compare();
                     continue;
                 }
+                Effect::Changed => {
+                    let identity = match self.compare.status() {
+                        Status::Ready(session) => session.identity(),
+                        _ => None,
+                    };
+                    let effects = self.metrics.invalidate(identity.as_ref());
+                    self.run_metrics(effects);
+                    continue;
+                }
             };
             let spawn = self.compare_workers_started;
             self.compare_workers_started += 1;
@@ -395,7 +401,7 @@ impl Session {
                 Ok(worker) => self.compare_worker = Some((spawn, worker)),
                 Err(error) => {
                     // The failure asks for no process.
-                    let _ = self.compare.interrupted(&error);
+                    let _ = self.compare.stop(StopCause::Engine(&error));
                 }
             }
         }
@@ -463,9 +469,271 @@ mod tests {
         assert!(matches!(
             session.compare.status(),
             Status::Failed { message, .. }
-                if message.starts_with("The engine stopped before it read both files.")
+                if message.starts_with("The engine stopped before it read a.ivf and b.ivf.")
         ));
         assert_eq!(session.compare.saved(), saved);
+    }
+
+    /// An accepted external pair has no check. The user changes its policy,
+    /// the picture views report a change, and the user imports the same
+    /// reference again. The import
+    /// finds the files as they were read, so the pictures and the
+    /// measurement are usable again.
+    #[test]
+    fn an_import_of_the_same_files_makes_a_changed_pair_usable_again() {
+        use studio_domain::compare::metrics::MetricEnd;
+        use studio_domain::preview::PictureFailure;
+
+        use crate::compare::pictures::{self, Effect as PictureEffect, Input as PictureInput};
+        use crate::compare::tests::{import_again, imported_reference_pair};
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = imported_reference_pair();
+        // The user changes the policy first. The files stay the same.
+        session.compare_input(Input::Grain(true), Instant::now());
+        session.compare_input(Input::Offset(0), Instant::now());
+        let Status::Ready(accepted) = session.compare.status() else {
+            unreachable!("the pair is accepted");
+        };
+        let identity = accepted.identity();
+        let rows = [0, 1, 2, 3, 4].map(|n| row(n, [n, 0, 0]));
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let pictures = &mut session.compare_pictures;
+        let mut asked = pictures.input(PictureInput::Resized {
+            width: 716,
+            height: 403,
+            gap: 4,
+        });
+        asked.extend(pictures.sync(Some(accepted), true));
+        let generation = asked
+            .iter()
+            .find_map(|effect| match effect {
+                PictureEffect::Send(_, Command::ComparePictures { generation, .. }) => {
+                    Some(*generation)
+                }
+                PictureEffect::Send(..) | PictureEffect::Release => None,
+            })
+            .unwrap_or_else(|| unreachable!("no picture request"));
+        // The picture views report a change. The measurement does not apply.
+        let _ = pictures.unavailable(generation, PictureFailure::SourceChanged, "changed");
+        let _ = session.metrics.invalidate(identity.as_ref());
+        assert!(session.compare_pictures.changed());
+        assert!(session.metrics.saved().is_none());
+
+        let effects = import_again(&mut session.compare, false);
+        let _ = session.perform_compare(effects);
+        assert!(!session.compare_pictures.changed());
+        let shown = pictures::view(&session.compare_pictures);
+        assert!(
+            !shown.message.starts_with("A file changed"),
+            "{}",
+            shown.message
+        );
+        assert_eq!(session.metrics.notice(), None);
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
+    /// An operating-point read keeps both files. A change that the picture
+    /// views report during it can be about either file, so the scores of
+    /// the new selection stay unavailable until a check finds the files as
+    /// they were read.
+    #[test]
+    fn a_change_report_during_an_operating_point_read_keeps_the_scores_unavailable() {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::tests::{layered_pair, select_b_point};
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = layered_pair();
+        let effects = select_b_point(&mut session.compare, 0, false);
+        let _ = session.perform_compare(effects);
+        let rows: Vec<_> = (0..12).map(|n| row(n, [n, 0, 0])).collect();
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let Status::Ready(measured_pair) = session.compare.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = measured_pair.identity().unwrap_or_else(|| unreachable!());
+        let effects = select_b_point(&mut session.compare, 1, false);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+
+        // Back to the measured point. The picture views report a change.
+        let effects = select_b_point(&mut session.compare, 0, true);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+        // A check that finds the files as they were read gives them back.
+        session.metrics.confirm(&identity);
+        session.sync_metrics();
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
+    /// A replacement installs the files of a measured pair again. A change
+    /// report during its read can be about a file that it keeps, so the
+    /// kept scores come back only after a check. `replace` is the read of
+    /// the other file and then of the measured file again.
+    fn kept_scores_wait_for_a_check(replace: fn(&mut Compare, bool, bool) -> Vec<Effect>) {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::tests::imported_reference_pair;
+        use crate::metrics::tests::{measured, row};
+
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.dispatch(
+            Intent::WorkspaceRequested(Workspace::Compare),
+            Instant::now(),
+        );
+        session.compare = imported_reference_pair();
+        let Status::Ready(measured_pair) = session.compare.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = measured_pair.identity().unwrap_or_else(|| unreachable!());
+        let rows: Vec<_> = (0..5).map(|n| row(n, [n, 0, 0])).collect();
+        session.metrics = measured(&session.compare, &rows, Some(MetricEnd::Complete));
+        let kept = session.metrics.saved().cloned();
+        let effects = replace(&mut session.compare, false, false);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+
+        // The measured files again. The picture views report a change.
+        let effects = replace(&mut session.compare, true, true);
+        let _ = session.perform_compare(effects);
+        assert!(session.metrics.saved().is_none());
+        session.metrics.confirm(&identity);
+        session.sync_metrics();
+        assert_eq!(session.metrics.saved().cloned(), kept);
+    }
+
+    #[test]
+    fn a_reimport_after_a_change_report_keeps_the_scores_unavailable() {
+        use crate::compare::tests::import_reference_as;
+
+        kept_scores_wait_for_a_check(|compare, measured, report| {
+            if measured {
+                import_reference_as(compare, "reference.y4m", "aa", report)
+            } else {
+                import_reference_as(compare, "other.y4m", "cc", report)
+            }
+        });
+    }
+
+    #[test]
+    fn a_side_b_replacement_after_a_change_report_keeps_the_scores_unavailable() {
+        use crate::compare::tests::replace_b_as;
+
+        kept_scores_wait_for_a_check(|compare, measured, report| {
+            if measured {
+                replace_b_as(compare, "old.obu", "bb", report)
+            } else {
+                replace_b_as(compare, "new.obu", "dd", report)
+            }
+        });
+    }
+
+    /// The state of Compare that a stop must give the same way from each control.
+    type Draft = Option<(WirePath, String)>;
+
+    fn after_stop(
+        compare: &Compare,
+    ) -> (
+        String,
+        Option<crate::compare::SavedComparison>,
+        Option<String>,
+        Option<String>,
+        Draft,
+        bool,
+    ) {
+        (
+            format!("{:?}", compare.status()),
+            compare.saved(),
+            compare.notice().map(str::to_owned),
+            compare.outcome().map(str::to_owned),
+            compare
+                .reference_draft()
+                .map(|(path, error)| (path.clone(), error.to_owned())),
+            compare.running().is_none(),
+        )
+    }
+
+    /// B1, B2 and B6: Stop in Compare, Stop in the reference setup and Cancel
+    /// in Jobs give the same state for each kind of read. Each keeps the
+    /// pair that the journal records and the reference setup.
+    #[test]
+    fn a_stop_in_compare_and_in_jobs_gives_the_same_state_for_each_read() {
+        use crate::compare::OperationKind;
+        use crate::jobs::Work;
+
+        for kind in [
+            OperationKind::Restore,
+            OperationKind::NewPair,
+            OperationKind::Check,
+            OperationKind::Import,
+            OperationKind::ReplaceB,
+            OperationKind::OperatingPoint(Side::A),
+            OperationKind::OperatingPoint(Side::B),
+        ] {
+            let states = ["Compare", "setup", "Jobs"].map(|control| {
+                let mut session = Session::new(
+                    AppState::default(),
+                    Err("No engine in this test.".into()),
+                    Arc::new(|_, _| {}),
+                    None,
+                );
+                session.compare = crate::compare::tests::running(kind);
+                let saved = session.compare.saved();
+                let now = Instant::now();
+                match control {
+                    "Compare" => session.compare_input(Input::Stop, now),
+                    "setup" => session.compare_input(Input::CancelReference, now),
+                    _ => {
+                        let index = session
+                            .jobs()
+                            .iter()
+                            .position(|job| {
+                                matches!(job.work, Work::Compare(_)) && job.can_cancel()
+                            })
+                            .unwrap_or_else(|| unreachable!("Jobs offers Cancel of {kind:?}"));
+                        session.cancel_job(index, now)
+                    }
+                };
+                let compare = &session.compare;
+                assert!(compare.running().is_none(), "{kind:?} from {control}");
+                assert_eq!(compare.saved(), saved, "{kind:?} from {control}");
+                assert!(
+                    compare.reference_draft().is_some(),
+                    "{kind:?} from {control} keeps the reference setup"
+                );
+                after_stop(compare)
+            });
+            assert_eq!(states[0], states[1], "{kind:?}");
+            assert_eq!(states[0], states[2], "{kind:?}");
+        }
     }
 
     #[test]

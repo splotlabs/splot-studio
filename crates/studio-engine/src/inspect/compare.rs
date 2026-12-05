@@ -36,7 +36,7 @@ use crate::job::Stop;
 use crate::options::config::chroma_position;
 use crate::preview::picture_info;
 use crate::reference::{self, Reader};
-use crate::source::{self, Selection, Source};
+use crate::source::{self, Source};
 use crate::stream::{
     MAX_UNIT_BYTES, PREVIEW_DECODE_THREADS, operating_point_selection, preview_decoder_settings,
 };
@@ -106,11 +106,13 @@ fn describe_source(
         .path
         .to_path_buf()
         .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
-    let selection = Selection {
-        fingerprint: Some(source.fingerprint),
-        video_stream: Some(source.video_stream),
-    };
-    let opened = source::open_comparison(&path, selection, None).map_err(source_refusal)?;
+    let opened = source::open_compared(
+        &path,
+        source.fingerprint,
+        source.video_stream,
+        source::open_verified,
+    )
+    .map_err(source_refusal)?;
     if cancelled() {
         return Err(cancelled_read());
     }
@@ -143,21 +145,28 @@ fn source_digest(
     progress: &mut dyn FnMut(u64, u64),
 ) -> Result<SourceDigest, Refusal> {
     let len = source.facts.fingerprint.len;
-    let digest = source.read_verified(|file| {
-        let mut hashed = HashReader::new(Reported {
-            inner: Checked::new(file.take(len), cancelled),
-            read: 0,
-            total: len,
-            sent: Instant::now(),
-            progress,
-        });
-        io::copy(&mut hashed, &mut io::sink())?;
-        Ok(hashed.finish())
-    });
-    if cancelled() {
+    let digest = source
+        .read_verified(|file| {
+            let mut hashed = HashReader::new(Reported {
+                inner: Checked::new(file.take(len), cancelled),
+                read: 0,
+                total: len,
+                sent: Instant::now(),
+                progress,
+            });
+            io::copy(&mut hashed, &mut io::sink())?;
+            Ok(hashed.finish())
+        })
+        .map_err(source_refusal);
+    // A changed source wins over a stop.
+    if cancelled()
+        && !digest
+            .as_ref()
+            .is_err_and(|e| e.code == AnalysisFailure::SourceChanged)
+    {
         return Err(cancelled_read());
     }
-    let digest = digest.map_err(source_refusal)?;
+    let digest = digest?;
     if digest.bytes != len {
         return Err(Refusal::new(
             AnalysisFailure::SourceChanged,
@@ -231,20 +240,26 @@ fn describe_stream(
         progress,
     });
     let decoded = Pass::default().run(BufReader::new(&mut hashed), selection, limits, cancelled);
+    let digest = hashed.finish();
+    let changed = || {
+        Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "The file changed while Studio read it.",
+        )
+    };
+    // A change wins over a stop and over the result of the read.
+    let after = file.metadata().map(|after| SourceFingerprint::of(&after));
+    if after.as_ref().is_ok_and(|after| *after != fingerprint) {
+        return Err(changed());
+    }
     if cancelled() {
         return Err(cancelled_read());
     }
     let pass = decoded?;
+    after.map_err(|e| io("Cannot inspect the file", e))?;
     // The demuxer stops at the end of the file, so every byte is hashed.
-    let digest = hashed.finish();
-    let unchanged = file
-        .metadata()
-        .is_ok_and(|after| SourceFingerprint::of(&after) == fingerprint);
-    if digest.bytes != fingerprint.len || !unchanged {
-        return Err(Refusal::new(
-            AnalysisFailure::SourceChanged,
-            "The file changed while Studio read it.",
-        ));
+    if digest.bytes != fingerprint.len {
+        return Err(changed());
     }
     if pass.outputs == 0 {
         return Err(Refusal::new(
@@ -462,6 +477,39 @@ mod tests {
         let path = directory.path().join("stream");
         std::fs::write(&path, bytes)?;
         Ok((directory, path))
+    }
+
+    /// A stop during the digest read of a source does not hide a source
+    /// that was replaced at the same time.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_during_the_source_digest_does_not_hide_a_replaced_source() -> TestResult {
+        let bytes = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x10\x10\x10\x10";
+        let (directory, path) = fixture(bytes)?;
+        let replacement = directory.path().join("replacement");
+        std::fs::write(&replacement, bytes)?;
+        let source = SourceRef {
+            path: WirePath::from_path(&path),
+            fingerprint: SourceFingerprint::of(&std::fs::metadata(&path)?),
+            video_stream: 0,
+        };
+        // The entry and open checks pass. The first check of the digest read
+        // replaces the source and stops.
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                assert!(std::fs::rename(&replacement, &path).is_ok());
+            }
+            checks.get() >= 3
+        };
+        let refused = describe_source(&source, &cancelled, &mut |_, _| {});
+        assert!(checks.get() >= 3);
+        assert_eq!(
+            refused.err().map(|error| error.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
+        Ok(())
     }
 
     fn stream(bytes: &[u8]) -> Result<SideFacts, Box<dyn std::error::Error>> {
@@ -785,6 +833,38 @@ mod tests {
             "../../tests/preview/fixtures/syn-tlayer2-dependent-10bit.ivf"
         ))?;
         assert_eq!(single.operating_points, []);
+        Ok(())
+    }
+
+    /// A stop during the read of a stream does not hide a stream that grew
+    /// at the same time. Windows refuses the write while the stream is open.
+    #[cfg(unix)]
+    #[test]
+    fn a_stop_does_not_hide_a_stream_that_changed_during_the_read() -> TestResult {
+        let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+        let (_directory, path) = fixture(bytes)?;
+        let grown = std::cell::Cell::new(false);
+        let stopped = describe_stream(
+            &WirePath::from_path(&path),
+            LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
+            &|| {
+                if !grown.replace(true) {
+                    let mut file = std::fs::File::options().append(true).open(&path);
+                    assert!(
+                        file.as_mut()
+                            .is_ok_and(|file| io::Write::write_all(file, b"more").is_ok())
+                    );
+                }
+                true
+            },
+            &mut |_, _| {},
+        );
+        assert!(grown.get());
+        assert_eq!(
+            stopped.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::SourceChanged)
+        );
         Ok(())
     }
 

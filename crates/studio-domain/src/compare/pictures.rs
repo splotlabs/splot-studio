@@ -99,11 +99,20 @@ pub struct SideRefusal {
 }
 
 impl SideRefusal {
-    /// Whether the refusal can apply to one side only. A changed file ends
-    /// the whole request, so no picture of the other side stays on screen.
+    /// Whether the engine can refuse one side only with this code. A changed
+    /// file ends the whole request, so no picture of the other side stays on
+    /// screen. Only playback has no timing.
     #[must_use]
-    pub fn is_side_only(&self) -> bool {
-        self.code != PictureFailure::SourceChanged
+    pub const fn is_side_only(&self) -> bool {
+        matches!(
+            self.code,
+            PictureFailure::Unreadable
+                | PictureFailure::Unsupported
+                | PictureFailure::OutOfRange
+                | PictureFailure::PartialCoverage
+                | PictureFailure::MediaToolMissing
+                | PictureFailure::InvalidRequest
+        )
     }
 }
 

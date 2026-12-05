@@ -384,6 +384,21 @@ fn cached_document_picture_rejects_a_write_with_restored_mtime() -> TestResult {
 }
 
 #[test]
+fn a_document_replaced_by_a_directory_changed() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let target = IVF_10.write(dir.path(), 1)?;
+    let path = dir.path().join(IVF_10.name);
+    fs::remove_file(&path)?;
+    fs::create_dir(&path)?;
+    let mut preview = Preview::spawn()?;
+    assert_eq!(
+        preview.failure(1, &target, 0)?,
+        PictureFailure::SourceChanged
+    );
+    preview.finish()
+}
+
+#[test]
 fn document_close_and_replacement_supersede_playback() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("document.ivf");

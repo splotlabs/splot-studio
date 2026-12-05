@@ -381,6 +381,9 @@ impl MetricRequest {
         }
         validate_mapping_shape(&self.format, &self.runs, self.coverage.pairs)?;
         let reference_grain = match &self.identity.a.input {
+            DescribeInput::Reference { .. } if self.identity.a.digest.is_none() => {
+                return Err("The comparison has no reference digest.");
+            }
             DescribeInput::Reference { reference } => Some(reference.grain),
             _ => None,
         };
