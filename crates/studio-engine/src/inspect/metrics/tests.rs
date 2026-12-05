@@ -892,6 +892,81 @@ fn replacing_side_b_during_reference_preflight_discards_the_rows() -> TestResult
     Ok(())
 }
 
+/// A stop before the reference preflight starts does not hide a side B
+/// that was replaced at the same time.
+#[cfg(unix)]
+#[test]
+fn a_stop_with_a_replaced_side_b_ends_as_a_change() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let session = reference_session(&b.path.with_file_name("reference.y4m"), &b.path)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let replacement = b.path.with_file_name("replacement.ivf");
+    fs::copy(&b.path, &replacement)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&b.path)?.modified()?)?;
+    let replaced = Cell::new(false);
+    let outcome = run(
+        &request,
+        None,
+        &|| {
+            if !replaced.replace(true) {
+                assert!(fs::rename(&replacement, &b.path).is_ok());
+            }
+            true
+        },
+        &|| false,
+        &AtomicBool::new(false),
+        &mut |_| unreachable!("A stopped preflight measures no row."),
+    );
+    assert!(replaced.get());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
+/// The end of the process during the side B tail read does not hide a
+/// reference that was replaced at the same time.
+#[cfg(unix)]
+#[test]
+fn an_interrupted_tail_read_does_not_hide_a_replaced_reference() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    let session = reference_session(&a, &b.path)?;
+    let request = MetricRequest::of(&session, MetricRange::Rows { first: 0, last: 0 })?;
+    fs::copy(&a, &replacement)?;
+    let rows = Cell::new(0);
+    let tail_checks = Cell::new(0);
+    let outcome = run(
+        &request,
+        None,
+        &|| false,
+        &|| {
+            if rows.get() == 1 {
+                tail_checks.set(tail_checks.get() + 1);
+                // The second check occurs inside the first read of the stream tail.
+                if tail_checks.get() == 2 {
+                    assert!(fs::rename(&replacement, &a).is_ok());
+                }
+            }
+            tail_checks.get() >= 2
+        },
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert_eq!(rows.get(), 1);
+    assert!(!replacement.exists());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
 #[test]
 fn input_verification_can_pass_when_the_measurement_fails() -> TestResult {
     let a = copy("syn-frame-sef-families-64x64.ivf")?;

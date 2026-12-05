@@ -348,18 +348,16 @@ fn run(
         Err(error) => Err(reference_refusal(error)),
     };
     // A setup failure can hide a changed stream. Keep the failure until the digest check.
-    if let Err(error) = &outcome
-        && matches!(
+    let stopped_early = outcome.as_ref().is_err_and(|error| {
+        matches!(
             error.code,
             AnalysisFailure::SourceChanged | AnalysisFailure::Cancelled
         )
-    {
-        return outcome;
-    }
+    });
     // The bytes after the last measured picture are part of the identity.
     // The end of the process ends the read of those bytes. A stop or a
     // failure does not: the rows before it must come from the compared files.
-    let digests = if ended() {
+    let digests = if stopped_early || ended() {
         drop((hashed_a, hashed_b));
         None
     } else {
@@ -371,6 +369,14 @@ fn run(
         file.unchanged()?;
     }
     file_b.unchanged()?;
+    if let Ok(Some(reader)) = &reference_a {
+        reader
+            .unchanged()
+            .map_err(|error| reference_refusal(&error))?;
+    }
+    if stopped_early {
+        return outcome;
+    }
     let (digest_a, digest_b) = digests.ok_or_else(cancelled_read)??;
     if let (Some(file), Some(digest)) = (&file_a, digest_a) {
         file.verify(&digest)?;
