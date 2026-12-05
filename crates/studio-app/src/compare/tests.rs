@@ -325,14 +325,14 @@ fn a_failed_check_clears_its_notice() {
                 code: AnalysisFailure::Io,
                 message: "Cannot open the file.".into(),
             },
-            "Studio cannot read side B.",
+            "Studio did not check clip.y4m and clip.ivf again. The engine cannot read side B.",
         ),
         (
             Event::Error {
                 code: ErrorCode::Busy,
                 message: "The inspection queue is full.".into(),
             },
-            "The engine refused the request.",
+            "Studio did not check clip.y4m and clip.ivf again. The engine refused the request.",
         ),
     ];
     for (refusal, message) in refusals {
@@ -367,7 +367,8 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
     assert_eq!(compare.event(a, changed), [Effect::Stop]);
     assert_eq!(
         failure(&compare),
-        "The source changed after the encode. Studio cannot verify it."
+        "Studio did not read clip.y4m and clip.ivf. The source changed after the encode. \
+         Studio cannot verify it."
     );
 
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
@@ -376,7 +377,8 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
     compare.event(b, facts(650, 5, "bb"));
     assert_eq!(
         failure(&compare),
-        "The file of side B is not the file its encode job published."
+        "Studio did not read clip.y4m and clip.ivf. The file of side B is not the file its \
+         encode job published."
     );
 
     let [_, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
@@ -387,7 +389,8 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
     compare.event(b, unreadable);
     assert_eq!(
         failure(&compare),
-        "Studio cannot read side B. Cannot open the file."
+        "Studio did not read clip.y4m and clip.ivf. The engine cannot read side B. Cannot open \
+         the file."
     );
     let [a, _] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     let refused = Event::Error {
@@ -395,7 +398,11 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
         message: "The inspection queue is full.".into(),
     };
     compare.event(a, refused);
-    assert!(failure(&compare).starts_with("The engine refused the request."));
+    assert!(
+        failure(&compare).starts_with(
+            "Studio did not read clip.y4m and clip.ivf. The engine refused the request."
+        )
+    );
     // A failed pair is still what the journal records.
     assert!(compare.saved().is_some());
 }
@@ -522,7 +529,8 @@ fn a_lost_engine_fails_the_read_once() {
     assert_eq!(orphan.pair_encode(stream("clip.ivf", None)), [Effect::Stop]);
     assert_eq!(
         failure(&orphan),
-        "Side B has no recorded encode job. Studio cannot identify its source."
+        "Studio did not read No source and clip.ivf. Side B has no recorded encode job. Studio \
+         cannot identify its source."
     );
 }
 
@@ -639,11 +647,14 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
     assert_eq!(compare.saved(), saved);
     assert_eq!(
         compare.outcome(),
-        Some("Studio stopped the recheck of the files to import the reference.")
+        Some("Studio stopped the check of clip.y4m and clip.ivf to start another read.")
     );
     assert_eq!(
         compare.reference_draft().map(|(_, error)| error),
-        Some("Studio cannot read side A. The reference is truncated.")
+        Some(
+            "Studio did not import the reference reference.y4m. The engine cannot read side A. \
+             The reference is truncated."
+        )
     );
 }
 
@@ -701,7 +712,7 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
             assert!(!compare.reading() && !compare.importing());
             assert_eq!(
                 compare.outcome(),
-                Some("Studio stopped the recheck of the files to import the reference.")
+                Some("Studio stopped the check of clip.y4m and clip.ivf to start another read.")
             );
             assert_eq!(compare.event(last_request, facts(500, 5, "cc")), []);
             assert_eq!(compare.saved(), accepted);
@@ -1039,8 +1050,15 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
     // A file that changed refuses the read. A change that the picture views
     // report for the accepted pair does not: both files of the new pair are
     // read again in their own rounds.
-    for (a_hash, b_hash, signaled) in [("cc", "bb", false), ("aa", "dd", false), ("aa", "bb", true)]
-    {
+    // Each refusal names the read and its file.
+    let digest = "Studio did not read side B clip.obu at the selected operating point. Side B does \
+                  not match its accepted digest.";
+    let changed = "Side A reference.yuv changed. Import the reference again.";
+    for (a_hash, b_hash, refusal) in [
+        ("cc", "bb", changed),
+        ("aa", "dd", digest),
+        ("aa", "bb", ""),
+    ] {
         let effects = compare.select(Side::B, points[1]);
         let [Effect::Read(sent)] = effects.as_slice() else {
             unreachable!("{effects:?}");
@@ -1057,7 +1075,7 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
             let [(request, DescribeInput::Reference { .. })] = sent.as_slice() else {
                 unreachable!("{sent:?}");
             };
-            if signaled {
+            if refusal.is_empty() {
                 compare.change_found();
             }
             assert_eq!(compare.saved(), saved);
@@ -1069,8 +1087,9 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
             assert_eq!(confirm, [Effect::Stop]);
         }
         assert!(!compare.reading());
-        if a_hash != "aa" || b_hash != "bb" {
-            assert!(compare.outcome().is_some());
+        if !refusal.is_empty() {
+            let outcome = compare.outcome().unwrap_or_default();
+            assert!(outcome.starts_with(refusal), "{outcome}");
             assert_eq!(ready(&compare), &accepted);
             assert_eq!(compare.saved(), saved);
         }
@@ -1257,7 +1276,7 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
                         message: "Invalid stream.".into(),
                     },
                 );
-                "Studio cannot read side B. Invalid stream."
+                "Studio did not read new.obu for side B. The engine cannot read side B. Invalid stream."
             }
         };
         assert!(!compare.reading());
@@ -1533,7 +1552,15 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
     };
     compare.event(sent, layered(700, 12, "bb", &points));
     // The accepted pair stays at the stream default.
-    assert_eq!(compare.outcome(), Some(refusal));
+    assert_eq!(
+        compare.outcome(),
+        Some(
+            format!(
+                "Studio did not read side B clip.obu at the selected operating point. {refusal}"
+            )
+            .as_str()
+        )
+    );
     assert_eq!(ready(&compare), &encoded);
 
     let mut restored = Compare::restored(Some(SavedComparison {
@@ -1551,7 +1578,10 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
     let [a, b] = requests(&restored.read_saved());
     restored.event(a, facts(9_000, 12, "aa"));
     restored.event(b, layered(700, 12, "bb", &points));
-    assert_eq!(failure(&restored), refusal);
+    assert_eq!(
+        failure(&restored),
+        format!("Studio cannot read the saved comparison of clip.y4m and clip.obu. {refusal}")
+    );
 }
 
 /// Compare with Source on the shown result at another operating point
@@ -1862,6 +1892,36 @@ fn a_codec_change_between_rounds_names_the_read() {
     assert_eq!(compare.saved(), saved);
 }
 
+/// Compare with Source during an operating point read stops it. The check
+/// that starts next keeps the reason why the read ended.
+#[test]
+fn compare_with_source_during_an_operating_point_read_says_why_it_ended() {
+    let points = fixture_points();
+    let result = stream("clip.obu", Some(job(12, 700)));
+    let mut compare = Compare::default();
+    let [a, b] = requests(&compare.pair_encode(result.clone()));
+    compare.event(a, facts(9_000, 12, "aa"));
+    compare.event(b, layered(700, 12, "bb", &points));
+    let accepted = ready(&compare).clone();
+    assert_eq!(compare.select(Side::B, points[1]).len(), 1);
+    assert_eq!(compare.kind(), Some(OperationKind::OperatingPoint(Side::B)));
+
+    let effects = compare.pair_encode(result);
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::Stop, Effect::Read(_)]
+    ));
+    assert!(compare.checking());
+    assert_eq!(ready(&compare), &accepted);
+    assert_eq!(
+        compare.outcome(),
+        Some(
+            "Studio stopped the read of side B clip.obu at the selected operating point to start \
+             another read."
+        )
+    );
+}
+
 /// B5: Compare with Source during an import stops the import as any stop
 /// does, then checks the accepted pair with its policy.
 #[test]
@@ -1882,9 +1942,10 @@ fn compare_with_source_during_an_import_stops_it_and_checks_the_accepted_pair() 
     };
     assert!(compare.checking());
     assert_eq!(ready(&compare), &accepted);
+    // The user pressed no Stop.
     assert_eq!(
         compare.reference_draft().map(|(_, error)| error),
-        Some("You stopped the import of the reference reference.y4m.")
+        Some("Studio stopped the import of the reference reference.y4m to start another read.")
     );
     assert_eq!(compare.event(stale, facts(500, 5, "cc")), []);
     compare.event(sent[0].0, facts(9_000, 5, "aa"));

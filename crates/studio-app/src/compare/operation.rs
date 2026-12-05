@@ -129,6 +129,24 @@ impl Running<'_> {
         }
     }
 
+    /// What the stop control does, for its accessible description.
+    #[must_use]
+    pub fn stop_description(&self) -> String {
+        let object = self.object();
+        match self.kind {
+            OperationKind::Restore | OperationKind::NewPair => {
+                format!("Stop the read of {object}. The chosen files stay.")
+            }
+            OperationKind::Check => format!("Stop the check of {object}. The comparison stays."),
+            OperationKind::Import => {
+                format!("Stop the import of {object}. The reference setup stays.")
+            }
+            OperationKind::ReplaceB | OperationKind::OperatingPoint(_) => {
+                format!("Stop the read of {object}. The comparison stays as it is.")
+            }
+        }
+    }
+
     /// The message after the user stopped the read.
     #[must_use]
     pub fn stopped(&self) -> String {
@@ -139,6 +157,35 @@ impl Running<'_> {
             ),
             OperationKind::Import => format!("You stopped the import of {}.", self.object()),
             _ => format!("You stopped the read of {}.", self.object()),
+        }
+    }
+
+    /// The message after another action of the user replaced the read.
+    #[must_use]
+    pub fn replaced(&self) -> String {
+        let action = match self.kind {
+            OperationKind::Check => "check",
+            OperationKind::Import => "import",
+            _ => "read",
+        };
+        format!(
+            "Studio stopped the {action} of {} to start another read.",
+            self.object()
+        )
+    }
+
+    /// The message when the read cannot give a result, for `detail`, a
+    /// reason that does not name the read.
+    #[must_use]
+    pub fn refused(&self, detail: &str) -> String {
+        let object = self.object();
+        match self.kind {
+            OperationKind::Restore => {
+                format!("Studio cannot read the saved comparison of {object}. {detail}")
+            }
+            OperationKind::Check => format!("Studio did not check {object} again. {detail}"),
+            OperationKind::Import => format!("Studio did not import {object}. {detail}"),
+            _ => format!("Studio did not read {object}. {detail}"),
         }
     }
 
@@ -227,9 +274,11 @@ impl Running<'_> {
                 Some(self.codec_changed())
             }
             (OperationKind::OperatingPoint(point), _) if point == side && digest(accepted_side) => {
-                Some(digest_refusal(side))
+                Some(self.refused(&digest_refusal(side)))
             }
-            (OperationKind::Import, Side::B) if digest(&accepted.b) => Some(digest_refusal(side)),
+            (OperationKind::Import, Side::B) if digest(&accepted.b) => {
+                Some(self.refused(&digest_refusal(side)))
+            }
             (OperationKind::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {
                 Some(self.file_changed())
             }

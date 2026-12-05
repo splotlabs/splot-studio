@@ -44,6 +44,12 @@ export struct CompareSetting {
     difference: string,
 }
 
+// Whether the stop or cancel control of the reference setup has the focus.
+// When the setup closes, the bottom control of the comparison takes it.
+global SetupFocus {
+    in-out property <bool> held;
+}
+
 export global Comparison {
     in property <CompareState> state;
     // The reading and failed states, and the empty state's guidance.
@@ -84,6 +90,10 @@ export global Comparison {
     in property <bool> reference-awaits-b;
     // The label of the control that stops the running read; empty when no read runs.
     in property <string> stop-label;
+    // What the stop control does.
+    in property <string> stop-description;
+    // An import takes the focus to its stop control, as the Import button had it.
+    in property <bool> stop-takes-focus;
     // A running read replaces the accepted pair only when it succeeds.
     in property <bool> pair-locked;
     in property <string> reference-name;
@@ -437,18 +447,30 @@ component ReferenceSetup inherits Section {
             }
         }
 
-        if Comparison.stop-label != "": ActionButton {
-            text: Comparison.stop-label;
-            description: Comparison.message;
-            init => { self.focus(); }
-            clicked => { Comparison.stop(); }
-        }
-
-        if Comparison.stop-label == "": ActionButton {
-            text: "Cancel";
-            description: "Close the reference setup.";
+        // One control stops the read or closes the setup, so the focus
+        // stays on it when a read starts or ends.
+        ActionButton {
+            property <bool> stops: Comparison.stop-label != "";
+            text: self.stops ? Comparison.stop-label : "Cancel";
+            description: self.stops ? Comparison.stop-description : "Close the reference setup.";
+            init => {
+                if self.stops && Comparison.stop-takes-focus {
+                    self.focus();
+                }
+            }
+            // The import moves the focus from the Import button, which it disables.
+            changed stops => {
+                if self.stops && Comparison.stop-takes-focus {
+                    self.focus();
+                }
+            }
+            changed has-focus => { SetupFocus.held = self.has-focus; }
             clicked => {
-                Comparison.cancel-reference();
+                if self.stops {
+                    Comparison.stop();
+                } else {
+                    Comparison.cancel-reference();
+                }
             }
         }
 
@@ -702,21 +724,33 @@ export component CompareView inherits ScrollView {
                 }
             }
 
-            // The reference setup shows the stop control when it is open.
-            if Comparison.stop-label != "" && !Comparison.reference-setup: ActionButton {
-                text: Comparison.stop-label;
-                description: Comparison.message;
-                init => { self.focus(); }
-                clicked => {
-                    Comparison.stop();
+            // One control stops the read or closes the comparison, so the
+            // focus stays on it when a read starts or ends.
+            ActionButton {
+                property <bool> stops: Comparison.stop-label != "";
+                property <bool> setup-open: Comparison.reference-setup;
+                text: self.stops ? Comparison.stop-label : "Close Comparison";
+                description: self.stops ? Comparison.stop-description
+                    : "Close this comparison. The files and jobs stay as they are.";
+                // The focus leaves a reference setup that closes to this control.
+                init => {
+                    if !self.setup-open && SetupFocus.held {
+                        SetupFocus.held = false;
+                        self.focus();
+                    }
                 }
-            }
-
-            if Comparison.stop-label == "": ActionButton {
-                text: "Close Comparison";
-                description: "Close this comparison. The files and jobs stay as they are.";
+                changed setup-open => {
+                    if !self.setup-open && SetupFocus.held {
+                        SetupFocus.held = false;
+                        self.focus();
+                    }
+                }
                 clicked => {
-                    Comparison.close();
+                    if self.stops {
+                        Comparison.stop();
+                    } else {
+                        Comparison.close();
+                    }
                 }
             }
         }

@@ -147,6 +147,8 @@ pub(crate) enum Effect {
 pub(crate) enum StopCause<'a> {
     /// The user stopped it, in Compare or in Jobs.
     User,
+    /// Another action of the user starts a read in its place.
+    Replaced,
     /// The inspect process could not start or ended, for this reason.
     Engine(&'a str),
 }
@@ -367,10 +369,11 @@ impl Compare {
     /// unless a file changed. A pair that failed is read again at the stream
     /// default. A pair that is read now stays as it is.
     pub(crate) fn pair_encode(&mut self, result: StreamInput) -> Vec<Effect> {
-        let mut effects = if self.locked() {
-            self.stop(StopCause::User)
+        let (mut effects, replaced) = if self.locked() {
+            let effects = self.stop(StopCause::Replaced);
+            (effects, self.outcome.take())
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let shown = self.status().setup().is_some_and(|setup| {
             setup.a == Reference::EncodeSource && setup.b.same_stream(&result)
@@ -381,6 +384,10 @@ impl Compare {
             Some(Pair::Ready(_) | Pair::Saved(_)) | None if shown => Vec::new(),
             _ => self.start(ComparisonSetup::new(Reference::EncodeSource, result)),
         });
+        // The next read keeps the reason why the replaced read ended.
+        if replaced.is_some() {
+            self.outcome = replaced;
+        }
         effects
     }
 
@@ -481,10 +488,6 @@ impl Compare {
     }
 
     fn start_import(&mut self, reference: Reference, b: StreamInput) -> Vec<Effect> {
-        let check = self
-            .running
-            .as_ref()
-            .is_some_and(|operation| operation.kind == OperationKind::Check);
         let mut setup = ComparisonSetup::new(reference, b);
         if let Some(previous) = self.status().setup() {
             setup.grain = previous.grain;
@@ -497,12 +500,7 @@ impl Compare {
         }
         self.reference_error = None;
         self.picked = (None, None);
-        let effects = self.begin(OperationKind::Import, setup);
-        if check && self.running.is_some() {
-            self.outcome =
-                Some("Studio stopped the recheck of the files to import the reference.".into());
-        }
-        effects
+        self.begin(OperationKind::Import, setup)
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
@@ -608,10 +606,15 @@ impl Compare {
         requests
     }
 
-    /// Starts a read of `kind`. A read that ran before is let go.
+    /// Starts a read of `kind`. A read that ran before is let go. A check
+    /// that a change of the pair replaces says so: a new pair replaces
+    /// the pair that it checked.
     fn begin(&mut self, kind: OperationKind, setup: ComparisonSetup) -> Vec<Effect> {
         self.dirty = true;
-        self.outcome = None;
+        self.outcome = self
+            .running()
+            .filter(|running| running.kind == OperationKind::Check && kind.replaces_accepted())
+            .map(|running| running.replaced());
         let requests = self.request_ids();
         let reads = Operation::first_reads(kind);
         let describes: Result<Vec<_>, _> = [Side::A, Side::B]
@@ -629,7 +632,7 @@ impl Compare {
         });
         match describes {
             Ok(describes) => vec![Effect::Read(describes)],
-            Err(refusal) => self.refuse(refusal.to_string()),
+            Err(refusal) => self.fail(&refusal.to_string()),
         }
     }
 
@@ -696,6 +699,7 @@ impl Compare {
         };
         let message = match cause {
             StopCause::User => running.stopped(),
+            StopCause::Replaced => running.replaced(),
             StopCause::Engine(detail) => running.engine_stopped(detail),
         };
         self.end(message, false)
@@ -705,6 +709,16 @@ impl Compare {
     /// that the result cannot use, or the pair cannot be made.
     fn refuse(&mut self, message: String) -> Vec<Effect> {
         self.end(message, true)
+    }
+
+    /// Refuses the running read for `detail`, a reason that does not name
+    /// the read or its file.
+    fn fail(&mut self, detail: &str) -> Vec<Effect> {
+        let Some(running) = self.running() else {
+            return Vec::new();
+        };
+        let message = running.refused(detail);
+        self.refuse(message)
     }
 
     /// Returns to the accepted pair with `message`. A read that has no
@@ -795,14 +809,14 @@ impl Compare {
             Event::CompareFailed { code, message } => {
                 let source =
                     matches!(operation.setup.a, Reference::EncodeSource) && side == Side::A;
-                self.refuse(if source && code == AnalysisFailure::SourceChanged {
+                self.fail(&if source && code == AnalysisFailure::SourceChanged {
                     PairingRefusal::SourceChanged.to_string()
                 } else {
-                    format!("Studio cannot read side {side}. {message}")
+                    format!("The engine cannot read side {side}. {message}")
                 })
             }
             Event::Error { message, .. } => {
-                self.refuse(format!("The engine refused the request. {message}"))
+                self.fail(&format!("The engine refused the request. {message}"))
             }
             _ => Vec::new(),
         }
@@ -861,7 +875,7 @@ impl Compare {
             (fact(Side::A), fact(Side::B), first.codec_revision.clone())
         else {
             // Only an operating point read of a Ready pair skips a side.
-            return self.refuse("Studio has no facts of one side. Choose the files again.".into());
+            return self.fail("Studio has no facts of one side. Choose the files again.");
         };
         let setup = operation.setup.clone();
         self.accept(setup, codec_revision, a, b)
@@ -875,7 +889,7 @@ impl Compare {
         };
         let describe = match operation.setup.describe(Side::A) {
             Ok(describe) => describe,
-            Err(refusal) => return self.refuse(refusal.to_string()),
+            Err(refusal) => return self.fail(&refusal.to_string()),
         };
         operation.rounds = Rounds::Confirm {
             first: Box::new(first),
@@ -942,7 +956,7 @@ impl Compare {
         }
         let session = match ComparisonSession::resolve(setup, codec_revision, a, b) {
             Ok(session) => session,
-            Err(refusal) => return self.refuse(refusal.to_string()),
+            Err(refusal) => return self.fail(&refusal.to_string()),
         };
         let Some(operation) = self.running.take() else {
             return Vec::new();
