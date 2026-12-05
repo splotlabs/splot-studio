@@ -359,18 +359,22 @@ impl Document {
 
     /// Whether the path still names the opened file, unchanged.
     fn check(&self) -> Result<(), Refusal> {
-        source::still_verified(
+        source::verified_file(
             &self.path,
             &self.id,
             self.summary.fingerprint,
             &self.file,
             self.stamp,
         )
-        .map_err(|_| {
-            Refusal::new(
+        .map_err(|error| match error {
+            source::Accepted::Changed => Refusal::new(
                 AnalysisFailure::SourceChanged,
                 "the file changed or was replaced since it was opened",
-            )
+            ),
+            source::Accepted::Unreadable(error) => Refusal::new(
+                AnalysisFailure::Io,
+                format!("Cannot inspect the file. {error}"),
+            ),
         })
     }
 }
@@ -556,10 +560,15 @@ impl<R> HashReader<R> {
     }
 
     pub(crate) fn finish(self) -> SourceDigest {
+        let (hash, bytes) = self.finish_bytes();
         SourceDigest {
-            sha256: crate::artifact::hex(&self.hash.finalize()),
-            bytes: self.bytes,
+            sha256: crate::artifact::hex(&hash),
+            bytes,
         }
+    }
+
+    pub(crate) fn finish_bytes(self) -> ([u8; 32], u64) {
+        (self.hash.finalize().into(), self.bytes)
     }
 }
 

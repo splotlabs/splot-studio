@@ -423,6 +423,19 @@ fn a_request_from_another_process_is_checked() {
     assert!(broken(&|r| {
         r.identity.b.input = DescribeInput::Source { source: source() };
     }));
+    // An external reference always has its digest.
+    let reference = DescribeInput::Reference {
+        reference: ExternalReference {
+            path: WirePath::Utf8("/media/reference.y4m".into()),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        },
+    };
+    let mut with_reference = request.clone();
+    with_reference.identity.a.input = reference;
+    assert!(with_reference.validate().is_ok());
+    with_reference.identity.a.digest = None;
+    assert!(with_reference.validate().is_err());
 }
 
 /// The largest page of rows and the largest request fit one protocol message.

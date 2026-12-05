@@ -52,11 +52,6 @@ pub fn line(job: &Job<'_>) -> Line {
         Work::Validate(file) => ("Validate", file_name(&file.path), validation(file), None),
         Work::Compare(compare) => {
             let (name, mut detail) = super::compare::job(compare);
-            if job.state == State::Running
-                && matches!(compare.status(), crate::compare::Status::Ready(_))
-            {
-                "Reading both files again to check them.".clone_into(&mut detail);
-            }
             let progress = compare.progress();
             if let Some(progress) = progress {
                 detail = format!("{detail} {}", super::compare::progress(progress));

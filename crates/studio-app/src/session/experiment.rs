@@ -554,8 +554,9 @@ impl Session {
                     self.lab_worker = None;
                     Ok(())
                 }
-                // Only a check of a shown session says this. A trial read is no check.
-                compare::Effect::Checked => Ok(()),
+                // Only a read of a shown session says this. A trial read has
+                // no picture views.
+                compare::Effect::Checked | compare::Effect::Changed => Ok(()),
             };
             if let Err(error) = sent {
                 self.end_measuring(Err(error), now);
@@ -589,9 +590,9 @@ impl Session {
         }
         for effect in effects {
             let sent = match effect {
-                metrics::Effect::Start(id, request) => self
-                    .spawn_lab()
-                    .and_then(|()| self.send_lab(id, Command::CompareMeasure { request })),
+                metrics::Effect::Start(id, command) => {
+                    self.spawn_lab().and_then(|()| self.send_lab(id, *command))
+                }
                 metrics::Effect::Send(id, command) => self.send_lab(id, *command),
                 metrics::Effect::Stop => Ok(()),
             };
@@ -651,7 +652,7 @@ impl Session {
         let Some(measuring) = &mut self.lab.measuring else {
             return Outcome::nothing();
         };
-        let reading = measuring.compare.reading();
+        let reading = measuring.compare.running().is_some();
         match delivery {
             Delivery::Event(envelope) if reading => {
                 let effects = measuring.compare.event(envelope.request_id, envelope.body);
@@ -663,7 +664,9 @@ impl Session {
             }
             Delivery::Ended(ending) if reading => {
                 self.lab_worker = None;
-                let effects = measuring.compare.interrupted(&ending_text(&ending));
+                let effects = measuring
+                    .compare
+                    .stop(crate::compare::StopCause::Engine(&ending_text(&ending)));
                 self.run_trial_read(effects, now);
             }
             Delivery::Ended(ending) => {

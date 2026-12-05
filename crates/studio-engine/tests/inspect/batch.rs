@@ -505,6 +505,47 @@ fn a_rewritten_source_with_the_same_metadata_has_a_new_digest() -> TestResult {
     Ok(())
 }
 
+/// Findings need the validated source. A stat that the system refuses is
+/// not a change. A removed source is.
+#[cfg(unix)]
+#[test]
+fn findings_tell_an_unreadable_source_from_a_changed_one() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let folder = dir.path().join("folder");
+    fs::create_dir(&folder)?;
+    let path = folder.join("source.obu");
+    fs::write(&path, [0x01, 0x08, 0x02, 0x64, 0])?;
+    let mut inspect = Inspect::spawn()?;
+    let id = inspect.next_id;
+    inspect.send(vec![validate(&path)])?;
+    assert!(matches!(
+        outcome(&mut inspect, id)?,
+        BatchOutcome::Validated { .. }
+    ));
+    let search = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode));
+    search(0o000)?;
+    // A privileged user searches the folder anyway.
+    let refused = fs::metadata(&path).is_err();
+    let unreadable = inspect.ask(findings(id, 0));
+    search(0o700)?;
+    if refused {
+        assert!(
+            matches!(&unreadable, Ok(Event::Error { code: ErrorCode::WrongState, message })
+                if message.starts_with("Cannot inspect the file.")),
+            "{unreadable:?}"
+        );
+    }
+    fs::remove_file(&path)?;
+    assert!(matches!(
+        inspect.ask(findings(id, 0))?,
+        Event::Error { code: ErrorCode::WrongState, message }
+            if message == "The source changed. Validate it again to inspect its findings."
+    ));
+    Ok(())
+}
+
 #[test]
 fn a_stopped_scan_digests_only_the_bytes_read() -> TestResult {
     use studio_domain::analysis::{ProblemKind, ScanOutcome};

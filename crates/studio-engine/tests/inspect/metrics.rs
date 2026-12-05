@@ -33,11 +33,43 @@ use super::{Clip, Inspect, TestResult};
 mod qualification;
 
 /// Runs one measurement to its end. Returns the rows and how it ended.
-fn measure(
+pub(super) fn measure(
     inspect: &mut Inspect,
     request: &MetricRequest,
 ) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    measure_with_proof(inspect, request, None)
+}
+
+pub(super) fn measure_with_proof(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<(u64, Vec<MetricRow>, MetricEnd), Box<dyn Error>> {
+    let (id, mut rows, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
+    // Only a changed file discards rows of pages sent before the end.
+    if matches!(
+        end,
+        MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }
+    ) {
+        rows.truncate(usize::try_from(measured)?);
+    }
+    assert_eq!(rows.len() as u64, measured, "{end:?}");
+    Ok((id, rows, end))
+}
+
+/// The request id, every row of every page sent, the measured count and the end.
+type Emitted = (u64, Vec<MetricRow>, u64, MetricEnd);
+
+pub(super) fn measure_emitted(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<Emitted, Box<dyn Error>> {
     let [id] = inspect.send(vec![Command::CompareMeasure {
+        y4m_header_proof,
         request: Box::new(request.clone()),
     }])?[..] else {
         return Err("one id".into());
@@ -52,11 +84,7 @@ fn measure(
                 assert!(!page.is_empty() && page.len() <= request.rows_per_message());
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end } => {
-                rows.truncate(usize::try_from(measured)?);
-                assert_eq!(rows.len() as u64, measured);
-                return Ok((id, rows, end));
-            }
+            Event::CompareMeasured { measured, end } => return Ok((id, rows, measured, end)),
             other => return Err(format!("{other:?}").into()),
         }
     }
@@ -85,6 +113,98 @@ fn expected(clip: &Clip, result: &Path) -> Result<Vec<[u64; 3]>, Box<dyn Error>>
     }
     assert_eq!(at, decoded.len());
     Ok(rows)
+}
+
+#[test]
+fn source_setup_failure_still_checks_side_b() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "setup", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.format.width = 80;
+    let (id, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+
+    let report = dir.path().join("failed.json");
+    let (_, done) = export(&mut inspect, id, &report, MetricReportFormat::Json)?;
+    assert!(matches!(done, Event::CompareMetricsExported { .. }));
+    let data: serde_json::Value = serde_json::from_reader(fs::File::open(report)?)?;
+    assert_eq!(data["metadata"]["coverage"]["inputs_verified"], false);
+
+    let path = job.destination.to_path_buf()?;
+    let modified = fs::metadata(&path)?.modified()?;
+    let mut bytes = fs::read(&path)?;
+    *bytes.last_mut().ok_or("Expected an encoded stream.")? ^= 1;
+    fs::write(&path, bytes)?;
+    fs::File::options()
+        .write(true)
+        .open(&path)?
+        .set_modified(modified)?;
+    assert_eq!(
+        studio_domain::job::SourceFingerprint::of(&fs::metadata(&path)?),
+        request.identity.b.fingerprint
+    );
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert!(
+        matches!(
+            end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
+        "{end:?}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unreadable_side_b_and_a_missing_source_keep_their_codes() -> TestResult {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir()?;
+    let clip = Clip::new(64, 48, "420", 1);
+    let (job, provenance) = encoded(dir.path(), &clip, "access", OutputKind::Ivf)?;
+    let setup = ComparisonSetup::new(Reference::EncodeSource, stream(&job, Some(provenance)));
+    let mut inspect = Inspect::spawn()?;
+    let session = session(&mut inspect, setup)?;
+    let request = MetricRequest::of(&session, MetricRange::All)?;
+    let code = |end: &MetricEnd| match end {
+        MetricEnd::Failed { code, .. } => Some(*code),
+        _ => None,
+    };
+
+    // The unchanged file of side B does not open.
+    let b = job.destination.to_path_buf()?;
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o000))?;
+    // A privileged user opens the file anyway.
+    if fs::File::open(&b).is_err() {
+        let (_, rows, end) = measure(&mut inspect, &request)?;
+        assert_eq!(rows, []);
+        assert_eq!(code(&end), Some(AnalysisFailure::Io), "{end:?}");
+    }
+    fs::set_permissions(&b, fs::Permissions::from_mode(0o644))?;
+
+    fs::remove_file(job.source.to_path_buf()?)?;
+    let (_, rows, end) = measure(&mut inspect, &request)?;
+    assert_eq!(rows, []);
+    assert_eq!(code(&end), Some(AnalysisFailure::SourceChanged), "{end:?}");
+    Ok(())
 }
 
 #[test]
@@ -488,6 +608,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     let [_, measurement, cancel] = inspect.send(vec![
         describe,
         Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         },
         Command::CompareMeasureCancel {
@@ -555,6 +676,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
     for mode in ["worker", "preview"] {
         let mut other = Inspect::spawn_mode(mode)?;
         let refused = other.ask(Command::CompareMeasure {
+            y4m_header_proof: None,
             request: Box::new(request.clone()),
         })?;
         assert!(

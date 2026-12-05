@@ -27,11 +27,12 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
 use studio_app::compare::pictures::{self, Input as PictureInput};
-use studio_app::compare::{Input, Status};
+use studio_app::compare::{Input, OperationKind, Status};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::jobs::{self, Work};
 use studio_app::metrics::Input as MetricInput;
@@ -52,6 +53,9 @@ use studio_domain::compare::{
 };
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::BuildIdentity;
+
+#[path = "compare/reference.rs"]
+mod reference;
 
 /// Long enough for a debug-build encode of a tiny clip.
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
@@ -215,7 +219,12 @@ impl Rig {
             let inputs: Vec<Input> = self.inputs.borrow_mut().drain(..).collect();
             for input in inputs {
                 let outcome = self.session.compare_input(input, Instant::now());
-                if outcome.ui.contains(&UiEffect::ShowCompareDialog) {
+                if outcome.ui.iter().any(|effect| {
+                    matches!(
+                        effect,
+                        UiEffect::ShowCompareDialog | UiEffect::ShowReferenceDialog
+                    )
+                }) {
                     let picked = self.picks.pop_front();
                     self.session.compare_picked(picked);
                 }
@@ -376,10 +385,11 @@ impl Rig {
     /// Waits until the comparison is read or refused.
     fn compared(&mut self, what: &str) {
         self.settle(what, ANSWER_TIMEOUT, |s| {
-            matches!(
-                s.compare().status(),
-                Status::Ready(_) | Status::Failed { .. }
-            )
+            !s.comparing()
+                && matches!(
+                    s.compare().status(),
+                    Status::Ready(_) | Status::Failed { .. }
+                )
         });
         // An idle comparison holds no process.
         assert!(!self.session.comparing(), "{what}");
@@ -424,6 +434,16 @@ impl Rig {
     }
 
     fn snapshot(&self, scheme: slint::language::ColorScheme, scale: f32, file_name: &str) {
+        self.snapshot_at_width(scheme, scale, 800.0, file_name);
+    }
+
+    fn snapshot_at_width(
+        &self,
+        scheme: slint::language::ColorScheme,
+        scale: f32,
+        width: f32,
+        file_name: &str,
+    ) {
         use std::io::Write;
         let Some(folder) = std::env::var_os("SPLOT_STUDIO_TEST_SNAPSHOTS").map(PathBuf::from)
         else {
@@ -437,7 +457,12 @@ impl Rig {
         native.dispatch_event(WindowEvent::ScaleFactorChanged {
             scale_factor: scale,
         });
-        native.set_size(slint::LogicalSize::new(800.0, 900.0));
+        native.set_size(slint::LogicalSize::new(width, 900.0));
+        // The labels change on the first frame. The control backgrounds animate.
+        slint::platform::update_timers_and_animations();
+        self.frame();
+        std::thread::sleep(Duration::from_millis(220));
+        slint::platform::update_timers_and_animations();
         native.request_redraw();
         let (width, height) = (native.size().width, native.size().height);
         let mut pixels = vec![Rgb8Pixel::default(); (width * height) as usize];
@@ -590,10 +615,16 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         2.0,
         "compare-encode-light-2x.ppm",
     );
+    stop_from_the_bottom_row(
+        &mut rig,
+        Input::PairResult,
+        "Stop Check",
+        "Stop the check of first.y4m and first.ivf. The comparison stays.",
+    );
     // Compare with Source again: both files are read again to check them.
     rig.inputs.borrow_mut().push(Input::PairResult);
     rig.settle("the check of both files", ANSWER_TIMEOUT, |s| {
-        !s.compare().checking() && !s.comparing()
+        s.compare().running().is_none() && !s.comparing()
     });
     assert_eq!(
         rig.session.compare().notice(),
@@ -774,7 +805,13 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         let inputs = metric_inputs.clone();
         move |input| inputs.borrow_mut().push(input)
     });
-    assert_eq!(rig.back(Key::Return), [Input::Close]);
+    // The bottom control kept the focus since the stopped check.
+    assert_eq!(focused_label(&rig).as_deref(), Some("Close Comparison"));
+    rig.press(Key::Return);
+    assert_eq!(
+        rig.inputs.borrow_mut().drain(..).collect::<Vec<_>>(),
+        [Input::Close]
+    );
     assert_eq!(rig.back(Key::Return), []);
     assert!(
         clipboard.borrow().contains("Side A: first.y4m")
@@ -900,6 +937,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(" "), [Input::CloneSettings(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Analyze(Side::B)]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::B)]);
+    assert_eq!(rig.back(Key::Return), [Input::PickReference]);
     assert_eq!(rig.back(Key::Return), [Input::Pick(Side::A)]);
     assert_eq!(rig.sent(), [] as [PictureInput; 0]);
     // Focus Viewer toggles on and Escape restores the surrounding compare chrome.
@@ -934,6 +972,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         read,
         Some((jobs::State::Completed, "first.y4m and first.ivf".to_owned()))
     );
+    let _ = rig.session.compare_input(Input::PairResult, Instant::now());
+    reference::import_during(&mut rig, &scratch.media("second.y4m"), OperationKind::Check);
 
     // The pointer in the real window. The picture area is found by a click
     // that it answers: the cards above it have no fixed height. The click
@@ -1177,6 +1217,14 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert!(reopened.row_unmatched, "{}", reopened.row_status);
     assert_eq!(reopened.panes[0].label, "Side B · output 6");
     assert!(reopened.panes[0].pixels.is_some());
+    // An import also takes the focus while the opened comparison is read.
+    let loaded = studio_app::investigation::load(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.investigation_opened(loaded, Instant::now());
+    reference::import_during(
+        &mut rig,
+        &scratch.media("second.y4m"),
+        OperationKind::Restore,
+    );
 
     // A stream that no job of the list published, with another picture size.
     rig.picks.push_back(foreign.clone());
@@ -1353,7 +1401,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.global().get_state(), CompareState::Failed);
     assert_eq!(
         rig.global().get_message(),
-        "The source changed after the encode. Studio cannot verify it."
+        "Studio did not read first.y4m and first.ivf. The source changed after the encode. \
+         Studio cannot verify it."
     );
     rig.snapshot(
         slint::language::ColorScheme::Light,
@@ -1409,6 +1458,72 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.global().get_progress(), "");
 
     operating_points(&mut rig, &scratch);
+    reference::external_reference(&mut rig, &scratch, &first_ivf);
+}
+
+/// The accessible `property` of the control that has the keyboard focus.
+fn focused(rig: &Rig, property: AccessibleStringProperty) -> Option<String> {
+    WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade()
+        .and_then(|item| item.accessible_string_property(property))
+        .map(|text| text.to_string())
+}
+
+/// The accessible label of the control that has the keyboard focus.
+fn focused_label(rig: &Rig) -> Option<String> {
+    focused(rig, AccessibleStringProperty::Label)
+}
+
+/// Starts the read of `input` over a read pair with no reference setup open,
+/// and stops it with the bottom stop control by keyboard. This control was
+/// the place of defect B1: it closed the comparison.
+fn stop_from_the_bottom_row(rig: &mut Rig, input: Input, label: &str, description: &str) {
+    let ready = rig.session().clone();
+    let saved = rig.session.compare().saved();
+    assert!(rig.area().get_focus_viewer_available());
+    let _ = rig.session.compare_input(input, Instant::now());
+    studio_app::render_compare(&rig.window, rig.session.compare());
+    rig.frame();
+    assert!(rig.session.comparing());
+    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_stop_label(), label);
+    assert!(!rig.area().get_focus_viewer_available());
+    // The engine answers wait until the rig settles: the read runs.
+    let mut labels = Vec::new();
+    for _ in 0..80 {
+        rig.press(Key::Tab);
+        labels.extend(focused_label(rig));
+        if labels.last().map(String::as_str) == Some(label) {
+            break;
+        }
+    }
+    assert!(
+        !labels.iter().any(|shown| shown == "Close Comparison"),
+        "{labels:?}"
+    );
+    assert_eq!(focused_label(rig).as_deref(), Some(label), "{labels:?}");
+    assert_eq!(
+        focused(rig, AccessibleStringProperty::Description).as_deref(),
+        Some(description)
+    );
+    rig.press(Key::Return);
+    assert_eq!(rig.inputs.borrow().as_slice(), [Input::Stop]);
+    rig.settle("the stopped read", ANSWER_TIMEOUT, |s| {
+        !s.comparing() && s.compare().running().is_none()
+    });
+    assert_eq!(rig.session(), &ready);
+    assert_eq!(rig.session.compare().saved(), saved);
+    assert_eq!(rig.global().get_stop_label(), "");
+    assert!(
+        rig.global().get_notice().contains("You stopped"),
+        "{}",
+        rig.global().get_notice()
+    );
+    assert!(rig.area().get_focus_viewer_available());
+    // The control that replaces the stop control has the focus.
+    assert_eq!(focused_label(rig).as_deref(), Some("Close Comparison"));
 }
 
 /// The AV2 conformance stream of extended layers 3 and 7 (the fixture of the Analyze
@@ -1472,6 +1587,13 @@ fn operating_points(rig: &mut Rig, scratch: &Scratch) {
         (0, 0)
     );
 
+    stop_from_the_bottom_row(
+        rig,
+        Input::OperatingPoint(Side::B, 2),
+        "Stop Reading Operating Point",
+        "Stop the read of side B layers-b.obu at the selected operating point. The comparison \
+         stays as it is.",
+    );
     for side in [Side::A, Side::B] {
         rig.inputs.borrow_mut().push(Input::OperatingPoint(side, 2));
         rig.compared("the selected operating point");

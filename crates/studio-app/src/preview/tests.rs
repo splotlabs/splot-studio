@@ -134,7 +134,7 @@ fn answer(effect: &Effect) -> Picture {
         unreachable!("not a picture request: {effect:?}")
     };
     let origin = match target {
-        PictureTarget::Source { .. } => PictureOrigin::Source,
+        PictureTarget::Source { .. } | PictureTarget::Reference { .. } => PictureOrigin::Source,
         PictureTarget::Result { .. } => PictureOrigin::Result,
         PictureTarget::Document { .. } => PictureOrigin::Document,
     };

@@ -34,6 +34,7 @@ mod options;
 pub mod output;
 pub mod picture;
 pub mod preview;
+mod reference;
 pub mod regression;
 pub mod source;
 pub mod stream;

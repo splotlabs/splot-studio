@@ -11,10 +11,11 @@ use super::*;
 use crate::compare::{Compare, Effect as CompareEffect, Status};
 
 /// The facts of a stream of `outputs` pictures at 25 pictures per second.
-fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
+pub(crate) fn facts(len: u64, outputs: u64, bit_depth: u8) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace72".into(),
         facts: Box::new(SideFacts {
+            y4m_header_proof: None,
             fingerprint: SourceFingerprint {
                 len,
                 modified: Some((1_800_000_000, 0)),
@@ -103,7 +104,15 @@ pub(crate) fn measured(compare: &Compare, rows: &[MetricRow], end: Option<Metric
 
 fn started(metrics: &mut Metrics, compare: &Compare) -> u64 {
     match metrics.measure(Some(session(compare))).as_slice() {
-        [Effect::Start(id, request)] => {
+        [Effect::Start(id, command)] => {
+            let Command::CompareMeasure {
+                request,
+                y4m_header_proof,
+            } = &**command
+            else {
+                unreachable!("Expected a measurement command.");
+            };
+            assert_eq!(*y4m_header_proof, session(compare).a.y4m_header_proof);
             assert_eq!(
                 Some(&request.identity),
                 session(compare).identity().as_ref()
@@ -118,6 +127,27 @@ fn phase(metrics: &Metrics) -> &Phase {
     metrics
         .measurement()
         .map_or_else(|| unreachable!("no measurement"), Measurement::phase)
+}
+
+#[test]
+fn a_y4m_measurement_sends_the_header_proof_from_side_a() {
+    use studio_domain::compare::{ExternalReference, Reference, ReferenceFormat};
+
+    let mut pair = session(&compared((4, 8), (4, 8))).clone();
+    pair.setup.a = Reference::External(ExternalReference {
+        path: WirePath::Utf8("/media/a.y4m".into()),
+        grain: pair.setup.grain,
+        format: ReferenceFormat::Y4m,
+    });
+    let proof = *b"0123456789abcdefFEDCBA9876543210";
+    pair.a.y4m_header_proof = Some(proof);
+    let effects = Metrics::default().measure(Some(&pair));
+    let [Effect::Start(_, command)] = effects.as_slice() else {
+        unreachable!("Expected a measurement: {effects:?}");
+    };
+    assert!(
+        matches!(&**command, Command::CompareMeasure { y4m_header_proof: Some(sent), .. } if *sent == proof)
+    );
 }
 
 #[test]

@@ -568,10 +568,10 @@ fn happy_path(rig: &Rig, depth: u8) {
     assert_eq!(rig.compare().get_state(), CompareState::Ready);
     assert!(
         rig.compare()
-            .get_notice()
-            .contains("reads both files again"),
+            .get_message()
+            .ends_with(" again to check that they did not change."),
         "{}",
-        rig.compare().get_notice()
+        rig.compare().get_message()
     );
     rig.until("the check of both files", ANSWER_TIMEOUT, |rig| {
         rig.compare().get_notice().contains("did not change")
@@ -641,10 +641,7 @@ fn happy_path(rig: &Rig, depth: u8) {
         rig.until("the pair", ANSWER_TIMEOUT, |rig| {
             rig.compare().get_state() == CompareState::Ready
                 && rig.compare().get_b().name == file_name(&report.destination)
-                && !rig
-                    .compare()
-                    .get_notice()
-                    .contains("reads both files again")
+                && rig.compare().get_stop_label().is_empty()
         });
     };
     let aggregate = |rig: &Rig| rig.metrics().get_aggregate().iter().collect::<Vec<_>>();
@@ -778,9 +775,7 @@ fn changed_result(rig: &Rig, report: &JobReport) {
     let check = |what: &str| {
         window.invoke_job_action(rig.job_row(1), JobAction::Compare);
         rig.until(what, ANSWER_TIMEOUT, |rig| {
-            !rig.compare()
-                .get_notice()
-                .contains("reads both files again")
+            rig.compare().get_stop_label().is_empty()
                 && rig.compare().get_state() != CompareState::Reading
         });
     };

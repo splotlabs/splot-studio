@@ -1161,6 +1161,14 @@ fn playback_starts_stops_and_ends() -> TestResult {
         ),
         "{end:?}"
     );
+    assert!(matches!(
+        end,
+        Event::PictureUnavailable {
+            code: PictureFailure::NoTiming,
+            ref message,
+            ..
+        } if message == "The stream has no playback timing. Provide the source for an Annex B result."
+    ));
     preview.send(8, play(8, &result_target(&obu, Some(&src)), 0))?;
     let (frames, end) = playback(&mut preview, 8)?;
     assert_eq!(

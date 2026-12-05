@@ -38,10 +38,11 @@
 //! the reader does not report as null, not as 0. Version 20 adds optional
 //! top-level Analyze workbench layout preferences (`workbench`), outside
 //! [`JournalView`], so an investigation file does not change form.
-//! Version 21 removes retired third-party decode checks from completed job
-//! reports.
+//! Version 21 removes retired third-party decode checks from completed job reports.
 //! Version 22 adds structural quality policies and measurements to Compare
 //! and experiments. It also adds them to earlier measurements.
+//! Version 23 adds external reference inputs. Studio writes version 22
+//! when the journal has no external references.
 //! An investigation file embeds [`JournalView`]: a change to its form also
 //! needs a new [`crate::investigation::VERSION`].
 //! Older journals keep their items and reports. Legacy settings become Simple
@@ -64,6 +65,7 @@
 //! the window. Report writers on other threads record their temporary files
 //! through [`Staging`]; the writer adds them to every journal it writes.
 
+use std::borrow::Cow;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -73,6 +75,7 @@ use std::thread::{self, JoinHandle};
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Serialize};
 use studio_domain::analysis::{RowFilter, SourceDigest};
+use studio_domain::compare::{DescribeInput, EvidenceIdentity, ExternalReference, Reference};
 
 mod compat;
 use studio_domain::job::{
@@ -95,8 +98,11 @@ use crate::queue::{
 };
 use crate::workspace::Workspace;
 
-/// The journal format this build writes.
-pub const VERSION: u32 = 22;
+const PRE_REFERENCE_VERSION: u32 = 22;
+const EXTERNAL_REFERENCE_VERSION: u32 = 23;
+
+/// The newest journal format this build reads.
+pub const VERSION: u32 = EXTERNAL_REFERENCE_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -107,7 +113,7 @@ pub const FILE_NAME: &str = "queue.json";
 /// The whole journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Journal {
-    /// [`VERSION`] when written by this build.
+    /// The format version for the data in this journal.
     pub version: u32,
     /// The next item id; ids are never reused.
     pub next_id: ItemId,
@@ -137,6 +143,33 @@ pub struct Journal {
     /// version 20 or when matching defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workbench: Option<WorkbenchPrefs>,
+}
+
+impl Journal {
+    fn has_external_reference(&self) -> bool {
+        self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics)
+    }
+
+    fn write_version(&self) -> u32 {
+        if self.has_external_reference() {
+            EXTERNAL_REFERENCE_VERSION
+        } else {
+            PRE_REFERENCE_VERSION
+        }
+    }
+
+    /// Refuses external reference data in a journal of an earlier `version`.
+    /// No Studio writes it there, so it is damage, as for an investigation
+    /// file. The load rules then keep the queue without the view when they
+    /// can, or move the journal aside.
+    fn in_format(self, version: u32) -> serde_json::Result<Self> {
+        if version < EXTERNAL_REFERENCE_VERSION && self.has_external_reference() {
+            return Err(serde::de::Error::custom(
+                "an external reference in a format that has none",
+            ));
+        }
+        Ok(self)
+    }
 }
 
 /// Persisted Analyze workbench layout preferences (top-level journal only,
@@ -263,6 +296,68 @@ pub struct JournalView {
     /// The experiment and its results, absent before version 16.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experiment: Option<crate::experiment::Experiment>,
+}
+
+impl JournalView {
+    pub(crate) fn has_external_reference(&self) -> bool {
+        self.external_references().next().is_some()
+    }
+
+    /// Every external reference that the view names: the comparison, its
+    /// identity and the saved measurements.
+    pub(crate) fn external_references(&self) -> impl Iterator<Item = &ExternalReference> {
+        let comparison = self.comparison.iter().flat_map(|saved| {
+            let setup = match &saved.setup.a {
+                Reference::External(reference) => Some(reference),
+                Reference::EncodeSource | Reference::Stream(_) => None,
+            };
+            setup
+                .into_iter()
+                .chain(saved.identity.iter().flat_map(identity_references))
+        });
+        let trials = self
+            .experiment
+            .iter()
+            .flat_map(|experiment| &experiment.trials)
+            .filter_map(|trial| trial.metrics.as_ref());
+        comparison.chain(
+            self.metrics
+                .iter()
+                .chain(trials)
+                .flat_map(|metrics| identity_references(&metrics.request.identity)),
+        )
+    }
+
+    pub(crate) fn has_structural_metrics(&self) -> bool {
+        self.metrics.as_ref().is_some_and(structural_metrics)
+            || self.experiment.as_ref().is_some_and(|experiment| {
+                experiment.structural.is_some()
+                    || experiment
+                        .trials
+                        .iter()
+                        .filter_map(|trial| trial.metrics.as_ref())
+                        .any(structural_metrics)
+            })
+    }
+}
+
+fn identity_references(identity: &EvidenceIdentity) -> impl Iterator<Item = &ExternalReference> {
+    [&identity.a, &identity.b]
+        .into_iter()
+        .filter_map(|side| match &side.input {
+            DescribeInput::Reference { reference } => Some(reference),
+            DescribeInput::Source { .. } | DescribeInput::Stream { .. } => None,
+        })
+}
+
+fn external_metrics(metrics: &SavedMetrics) -> bool {
+    identity_references(&metrics.request.identity)
+        .next()
+        .is_some()
+}
+
+fn structural_metrics(metrics: &SavedMetrics) -> bool {
+    metrics.request.structural.is_some()
 }
 
 /// A [`Workspace`] that has a flow.
@@ -524,8 +619,8 @@ pub fn snapshot(
     items: &[Item],
     view: JournalView,
 ) -> Journal {
-    Journal {
-        version: VERSION,
+    let mut snapshot = Journal {
+        version: PRE_REFERENCE_VERSION,
         next_id,
         settings,
         items: items.iter().map(item).collect(),
@@ -534,7 +629,9 @@ pub fn snapshot(
         earlier_metrics: Vec::new(),
         staged: Vec::new(),
         workbench: None,
-    }
+    };
+    snapshot.version = snapshot.write_version();
+    snapshot
 }
 
 /// The view record of `workspace` and the Analyze documents `saved`, with
@@ -824,7 +921,16 @@ pub fn interruption(
 /// # Errors
 /// Only if serialization fails, which these DTOs never do.
 pub fn encode(journal: &Journal) -> serde_json::Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec_pretty(journal)?;
+    let version = journal.write_version();
+    let journal = if journal.version == version {
+        Cow::Borrowed(journal)
+    } else {
+        Cow::Owned(Journal {
+            version,
+            ..journal.clone()
+        })
+    };
+    let mut bytes = serde_json::to_vec_pretty(journal.as_ref())?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -902,9 +1008,13 @@ pub fn load(path: &Path) -> Loaded {
             format!("unknown version {version}")
         }
         // Serde supplies additions and converts legacy Simple requests.
-        Ok(Header { version }) => match compat::parse_journal(&bytes, version) {
+        Ok(Header { version }) => match compat::parse_journal(&bytes, version)
+            .and_then(|journal| journal.in_format(version))
+        {
             Ok(journal) => return Loaded::Found(migrate(journal, &bytes)),
-            Err(e) => match compat::without_view(&bytes, version) {
+            Err(e) => match compat::without_view(&bytes, version)
+                .and_then(|journal| journal.in_format(version).ok())
+            {
                 Some(journal) => {
                     // The copy is synced before any save can replace the file.
                     return match free_name(path).and_then(|copy| {
@@ -982,7 +1092,7 @@ fn migrate(mut journal: Journal, bytes: &[u8]) -> Journal {
             track.height = track.height.filter(|&h| h > 0);
         }
     }
-    journal.version = VERSION;
+    journal.version = journal.write_version();
     journal
 }
 
@@ -1352,6 +1462,12 @@ mod tests {
     use crate::state::INITIAL_SETTINGS;
     use crate::testing::{Scratch, abs};
 
+    impl Writer {
+        pub(crate) fn submissions(&self) -> u64 {
+            lock(&self.shared).submitted
+        }
+    }
+
     fn job() -> JobSpec {
         JobSpec {
             trace: None,
@@ -1445,7 +1561,7 @@ mod tests {
             state,
         };
         Journal {
-            version: VERSION,
+            version: PRE_REFERENCE_VERSION,
             next_id: 9,
             exports: crate::export_jobs::ExportJobs::default(),
             earlier_metrics: vec![crate::metrics::tests::saved(
@@ -1570,10 +1686,75 @@ mod tests {
         // The format is readable and names the version first.
         let text = String::from_utf8(bytes).unwrap_or_default();
         assert!(
-            text.starts_with(&format!("{{\n  \"version\": {VERSION},")),
+            text.starts_with(&format!("{{\n  \"version\": {PRE_REFERENCE_VERSION},")),
             "{text}"
         );
         assert!(text.contains("\"kind\": \"running\""), "{text}");
+    }
+
+    #[test]
+    fn only_a_journal_with_external_reference_data_requires_version_23() -> serde_json::Result<()> {
+        use studio_domain::compare::ReferenceFormat;
+
+        let dir = Scratch::new("reference-version");
+        let path = dir.path(FILE_NAME);
+        let reference = ExternalReference {
+            path: WirePath::from_path(&dir.path("reference.y4m")),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let original = journal();
+        let mut comparison = original.clone();
+        let saved_comparison = comparison
+            .view
+            .comparison
+            .as_mut()
+            .unwrap_or_else(|| unreachable!("the fixture needs a comparison"));
+        saved_comparison.setup.a = Reference::External(reference.clone());
+
+        // Closing the comparison leaves its saved measurement in history.
+        let mut history = original.clone();
+        history.view.comparison = None;
+        history.view.metrics = None;
+        history.earlier_metrics[0] =
+            crate::metrics::tests::with_ssim(history.earlier_metrics[0].clone());
+        history.earlier_metrics[0].request.identity.a.input =
+            DescribeInput::Reference { reference };
+
+        for (saved, version) in [
+            (comparison.clone(), 23),
+            (history.clone(), 23),
+            (original, 22),
+        ] {
+            let bytes = encode(&saved)?;
+            assert_eq!(serde_json::from_slice::<Header>(&bytes)?.version, version);
+            assert!(write_atomically(&path, &bytes).is_ok());
+            assert_eq!(load(&path), Loaded::Found(Journal { version, ..saved }));
+        }
+
+        // No Studio writes external reference data in an earlier version.
+        let as_version_22 = |saved: &Journal| -> serde_json::Result<Vec<u8>> {
+            let mut value = serde_json::to_value(saved)?;
+            value["version"] = PRE_REFERENCE_VERSION.into();
+            serde_json::to_vec(&value)
+        };
+        assert!(write_atomically(&path, &as_version_22(&comparison)?).is_ok());
+        let Loaded::ViewUnreadable { journal, error, .. } = load(&path) else {
+            unreachable!("{:?}", load(&path))
+        };
+        assert!(
+            error.contains("an external reference in a format that has none"),
+            "{error}"
+        );
+        assert_eq!(journal.items, comparison.items);
+        assert_eq!(journal.view, JournalView::default());
+        assert!(write_atomically(&path, &as_version_22(&history)?).is_ok());
+        assert!(
+            matches!(load(&path), Loaded::MovedAside { error, .. }
+                if error == "an external reference in a format that has none"),
+            "earlier measurements with an external reference loaded at version 22"
+        );
+        Ok(())
     }
 
     /// A journal as a version 1 build wrote it: a completed conversion with
@@ -1667,12 +1848,12 @@ mod tests {
             let Loaded::Found(migrated) = load(&path) else {
                 unreachable!("{:?}", load(&path))
             };
-            assert_eq!(migrated.version, VERSION);
+            assert_eq!(migrated.version, PRE_REFERENCE_VERSION);
             assert_eq!(migrated.view, view);
             assert_eq!(fs::read(&path).ok(), Some(original));
 
             let mut expected = legacy.clone();
-            expected["version"] = json!(VERSION);
+            expected["version"] = json!(PRE_REFERENCE_VERSION);
             expected["view"] = json!(view);
             expected["settings"] = json!({"base": legacy["settings"], "values": {}});
             for i in 0..migrated.items.len() {
@@ -1866,7 +2047,7 @@ mod tests {
             version: 21,
             ..current.clone()
         };
-        assert!(fs::write(&path, encode(&old)?).is_ok());
+        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
         assert_eq!(load(&path), Loaded::Found(current.clone()));
 
         current.view.metrics = current.view.metrics.map(crate::metrics::tests::with_ssim);
@@ -2177,300 +2358,5 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_version_11_view_opens_with_the_default_layout_and_view() -> serde_json::Result<()> {
-        let dir = Scratch::new("migrate-11");
-        let path = dir.path(FILE_NAME);
-        let mut value = serde_json::to_value(journal())?;
-        value["version"] = serde_json::json!(11);
-        let view = &mut value["view"];
-        if let Some(view) = view.as_object_mut() {
-            view.remove("layout");
-        }
-        if let Some(read) = view["documents"][1]["read"].as_object_mut() {
-            for name in ["tab", "layer", "grain"] {
-                read.remove(name);
-            }
-        }
-        // The journal is lenient: a field that this build does not know is ignored.
-        view["documents"][1]["read"]["later"] = serde_json::json!(true);
-        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
-        let Loaded::Found(migrated) = load(&path) else {
-            unreachable!("{:?}", load(&path))
-        };
-        assert_eq!(migrated.version, VERSION);
-        assert_eq!(migrated.view.layout, Layout::default());
-        let read = migrated.view.documents[1].read.clone();
-        assert_eq!(
-            read.map(|r| (r.tab, r.layer, r.grain, r.selected_element)),
-            Some((
-                0,
-                LayerDecodeSelection::Default,
-                GrainPolicy::Apply,
-                Some(3)
-            ))
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn a_version_14_view_opens_with_the_default_picture_views() -> serde_json::Result<()> {
-        let dir = Scratch::new("migrate-14");
-        let path = dir.path(FILE_NAME);
-        let mut value = serde_json::to_value(journal())?;
-        value["version"] = serde_json::json!(14);
-        let view = &mut value["view"];
-        if let Some(comparison) = view["comparison"].as_object_mut() {
-            comparison.remove("view");
-        }
-        if let Some(read) = view["documents"][1]["read"].as_object_mut() {
-            for name in ["surface", "zoom"] {
-                read.remove(name);
-            }
-        }
-        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
-        let Loaded::Found(migrated) = load(&path) else {
-            unreachable!("{:?}", load(&path))
-        };
-        assert_eq!(migrated.version, VERSION);
-        assert_eq!(
-            migrated.view.comparison.map(|saved| saved.view),
-            Some(crate::compare::pictures::SavedView::default())
-        );
-        let read = migrated.view.documents[1].read.clone();
-        assert_eq!(
-            read.map(|r| (r.surface, r.zoom, r.tab, r.selected_element)),
-            Some((PictureSurface::Rgb, 0, 0, Some(3)))
-        );
-        Ok(())
-    }
-
-    /// A version 16 journal has no published file: its results keep their
-    /// jobs and are identified by the size, as before. Version 17 keeps the
-    /// published file of a report, a converted result and a compared job.
-    #[test]
-    fn a_version_16_journal_keeps_results_that_only_their_size_identifies() -> serde_json::Result<()>
-    {
-        use studio_domain::job::PublishedFile;
-
-        let dir = Scratch::new("migrate-16");
-        let path = dir.path(FILE_NAME);
-        let mut old = journal();
-        let mut done = old.items[0].clone();
-        done.id = 5;
-        let report = JobReport {
-            timing: None,
-            trace: None,
-            destination: job().destination,
-            pass_digest: None,
-            frames: 5,
-            bytes: 82,
-            published: None,
-            checks: Vec::new(),
-            disclosures: Vec::new(),
-        };
-        done.state = JournalState::Completed {
-            job: job(),
-            report: report.clone(),
-        };
-        old.items.push(done);
-        let mut value = serde_json::to_value(&old)?;
-        value["version"] = serde_json::json!(16);
-        assert!(
-            value["items"][4]["state"]["report"]
-                .get("published")
-                .is_none()
-        );
-        assert!(
-            value["view"]["documents"][1]["origin"]
-                .get("file")
-                .is_none()
-        );
-        assert!(fs::write(&path, serde_json::to_vec(&value)?).is_ok());
-        let Loaded::Found(migrated) = load(&path) else {
-            unreachable!("{:?}", load(&path))
-        };
-        assert_eq!(migrated.version, VERSION);
-        assert!(matches!(
-            &migrated.items[4].state,
-            JournalState::Completed { report: r, .. } if r.published.is_none() && r.bytes == 82
-        ));
-        let result = saved(&migrated.view.documents[1]).map(|s| s.origin);
-        assert!(
-            matches!(&result, Some(Origin::Result(r)) if r.file.is_none() && r.bytes == 82),
-            "{result:?}"
-        );
-
-        // Version 17 keeps the published file everywhere.
-        let file = PublishedFile {
-            fingerprint: SourceFingerprint {
-                len: 82,
-                modified: Some((5, 6)),
-            },
-            file_id: None,
-            digest: digest(),
-        };
-        let mut new = migrated;
-        if let JournalState::Completed { report, .. } = &mut new.items[4].state {
-            report.published = Some(Box::new(file.clone()));
-        }
-        if let JournalOrigin::Result { file: kept, .. } = &mut new.view.documents[1].origin {
-            *kept = Some(file.clone());
-        }
-        if let Some(encode) = new
-            .view
-            .comparison
-            .as_mut()
-            .and_then(|saved| saved.setup.b.encode.as_mut())
-        {
-            encode.file = Some(file.clone());
-        }
-        let bytes = encode(&new).unwrap_or_default();
-        assert!(write_atomically(&path, &bytes).is_ok());
-        assert_eq!(load(&path), Loaded::Found(new));
-        Ok(())
-    }
-
-    #[test]
-    fn a_journalled_zoom_that_the_viewer_does_not_offer_is_fit() -> serde_json::Result<()> {
-        let mut value = serde_json::to_value(journal())?;
-        value["view"]["documents"][1]["read"]["zoom"] = serde_json::json!(3);
-        let journal: Journal = serde_json::from_value(value)?;
-        let restore = |journal: &Journal| saved(&journal.view.documents[1]).and_then(|s| s.restore);
-        assert_eq!(restore(&journal).map(|r| r.zoom), Some(0));
-        let mut valid = journal.clone();
-        if let Some(read) = &mut valid.view.documents[1].read {
-            read.zoom = 16;
-        }
-        assert_eq!(restore(&valid).map(|r| r.zoom), Some(16));
-        Ok(())
-    }
-
-    #[test]
-    fn a_version_19_journal_defaults_workbench_and_v20_clamps_restored_sizes()
-    -> serde_json::Result<()> {
-        let dir = Scratch::new("version-20");
-        let path = dir.path(FILE_NAME);
-        let mut old = serde_json::to_value(journal())?;
-        old["version"] = serde_json::json!(19);
-        assert!(old.get("workbench").is_none());
-        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
-        let Loaded::Found(migrated) = load(&path) else {
-            unreachable!("{:?}", load(&path));
-        };
-        assert_eq!(migrated.version, VERSION);
-        assert_eq!(migrated.workbench, None);
-
-        let mut custom = migrated;
-        custom.workbench = Some(WorkbenchPrefs {
-            task: 1,
-            inspect_detail: 5,
-            navigator_open: true,
-            inspector_open: false,
-            dock_open: false,
-            inspect_bytes_open: true,
-            navigator_width: 9999,
-            inspector_width: 12,
-            dock_height: 800,
-        });
-        let bytes = encode(&custom)?;
-        assert!(write_atomically(&path, &bytes).is_ok());
-        let Loaded::Found(loaded) = load(&path) else {
-            unreachable!("{:?}", load(&path));
-        };
-        assert_eq!(loaded, custom);
-        let layout = loaded.workbench.map_or_default(WorkbenchPrefs::into_layout);
-        assert_eq!(layout.task, AnalyzeTask::Bitstream);
-        assert_eq!(layout.inspect_detail, InspectDetail::Blocks);
-        assert!(layout.navigator_open);
-        assert!(!layout.inspector_open);
-        assert!(!layout.dock_open);
-        assert!(layout.inspect_bytes_open);
-        assert!(!layout.focus_viewer);
-        assert_eq!(layout.navigator_width, WorkbenchLayout::NAV_RANGE.1);
-        assert_eq!(layout.inspector_width, WorkbenchLayout::INSPECTOR_RANGE.0);
-        assert_eq!(layout.dock_height, WorkbenchLayout::DOCK_RANGE.1);
-        Ok(())
-    }
-
-    #[test]
-    fn a_version_20_journal_drops_retired_report_checks_on_migration() -> serde_json::Result<()> {
-        use studio_domain::job::{Check, CheckKind, CheckOutcome};
-
-        let dir = Scratch::new("version-21");
-        let path = dir.path(FILE_NAME);
-        let mut old: serde_json::Value = serde_json::from_str(VERSION_1)?;
-        old["version"] = serde_json::json!(20);
-        old["items"][0]["state"]["report"]["checks"] = serde_json::json!([
-            {"kind": "structure", "outcome": {"outcome": "passed"}},
-            {"kind": "splot_decode", "outcome": {"outcome": "passed"}},
-            {"kind": "avm_decode", "outcome": {"outcome": "not_run", "reason": "not installed"}}
-        ]);
-        let expected_checks = vec![
-            Check {
-                kind: CheckKind::Structure,
-                outcome: CheckOutcome::Passed,
-            },
-            Check {
-                kind: CheckKind::SplotDecode,
-                outcome: CheckOutcome::Passed,
-            },
-        ];
-
-        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
-        let loaded = load(&path);
-        let Loaded::Found(migrated) = loaded else {
-            unreachable!("{loaded:?}");
-        };
-        assert_eq!(migrated.version, VERSION);
-        let JournalState::Completed { report, .. } = &migrated.items[0].state else {
-            unreachable!("{:?}", migrated.items[0].state);
-        };
-        assert_eq!(report.checks, expected_checks);
-
-        // Pre-v21 with the retired check and a corrupt view recovers the queue.
-        let mut bad_view = old.clone();
-        bad_view["view"] = serde_json::json!({"workspace": "invalid"});
-        assert!(fs::write(&path, serde_json::to_vec(&bad_view)?).is_ok());
-        let recovered = load(&path);
-        let Loaded::ViewUnreadable { journal, .. } = recovered else {
-            unreachable!("{recovered:?}");
-        };
-        let JournalState::Completed { report, .. } = &journal.items[0].state else {
-            unreachable!("{:?}", journal.items[0].state);
-        };
-        assert_eq!(report.checks, expected_checks);
-
-        // A duplicate top-level view field still discards the view and recovers the queue.
-        let dup_view =
-            serde_json::to_string(&bad_view)?.replacen("\"view\":", "\"view\":{},\"view\":", 1);
-        assert!(fs::write(&path, dup_view.as_bytes()).is_ok());
-        assert!(matches!(load(&path), Loaded::ViewUnreadable { .. }));
-
-        // Any other unknown check kind in pre-v21 is still moved aside.
-        let mut unknown_kind = old.clone();
-        unknown_kind["items"][0]["state"]["report"]["checks"] = serde_json::json!([
-            {"kind": "bogus_check", "outcome": {"outcome": "failed", "detail": "broken"}}
-        ]);
-        assert!(fs::write(&path, serde_json::to_vec(&unknown_kind)?).is_ok());
-        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
-
-        // A pre-v21 journal with a malformed check entry is still moved aside.
-        let mut corrupt = old.clone();
-        corrupt["items"][0]["state"]["report"]["checks"] = serde_json::json!([{"kind": 123}]);
-        assert!(fs::write(&path, serde_json::to_vec(&corrupt)?).is_ok());
-        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
-
-        // Duplicate top-level keys in pre-v21 are rejected rather than collapsed.
-        let duplicate =
-            serde_json::to_string(&old)?.replacen("\"items\":", "\"items\":[],\"items\":", 1);
-        assert!(fs::write(&path, duplicate.as_bytes()).is_ok());
-        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
-
-        // A current-version journal does not silently strip the retired check.
-        old["version"] = serde_json::json!(VERSION);
-        assert!(fs::write(&path, serde_json::to_vec(&old)?).is_ok());
-        assert!(matches!(load(&path), Loaded::MovedAside { .. }));
-        Ok(())
-    }
+    mod compatibility;
 }

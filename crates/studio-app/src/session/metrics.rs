@@ -165,7 +165,7 @@ impl Session {
                     self.metrics_worker = None;
                     self.cleanup_metrics_partial();
                 }
-                Effect::Start(id, request) => {
+                Effect::Start(id, command) => {
                     // A new process: the old one and its export end.
                     self.metrics_worker = None;
                     self.cleanup_metrics_partial();
@@ -178,7 +178,7 @@ impl Session {
                             continue;
                         }
                     }
-                    self.send_metrics(id, Command::CompareMeasure { request });
+                    self.send_metrics(id, *command);
                 }
                 Effect::Send(id, command) => self.send_metrics(id, *command),
             }

@@ -93,6 +93,32 @@ fn rect(picture: &Picture, plane: PlaneId) -> Option<SampleRect> {
     })
 }
 
+pub(super) fn display_matrix(
+    full_range: bool,
+    transfer: u8,
+    matrix: u8,
+    monochrome: bool,
+) -> Outcome<Option<ColorMatrix>> {
+    let unsupported = |message| Stopped::unavailable(PictureFailure::Unsupported, message);
+    if full_range || matches!(transfer, 16 | 18) {
+        return Err(unsupported(
+            "RGB preview supports limited-range SDR only. Select a native plane to inspect samples.",
+        ));
+    }
+    if monochrome {
+        return Ok(None);
+    }
+    match matrix {
+        1 => Ok(Some(ColorMatrix::Bt709)),
+        2 => Ok(None),
+        5 | 6 => Ok(Some(ColorMatrix::Bt601)),
+        9 => Ok(Some(ColorMatrix::Bt2020)),
+        _ => Err(unsupported(
+            "RGB preview does not support this matrix. Select a native plane to inspect samples.",
+        )),
+    }
+}
+
 impl DocumentPicture {
     pub fn matrix(&self) -> Outcome<Option<ColorMatrix>> {
         let Some(color) = self
@@ -102,24 +128,12 @@ impl DocumentPicture {
         else {
             return Ok(None);
         };
-        let unsupported = |message| Stopped::unavailable(PictureFailure::Unsupported, message);
-        if color.full_range || matches!(color.code_points.transfer_characteristics, 16 | 18) {
-            return Err(unsupported(
-                "RGB preview supports limited-range SDR only. Select a native plane to inspect samples.",
-            ));
-        }
-        if self.picture.pixel_format() == PixelFormat::Monochrome {
-            return Ok(None);
-        }
-        match color.code_points.matrix_coefficients {
-            1 => Ok(Some(ColorMatrix::Bt709)),
-            2 => Ok(None),
-            5 | 6 => Ok(Some(ColorMatrix::Bt601)),
-            9 => Ok(Some(ColorMatrix::Bt2020)),
-            _ => Err(unsupported(
-                "RGB preview does not support this matrix. Select a native plane to inspect samples.",
-            )),
-        }
+        display_matrix(
+            color.full_range,
+            color.code_points.transfer_characteristics,
+            color.code_points.matrix_coefficients,
+            self.picture.pixel_format() == PixelFormat::Monochrome,
+        )
     }
 
     pub fn info(&self) -> Option<DocumentPictureInfo> {

@@ -163,6 +163,7 @@ impl MeasurementIdentity {
             self.native_domains,
             &self.format,
             self.comparison.grain,
+            None,
         )
         .map_err(BaselineError::Request)?;
         if self.structural_policy != encoded_structural_policy(self.structural, &self.format)? {

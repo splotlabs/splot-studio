@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::SyncSender;
 
 use studio_domain::analysis::AnalysisFailure;
-use studio_domain::job::WirePath;
+use studio_domain::job::{FailureCode, WirePath};
 use studio_domain::protocol::{Command, ErrorCode, Event};
 use studio_domain::validation::{
     BatchOutcome, ContextIdentity, Finding, MAX_BATCH_FILES, ReportFormat, ValidationSettings,
@@ -211,15 +211,25 @@ impl Archive {
         let Some(entry) = self.find(validation) else {
             return missing();
         };
-        if let BatchOutcome::Validated { fingerprint, .. } = &entry.outcome
-            && entry.source_id.as_ref().is_none_or(|identity| {
-                crate::source::still_the_same(&entry.source, identity, *fingerprint).is_err()
-            })
-        {
-            return refusal(
-                ErrorCode::WrongState,
-                "The source changed. Validate it again to inspect its findings.",
-            );
+        if let BatchOutcome::Validated { fingerprint, .. } = &entry.outcome {
+            let checked = entry.source_id.as_ref().map(|identity| {
+                crate::source::still_the_same(&entry.source, identity, *fingerprint)
+            });
+            match checked {
+                Some(Ok(())) => {}
+                // A stat that the system refuses is not a change.
+                Some(Err(crate::job::Stop::Failed(failure)))
+                    if failure.code == FailureCode::InvalidSource =>
+                {
+                    return refusal(ErrorCode::WrongState, failure.message);
+                }
+                _ => {
+                    return refusal(
+                        ErrorCode::WrongState,
+                        "The source changed. Validate it again to inspect its findings.",
+                    );
+                }
+            }
         }
         match page(&entry.findings, first, count) {
             Ok(page) => Event::BatchFindings {
