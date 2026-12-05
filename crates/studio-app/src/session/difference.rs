@@ -405,6 +405,40 @@ impl Session {
         self.difference.sample = Some(sample);
     }
 
+    /// Drops the verified result when the shown Analyze document finds that
+    /// a file of the scan is not the file that the scan read. Other failures
+    /// of the document keep the result.
+    pub(super) fn drop_first_difference_of_changed_file(&mut self) {
+        let (Some(result), Some(document)) =
+            (self.difference.result.as_deref(), self.analysis.shown())
+        else {
+            return;
+        };
+        let changed = [&result.identity.a, &result.identity.b]
+            .into_iter()
+            .filter(|side| {
+                side.input
+                    .path()
+                    .to_path_buf()
+                    .is_ok_and(|path| path == document.path())
+            })
+            .any(|side| {
+                document.source_changed()
+                    || document
+                        .digest()
+                        .is_some_and(|digest| side.digest.as_ref() != Some(digest))
+            });
+        if changed {
+            self.difference.sample = None;
+            self.difference.result = None;
+            self.set_difference_state(
+                State::Stopped,
+                "The AV2 file changed. Read the comparison again.".into(),
+            );
+            self.difference.dirty = true;
+        }
+    }
+
     pub(super) fn sync_mismatch_analysis_sample(&mut self) {
         let Some(sample) = self.difference.sample.as_ref() else {
             return;
@@ -416,20 +450,6 @@ impl Session {
         else {
             return;
         };
-        if document
-            .digest()
-            .is_some_and(|digest| digest != &sample.digest)
-            || matches!(document.phase(), crate::analysis::Phase::Changed { .. })
-        {
-            self.difference.sample = None;
-            self.difference.result = None;
-            self.set_difference_state(
-                State::Stopped,
-                "The AV2 file changed. Read the comparison again.".into(),
-            );
-            self.difference.dirty = true;
-            return;
-        }
         if document.digest() != Some(&sample.digest)
             || document.layer_decode_selection() != sample.selection
             || document

@@ -497,6 +497,60 @@ fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &V
     );
 }
 
+/// Changes side B while Analyze shows it after a jump. Analyze finds the
+/// change, and the verified result is gone from the session, the report and
+/// the snapshot. The original file then comes back, and a new scan verifies
+/// the same result.
+fn changed_in_analyze(
+    rig: &mut Rig,
+    inputs: &Cell<Option<Action>>,
+    vector: &Vector,
+    av2: &Path,
+    result: &ScanResult,
+) {
+    analyze_owning_block(rig, inputs, vector);
+    let modified = ok(ok(fs::metadata(av2)).modified());
+    let mut changed = vector.av2.to_vec();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    ok(fs::write(av2, &changed));
+    rig.session
+        .analysis_input(studio_app::analysis::Input::ToggleBytes);
+    rig.settle("the change that Analyze finds", ANSWER_TIMEOUT, |session| {
+        session
+            .analysis()
+            .shown()
+            .is_some_and(|doc| !matches!(doc.phase(), studio_app::analysis::Phase::Open(_)))
+    });
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::source_changed)
+    );
+    assert!(rig.session.first_difference().is_none());
+    assert_eq!(rig.session.investigation_snapshot().first_difference, None);
+    assert!(
+        !rig.session
+            .investigation_report()
+            .contains("Verified scan compared")
+    );
+    render(rig);
+    assert!(!rig.window.global::<FirstDifference>().get_can_jump());
+
+    let mut original = ok(fs::File::create(av2));
+    ok(original.write_all(vector.av2));
+    ok(original.set_modified(modified));
+    drop(original);
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    send(rig, inputs, Action::Start);
+    rig.settle("the verified result again", ANSWER_TIMEOUT, |session| {
+        session.first_difference().is_some()
+    });
+    assert_eq!(rig.session.first_difference(), Some(result));
+}
+
 /// Jumps to Analyze again after Back. The overlay mode is still set and the
 /// block evidence is cached, and the jump still selects the owning block.
 fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
@@ -762,6 +816,13 @@ pub(super) fn exercise(
         // The jump after the stopped capture, then a second jump after Back.
         navigate(&mut rig, &action, &vector);
         jump_again(&mut rig, &action, &vector);
+        changed_in_analyze(
+            &mut rig,
+            &action,
+            &vector,
+            &folder.0.join("changed.ivf"),
+            &result,
+        );
         save_and_reopen(&mut rig, &folder, &raw, &result, &vector);
         rig.press(Key::Escape);
     }

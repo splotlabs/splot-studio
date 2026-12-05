@@ -328,7 +328,7 @@ fn read(doc: &Document, first_read: Option<u64>) -> Option<State> {
             ScanOutcome::Scanning => State::Running,
         },
         Phase::Failed { by, .. } => match by {
-            ReadEnd::Failure => State::Failed,
+            ReadEnd::Failure | ReadEnd::SourceChanged => State::Failed,
             ReadEnd::Cancel => State::Cancelled,
             ReadEnd::EngineStopped => State::Interrupted,
         },

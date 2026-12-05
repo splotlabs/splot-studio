@@ -784,6 +784,7 @@ impl Session {
     }
 
     fn sync_block_overlay(&mut self) {
+        self.drop_first_difference_of_changed_file();
         let block_picture = if self.state.workspace() == Workspace::Analyze {
             self.sync_mismatch_analysis_sample();
             self.preview.block_picture()

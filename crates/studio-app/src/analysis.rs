@@ -1386,7 +1386,7 @@ impl Analysis {
                 file: Some(file), ..
             }) => {
                 let message = not_the_result(&doc.path, Some((file.fingerprint, found)));
-                doc.fail(message, ReadEnd::Failure);
+                doc.fail(message, ReadEnd::SourceChanged);
             }
             _ => doc.phase = Phase::Changed { now: found },
         }
@@ -1409,7 +1409,7 @@ impl Analysis {
             // The engine found the size, time and file id of the result
             // before the scan; the content is another.
             let message = not_the_result(&doc.path, None);
-            doc.fail(message, ReadEnd::Failure);
+            doc.fail(message, ReadEnd::SourceChanged);
             self.send(document, Asked::Close, out, |document| {
                 Command::AnalysisClose { document }
             });
@@ -1588,6 +1588,7 @@ impl Analysis {
                     "Reading was cancelled before anything was read.".to_owned(),
                     ReadEnd::Cancel,
                 ),
+                Some(AnalysisFailure::SourceChanged) => doc.fail(message, ReadEnd::SourceChanged),
                 _ => doc.fail(message, ReadEnd::Failure),
             },
             Asked::Page { generation, first } => {
@@ -2140,7 +2141,7 @@ fn fail_or_notice(doc: &mut Document, code: Option<AnalysisFailure>, message: &s
         Some(AnalysisFailure::SourceChanged) => doc.fail(
             "The file changed or was replaced since it was opened. Reopen it to read it again."
                 .to_owned(),
-            ReadEnd::Failure,
+            ReadEnd::SourceChanged,
         ),
         Some(AnalysisFailure::UnknownDocument) => doc.fail(
             "The engine no longer has this document open. Reopen it to read it again.".to_owned(),

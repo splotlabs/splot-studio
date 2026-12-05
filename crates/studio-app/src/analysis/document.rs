@@ -83,6 +83,9 @@ pub enum ReadEnd {
     /// The engine refused or could not read the file, or broke the
     /// protocol.
     Failure,
+    /// The file changed or was replaced after Studio read it, or it is not
+    /// the file that Studio expected.
+    SourceChanged,
     /// The user cancelled it before anything was read.
     Cancel,
     /// The inspection engine stopped while it held the document.
@@ -545,6 +548,19 @@ impl Document {
     #[must_use]
     pub const fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    /// Whether the engine found that the file is not the file that Studio read.
+    #[must_use]
+    pub const fn source_changed(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::Changed { .. }
+                | Phase::Failed {
+                    by: ReadEnd::SourceChanged,
+                    ..
+                }
+        )
     }
 
     pub(super) fn update_partial(&mut self, summary: DocumentSummary) {
