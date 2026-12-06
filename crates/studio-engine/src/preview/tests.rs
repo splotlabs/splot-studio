@@ -40,6 +40,84 @@ fn superseded_samples_are_not_queued() {
     ));
 }
 
+/// A stop that arrives with a change of the played file drops the refusal.
+/// The playback that the stop replaced still ends.
+#[test]
+fn a_stop_that_races_a_file_change_still_ends_the_playback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("document.ivf");
+    std::fs::write(&path, b"changed")?;
+    let play = |fingerprint| Request::Play {
+        generation: 7,
+        // The document that Analyze accepted had another length.
+        target: PictureTarget::Document {
+            document: 1,
+            path: WirePath::from_path(&path),
+            fingerprint,
+            digest: Box::new(SourceDigest {
+                sha256: "0".repeat(64),
+                bytes: 8,
+            }),
+            selection: LayerDecodeSelection::Default,
+        },
+        from: 0,
+        display: Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions::default(),
+        },
+    };
+    let accepted = SourceFingerprint {
+        len: 8,
+        modified: None,
+    };
+    let serve = |superseded: bool| {
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 7,
+            last_progress: Cell::default(),
+        };
+        if superseded {
+            shared.submit(2, Request::Stop);
+        }
+        Previews::default().serve(&context, play(accepted));
+        let mut state = shared.lock();
+        let events: Vec<Event> = state
+            .queue
+            .drain(..)
+            .filter_map(|item| match item {
+                Item::Event(envelope) => Some(envelope.body),
+                Item::Picture(..) => None,
+            })
+            .collect();
+        events
+    };
+    assert!(matches!(
+        serve(false).as_slice(),
+        [Event::PictureUnavailable {
+            generation: 7,
+            code: PictureFailure::SourceChanged,
+            ..
+        }]
+    ));
+    assert_eq!(
+        serve(true),
+        [Event::PlaybackEnded {
+            generation: 7,
+            frame: None,
+        }]
+    );
+    Ok(())
+}
+
 fn reference_target(
     path: &std::path::Path,
     reference: studio_domain::compare::ExternalReference,
@@ -929,6 +1007,7 @@ fn playback_releases_the_retained_reference_handle_at_end() -> Result<(), Box<dy
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
+        &mut None,
         &mut |header, _| frames.push(header.frame),
     );
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -1009,6 +1088,7 @@ fn playback_reports_clockless_reference_timing_guidance() -> Result<(), Box<dyn 
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
             },
+            &mut None,
             &mut |_, _| {},
         );
         assert!(matches!(
@@ -1050,6 +1130,7 @@ fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
             },
+            &mut None,
             &mut |_, _| {},
         );
         assert!(
@@ -1093,6 +1174,7 @@ fn playback_reports_a_reference_change_after_the_first_picture()
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
+        &mut None,
         &mut |header, pixels| {
             assert_eq!(header.frame, 0);
             context.picture(header, pixels);

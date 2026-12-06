@@ -718,8 +718,9 @@ impl Context<'_> {
         self.shared.notify(state);
     }
 
-    /// Queues an event behind any picture already offered.
-    fn event(&self, event: Event) {
+    /// Queues an event behind any picture already offered. `false` when a
+    /// newer request, the end of input or a failed output dropped it.
+    fn event(&self, event: Event) -> bool {
         let playback_end = matches!(event, Event::PlaybackEnded { .. });
         let current = || playback_end || !self.superseded();
         let mut state = self.shared.lock();
@@ -731,12 +732,14 @@ impl Context<'_> {
                 .wait(state)
                 .unwrap_or_else(PoisonError::into_inner);
         }
-        if !state.closed && !state.broken && current() {
+        let queued = !state.closed && !state.broken && current();
+        if queued {
             state.progress = None;
             state.flush_picture();
             state.push(Envelope::new(self.request_id, event));
         }
         self.shared.notify(state);
+        queued
     }
 
     /// Waits until `due`. `false` when superseded first.
@@ -785,73 +788,7 @@ fn work(shared: &Shared) {
             generation,
             last_progress: Cell::new(None),
         };
-        // A comparison row and a single picture do not keep decoded
-        // pictures for each other.
-        let target = match &request {
-            Request::Picture { target, .. }
-            | Request::Play { target, .. }
-            | Request::Sample { target, .. } => {
-                previews.pair = compare::Pair::default();
-                Some(target.clone())
-            }
-            _ => {
-                previews.recent = Recent::default();
-                None
-            }
-        };
-        let answer = match request {
-            Request::Picture {
-                target,
-                frame,
-                display,
-                ..
-            } => previews.picture(&context, &target, frame, display),
-            Request::Play {
-                target,
-                from,
-                display,
-                ..
-            } => previews.play(&context, &target, from, display),
-            Request::Sample {
-                target,
-                ordinal,
-                grain,
-                point,
-                ..
-            } => previews.sample(&context, &target, ordinal, grain, point),
-            Request::Pair {
-                sides,
-                content,
-                display,
-                ..
-            } => previews.pair_pictures(&context, &sides, content, display),
-            Request::PairSample {
-                sides,
-                grain,
-                point,
-                difference,
-                ..
-            } => previews.pair_sample(&context, &sides, grain, point, difference),
-            Request::Stop => continue,
-        };
-        previews.release_references();
-        if let Err(Stopped::Unavailable(code, message)) = answer {
-            match &target {
-                Some(target) if code == PictureFailure::SourceChanged => {
-                    previews.recent.forget_matching(|entry| entry == target);
-                }
-                // A row that failed keeps no decoded picture.
-                None => previews.pair = compare::Pair::default(),
-                Some(_) => {}
-            }
-            if !context.superseded() {
-                context.event(Event::PictureUnavailable {
-                    generation,
-                    code,
-                    message,
-                });
-            }
-        }
+        previews.serve(&context, request);
     }
 }
 
@@ -1225,6 +1162,87 @@ fn open<'a>(
 }
 
 impl Previews {
+    /// Serves one request and sends its refusal, if it has one.
+    fn serve(&mut self, context: &Context<'_>, request: Request) {
+        // A comparison row and a single picture do not keep decoded
+        // pictures for each other.
+        let target = match &request {
+            Request::Picture { target, .. }
+            | Request::Play { target, .. }
+            | Request::Sample { target, .. } => {
+                self.pair = compare::Pair::default();
+                Some(target.clone())
+            }
+            _ => {
+                self.recent = Recent::default();
+                None
+            }
+        };
+        // The last frame shown, for a playback request.
+        let mut played = None;
+        let answer = match request {
+            Request::Picture {
+                target,
+                frame,
+                display,
+                ..
+            } => self.picture(context, &target, frame, display),
+            Request::Play {
+                target,
+                from,
+                display,
+                ..
+            } => {
+                let last = played.insert(None);
+                self.play(context, &target, from, display, last)
+            }
+            Request::Sample {
+                target,
+                ordinal,
+                grain,
+                point,
+                ..
+            } => self.sample(context, &target, ordinal, grain, point),
+            Request::Pair {
+                sides,
+                content,
+                display,
+                ..
+            } => self.pair_pictures(context, &sides, content, display),
+            Request::PairSample {
+                sides,
+                grain,
+                point,
+                difference,
+                ..
+            } => self.pair_sample(context, &sides, grain, point, difference),
+            Request::Stop => return,
+        };
+        self.release_references();
+        let Err(Stopped::Unavailable(code, message)) = answer else {
+            return;
+        };
+        match &target {
+            Some(target) if code == PictureFailure::SourceChanged => {
+                self.recent.forget_matching(|entry| entry == target);
+            }
+            // A row that failed keeps no decoded picture.
+            None => self.pair = compare::Pair::default(),
+            Some(_) => {}
+        }
+        let generation = context.generation;
+        let refused = context.event(Event::PictureUnavailable {
+            generation,
+            code,
+            message,
+        });
+        // A newer request drops the refusal. The playback that it replaced
+        // still ends, also when the refusal and the request arrive together.
+        if let (false, Some(frame)) = (refused, played) {
+            context.event(Event::PlaybackEnded { generation, frame });
+        }
+    }
+
     // Close reference handles before the caller can act on the reply.
     fn release_references(&mut self) {
         for entry in &mut self.targets {
@@ -1340,23 +1358,32 @@ impl Previews {
         target: &PictureTarget,
         from: u64,
         display: Display,
+        last: &mut Option<u64>,
     ) -> Outcome<()> {
-        self.play_with(context, target, from, display, &mut |header, pixels| {
-            context.picture(header, pixels);
-        })
+        self.play_with(
+            context,
+            target,
+            from,
+            display,
+            last,
+            &mut |header, pixels| {
+                context.picture(header, pixels);
+            },
+        )
     }
 
+    /// Plays and reports the end. `last` gets the last frame shown.
     fn play_with(
         &mut self,
         context: &Context<'_>,
         target: &PictureTarget,
         from: u64,
         display: Display,
+        last: &mut Option<u64>,
         show: &mut dyn FnMut(PictureHeader, Vec<u8>),
     ) -> Outcome<()> {
-        let mut last = None;
-        let played = self.playback(context, target, from, display, &mut last, show);
-        self.finish_playback(context, target, last, played)
+        let played = self.playback(context, target, from, display, last, show);
+        self.finish_playback(context, target, *last, played)
     }
 
     fn finish_playback(
