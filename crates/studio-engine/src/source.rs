@@ -419,6 +419,22 @@ impl Source {
     /// [`Stop::Cancelled`], or a failure of the scan, the decoder start or
     /// the header check.
     pub fn start(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
+        self.start_media(cancel)
+            .map_err(|stop| self.change_first(stop))
+    }
+
+    /// A change of the file wins over `stop` of a read of it. The tools read
+    /// the path, so a failure of a tool can come from the change.
+    fn change_first(&self, stop: Stop) -> Stop {
+        match self.unchanged() {
+            Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
+                Stop::Failed(failure)
+            }
+            _ => stop,
+        }
+    }
+
+    fn start_media(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
         let Frames::Media {
             probed, decoding, ..
         } = &mut self.frames
@@ -452,6 +468,11 @@ impl Source {
     /// # Errors
     /// As [`Self::read_frame`], or when the decode cannot start.
     pub fn position_at(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
+        self.seek_to(index, read_ahead)
+            .map_err(|stop| self.change_first(stop))
+    }
+
+    fn seek_to(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
         if let Some(seek) = &self.seek {
             let (offset, at) = match seek.record {
                 Some(record) => (record.saturating_mul(index), index),
@@ -589,14 +610,17 @@ impl Source {
         read: impl FnOnce(&File) -> io::Result<T>,
     ) -> Result<T, Stop> {
         self.check_verified()?;
-        let read_error = |e| invalid(format!("Cannot read the source. {e}"));
         let mut file = &self.identity_file;
-        let position = file.stream_position().map_err(read_error)?;
-        file.rewind().map_err(read_error)?;
-        let result = read(file);
-        file.seek(SeekFrom::Start(position)).map_err(read_error)?;
+        let result = (|| {
+            let position = file.stream_position()?;
+            file.rewind()?;
+            let result = read(file);
+            file.seek(SeekFrom::Start(position))?;
+            result
+        })();
+        // The check comes before the error of the read: a change wins.
         self.check_verified()?;
-        result.map_err(read_error)
+        result.map_err(|e| invalid(format!("Cannot read the source. {e}")))
     }
 
     /// Hash the file already opened. Restore the shared cursor before the
@@ -607,14 +631,17 @@ impl Source {
     ) -> Result<crate::artifact::SourceIdentity, Stop> {
         self.unchanged()?;
         let mut file = &self.identity_file;
-        let position = file.stream_position().map_err(hash_io)?;
-        file.seek(SeekFrom::Start(0)).map_err(hash_io)?;
-        let digest = crate::artifact::hash_source(&mut file, cancel);
-        file.seek(SeekFrom::Start(position)).map_err(hash_io)?;
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(Stop::Cancelled);
-        }
-        let sha256 = digest.map_err(hash_io)?;
+        let digest = (|| {
+            let position = file.stream_position().map_err(hash_io)?;
+            file.seek(SeekFrom::Start(0)).map_err(hash_io)?;
+            let digest = crate::artifact::hash_source(&mut file, cancel);
+            file.seek(SeekFrom::Start(position)).map_err(hash_io)?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
+            digest.map_err(hash_io)
+        })();
+        let sha256 = digest.map_err(|stop| self.change_first(stop))?;
         self.unchanged()?;
         let adapter = match &self.frames {
             Frames::Y4m(_) => None,
@@ -650,7 +677,7 @@ impl Source {
     /// miscounted stream, [`FailureCode::SourceChanged`], or
     /// [`FailureCode::Encoder`] when called before [`Self::start`].
     pub fn read_frame(&mut self) -> Result<Option<[Vec<u16>; 3]>, Stop> {
-        let frame = self.next_frame()?;
+        let frame = self.next_frame().map_err(|stop| self.change_first(stop))?;
         if frame.is_some() {
             self.position += 1;
         }
