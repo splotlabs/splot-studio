@@ -397,6 +397,7 @@ fn check_file(
 
 /// The refusal of a read that failed with `error`: a change that `checked`
 /// shows wins. A file that cannot be inspected does not hide `error`.
+/// [`source::change_first`] is the same rule for a job [`crate::job::Stop`].
 fn change_before(checked: Result<(), Refusal>, error: Refusal) -> Refusal {
     match checked {
         Err(changed) if changed.code == AnalysisFailure::SourceChanged => changed,

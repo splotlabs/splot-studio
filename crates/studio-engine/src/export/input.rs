@@ -75,13 +75,11 @@ impl<'a> Source<'a> {
     /// The check after a read: a change wins over a stop, and a stop over a
     /// source that cannot be inspected.
     pub fn check_at_end(&self, cancelled: bool) -> Result<(), Stop> {
-        match self.check() {
-            Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
-                Err(Stop::Failed(failure))
-            }
-            _ if cancelled => Err(Stop::Cancelled),
-            checked => checked,
+        let checked = self.check();
+        if cancelled {
+            return Err(crate::source::change_first(checked, Stop::Cancelled));
         }
+        checked
     }
 
     /// Decode the necessary prefix and verify the actual bytes from this handle.
@@ -121,14 +119,7 @@ impl<'a> Source<'a> {
         let count = match read {
             Ok(count) => count,
             // A change of the source wins over the failure of its read.
-            Err(stop) => {
-                return Err(match self.check() {
-                    Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
-                        Stop::Failed(failure)
-                    }
-                    _ => stop,
-                });
-            }
+            Err(stop) => return Err(crate::source::change_first(self.check(), stop)),
         };
         if digest != self.declared.digest {
             return Err(changed());

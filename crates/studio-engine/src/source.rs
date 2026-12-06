@@ -238,25 +238,29 @@ fn compared(
             source.check_verified()?;
             Ok(source)
         }
-        Err(Stop::Failed(failure)) if failure.code != FailureCode::SourceChanged => {
+        Err(stop) => {
             // Routing reads the file, and the tools read the path. Each can
             // fail because the accepted file changed. The change comes first.
-            let still_accepted = held.and_then(|held| {
-                let stamp = FileChangeStamp::of(&held.metadata()?);
-                Ok(verified_file(
-                    path,
-                    &FileId::of_file(&held, path)?,
-                    fingerprint,
-                    &held,
-                    stamp,
-                ))
-            });
-            Err(match still_accepted {
-                Ok(Err(Accepted::Changed)) => changed(),
-                _ => Stop::Failed(failure),
-            })
+            let checked = held
+                .and_then(|held| {
+                    let stamp = FileChangeStamp::of(&held.metadata()?);
+                    let id = FileId::of_file(&held, path)?;
+                    Ok(still_verified(path, &id, fingerprint, &held, stamp))
+                })
+                .unwrap_or(Ok(()));
+            Err(change_first(checked, stop))
         }
-        Err(stop) => Err(stop),
+    }
+}
+
+/// The end of a read that failed with `stop`. A change that `checked`
+/// shows wins. A file that cannot be inspected keeps `stop`.
+pub(crate) fn change_first(checked: Result<(), Stop>, stop: Stop) -> Stop {
+    match checked {
+        Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
+            Stop::Failed(failure)
+        }
+        _ => stop,
     }
 }
 
@@ -420,18 +424,7 @@ impl Source {
     /// the header check.
     pub fn start(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
         self.start_media(cancel)
-            .map_err(|stop| self.change_first(stop))
-    }
-
-    /// A change of the file wins over `stop` of a read of it. The tools read
-    /// the path, so a failure of a tool can come from the change.
-    fn change_first(&self, stop: Stop) -> Stop {
-        match self.unchanged() {
-            Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
-                Stop::Failed(failure)
-            }
-            _ => stop,
-        }
+            .map_err(|stop| change_first(self.unchanged(), stop))
     }
 
     fn start_media(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
@@ -469,7 +462,7 @@ impl Source {
     /// As [`Self::read_frame`], or when the decode cannot start.
     pub fn position_at(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
         self.seek_to(index, read_ahead)
-            .map_err(|stop| self.change_first(stop))
+            .map_err(|stop| change_first(self.unchanged(), stop))
     }
 
     fn seek_to(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
@@ -641,7 +634,7 @@ impl Source {
             }
             digest.map_err(hash_io)
         })();
-        let sha256 = digest.map_err(|stop| self.change_first(stop))?;
+        let sha256 = digest.map_err(|stop| change_first(self.unchanged(), stop))?;
         self.unchanged()?;
         let adapter = match &self.frames {
             Frames::Y4m(_) => None,
@@ -677,7 +670,9 @@ impl Source {
     /// miscounted stream, [`FailureCode::SourceChanged`], or
     /// [`FailureCode::Encoder`] when called before [`Self::start`].
     pub fn read_frame(&mut self) -> Result<Option<[Vec<u16>; 3]>, Stop> {
-        let frame = self.next_frame().map_err(|stop| self.change_first(stop))?;
+        let frame = self
+            .next_frame()
+            .map_err(|stop| change_first(self.unchanged(), stop))?;
         if frame.is_some() {
             self.position += 1;
         }
