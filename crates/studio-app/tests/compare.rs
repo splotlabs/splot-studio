@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, ItemRc, WindowInner, vtable,
+};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -1506,8 +1508,15 @@ fn grain_description(rig: &Rig) -> String {
         .find_map(|_| {
             rig.press(Key::Tab);
             let focus = window.focus_item.borrow().upgrade()?;
-            // An item comes after its parents in the item tree.
-            (0..=focus.index()).rev().find_map(|index| {
+            // Only the focused item and its parents: an earlier item that is
+            // not a parent can be a control that Tab skipped.
+            let tree = vtable::VRc::borrow_pin(focus.item_tree());
+            let nodes = tree.as_ref().get_item_tree();
+            let nodes = nodes.as_slice();
+            let mut parents = std::iter::successors(Some(focus.index()), |&index| {
+                (index != 0).then(|| nodes[index as usize].parent_index())
+            });
+            parents.find_map(|index| {
                 let at = ItemRc::new(focus.item_tree().clone(), index);
                 at.accessible_string_property(AccessibleStringProperty::Label)
                     .is_some_and(|label| label == "Apply film grain")
