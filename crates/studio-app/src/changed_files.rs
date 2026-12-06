@@ -125,10 +125,22 @@ impl ChangedFiles {
             return false;
         };
         file.changed > file.verified.max(since)
-            || file.digest.as_ref().is_some_and(|(tick, digest)| {
-                *tick > since && side.digest.as_ref().is_some_and(|read| read != digest)
-            })
+            || file
+                .digest
+                .as_ref()
+                .is_some_and(|(tick, digest)| *tick > since && !holds(side, digest))
     }
+}
+
+/// Whether the bytes of `digest` can be the bytes that `side` was read
+/// from. A side without a digest is known only by its fingerprint: a digest
+/// of another size is other bytes, and a digest of the same size says
+/// nothing more.
+fn holds(side: &InputIdentity, digest: &SourceDigest) -> bool {
+    side.digest.as_ref().map_or_else(
+        || digest.bytes == side.fingerprint.len,
+        |read| read == digest,
+    )
 }
 
 #[cfg(test)]
@@ -258,6 +270,27 @@ mod tests {
         files.verify_identity(&evidence, again);
         assert!(!files.changed(&evidence, 0));
         assert!(files.changed(&other, 0));
+    }
+
+    #[test]
+    fn a_digest_of_another_size_changes_a_side_without_a_digest() {
+        let mut files = ChangedFiles::default();
+        let mut evidence = identity(GrainPolicy::Skip);
+        evidence.a.digest = None;
+        // The size of the side is all that Studio knows of its bytes.
+        files.observe_digest(&path("a.ivf"), digest("ff"));
+        assert!(!files.changed(&evidence, 0));
+        files.observe_digest(
+            &path("a.ivf"),
+            SourceDigest {
+                sha256: "ff".repeat(32),
+                bytes: 120,
+            },
+        );
+        assert!(files.changed(&evidence, 0));
+        let read = files.start();
+        files.verify_identity(&evidence, read);
+        assert!(!files.changed(&evidence, 0));
     }
 
     #[test]
