@@ -1089,9 +1089,17 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     // Two results, chosen one by one. Both keep the settings of their jobs.
     rig.picks.extend([first_ivf.clone(), second_ivf.clone()]);
     // The accepted pair stays until the read of the new side A ends.
+    // The pick and its dialog go to the session directly: no answer of the
+    // engine is delivered before the check.
     let accepted = rig.session.compare().saved();
-    rig.inputs.borrow_mut().push(Input::Pick(Side::A));
-    rig.settle("the read of side A starts", ANSWER_TIMEOUT, |_| true);
+    let outcome = rig
+        .session
+        .compare_input(Input::Pick(Side::A), Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
+    let picked = rig.picks.pop_front();
+    rig.session
+        .compare_picked_for(rig.session.compare_dialog_generation(), picked);
+    assert!(rig.session.comparing(), "the read of side A runs");
     assert_eq!(rig.session.compare().saved(), accepted);
     rig.compared("side A with the earlier side B");
     assert_ne!(rig.session.compare().saved(), accepted);
