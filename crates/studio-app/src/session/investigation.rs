@@ -15,7 +15,7 @@ use crate::compare::Status;
 use crate::experiment::Experiment;
 use crate::investigation::{
     Bookmark, Input, Investigation, Loaded, MAX_LABEL, OpenFile, Provenance, Record, RelinkError,
-    Snapshot, Target, clean, document_of, report, trace_of,
+    Snapshot, Target, Verified, clean, document_of, report, trace_of,
 };
 use crate::present::analysis::row_title;
 use crate::workspace::Workspace;
@@ -315,7 +315,10 @@ impl Session {
             &self.decisions,
             &self.compare,
             &self.metrics,
-            self.first_difference(),
+            &Verified {
+                files_changed: self.shown_pair_changed(),
+                difference: self.first_difference(),
+            },
             &Provenance {
                 app_version: env!("CARGO_PKG_VERSION"),
                 codec_revision: self.codec_revision(),

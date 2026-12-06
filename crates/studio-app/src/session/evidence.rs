@@ -13,8 +13,9 @@ use studio_domain::job::WirePath;
 
 use super::{Outcome, Session};
 
-/// What one Analyze document found about its file: its path, whether the
-/// file changed and the digest of its last read.
+/// What one Analyze document found about the file now at its path: the
+/// path, whether the engine found that the file changed during or after its
+/// read, and the digest of the whole file that the engine read.
 pub(super) type Finding = (PathBuf, bool, Option<SourceDigest>);
 
 impl Session {
@@ -24,6 +25,14 @@ impl Session {
         for side in [&identity.a, &identity.b] {
             self.changed_files.observe(side.input.path());
         }
+        self.sync_evidence()
+    }
+
+    /// A reader found that the file at `path` changed after it read it. A
+    /// report about a file that no evidence used hides nothing, and a later
+    /// read of the file clears it.
+    pub(super) fn file_changed(&mut self, path: &WirePath) -> Outcome {
+        self.changed_files.observe(path);
         self.sync_evidence()
     }
 
@@ -38,24 +47,28 @@ impl Session {
         outcome
     }
 
-    /// The measurement ended. A complete measurement verified its files; a
-    /// measurement that found a changed input is a report about them.
+    /// The measurement ended, with an end of the engine or without one. A
+    /// measurement that found a changed input is a report about its files.
+    /// The engine keeps rows only after it checked both digests to the end
+    /// of the files, also after a stop or another failure. So an end with
+    /// rows, or a complete end, verified the files. Every other end only
+    /// brings the readers up to date.
     pub(super) fn measurement_ended(&mut self) -> Outcome {
         let Some(measurement) = self.metrics.measurement().filter(|m| !m.active()) else {
             return Outcome::nothing();
         };
         let identity = measurement.request().identity.clone();
         match measurement.end() {
-            Some(MetricEnd::Complete) => {
-                self.changed_files
-                    .verify_identity(&identity, measurement.since());
-                self.sync_evidence()
-            }
             Some(MetricEnd::Failed {
                 code: AnalysisFailure::SourceChanged,
                 ..
             }) => self.files_changed(&identity),
-            _ => Outcome::nothing(),
+            Some(end) if *end == MetricEnd::Complete || !measurement.rows().is_empty() => {
+                self.changed_files
+                    .verify_identity(&identity, measurement.since());
+                self.sync_evidence()
+            }
+            _ => self.sync_evidence(),
         }
     }
 
@@ -67,8 +80,8 @@ impl Session {
             .map(|doc| {
                 (
                     doc.path().to_path_buf(),
-                    doc.source_changed(),
-                    doc.digest().cloned(),
+                    doc.changed_on_disk(),
+                    doc.found_digest().cloned(),
                 )
             })
             .collect()
@@ -76,19 +89,25 @@ impl Session {
 
     /// Gives what the Analyze documents found since `before` to the record.
     /// A finding that a document still shows is not a new report: it keeps
-    /// the tick of its first observation.
+    /// the tick of its first observation. The record compares a digest with
+    /// the digests of the evidence. A document that holds another file than
+    /// its own baseline is no report, because the baseline is not the read
+    /// of Compare.
     pub(super) fn analyze_found(&mut self, before: &[Finding]) -> Outcome {
         let mut found = false;
         for (path, changed, digest) in self.analyze_findings() {
-            if before.contains(&(path.clone(), changed, digest.clone())) {
-                continue;
+            let earlier = before.iter().filter(|(old, ..)| *old == path);
+            let (mut was_changed, mut had_digest) = (false, false);
+            for (_, old_changed, old_digest) in earlier {
+                was_changed |= *old_changed;
+                had_digest |= digest.is_some() && *old_digest == digest;
             }
             let path = WirePath::from_path(&path);
-            if changed {
+            if changed && !was_changed {
                 self.changed_files.observe(&path);
                 found = true;
             }
-            if let Some(digest) = digest {
+            if let Some(digest) = digest.filter(|_| !had_digest) {
                 self.changed_files.observe_digest(&path, digest);
                 found = true;
             }

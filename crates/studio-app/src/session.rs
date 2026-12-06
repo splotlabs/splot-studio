@@ -1497,8 +1497,19 @@ impl Session {
                     .process_ended(&ending_text(&ending), incompatible)
             }
         };
+        self.preview_answer(effects)
+    }
+
+    /// Carries out what the preview asked for after an answer of the
+    /// engine. An Analyze file that the answer found changed goes to the
+    /// record of changed files.
+    fn preview_answer(&mut self, effects: Vec<preview::Effect>) -> Outcome {
         self.send_preview(effects);
-        self.preview_outcome()
+        let mut outcome = self.preview_outcome();
+        if let Some(path) = self.preview.take_changed_file() {
+            outcome.merge(self.file_changed(&path));
+        }
+        outcome
     }
 
     /// Sends preview commands, starting the preview process first if none

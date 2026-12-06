@@ -337,10 +337,24 @@ impl Session {
     }
 
     pub(super) fn sync_comparison(&mut self) -> Outcome {
+        if self.shown_pair_changed() {
+            self.compare.file_changed_after_check();
+        }
         let mut outcome = self.sync_compare_pictures();
         self.sync_metrics();
         outcome.compare |= self.compare.take_dirty();
         outcome
+    }
+
+    /// Whether the record has a report about a file of the shown pair after
+    /// the last read that verified it.
+    pub(super) fn shown_pair_changed(&self) -> bool {
+        match self.compare.status() {
+            Status::Ready(session) => session
+                .identity()
+                .is_some_and(|identity| self.changed_files.changed(&identity, 0)),
+            _ => false,
+        }
     }
 
     pub(super) fn perform_compare(&mut self, effects: Vec<Effect>) -> Outcome {
@@ -368,11 +382,7 @@ impl Session {
                     for input in &inputs {
                         self.changed_files.verify(input.input.path(), since);
                     }
-                    if let Status::Ready(session) = self.compare.status()
-                        && session
-                            .identity()
-                            .is_some_and(|identity| self.changed_files.changed(&identity, 0))
-                    {
+                    if self.shown_pair_changed() {
                         self.compare.changed_during_check();
                     }
                     continue;

@@ -103,7 +103,10 @@ pub(crate) fn measured(compare: &Compare, rows: &[MetricRow], end: Option<Metric
 }
 
 fn started(metrics: &mut Metrics, compare: &Compare) -> u64 {
-    match metrics.measure(Some(session(compare)), 1).as_slice() {
+    match metrics
+        .measure(Some(session(compare)), &mut ChangedFiles::default())
+        .as_slice()
+    {
         [Effect::Start(id, command)] => {
             let Command::CompareMeasure {
                 request,
@@ -141,7 +144,7 @@ fn a_y4m_measurement_sends_the_header_proof_from_side_a() {
     });
     let proof = *b"0123456789abcdefFEDCBA9876543210";
     pair.a.y4m_header_proof = Some(proof);
-    let effects = Metrics::default().measure(Some(&pair), 1);
+    let effects = Metrics::default().measure(Some(&pair), &mut ChangedFiles::default());
     let [Effect::Start(_, command)] = effects.as_slice() else {
         unreachable!("Expected a measurement: {effects:?}");
     };
@@ -157,7 +160,10 @@ fn a_measurement_collects_its_rows_in_order() {
     let id = started(&mut metrics, &compare);
     assert!(metrics.needs_worker() && !metrics.can_export());
     // One process measures: a second request while it runs starts nothing.
-    assert_eq!(metrics.measure(Some(session(&compare)), 1), []);
+    assert_eq!(
+        metrics.measure(Some(session(&compare)), &mut ChangedFiles::default()),
+        []
+    );
 
     let page = |first: u64, rows: Vec<MetricRow>| Event::CompareMetricRows { first, rows };
     assert_eq!(
@@ -326,10 +332,13 @@ fn a_changed_comparison_drops_the_measurement() {
 #[test]
 fn a_pair_that_cannot_be_measured_starts_nothing() {
     let mut metrics = Metrics::default();
-    assert_eq!(metrics.measure(None, 1), []);
+    assert_eq!(metrics.measure(None, &mut ChangedFiles::default()), []);
     // 8-bit against 10-bit: Studio applies no conversion.
     let deep = compared((4, 8), (4, 10));
-    assert_eq!(metrics.measure(Some(session(&deep)), 1), []);
+    assert_eq!(
+        metrics.measure(Some(session(&deep)), &mut ChangedFiles::default()),
+        []
+    );
     assert!(metrics.measurement().is_none() && !metrics.needs_worker());
     assert!(!metrics.take_dirty());
 }
@@ -473,7 +482,9 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
     assert!(!running.needs_worker());
     // A new measurement can start.
     assert!(matches!(
-        metrics.measure(Some(session(&compare)), 1).as_slice(),
+        metrics
+            .measure(Some(session(&compare)), &mut ChangedFiles::default())
+            .as_slice(),
         [Effect::Start(..)]
     ));
 }
@@ -712,9 +723,8 @@ fn a_changed_file_hides_the_measurement_until_a_later_read_verifies_it() {
     let mut files = ChangedFiles::default();
     files.observe(identity.a.input.path());
     let mut running = Metrics::default();
-    let since = files.start();
     compare.set_basis(identity.basis);
-    let effects = running.measure(Some(session(&compare)), since);
+    let effects = running.measure(Some(session(&compare)), &mut files);
     assert!(matches!(effects.as_slice(), [Effect::Start(..)]));
     assert_eq!(running.sync(Some(&identity), &files), []);
     assert!(running.measurement().is_some_and(Measurement::active));

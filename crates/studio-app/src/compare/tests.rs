@@ -1289,6 +1289,22 @@ pub(crate) fn begin_import_again(compare: &mut Compare, ticket: u64) -> Vec<Effe
     compare.event(request_b, facts(600, 5, "bb"))
 }
 
+/// Starts the import of `import_again`. The engine reads side A and then
+/// finds that side B changed. Gives the effects of the failure.
+pub(crate) fn fail_import_again(compare: &mut Compare, ticket: u64) -> Vec<Effect> {
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [request_a, request_b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.read_started(ticket);
+    compare.event(request_a, facts(500, 5, "aa"));
+    compare.event(
+        request_b,
+        Event::CompareFailed {
+            code: AnalysisFailure::SourceChanged,
+            message: "The file changed.".into(),
+        },
+    )
+}
+
 /// Answers the second read of side A that `begin_import_again` asked for.
 pub(crate) fn finish_import_again(compare: &mut Compare, effects: &[Effect]) -> Vec<Effect> {
     confirm(compare, effects, facts(500, 5, "aa"))

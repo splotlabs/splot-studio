@@ -1111,6 +1111,15 @@ impl Compare {
     }
 
     /// The record of changed files has a report about a file of the pair
+    /// after the check. The notice that the files did not change goes.
+    pub(crate) fn file_changed_after_check(&mut self) {
+        if std::mem::take(&mut self.notice_is_check) {
+            self.notice = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The record of changed files has a report about a file of the pair
     /// that came during the check. The check does not say that the files
     /// did not change.
     pub(crate) fn changed_during_check(&mut self) {

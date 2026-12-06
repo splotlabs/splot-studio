@@ -51,8 +51,7 @@ impl Session {
                     Status::Ready(session) => Some(session),
                     _ => None,
                 };
-                let since = self.changed_files.start();
-                self.metrics.measure(session, since)
+                self.metrics.measure(session, &mut self.changed_files)
             }
             Input::Stop => self.metrics.stop(),
             Input::Select(index) => {
@@ -140,11 +139,15 @@ impl Session {
             Delivery::Ended(ending) => {
                 self.metrics_worker = None;
                 self.cleanup_metrics_partial();
+                let active = self.metrics.measurement().is_some_and(Measurement::active);
                 self.metrics.interrupted(&ending_text(&ending));
-                Outcome {
-                    compare: self.metrics.take_dirty(),
-                    ..Outcome::nothing()
-                }
+                let mut outcome = if active {
+                    self.measurement_ended()
+                } else {
+                    Outcome::nothing()
+                };
+                outcome.compare |= self.metrics.take_dirty();
+                outcome
             }
             _ => Outcome::nothing(),
         }

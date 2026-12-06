@@ -129,6 +129,26 @@ impl Preview {
         self.pump()
     }
 
+    /// The target of the request `generation` that waits for its answer.
+    fn target_of(&self, generation: u64) -> Option<PictureTarget> {
+        if self.viewer.pending_sample() == Some(generation) {
+            return self.shown.as_ref().and_then(|shown| shown.target.clone());
+        }
+        match self.inflight.as_ref()? {
+            Sent::Picture {
+                generation: sent,
+                key,
+                ..
+            } if *sent == generation => Some(key.target.clone()),
+            Sent::Play {
+                generation: sent,
+                target,
+                ..
+            } if *sent == generation => Some(target.clone()),
+            Sent::Picture { .. } | Sent::Play { .. } => None,
+        }
+    }
+
     /// The preview process could not produce a requested picture.
     pub fn unavailable(
         &mut self,
@@ -136,6 +156,12 @@ impl Preview {
         code: PictureFailure,
         message: &str,
     ) -> Vec<Effect> {
+        if code == PictureFailure::SourceChanged {
+            self.changed_file = self.target_of(generation).and_then(|target| match target {
+                PictureTarget::Document { path, .. } => Some(path),
+                _ => None,
+            });
+        }
         if self.sample_unavailable(generation, code, message) {
             return self.pump();
         }

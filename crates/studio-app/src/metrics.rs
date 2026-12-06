@@ -447,16 +447,16 @@ impl Metrics {
         MetricRequest::of_with_structural(session, MetricRange::All, self.structural)
     }
 
-    /// Starts a measurement of all matched pairs of `session`. `since` is
-    /// the tick of the record of changed files at its start.
+    /// Starts a measurement of all matched pairs of `session`. The
+    /// measurement takes its start tick from the record of changed files.
     pub(crate) fn measure(
         &mut self,
         session: Option<&ComparisonSession>,
-        since: u64,
+        files: &mut ChangedFiles,
     ) -> Vec<Effect> {
         // The section shows why a pair cannot be measured.
         session
-            .and_then(|session| self.measure_with(session, since).ok())
+            .and_then(|session| self.measure_with(session, files).ok())
             .unwrap_or_default()
     }
 
@@ -464,12 +464,14 @@ impl Metrics {
     pub(crate) fn measure_with(
         &mut self,
         session: &ComparisonSession,
-        since: u64,
+        files: &mut ChangedFiles,
     ) -> Result<Vec<Effect>, MetricRefusal> {
         if self.measurement.as_ref().is_some_and(Measurement::active) {
             return Ok(Vec::new());
         }
         let request = self.request(session)?;
+        // Its end verifies the files and clears only the reports before this tick.
+        let since = files.start();
         self.dirty = true;
         let id = self.next();
         self.notice = None;
@@ -552,19 +554,24 @@ impl Metrics {
             self.dirty = true;
         }
         let kept = identity
-            .filter(|_| self.saved.is_none() && self.measurement.is_none() && !ended_changed)
+            .filter(|_| self.saved.is_none() && self.measurement.is_none())
             .and_then(|identity| {
                 self.earlier
                     .iter()
                     .position(|kept| kept.request.identity == *identity)
             });
-        if let Some(at) = kept {
+        if let Some(at) = kept.filter(|_| !ended_changed) {
             // The section says that it shows a saved measurement.
             self.saved = Some(self.earlier.remove(at));
             self.notice = None;
             self.dirty = true;
-        } else if hidden || hid_saved {
-            self.notice = Some(CHANGED.into());
+        } else if hidden || hid_saved || kept.is_some() {
+            // A kept measurement that the change holds back says why, also
+            // when the section showed nothing before.
+            if self.notice.as_deref() != Some(CHANGED) {
+                self.notice = Some(CHANGED.into());
+                self.dirty = true;
+            }
         } else if stale {
             self.notice = identity.map(|_| {
                 "The comparison changed. The earlier measurement does not apply. Measure again."

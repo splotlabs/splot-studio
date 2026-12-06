@@ -189,7 +189,26 @@ impl Session {
         difference_update()
     }
 
+    /// The scan ended. A scan that found a changed input is a report about
+    /// its files, also when the user stopped it before the end came.
     pub(super) fn finish_difference(&mut self, end: ScanEnd) -> Outcome {
+        let changed = matches!(
+            end,
+            ScanEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        )
+        .then(|| self.difference.identity.clone())
+        .flatten();
+        let mut outcome = self.end_difference(end);
+        if let Some(identity) = changed {
+            outcome.merge(self.files_changed(&identity));
+        }
+        outcome
+    }
+
+    fn end_difference(&mut self, end: ScanEnd) -> Outcome {
         self.difference_worker = None;
         let rechecking = self.difference.rechecking.take();
         if self.difference.state == Some(State::Cancelling) {
@@ -241,16 +260,9 @@ impl Session {
                 self.set_difference_state(State::Cancelled, "The scan stopped.".into());
                 difference_update()
             }
-            ScanEnd::Failed { code, message } => {
-                let identity = self.difference.identity.clone();
+            ScanEnd::Failed { message, .. } => {
                 self.set_difference_state(State::Failed, message);
-                let mut outcome = difference_update();
-                if code == AnalysisFailure::SourceChanged
-                    && let Some(identity) = identity
-                {
-                    outcome.merge(self.files_changed(&identity));
-                }
-                outcome
+                difference_update()
             }
         }
     }
@@ -489,5 +501,47 @@ pub(super) const fn plane_surface(plane: SamplePlane) -> studio_domain::preview:
         SamplePlane::Y => PictureSurface::Y,
         SamplePlane::U => PictureSurface::U,
         SamplePlane::V => PictureSurface::V,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use studio_domain::analysis::AnalysisFailure;
+    use studio_domain::compare::scan::ScanEnd;
+
+    use super::{Session, State, Status};
+    use crate::compare::tests::imported_reference_pair;
+    use crate::state::AppState;
+
+    /// A scan end that comes after the user stopped the scan still reports
+    /// a changed input.
+    #[test]
+    fn a_stopped_scan_that_found_a_changed_input_reports_it() {
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        session.compare = imported_reference_pair();
+        let Status::Ready(pair) = session.compare.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = pair
+            .identity()
+            .unwrap_or_else(|| unreachable!("no identity"));
+        let _ = session.find_first_difference();
+        session.set_difference_state(State::Cancelling, "Studio stops the scan.".into());
+        let _ = session.finish_difference(ScanEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: "Side B: The file changed.".into(),
+        });
+        assert!(session.changed_files.changed(&identity, 0));
+        assert_eq!(
+            session.difference_message(),
+            "A file changed after Studio read it. Read the comparison again."
+        );
     }
 }

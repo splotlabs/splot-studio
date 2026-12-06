@@ -27,6 +27,7 @@
 //! from the shown picture's own origin.
 
 use studio_domain::analysis::SourceDigest;
+use studio_domain::job::WirePath;
 use studio_domain::layers::{LayerDecodeSelection, LayerDecodeStatus};
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureFailure, PictureFrame, PictureOptions, PictureOrigin,
@@ -278,6 +279,9 @@ pub struct Preview {
     thumb_failures: Vec<Key>,
     filmstrip: FilmstripState,
     reference: Option<ReferencePreview>,
+    /// The Analyze file that the engine found changed after its read, for
+    /// the record of changed files.
+    changed_file: Option<WirePath>,
     dirty: Dirty,
 }
 
@@ -339,8 +343,15 @@ impl Preview {
             thumb_failures: Vec::new(),
             filmstrip: FilmstripState::default(),
             reference: None,
+            changed_file: None,
             dirty: Dirty::default(),
         }
+    }
+
+    /// The Analyze file that a picture answer found changed after the read
+    /// of its document, once.
+    pub(crate) const fn take_changed_file(&mut self) -> Option<WirePath> {
+        self.changed_file.take()
     }
 
     /// The bytes the cache holds.

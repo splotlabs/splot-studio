@@ -345,7 +345,10 @@ fn report_requires_matching_media_and_policy_for_first_difference() -> TestResul
             &Decisions::default(),
             &compare,
             &crate::metrics::Metrics::default(),
-            Some(result),
+            &Verified {
+                difference: Some(result),
+                ..Verified::default()
+            },
             &provenance(),
         )
     };
@@ -1187,7 +1190,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &Decisions::default(),
         &compare,
         &crate::metrics::Metrics::default(),
-        None,
+        &Verified::default(),
         &provenance(),
     );
 
@@ -1230,7 +1233,7 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
-        None,
+        &Verified::default(),
         &Provenance {
             codec_revision: None,
             ..provenance()
@@ -1276,7 +1279,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
-        None,
+        &Verified::default(),
         &provenance(),
     );
     assert_eq!(
@@ -1358,7 +1361,7 @@ fn a_decision_bookmark_keeps_its_place_and_its_output_identity() -> TestResult {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
-        None,
+        &Verified::default(),
         &provenance(),
     );
     assert!(
@@ -1629,7 +1632,7 @@ fn a_report_states_the_measurement_of_the_comparison_as_it_is() {
             &Decisions::default(),
             compare,
             metrics,
-            None,
+            &Verified::default(),
             &provenance(),
         )
     };
@@ -1957,7 +1960,7 @@ fn a_block_bookmark_keeps_its_block_and_its_decoder_revision() -> TestResult {
         &Decisions::default(),
         &Compare::default(),
         &crate::metrics::Metrics::default(),
-        None,
+        &Verified::default(),
         &provenance(),
     );
     assert!(text.contains("2. a.ivf, byte 44 (0x2C), OBU 3"), "{text}");

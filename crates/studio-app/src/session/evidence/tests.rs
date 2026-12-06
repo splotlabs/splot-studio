@@ -4,26 +4,31 @@
 //! Session tests of the record of changed files: each writer hides every
 //! reader's evidence of the file, and only a later read clears it.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use studio_domain::analysis::AnalysisFailure;
+use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::scan::{SCAN_SCHEMA, ScanEnd, ScanOutcome, ScanRequest, ScanResult};
 use studio_domain::compare::{AlignmentBasis, EvidenceIdentity};
-use studio_domain::preview::{GrainPolicy, PictureFailure};
+use studio_domain::job::{SourceFingerprint, WirePath};
+use studio_domain::layers::LayerDecodeSelection;
+use studio_domain::preview::{GrainPolicy, PictureBox, PictureFailure};
 use studio_domain::protocol::{Command, Event};
 
 use super::super::Session;
+use crate::analysis::Input as AnalysisInput;
 use crate::compare::pictures::{self, Effect as PictureEffect, Input as PictureInput};
 use crate::compare::tests::{
-    begin_import_again, finish_encode_read, finish_import_again, import_again, import_reference_as,
-    imported_reference_pair, layered_pair, read_layered_pair_again, replace_b_as, select_b_point,
-    start_encode_read,
+    begin_import_again, fail_import_again, finish_encode_read, finish_import_again, import_again,
+    import_reference_as, imported_reference_pair, layered_pair, read_layered_pair_again,
+    replace_b_as, select_b_point, start_encode_read,
 };
 use crate::compare::{Compare, Input, Status};
 use crate::metrics::tests::{compared, measured, row};
 use crate::metrics::{Effect as MetricsEffect, SavedMetrics};
+use crate::preview::{Input as PreviewInput, Scene, Subject};
 use crate::state::AppState;
 
 /// A session that shows `compare`. Compare is not the shown workspace, so
@@ -58,11 +63,14 @@ fn measure_to_the_end(session: &mut Session, pairs: u64) -> Option<SavedMetrics>
 
 /// Starts a measurement of the shown pair as the session does. Gives its id.
 fn start_measurement(session: &mut Session) -> u64 {
-    let since = session.changed_files.start();
     let Status::Ready(pair) = session.compare.status() else {
         unreachable!("the pair is ready");
     };
-    match session.metrics.measure(Some(pair), since).as_slice() {
+    match session
+        .metrics
+        .measure(Some(pair), &mut session.changed_files)
+        .as_slice()
+    {
         [MetricsEffect::Start(id, _)] => *id,
         other => unreachable!("{other:?}"),
     }
@@ -321,4 +329,275 @@ fn a_verified_scan_clears_only_the_reports_before_it() {
     assert_eq!(session.first_difference(), None);
     assert_eq!(session.investigation_snapshot().first_difference, None);
     assert!(session.compare_pictures.changed());
+}
+
+/// The engine sends the rows of pairs `0..rows` of measurement `id` and
+/// then its end, as the session receives them.
+fn end_measurement(session: &mut Session, id: u64, rows: u64, end: MetricEnd) {
+    for n in 0..rows {
+        let _ = session.metrics_event(
+            id,
+            Event::CompareMetricRows {
+                first: n,
+                rows: vec![row(n, [n, 0, 0])],
+            },
+        );
+    }
+    let _ = session.metrics_event(
+        id,
+        Event::CompareMeasured {
+            measured: rows,
+            end,
+        },
+    );
+}
+
+/// The engine keeps rows only after it checked both digests to the end of
+/// the files. A measurement that kept rows verified its files, whatever its
+/// end: a report before its start goes, and its scores stay when the
+/// readers sync again.
+#[test]
+fn a_measurement_that_kept_rows_verified_its_files_however_it_ended() {
+    let ends = [
+        (5, MetricEnd::Complete),
+        (2, MetricEnd::Cancelled),
+        (
+            2,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Unsupported,
+                message: "Side B: Cannot decode.".into(),
+            },
+        ),
+    ];
+    for (rows, end) in ends {
+        let what = format!("{end:?}");
+        let mut session = session_with(imported_reference_pair());
+        picture_finds_a_change(&mut session);
+        let id = start_measurement(&mut session);
+        end_measurement(&mut session, id, rows, end);
+        assert!(!session.compare_pictures.changed(), "{what}");
+        let saved = session.metrics.saved().cloned();
+        assert!(saved.is_some(), "{what}");
+        assert!(session.metrics.can_export(), "{what}");
+        let _ = session.sync_comparison();
+        assert_eq!(session.metrics.saved().cloned(), saved, "{what}");
+    }
+}
+
+/// A stop before the first row checked no file. The report stays, and the
+/// ended measurement goes at once: nothing shows, exports or is saved.
+#[test]
+fn a_measurement_that_ended_without_rows_verified_nothing() {
+    let mut session = session_with(imported_reference_pair());
+    picture_finds_a_change(&mut session);
+    let id = start_measurement(&mut session);
+    end_measurement(&mut session, id, 0, MetricEnd::Cancelled);
+    unavailable(&session, "a stop without rows");
+}
+
+/// A scan or a Compare read that the engine ends with a changed input is a
+/// report about the files of the pair.
+#[test]
+fn a_scan_or_a_read_that_finds_a_changed_input_hides_the_evidence() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let _ = session.find_first_difference();
+    let _ = session.finish_difference(ScanEnd::Failed {
+        code: AnalysisFailure::SourceChanged,
+        message: "Side B: The file changed.".into(),
+    });
+    unavailable(&session, "the scan");
+
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let ticket = session.changed_files.start();
+    let effects = fail_import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    unavailable(&session, "the read");
+}
+
+/// The notice that a check found the files unchanged goes when a later
+/// report says that a file changed.
+#[test]
+fn a_report_after_a_check_takes_its_notice_back() {
+    let mut compare = Compare::default();
+    let first = start_encode_read(&mut compare, 0);
+    let _ = finish_encode_read(&mut compare, first);
+    let mut session = session_with(compare);
+    let ticket = session.changed_files.start();
+    let check = start_encode_read(&mut session.compare, ticket);
+    let effects = finish_encode_read(&mut session.compare, check);
+    let _ = session.perform_compare(effects);
+    assert_eq!(
+        session.compare.notice(),
+        Some("Studio read both files again. They did not change.")
+    );
+    picture_finds_a_change(&mut session);
+    assert_eq!(session.compare.notice(), None);
+}
+
+/// A kept measurement of the shown policy that a report holds back says why,
+/// also when the section showed nothing before.
+#[test]
+fn a_kept_measurement_that_a_report_holds_back_says_why() {
+    let mut session = session_with(imported_reference_pair());
+    session
+        .compare
+        .set_basis(AlignmentBasis::AssumedOffset { offset: 0 });
+    let _ = measure_to_the_end(&mut session, 5);
+    session.compare_input(Input::Offset(1), Instant::now());
+    picture_finds_a_change(&mut session);
+    session.compare_input(Input::Offset(0), Instant::now());
+    unavailable(&session, "the measured policy");
+    assert!(
+        session
+            .metrics
+            .notice()
+            .is_some_and(|notice| notice.starts_with("A file changed after Studio read it.")),
+        "{:?}",
+        session.metrics.notice()
+    );
+}
+
+/// The investigation report does not call a pair with a changed file
+/// verified, and it gives no metrics of it.
+#[test]
+fn the_report_does_not_call_a_changed_pair_verified() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    assert!(
+        session
+            .investigation_report()
+            .contains("Read and verified in this session.")
+    );
+    picture_finds_a_change(&mut session);
+    let text = session.investigation_report();
+    assert!(!text.contains("Read and verified"), "{text}");
+    assert!(
+        text.contains("Not verified. A file changed after Studio read it. Read the pair again."),
+        "{text}"
+    );
+}
+
+/// The picture view of an Analyze document finds that its file changed.
+/// The file is side B of the pair, so the evidence of the pair goes.
+#[test]
+fn a_changed_analyze_picture_of_a_file_of_the_pair_hides_its_evidence() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let size = PictureBox::clamped(640, 360);
+    let mut asked = session.preview.sync(Scene {
+        stage: Some(Subject::Document {
+            document: 7,
+            path: WirePath::Utf8("/media/old.obu".into()),
+            fingerprint: SourceFingerprint {
+                len: 600,
+                modified: None,
+            },
+            selection: LayerDecodeSelection::Default,
+            digest: Box::new(SourceDigest {
+                sha256: "bb".repeat(32),
+                bytes: 600,
+            }),
+        }),
+        thumbs: Vec::new(),
+    });
+    asked.extend(session.preview.input(PreviewInput::Resized {
+        stage: size,
+        thumb: size,
+    }));
+    let [open] = asked.as_slice() else {
+        unreachable!("{asked:?}");
+    };
+    let effects =
+        session
+            .preview
+            .unavailable(open.request_id, PictureFailure::SourceChanged, "changed");
+    let _ = session.preview_answer(effects);
+    unavailable(&session, "the Analyze picture");
+}
+
+/// Opens `/media/old.obu` in Analyze. Gives the request and the document of
+/// the read.
+fn open_in_analyze(session: &mut Session) -> (u64, u64) {
+    let effects = session
+        .analysis
+        .input(AnalysisInput::Open(vec![PathBuf::from("/media/old.obu")]));
+    effects
+        .iter()
+        .find_map(|effect| match effect.command {
+            Command::AnalysisOpenProgressive { document, .. } => {
+                Some((effect.request_id, document))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("{effects:?}"))
+}
+
+/// The engine answers request `request` of Analyze. The session gives what
+/// the documents found to the record, as it does for each delivery.
+fn analyze_answer(session: &mut Session, request: u64, event: Event) {
+    let before = session.analyze_findings();
+    let _ = session.analysis.event(request, event);
+    let _ = session.analyze_found(&before);
+}
+
+/// An Analyze document that holds another file than it expects compares
+/// the file with its own baseline, not with the read of Compare. The
+/// evidence of the pair stays.
+#[test]
+fn an_analyze_document_of_another_file_than_it_expects_is_no_report() {
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    analyze_answer(
+        &mut session,
+        request,
+        Event::AnalysisChanged {
+            document,
+            found: SourceFingerprint {
+                len: 600,
+                modified: None,
+            },
+        },
+    );
+    assert!(session.analysis.documents()[0].source_changed());
+    assert_eq!(session.metrics.saved().cloned(), kept);
+    assert!(!session.compare_pictures.changed());
+}
+
+/// An Analyze read of the whole file found another digest than the read of
+/// Compare, or the engine found that the file changed during its read.
+/// Both hide the evidence of the pair.
+#[test]
+fn an_analyze_read_that_finds_other_bytes_hides_the_evidence() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    let mut summary = crate::analysis::tests::summary(4);
+    summary.fingerprint.len = 600;
+    summary.digest = Some(Box::new(SourceDigest {
+        sha256: "ff".repeat(32),
+        bytes: 600,
+    }));
+    analyze_answer(
+        &mut session,
+        request,
+        Event::AnalysisOpened { document, summary },
+    );
+    unavailable(&session, "another digest");
+
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    analyze_answer(
+        &mut session,
+        request,
+        Event::AnalysisFailed {
+            document,
+            code: AnalysisFailure::SourceChanged,
+            message: "The file changed.".into(),
+        },
+    );
+    unavailable(&session, "a change during the read");
 }

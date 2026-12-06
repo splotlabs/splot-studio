@@ -10,12 +10,17 @@
 //! not apply, whatever its policy or operating point: scores, pictures,
 //! exports and first-difference results ask [`ChangedFiles::changed`].
 //!
-//! Only a read that verified a file again clears it: a Compare read or
-//! check, a complete measurement or a verified scan. Each observation and
-//! each start of a read takes the next tick of one clock. A read clears
-//! only the reports that came before it started, so a report during or
-//! after the read stays, and a report that a reader finds again later
-//! keeps the tick of its first observation.
+//! Only a read that verified a file again clears a report that the file
+//! changed: a Compare read or check, a measurement that kept rows or a
+//! verified scan. Each observation and each start of a read takes the next
+//! tick of one clock. A read clears only the reports that came before it
+//! started, so a report during or after the read stays, and a report that
+//! a reader finds again later keeps the tick of its first observation.
+//!
+//! A digest of the whole file that a reader found is what the file holds
+//! at that tick. Evidence made from other bytes does not apply until a
+//! read verifies the file. A later digest replaces it: evidence with that
+//! digest was made from the same bytes as the file now holds.
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::{EvidenceIdentity, InputIdentity};
@@ -68,9 +73,11 @@ impl ChangedFiles {
         self.file(path).changed = tick;
     }
 
-    /// A reader read the file at `path` and found `digest`. Evidence with
-    /// another digest of the file does not apply until a later read
-    /// verifies the file.
+    /// A reader read the whole file at `path` and found `digest`. Evidence
+    /// with another digest of the file does not apply until a later read
+    /// verifies the file. Only the last digest counts: the SHA-256 and the
+    /// size of the whole file name its bytes, so evidence with the digest
+    /// that the file has now was made from the bytes that it holds now.
     pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest) {
         let tick = self.start();
         self.file(path).digest = Some((tick, digest));
@@ -223,5 +230,27 @@ mod tests {
         let again = files.start();
         files.verify_identity(&evidence, again);
         assert!(!files.changed(&evidence, 0));
+    }
+
+    #[test]
+    fn a_later_digest_of_the_bytes_of_the_evidence_gives_it_back() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        let mut older = identity(GrainPolicy::Skip);
+        older.a = input("a.ivf", "ff");
+        files.observe_digest(&path("a.ivf"), digest("ff"));
+        assert!(files.changed(&evidence, 0));
+        assert!(
+            !files.changed(&older, 0),
+            "made from the bytes of the file now"
+        );
+        // The file holds the bytes of the evidence again.
+        files.observe_digest(&path("a.ivf"), digest("aa"));
+        assert!(!files.changed(&evidence, 0));
+        assert!(files.changed(&older, 0));
+        // A report that the file changed is not a digest: it stays.
+        files.observe(&path("a.ivf"));
+        files.observe_digest(&path("a.ivf"), digest("aa"));
+        assert!(files.changed(&evidence, 0));
     }
 }

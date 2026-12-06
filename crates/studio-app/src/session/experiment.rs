@@ -567,7 +567,10 @@ impl Session {
             return;
         };
         let effects = match measuring.compare.status() {
-            Status::Ready(session) => match measuring.metrics.measure_with(session, 0) {
+            Status::Ready(session) => match measuring
+                .metrics
+                .measure_with(session, &mut self.changed_files)
+            {
                 Ok(effects) => effects,
                 Err(refusal) => {
                     self.end_measuring(Err(refusal.to_string()), now);
