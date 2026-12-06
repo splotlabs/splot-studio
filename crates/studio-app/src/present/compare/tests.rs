@@ -132,7 +132,10 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
             input, &requests[0].1,
             "the second read describes side A again"
         );
-        assert_eq!(compare.event(*request, a), [Effect::Stop]);
+        assert!(matches!(
+            compare.event(*request, a).as_slice(),
+            [Effect::Stop, Effect::Verified { .. }]
+        ));
     }
     view(compare)
 }

@@ -75,7 +75,7 @@ fn alike(offset: i64) -> ComparisonSession {
 fn shown(session: &ComparisonSession) -> (Pictures, Vec<Effect>) {
     let mut pictures = Pictures::default();
     assert_eq!(pictures.input(AREA), []);
-    let effects = pictures.sync(Some(session), true);
+    let effects = pictures.sync(Some(session), true, &ChangedFiles::default());
     (pictures, effects)
 }
 
@@ -563,7 +563,7 @@ fn a_difference_of_chroma_goes_to_luma_on_a_pair_without_chroma() {
         facts(900, 5, monochrome),
     )
     .unwrap_or_else(|refusal| unreachable!("{refusal}"));
-    let request = asked(&pictures.sync(Some(&other), true));
+    let request = asked(&pictures.sync(Some(&other), true, &ChangedFiles::default()));
     assert!(matches!(request.content, PairContent::Difference { .. }));
     assert_eq!(request.surface, PictureSurface::Y);
     let shown = view(&pictures);
@@ -790,16 +790,18 @@ fn a_changed_file_removes_every_picture() {
         assert!(sends_nothing(&pictures.input(input)), "{input:?}");
     }
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
-    // A check that finds the files as they were read makes the pictures
-    // valid again. A check of another identity does not.
+    // The area reports the change once, for the record of changed files.
     let identity = session.identity().unwrap_or_else(|| unreachable!());
-    let mut other = identity.clone();
-    other.codec_revision.push('0');
-    pictures.confirm(&other);
-    assert!(pictures.changed());
-    pictures.confirm(&identity);
-    assert!(!pictures.changed());
-    let effects = pictures.sync(Some(&session), true);
+    assert_eq!(pictures.take_change_report().as_ref(), Some(&identity));
+    assert_eq!(pictures.take_change_report(), None);
+    let mut files = ChangedFiles::default();
+    files.observe(identity.b.input.path());
+    assert!(sends_nothing(&pictures.sync(Some(&session), true, &files)));
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    // A read that started after the report makes the pictures valid again.
+    let read = files.start();
+    files.verify_identity(&identity, read);
+    let effects = pictures.sync(Some(&session), true, &files);
     assert!(asked(&effects).generation > generation);
 
     // Another failure belongs to its row only.
@@ -815,6 +817,29 @@ fn a_changed_file_removes_every_picture() {
     assert!(failed.message.contains("there is no frame 0"));
     let effects = pictures.input(Input::Step(1));
     assert_eq!(asked(&effects).b, Some(1));
+}
+
+/// A report in the record of changed files removes the settled picture of
+/// the pair at the next sync.
+#[test]
+fn a_report_in_the_record_removes_the_settled_picture() {
+    let session = alike(0);
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+    assert!(pictures.picture_bytes() > 0);
+    let identity = session.identity().unwrap_or_else(|| unreachable!());
+    let mut files = ChangedFiles::default();
+    files.observe(identity.a.input.path());
+    assert!(sends_nothing(&pictures.sync(Some(&session), true, &files)));
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+    assert_eq!(pictures.picture_bytes(), 0);
+    assert!(pictures.changed());
+    assert_eq!(
+        pictures.take_change_report(),
+        None,
+        "the record has the report"
+    );
 }
 
 #[test]
@@ -846,11 +871,14 @@ fn a_policy_change_starts_a_new_epoch_and_keeps_the_outputs() {
     let old = asked(&effects);
     assert_eq!((old.a, old.b), (Some(3), Some(3)));
     // The same pair again changes nothing.
-    assert_eq!(pictures.sync(Some(&session), true), []);
+    assert_eq!(
+        pictures.sync(Some(&session), true, &ChangedFiles::default()),
+        []
+    );
 
     // A new offset: output 3 of side B is now matched with output 1 of side A.
     let moved = alike(2);
-    let effects = pictures.sync(Some(&moved), true);
+    let effects = pictures.sync(Some(&moved), true, &ChangedFiles::default());
     let new = asked(&effects);
     assert_eq!((new.a, new.b), (Some(1), Some(3)));
     let pair = Position {
@@ -868,7 +896,7 @@ fn a_policy_change_starts_a_new_epoch_and_keeps_the_outputs() {
     // The film grain policy is part of each request.
     let mut grainless = alike(2);
     grainless.setup.grain = GrainPolicy::Skip;
-    let effects = pictures.sync(Some(&grainless), true);
+    let effects = pictures.sync(Some(&grainless), true, &ChangedFiles::default());
     assert_eq!(asked(&effects).grain, GrainPolicy::Skip);
     assert_eq!(view(&pictures).stage, Stage::Loading);
 }
@@ -892,8 +920,8 @@ fn a_saved_position_is_selected_again_only_for_the_same_facts() {
     // Before the read the restored position is what a save keeps.
     assert_eq!(pictures.saved_position(), Some(unmatched));
     assert_eq!(pictures.input(AREA), []);
-    assert_eq!(pictures.sync(None, true), []);
-    let effects = pictures.sync(Some(&session), true);
+    assert_eq!(pictures.sync(None, true, &ChangedFiles::default()), []);
+    let effects = pictures.sync(Some(&session), true, &ChangedFiles::default());
     let request = asked(&effects);
     assert_eq!((request.a, request.b), (None, Some(1)));
     assert_eq!(pictures.position(), Some(unmatched));
@@ -907,7 +935,7 @@ fn a_saved_position_is_selected_again_only_for_the_same_facts() {
     }
     other.restore(Some(&saved(unmatched, changed)));
     assert_eq!(other.input(AREA), []);
-    let request = asked(&other.sync(Some(&session), true));
+    let request = asked(&other.sync(Some(&session), true, &ChangedFiles::default()));
     assert_eq!((request.a, request.b), (None, Some(0)));
     // A position without an identity is never used.
     let mut unread = Pictures::default();
@@ -925,21 +953,30 @@ fn the_area_keeps_no_picture_and_no_process_when_hidden_or_closed() {
     pictures.input(Input::Step(1));
 
     // Another workspace is shown.
-    assert_eq!(pictures.sync(Some(&session), false), [Effect::Release]);
+    assert_eq!(
+        pictures.sync(Some(&session), false, &ChangedFiles::default()),
+        [Effect::Release]
+    );
     assert_eq!(pictures.picture_bytes(), 0);
-    assert_eq!(pictures.sync(Some(&session), false), []);
+    assert_eq!(
+        pictures.sync(Some(&session), false, &ChangedFiles::default()),
+        []
+    );
     assert_eq!(pictures.input(Input::Step(1)), []);
     // The end of the process that was let go is not a failure.
     assert_eq!(pictures.process_ended("exit 0", false), []);
     // Compare is shown again: the selected row is asked for again.
-    let effects = pictures.sync(Some(&session), true);
+    let effects = pictures.sync(Some(&session), true, &ChangedFiles::default());
     let again = asked(&effects);
     assert!(again.generation > first.generation);
     assert_eq!((again.a, again.b), (Some(2), Some(2)));
     show(&mut pictures, &effects);
 
     // The comparison closes.
-    assert_eq!(pictures.sync(None, true), [Effect::Release]);
+    assert_eq!(
+        pictures.sync(None, true, &ChangedFiles::default()),
+        [Effect::Release]
+    );
     assert_eq!(pictures.picture_bytes(), 0);
     assert!(!view(&pictures).available);
     assert_eq!(pictures.position(), None);
@@ -1029,8 +1066,8 @@ fn a_saved_picture_view_is_shown_again_with_its_comparison() {
     // Before the read the saved view is what a save keeps.
     assert_eq!(restored.saved_view(), saved);
     assert_eq!(restored.input(AREA), []);
-    assert_eq!(restored.sync(None, true), []);
-    let request = asked(&restored.sync(Some(&session), true));
+    assert_eq!(restored.sync(None, true, &ChangedFiles::default()), []);
+    let request = asked(&restored.sync(Some(&session), true, &ChangedFiles::default()));
     assert_eq!(restored.saved_view(), saved);
     assert_eq!(request.surface, PictureSurface::Y);
     assert_eq!(
@@ -1068,7 +1105,7 @@ fn a_saved_difference_falls_back_to_a_visual_view_when_values_cannot_be_compared
     let mut pictures = Pictures::default();
     pictures.restore(Some(&saved_with(&depths, difference)));
     pictures.input(AREA);
-    let request = asked(&pictures.sync(Some(&depths), true));
+    let request = asked(&pictures.sync(Some(&depths), true, &ChangedFiles::default()));
     assert_eq!(request.content, PairContent::Sides);
     assert_eq!(request.surface, PictureSurface::Y);
     assert!(matches!(request.view, PictureView::Zoom { factor: 2, .. }));
@@ -1089,7 +1126,7 @@ fn a_saved_difference_falls_back_to_a_visual_view_when_values_cannot_be_compared
     let mut pictures = Pictures::default();
     pictures.restore(Some(&saved_with(&sizes, difference)));
     pictures.input(AREA);
-    let request = asked(&pictures.sync(Some(&sizes), true));
+    let request = asked(&pictures.sync(Some(&sizes), true, &ChangedFiles::default()));
     assert_eq!(request.view, PictureView::Fit);
     assert_eq!(pictures.saved_view().zoom, 0);
 }
@@ -1120,7 +1157,7 @@ fn a_journalled_view_outside_its_limits_gives_the_default_view() {
         let mut pictures = Pictures::default();
         pictures.restore(Some(&saved_with(&session, saved)));
         pictures.input(AREA);
-        let request = asked(&pictures.sync(Some(&session), true));
+        let request = asked(&pictures.sync(Some(&session), true, &ChangedFiles::default()));
         assert_eq!(request.view, PictureView::Fit);
         assert_eq!(pictures.saved_view(), SavedView::default());
         assert!(view(&pictures).notes[0].contains("outside its limits"));
@@ -1134,7 +1171,7 @@ fn a_journalled_view_outside_its_limits_gives_the_default_view() {
     let mut pictures = Pictures::default();
     pictures.restore(Some(&saved_with(&session, far)));
     pictures.input(AREA);
-    let request = asked(&pictures.sync(Some(&session), true));
+    let request = asked(&pictures.sync(Some(&session), true, &ChangedFiles::default()));
     let PictureView::Zoom { x, y, factor: 4 } = request.view else {
         unreachable!("{:?}", request.view)
     };

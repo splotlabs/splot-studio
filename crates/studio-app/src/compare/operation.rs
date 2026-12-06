@@ -7,6 +7,7 @@
 use studio_domain::compare::{
     ComparisonSetup, EvidenceIdentity, InputIdentity, Reference, Side, SideFacts,
 };
+use studio_domain::job::WirePath;
 
 use crate::present::compare::{names, pair_text};
 
@@ -269,32 +270,34 @@ impl Running<'_> {
 
     /// Why the facts of `side` from one engine answer cannot replace the
     /// accepted pair. Only an explicit file pick can replace the accepted
-    /// bytes of a side.
+    /// bytes of a side. A refusal for a digest also gives the accepted
+    /// file that is not the file that Studio read.
     pub(super) fn refusal(
         &self,
         side: Side,
         facts: &SideFacts,
         revision: &str,
         accepted: &EvidenceIdentity,
-    ) -> Option<String> {
+    ) -> Option<(String, Option<WirePath>)> {
         let digest =
             |identity: &InputIdentity| facts.digest.is_none() || facts.digest != identity.digest;
         let accepted_side = match side {
             Side::A => &accepted.a,
             Side::B => &accepted.b,
         };
+        let changed = || Some(accepted_side.input.path().clone());
         match (self.kind, side) {
             (OperationKind::OperatingPoint(_), _) if revision != accepted.codec_revision => {
-                Some(self.codec_changed())
+                Some((self.codec_changed(), None))
             }
             (OperationKind::OperatingPoint(point), _) if point == side && digest(accepted_side) => {
-                Some(self.refused(&digest_refusal(side)))
+                Some((self.refused(&digest_refusal(side)), changed()))
             }
             (OperationKind::Import, Side::B) if digest(&accepted.b) => {
-                Some(self.refused(&digest_refusal(side)))
+                Some((self.refused(&digest_refusal(side)), changed()))
             }
             (OperationKind::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {
-                Some(self.file_changed())
+                Some((self.file_changed(), changed()))
             }
             _ => None,
         }
@@ -377,9 +380,9 @@ pub(super) struct Operation {
     pub(super) kind: OperationKind,
     pub(super) setup: ComparisonSetup,
     pub(super) rounds: Rounds,
-    /// The picture views found a changed file while the read ran. The read
-    /// may have read the files before that change.
-    pub(super) change_reported: bool,
+    /// The tick of the record of changed files at the first read. `0`
+    /// until the session gives it.
+    pub(super) since: u64,
 }
 
 impl Operation {

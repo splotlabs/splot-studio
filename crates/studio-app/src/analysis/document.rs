@@ -319,6 +319,11 @@ pub struct Document {
     pub(super) playback: ViewerVisibility,
     /// Active paused picture identity shown in the Analyze viewer for this document.
     pub(super) shown_picture: Option<(LayerDecodeSelection, studio_domain::preview::OutputEvent)>,
+    /// The digest of the whole file that the last read of the engine found,
+    /// also when the document refused or held that read.
+    pub(super) found: Option<SourceDigest>,
+    /// The engine found that the file changed during or after its last read.
+    pub(super) changed_on_disk: bool,
 }
 
 impl Document {
@@ -367,6 +372,8 @@ impl Document {
             user_selected: false,
             playback: ViewerVisibility::Unset,
             shown_picture: None,
+            found: None,
+            changed_on_disk: false,
         }
     }
 
@@ -548,6 +555,23 @@ impl Document {
     #[must_use]
     pub const fn phase(&self) -> &Phase {
         &self.phase
+    }
+
+    /// The digest of the whole file that the last read of the engine found,
+    /// also when the file is not the file that the job wrote or that the
+    /// restored view was made on.
+    #[must_use]
+    pub const fn found_digest(&self) -> Option<&SourceDigest> {
+        self.found.as_ref()
+    }
+
+    /// Whether the engine found that the file changed during or after its
+    /// last read. A document that holds another file than its job result or
+    /// its restored view compares the file with its own baseline: that is
+    /// not this.
+    #[must_use]
+    pub const fn changed_on_disk(&self) -> bool {
+        self.changed_on_disk
     }
 
     /// Whether the engine found that the file is not the file that Studio read.
