@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-06
+
+### Added
+
+- *(compare)* open a first difference in Analyze and save its evidence ([#361](https://github.com/splotlabs/splot-studio/pull/361))
+- *(compare)* find the first differing native sample ([#357](https://github.com/splotlabs/splot-studio/pull/357))
+- *(compare)* import explicit YUV and Y4M references ([#355](https://github.com/splotlabs/splot-studio/pull/355))
+- *(compare)* select and compare structural quality metrics ([#366](https://github.com/splotlabs/splot-studio/pull/366))
+- *(compare)* measure native-plane Gaussian SSIM ([#362](https://github.com/splotlabs/splot-studio/pull/362))
+- *(compare)* measure native-plane five-scale MS-SSIM ([#363](https://github.com/splotlabs/splot-studio/pull/363))
+
+### Fixed
+
+- *(compare)* keep one record of changed files for all evidence ([#385](https://github.com/splotlabs/splot-studio/pull/385))
+
+### Other
+
+- *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
+- Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
+- Add native measure, compare and regression commands ([#358](https://github.com/splotlabs/splot-studio/pull/358))
+
 ## [0.2.0](https://github.com/splotlabs/splot-studio/compare/v0.1.0...v0.2.0) - 2026-12-03
 
 ### Added
