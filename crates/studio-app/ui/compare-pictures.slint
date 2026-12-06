@@ -929,6 +929,9 @@ export component ComparePicturesPanel inherits FocusScope {
             text: "Read Row Again";
             description: "Read the pictures of this row again. Studio could not read one side.";
             clicked => {
+                // The control goes when the row is read again: the focus
+                // goes to the picture of the row first.
+                area.focus-all();
                 ComparePictures.retry();
             }
         }

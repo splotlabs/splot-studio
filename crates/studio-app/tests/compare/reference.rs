@@ -365,6 +365,7 @@ fn unranged_reference_keeps_side_b(rig: &mut Rig) {
     assert!(!rig.area().get_has_first());
     assert_eq!(rig.session.compare_pictures().requests(), requests);
     // A wipe needs both pictures. It shows side B, with the reason for side A.
+    read_row_again_keeps_the_focus(rig);
     let wipe = rig.pictured("a wipe without side A", &[mode("Wipe")]);
     assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
     assert!(rig.area().get_has_first());

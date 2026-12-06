@@ -1511,6 +1511,34 @@ fn grain_description(rig: &Rig) -> String {
         .unwrap_or_else(|| unreachable!("The film grain control must be available by keyboard."))
 }
 
+/// Review of #383: Read Row Again goes away when the row is read again.
+/// Its activation by keyboard must leave the focus on the picture of the
+/// row, not on a control that no longer exists.
+fn read_row_again_keeps_the_focus(rig: &mut Rig) {
+    rig.area().set_can_retry(true);
+    rig.frame();
+    let found = (0..80).any(|_| {
+        rig.press(Key::Tab);
+        focused_label(rig).as_deref() == Some("Read Row Again")
+    });
+    assert!(found, "Read Row Again must be available by keyboard");
+    rig.press(Key::Return);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Retry]), "{sent:?}");
+    // The view of the read row has no Read Row Again.
+    rig.area().set_can_retry(false);
+    rig.frame();
+    let focus = WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    assert!(focus.is_some(), "The focus must stay on a control.");
+    // The focus is on the picture area: Right steps one row.
+    rig.press(Key::RightArrow);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Step(1)]), "{sent:?}");
+}
+
 /// The accessible label of the control that has the keyboard focus.
 fn focused_label(rig: &Rig) -> Option<String> {
     focused(rig, AccessibleStringProperty::Label)
