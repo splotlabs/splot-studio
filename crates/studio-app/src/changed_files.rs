@@ -17,12 +17,14 @@
 //! started, so a report during or after the read stays, and a report that
 //! a reader finds again later keeps the tick of its first observation.
 //!
-//! The record also keeps the last bytes that the file is known to hold: the
-//! digest of the whole file that a reader found, or the digest that a
-//! verifying read confirmed. Evidence made from other bytes does not apply,
-//! also after a read that verified other bytes. A later digest replaces an
-//! earlier one: evidence with that digest was made from the bytes that the
-//! file holds now.
+//! The record also keeps what Studio last knew about the bytes of the file:
+//! the digest of the whole file that a reader found, or what a verifying
+//! read confirmed, its digest or, for a side without a digest, its size.
+//! Evidence that cannot be those bytes does not apply, also after a read
+//! that verified other bytes. One rule, [`holds`], decides it: two digests
+//! must be equal, and otherwise the sizes must be equal. Newer knowledge
+//! replaces older: evidence that is consistent with it can be the bytes
+//! that the file holds now.
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::{EvidenceIdentity, InputIdentity};
@@ -34,12 +36,30 @@ struct File {
     path: WirePath,
     /// The tick of the last report that the file changed. `0` means none.
     changed: u64,
-    /// The last digest of the whole file that a reader found or that a
-    /// verifying read confirmed, with its tick. `None` after a read that
-    /// verified a side without a digest.
-    digest: Option<(u64, SourceDigest)>,
+    /// What Studio last knew about the bytes of the whole file, with its
+    /// tick: from a reader or from a verifying read.
+    bytes: Option<(u64, Bytes)>,
     /// The tick at which the last read that verified the file started.
     verified: u64,
+}
+
+/// What Studio knows about the bytes of a whole file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Bytes {
+    /// The SHA-256 and the size of the bytes.
+    Digest(SourceDigest),
+    /// Only the size: a read verified a side without a digest by its
+    /// fingerprint.
+    Size(u64),
+}
+
+impl Bytes {
+    /// What the identity of `side` says about the bytes it was read from.
+    fn of(side: &InputIdentity) -> Self {
+        side.digest
+            .clone()
+            .map_or(Self::Size(side.fingerprint.len), Self::Digest)
+    }
 }
 
 /// The record of changed files. The session owns the only one.
@@ -64,7 +84,7 @@ impl ChangedFiles {
         self.files.push(File {
             path: path.clone(),
             changed: 0,
-            digest: None,
+            bytes: None,
             verified: 0,
         });
         let last = self.files.len() - 1;
@@ -84,18 +104,19 @@ impl ChangedFiles {
     /// that the file has now was made from the bytes that it holds now.
     pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest) {
         let tick = self.start();
-        self.file(path).digest = Some((tick, digest));
+        self.file(path).bytes = Some((tick, Bytes::Digest(digest)));
     }
 
     /// A read that started at tick `since` verified the file of `side`: it
-    /// holds the bytes of the side's digest. Reports before that tick do not
-    /// apply to the file now. A digest that a reader found after that tick
-    /// stays the last known bytes.
+    /// holds the bytes of the side's digest, or for a side without a digest,
+    /// bytes of its size. Reports before that tick do not apply to the file
+    /// now. A digest that a reader found after that tick stays the last
+    /// known bytes.
     pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
         let file = self.file(side.input.path());
         file.verified = file.verified.max(since);
-        if file.digest.as_ref().is_none_or(|(tick, _)| *tick < since) {
-            file.digest = side.digest.clone().map(|digest| (since, digest));
+        if file.bytes.as_ref().is_none_or(|(tick, _)| *tick < since) {
+            file.bytes = Some((since, Bytes::of(side)));
         }
     }
 
@@ -126,21 +147,23 @@ impl ChangedFiles {
         };
         file.changed > file.verified.max(since)
             || file
-                .digest
+                .bytes
                 .as_ref()
-                .is_some_and(|(tick, digest)| *tick > since && !holds(side, digest))
+                .is_some_and(|(tick, known)| *tick > since && !holds(side, known))
     }
 }
 
-/// Whether the bytes of `digest` can be the bytes that `side` was read
-/// from. A side without a digest is known only by its fingerprint: a digest
-/// of another size is other bytes, and a digest of the same size says
+/// Whether `side` can come from the bytes that Studio knows as `known`.
+/// Two digests must be equal. When one of the two is only a size, the sizes
+/// must be equal: another size is other bytes, and the same size says
 /// nothing more.
-fn holds(side: &InputIdentity, digest: &SourceDigest) -> bool {
-    side.digest.as_ref().map_or_else(
-        || digest.bytes == side.fingerprint.len,
-        |read| read == digest,
-    )
+fn holds(side: &InputIdentity, known: &Bytes) -> bool {
+    match (Bytes::of(side), known) {
+        (Bytes::Digest(read), Bytes::Digest(known)) => read == *known,
+        (Bytes::Digest(read), Bytes::Size(len)) => read.bytes == *len,
+        (Bytes::Size(len), Bytes::Digest(known)) => len == known.bytes,
+        (Bytes::Size(len), Bytes::Size(known)) => len == *known,
+    }
 }
 
 #[cfg(test)]
@@ -291,6 +314,43 @@ mod tests {
         let read = files.start();
         files.verify_identity(&evidence, read);
         assert!(!files.changed(&evidence, 0));
+    }
+
+    /// A side of `a.ivf` without a digest, known by its size only.
+    fn sized(len: u64) -> InputIdentity {
+        let mut side = input("a.ivf", "aa");
+        side.digest = None;
+        side.fingerprint.len = len;
+        side
+    }
+
+    #[test]
+    fn a_read_without_a_digest_keeps_the_size_that_it_verified() {
+        let mut files = ChangedFiles::default();
+        let mut larger = identity(GrainPolicy::Skip);
+        larger.a.digest = Some(SourceDigest {
+            sha256: "ee".repeat(32),
+            bytes: 120,
+        });
+        files.observe_digest(&path("a.ivf"), digest("ee"));
+        let mut verified = identity(GrainPolicy::Skip);
+        verified.a = sized(100);
+        let read = files.start();
+        files.verify_identity(&verified, read);
+        assert!(!files.changed(&verified, 0));
+        // Digest evidence of another size is other bytes.
+        assert!(files.changed(&larger, 0));
+        // Digest evidence of the verified size can be these bytes.
+        assert!(!files.changed(&identity(GrainPolicy::Skip), 0));
+        // A side without a digest of another size is other bytes too.
+        let mut other = identity(GrainPolicy::Skip);
+        other.a = sized(120);
+        assert!(files.changed(&other, 0));
+        // A read that verifies the larger bytes gives their evidence back.
+        let again = files.start();
+        files.verify_identity(&larger, again);
+        assert!(!files.changed(&larger, 0));
+        assert!(files.changed(&verified, 0));
     }
 
     #[test]
