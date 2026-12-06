@@ -642,3 +642,119 @@ fn a_retry_that_verified_nothing_keeps_the_earlier_scores() {
     let _ = session.perform_compare(effects);
     assert_eq!(session.metrics.saved().cloned(), kept);
 }
+
+/// Item 13 of #383: a changed file hides the first-difference result and
+/// does not drop it. A read that verifies the same bytes gives it back with
+/// its text. Another comparison drops it.
+#[test]
+fn a_first_difference_that_a_changed_file_hid_comes_back_after_a_verifying_read() {
+    let scanned = || {
+        let mut session = session_with(imported_reference_pair());
+        let _ = session.find_first_difference();
+        let result = verified_scan(&session);
+        let _ = session.finish_difference(ScanEnd::Verified {
+            result: Box::new(result.clone()),
+        });
+        assert_eq!(session.first_difference(), Some(&result));
+        (session, result)
+    };
+    let (mut session, result) = scanned();
+    let said = session.difference_message().to_owned();
+    picture_finds_a_change(&mut session);
+    assert_eq!(session.first_difference(), None);
+    assert_eq!(session.investigation_snapshot().first_difference, None);
+    assert!(session.difference_message().starts_with("A file changed"));
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.first_difference(), Some(&result));
+    assert_eq!(session.difference_message(), said);
+
+    // Another policy is another comparison: the hidden result goes.
+    let (mut session, _) = scanned();
+    picture_finds_a_change(&mut session);
+    session.compare_input(Input::Grain(true), Instant::now());
+    session.compare_input(Input::Grain(false), Instant::now());
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.first_difference(), None);
+    assert_eq!(
+        session.difference_message(),
+        "The comparison changed. Scan again."
+    );
+}
+
+/// Item 15 of #383: a verified end of a scan that comes after the user
+/// stopped the scan still verified the files.
+#[test]
+fn a_verified_scan_end_after_a_stop_verifies_its_files() {
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    picture_finds_a_change(&mut session);
+    unavailable(&session, "the report");
+    let _ = session.find_first_difference();
+    let result = verified_scan(&session);
+    session.set_difference_state(
+        crate::jobs::State::Cancelling,
+        "Studio stops the scan.".into(),
+    );
+    let _ = session.finish_difference(ScanEnd::Verified {
+        result: Box::new(result),
+    });
+    assert_eq!(session.difference_message(), "The scan stopped.");
+    assert_eq!(session.first_difference(), None);
+    assert!(!session.compare_pictures.changed());
+    assert_eq!(session.metrics.saved().cloned(), kept);
+}
+
+/// Item 17 of #383: each Analyze read has the tick of its start. A digest
+/// that a read found counts from that tick, so a read that started before
+/// a verifying read says nothing against the verified bytes.
+#[test]
+fn an_analyze_read_counts_from_the_tick_of_its_start() {
+    let other_digest = |document| {
+        let mut summary = crate::analysis::tests::summary(4);
+        summary.fingerprint.len = 600;
+        summary.digest = Some(Box::new(SourceDigest {
+            sha256: "ff".repeat(32),
+            bytes: 600,
+        }));
+        Event::AnalysisOpened { document, summary }
+    };
+
+    // The session takes the tick when it sends the read to the engine.
+    let mut session = session_with(imported_reference_pair());
+    let effects = session
+        .analysis
+        .input(AnalysisInput::Open(vec![PathBuf::from("/media/old.obu")]));
+    let before = session.changed_files.start();
+    session.send_inspect(effects);
+    let [(_, tick)] = session.analyze_reads[..] else {
+        unreachable!("{:?}", session.analyze_reads);
+    };
+    assert_eq!(tick, before + 1);
+
+    // A read that started before the import that verified the files.
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    let started = session.changed_files.start();
+    session.analyze_reads.push((document, started));
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    analyze_answer(&mut session, request, other_digest(document));
+    assert_eq!(session.metrics.saved().cloned(), kept);
+    assert!(!session.compare_pictures.changed());
+    assert_eq!(session.analyze_reads, [(document, started)]);
+
+    // A read that started after the last read that verified the files.
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    let started = session.changed_files.start();
+    session.analyze_reads.push((document, started));
+    analyze_answer(&mut session, request, other_digest(document));
+    unavailable(&session, "a later read");
+}

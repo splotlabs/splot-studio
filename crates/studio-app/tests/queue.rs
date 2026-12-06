@@ -1440,6 +1440,8 @@ fn a_source_changed_before_its_start_is_read_again_and_asked_about_again() {
         matches!(item.ending(), Some(Ending::Failed(f)) if f.code == FailureCode::SourceChanged),
         "{item:?}"
     );
+    // Item 11 of #383: the job is a writer of the record of changed files.
+    assert!(h.session.reports_changed_file(&source));
     assert_ne!(item.facts().map(|f| f.fingerprint), before);
     assert_eq!(
         item.acknowledgement(),
