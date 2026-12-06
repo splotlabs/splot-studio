@@ -527,7 +527,8 @@ pub fn view(pictures: &Pictures) -> PicturesView {
             let labels: Vec<&str> = view
                 .panes
                 .iter()
-                .map(|pane| pane.label.as_str())
+                // A refusal message ends with its own period; the join adds one.
+                .map(|pane| pane.label.trim_end_matches('.'))
                 .filter(|label| !label.is_empty())
                 .collect();
             format!(

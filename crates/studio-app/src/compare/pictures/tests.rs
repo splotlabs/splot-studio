@@ -1297,6 +1297,7 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
         assert!(!flipped.showing_b && flipped.panes[0].pixels.is_none());
         assert_eq!(flipped.panes[0].label, REASON);
         assert!(flipped.spoken.contains(REASON), "{}", flipped.spoken);
+    assert!(!flipped.spoken.contains(".."), "{}", flipped.spoken);
     }
     assert!(sends_nothing(&pictures.input(Input::Hold(false))));
     assert!(view(&pictures).panes[0].pixels.is_some());
@@ -1324,6 +1325,7 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
     assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
     assert_eq!(wipe.panes[0].label, format!("Side B · output 0. {REASON}"));
     assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
+    assert!(!wipe.spoken.contains(".."), "{}", wipe.spoken);
 
     // A difference needs both sides. An answer with a refusal is not one,
     // and the engine refuses the whole row.
@@ -1614,6 +1616,7 @@ fn a_wipe_of_a_row_with_a_refused_side_b_only_names_side_b() {
     assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
     assert_eq!(wipe.panes[0].label, REASON);
     assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
+    assert!(!wipe.spoken.contains(".."), "{}", wipe.spoken);
     assert!(
         !wipe.spoken.contains("Side A has no picture"),
         "{}",
