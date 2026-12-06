@@ -60,7 +60,7 @@ fn stream(n: u64) -> Vec<Row> {
         .collect()
 }
 
-fn summary(elements: u64) -> DocumentSummary {
+pub(crate) fn summary(elements: u64) -> DocumentSummary {
     DocumentSummary {
         digest: None,
         fingerprint: SourceFingerprint {

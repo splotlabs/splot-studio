@@ -24,8 +24,8 @@ use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
-    ExternalReference, PairingRefusal, Position, Reference, ReferenceFormat, Side, SideFacts,
-    StreamInput,
+    ExternalReference, InputIdentity, PairingRefusal, Position, Reference, ReferenceFormat, Side,
+    SideFacts, StreamInput,
 };
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
@@ -137,13 +137,15 @@ pub(crate) enum Effect {
     Read(Vec<(u64, DescribeInput)>),
     /// Let the inspect process go.
     Stop,
-    /// A check read both files of the shown session again and found the
-    /// facts it was made from. Evidence of its identity applies again.
-    Checked,
-    /// A read ended after the picture views reported a change. A file of
-    /// the shown session can differ from its facts, so its evidence does
-    /// not apply until a check.
-    Changed,
+    /// The read verified the files of these inputs. `since` is the tick of
+    /// the record of changed files at its first read, as
+    /// [`Compare::read_started`] gave it.
+    Verified {
+        inputs: Vec<InputIdentity>,
+        since: u64,
+    },
+    /// The engine found that these files are not the files that Studio read.
+    Changed(Vec<WirePath>),
 }
 
 /// Why a running read ends without its result.
@@ -647,7 +649,7 @@ impl Compare {
             kind,
             setup,
             rounds: Rounds::First(Round::new(requests, reads)),
-            change_reported: false,
+            since: 0,
         });
         match describes {
             Ok(describes) => vec![Effect::Read(describes)],
@@ -783,14 +785,16 @@ impl Compare {
         vec![Effect::Stop]
     }
 
-    /// The picture views found that a file of the accepted pair changed
-    /// after Studio read it. The facts of the running read may come from a
-    /// read before the change. Only a check refuses on it: a read that
-    /// replaces the accepted pair relies on its own rounds of reads, but it
-    /// does not confirm the accepted files.
-    pub(crate) fn change_found(&mut self) {
-        if let Some(operation) = &mut self.running {
-            operation.change_reported = true;
+    /// The session started the first read of the running operation at tick
+    /// `ticket` of its record of changed files. The verification at the end
+    /// clears only reports before that tick.
+    pub(crate) fn read_started(&mut self, ticket: u64) {
+        if let Some(operation) = self
+            .running
+            .as_mut()
+            .filter(|operation| operation.since == 0)
+        {
+            operation.since = ticket;
         }
     }
 
@@ -811,12 +815,14 @@ impl Compare {
                 facts,
             } => {
                 if let Some(accepted) = &self.expected
-                    && let Some(reason) =
+                    && let Some((reason, changed)) =
                         operation
                             .running()
                             .refusal(side, &facts, &codec_revision, accepted)
                 {
-                    return self.refuse(reason);
+                    let mut effects = self.refuse(reason);
+                    effects.extend(changed.map(|path| Effect::Changed(vec![path])));
+                    return effects;
                 }
                 let round = operation.rounds.current_mut();
                 round.facts[at] = Some(*facts);
@@ -832,11 +838,18 @@ impl Compare {
             Event::CompareFailed { code, message } => {
                 let source =
                     matches!(operation.setup.a, Reference::EncodeSource) && side == Side::A;
-                self.fail(&if source && code == AnalysisFailure::SourceChanged {
+                let source_changed = code == AnalysisFailure::SourceChanged;
+                let changed = source_changed
+                    .then(|| operation.setup.describe(side).ok())
+                    .flatten()
+                    .map(|input| Effect::Changed(vec![input.path().clone()]));
+                let mut effects = self.fail(&if source && source_changed {
                     PairingRefusal::SourceChanged.to_string()
                 } else {
                     format!("The engine cannot read side {side}. {message}")
-                })
+                });
+                effects.extend(changed);
+                effects
             }
             Event::Error { message, .. } => {
                 self.fail(&format!("The engine refused the request. {message}"))
@@ -882,7 +895,14 @@ impl Compare {
             // cannot make an atomic snapshot of two paths.
             let before = first.facts[0].clone().or_else(|| self.retained(Side::A));
             if confirm.facts[0] != before {
-                return self.refuse(running.file_changed());
+                let changed = operation
+                    .setup
+                    .describe(Side::A)
+                    .ok()
+                    .map(|input| Effect::Changed(vec![input.path().clone()]));
+                let mut effects = self.refuse(running.file_changed());
+                effects.extend(changed);
+                return effects;
             }
         }
         // The latest read of each side. An operating point read keeps the
@@ -1005,31 +1025,27 @@ impl Compare {
                     .into(),
             );
         }
-        // A replacement that found the accepted files as they were confirms
-        // them, as a check does. The policy of the pair is not about files.
-        let confirmed = operation.kind.replaces_accepted()
-            && !operation.change_reported
-            && identity
-                .as_ref()
-                .zip(self.expected.as_ref())
-                .is_some_and(|(new, old)| {
-                    (&new.codec_revision, &new.a, &new.b) == (&old.codec_revision, &old.a, &old.b)
-                });
+        // The read verified the files that it read. A report during the read
+        // stays: the record clears only reports before its first read.
+        let reads = Operation::first_reads(operation.kind);
+        let read_a = reads[0] || operation.running().confirms();
+        let inputs = identity.as_ref().map_or_else(Vec::new, |identity| {
+            [(read_a, &identity.a), (reads[1], &identity.b)]
+                .into_iter()
+                .filter(|(read, _)| *read)
+                .map(|(_, input)| input.clone())
+                .collect()
+        });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
         self.dirty = true;
-        // A change report during the read can be about a file that the new
-        // pair keeps, from before its read. The evidence of the new pair
-        // waits for a check, also when the report was about a file that the
-        // read discards.
-        let changed = operation.change_reported;
-        if confirmed {
-            vec![Effect::Stop, Effect::Checked]
-        } else if changed {
-            vec![Effect::Stop, Effect::Changed]
-        } else {
-            vec![Effect::Stop]
-        }
+        vec![
+            Effect::Stop,
+            Effect::Verified {
+                inputs,
+                since: operation.since,
+            },
+        ]
     }
 
     /// Ends the check of the accepted session once both sides are read again.
@@ -1042,31 +1058,42 @@ impl Compare {
         };
         let running = operation.running();
         let round = operation.rounds.current();
-        let changed: Vec<String> = [(Side::A, &session.a), (Side::B, &session.b)]
+        let changed: Vec<Side> = [(Side::A, &session.a), (Side::B, &session.b)]
             .into_iter()
             .zip(&round.facts)
             .filter(|((_, then), now)| now.as_ref() != Some(*then))
-            .map(|((side, _), _)| format!("side {side}"))
+            .map(|((side, _), _)| side)
             .collect();
         self.dirty = true;
         if changed.is_empty() && round.codec_revision.as_ref() == Some(&session.codec_revision) {
+            let inputs = session
+                .identity()
+                .map_or_else(Vec::new, |identity| vec![identity.a, identity.b]);
             self.pair = Some(Pair::Ready(session));
-            if operation.change_reported {
-                self.outcome = Some(running.file_changed());
-                return vec![Effect::Stop];
-            }
             self.notice = Some("Studio read both files again. They did not change.".into());
             self.notice_is_check = true;
-            return vec![Effect::Stop, Effect::Checked];
+            return vec![
+                Effect::Stop,
+                Effect::Verified {
+                    inputs,
+                    since: operation.since,
+                },
+            ];
         }
         let what = if changed.is_empty() {
             running.codec_changed()
         } else {
+            let sides: Vec<String> = changed.iter().map(|side| format!("side {side}")).collect();
             format!(
                 "The file of {} changed after Studio read it.",
-                changed.join(" and ")
+                sides.join(" and ")
             )
         };
+        let files: Vec<WirePath> = changed
+            .iter()
+            .filter_map(|side| session.setup.describe(*side).ok())
+            .map(|input| input.path().clone())
+            .collect();
         self.notice = None;
         self.notice_is_check = false;
         self.pair = Some(Pair::Failed {
@@ -1076,7 +1103,38 @@ impl Compare {
                  Compare again to read the files again."
             ),
         });
-        vec![Effect::Stop]
+        if files.is_empty() {
+            vec![Effect::Stop]
+        } else {
+            vec![Effect::Stop, Effect::Changed(files)]
+        }
+    }
+
+    /// The record of changed files has a report about a file of the pair
+    /// after the check. The notice that the files did not change goes.
+    pub(crate) fn file_changed_after_check(&mut self) {
+        if std::mem::take(&mut self.notice_is_check) {
+            self.notice = None;
+            self.dirty = true;
+        }
+    }
+
+    /// The record of changed files has a report about a file of the pair
+    /// that came during the check. The check does not say that the files
+    /// did not change.
+    pub(crate) fn changed_during_check(&mut self) {
+        if !std::mem::take(&mut self.notice_is_check) {
+            return;
+        }
+        self.notice = None;
+        if let Some(Pair::Ready(session)) = &self.pair {
+            let running = Running {
+                kind: OperationKind::Check,
+                setup: &session.setup,
+            };
+            self.outcome = Some(running.file_changed());
+        }
+        self.dirty = true;
     }
 }
 

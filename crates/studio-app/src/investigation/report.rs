@@ -44,6 +44,16 @@ pub struct Provenance<'a> {
     pub codec_revision: Option<&'a str>,
 }
 
+/// What this session verified about the shown pair.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Verified<'a> {
+    /// A file of the shown pair changed after the last read that verified it.
+    pub files_changed: bool,
+    /// The first-difference result. Supply it only from a worker result
+    /// verified in this session.
+    pub difference: Option<&'a ScanResult>,
+}
+
 /// A file name that is safe to print. Never a folder.
 fn name(path: &Path) -> String {
     path.file_name().map_or_else(
@@ -245,7 +255,7 @@ fn measurement(text: &mut String, session: &ComparisonSession, metrics: &Metrics
     }
 }
 
-fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics) {
+fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics, changed: bool) {
     let mut view = compare_text::view(compare);
     // The exact values of a side are its digest and its path.
     for side in [&mut view.a, &mut view.b] {
@@ -256,7 +266,7 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics) {
         Status::Empty(_) => {
             let _ = writeln!(text, "    No comparison is open.");
         }
-        Status::Ready(session) => {
+        Status::Ready(session) if !changed => {
             let _ = writeln!(text, "    Read and verified in this session.");
             for line in compare_text::summary(&view).lines() {
                 let _ = writeln!(text, "    {}", clean(line, MAX_NOTES, false));
@@ -269,13 +279,21 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics) {
             let _ = writeln!(
                 text,
                 "    {}",
-                if matches!(status, Status::Failed { .. }) {
-                    "Not verified. Studio cannot compare this pair in this session."
-                } else {
-                    "Not verified. The pair is not read in this session."
+                match status {
+                    Status::Failed { .. } =>
+                        "Not verified. Studio cannot compare this pair in this session.",
+                    Status::Ready(_) =>
+                        "Not verified. A file changed after Studio read it. Read the pair again.",
+                    _ => "Not verified. The pair is not read in this session.",
                 }
             );
-            if metrics.saved().is_some() {
+            if changed {
+                let _ = writeln!(
+                    text,
+                    "    Sample comparison, alignment and metrics: not verified. They apply \
+                     again after Studio reads the pair again."
+                );
+            } else if metrics.saved().is_some() {
                 let _ = writeln!(text, "    Sample comparison and alignment: not computed.");
                 let _ = writeln!(
                     text,
@@ -415,7 +433,6 @@ fn bookmark(
 }
 
 /// The report of the investigation as this session knows it.
-/// Supply `difference` only from a worker result verified in this session.
 #[must_use]
 pub fn report(
     record: &Record,
@@ -423,7 +440,7 @@ pub fn report(
     decisions: &Decisions,
     compare: &Compare,
     metrics: &Metrics,
-    difference: Option<&ScanResult>,
+    verified: &Verified<'_>,
     provenance: &Provenance<'_>,
 ) -> String {
     let mut text = String::from("Splot Studio investigation report\n");
@@ -458,13 +475,14 @@ pub fn report(
     }
 
     text.push_str("\nComparison\n");
-    comparison(&mut text, compare, metrics);
+    comparison(&mut text, compare, metrics, verified.files_changed);
     let scan = match compare.status() {
         Status::Ready(session) => ScanRequest::of(session).ok(),
         _ => None,
     };
-    let verified =
-        difference.filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)));
+    let verified = verified
+        .difference
+        .filter(|result| scan.as_ref().is_some_and(|request| result.applies(request)));
     if let Some(result) = verified {
         first_difference(&mut text, result);
     } else {

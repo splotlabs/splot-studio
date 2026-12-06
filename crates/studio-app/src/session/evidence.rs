@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Gives the reports of the readers to the record of changed files and
+//! brings every reader of the evidence of the comparison up to date.
+
+use std::path::PathBuf;
+
+use studio_domain::analysis::{AnalysisFailure, SourceDigest};
+use studio_domain::compare::EvidenceIdentity;
+use studio_domain::compare::metrics::MetricEnd;
+use studio_domain::job::WirePath;
+
+use super::{Outcome, Session};
+
+/// What one read of an Analyze document found about the file now at its
+/// path: the engine id of the read, the path, whether the engine found that
+/// the file changed during or after the read, and the digest of the whole
+/// file that the read found.
+pub(super) type Finding = (u64, PathBuf, bool, Option<SourceDigest>);
+
+impl Session {
+    /// A reader found that a file of `identity` changed. The reader cannot
+    /// say which file, so the record has a report about both.
+    pub(super) fn files_changed(&mut self, identity: &EvidenceIdentity) -> Outcome {
+        for side in [&identity.a, &identity.b] {
+            self.changed_files.observe(side.input.path());
+        }
+        self.sync_evidence()
+    }
+
+    /// A reader found that the file at `path` changed after it read it. A
+    /// report about a file that no evidence used hides nothing, and a later
+    /// read of the file clears it.
+    pub(super) fn file_changed(&mut self, path: &WirePath) -> Outcome {
+        self.changed_files.observe(path);
+        self.sync_evidence()
+    }
+
+    /// Brings every reader of the record up to date. The journal keeps the
+    /// measurements that the readers moved.
+    pub(super) fn sync_evidence(&mut self) -> Outcome {
+        let mut outcome = self.sync_comparison();
+        if self.metrics.take_dirty() {
+            outcome.compare = true;
+            self.persist();
+        }
+        outcome
+    }
+
+    /// The measurement ended, with an end of the engine or without one. A
+    /// measurement that found a changed input is a report about its files.
+    /// The engine keeps rows only after it checked both digests to the end
+    /// of the files, also after a stop or another failure. So an end with
+    /// rows, or a complete end, verified the files. Every other end only
+    /// brings the readers up to date.
+    pub(super) fn measurement_ended(&mut self) -> Outcome {
+        let Some(measurement) = self.metrics.measurement().filter(|m| !m.active()) else {
+            return Outcome::nothing();
+        };
+        let identity = measurement.request().identity.clone();
+        match measurement.end() {
+            Some(MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }) => self.files_changed(&identity),
+            Some(end) if *end == MetricEnd::Complete || !measurement.rows().is_empty() => {
+                self.changed_files
+                    .verify_identity(&identity, measurement.since());
+                self.sync_evidence()
+            }
+            _ => self.sync_evidence(),
+        }
+    }
+
+    /// What the Analyze documents found about their files.
+    pub(super) fn analyze_findings(&self) -> Vec<Finding> {
+        self.analysis
+            .documents()
+            .iter()
+            .map(|doc| {
+                (
+                    doc.id(),
+                    doc.path().to_path_buf(),
+                    doc.changed_on_disk(),
+                    doc.found_digest().cloned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Gives what the Analyze documents found since `before` to the record.
+    /// A finding that the same read still shows is not a new report: it
+    /// keeps the tick of its first observation. Each read has its own
+    /// engine id, so a finding of an older read of the path hides nothing. The record compares a digest with
+    /// the digests of the evidence. A document that holds another file than
+    /// its own baseline is no report, because the baseline is not the read
+    /// of Compare.
+    pub(super) fn analyze_found(&mut self, before: &[Finding]) -> Outcome {
+        let mut found = false;
+        for (read, path, changed, digest) in self.analyze_findings() {
+            let earlier = before.iter().find(|(old, ..)| *old == read);
+            let was_changed = earlier.is_some_and(|(_, _, old, _)| *old);
+            let had_digest = earlier.is_some_and(|(.., old)| digest.is_some() && *old == digest);
+            let path = WirePath::from_path(&path);
+            if changed && !was_changed {
+                self.changed_files.observe(&path);
+                found = true;
+            }
+            if let Some(digest) = digest.filter(|_| !had_digest) {
+                self.changed_files.observe_digest(&path, digest);
+                found = true;
+            }
+        }
+        if found {
+            self.sync_evidence()
+        } else {
+            Outcome::nothing()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

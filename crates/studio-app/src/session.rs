@@ -49,6 +49,7 @@ mod compare_pictures;
 mod decisions;
 mod destinations;
 mod difference;
+mod evidence;
 mod experiment;
 mod export;
 mod files;
@@ -278,6 +279,9 @@ pub struct Session {
     /// The Compare Open dialog is showing for this side.
     compare_dialog: Option<compare::CompareDialog>,
     compare_dialog_generation: u64,
+    /// The files that changed after Studio read them. Every reader of the
+    /// evidence of a comparison asks it.
+    changed_files: crate::changed_files::ChangedFiles,
     metrics: crate::metrics::Metrics,
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
@@ -388,6 +392,7 @@ impl Session {
             trace_workers_started: 0,
             compare_dialog: None,
             compare_dialog_generation: 0,
+            changed_files: crate::changed_files::ChangedFiles::default(),
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
@@ -784,7 +789,6 @@ impl Session {
     }
 
     fn sync_block_overlay(&mut self) {
-        self.drop_first_difference_of_changed_file();
         let block_picture = if self.state.workspace() == Workspace::Analyze {
             self.sync_mismatch_analysis_sample();
             self.preview.block_picture()
@@ -1157,6 +1161,8 @@ impl Session {
             }
             return Outcome::nothing();
         }
+        // The findings of the documents before the delivery, which can change them.
+        let before = self.analyze_findings();
         let effects = match delivery {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
@@ -1183,17 +1189,19 @@ impl Session {
             }
         };
         self.send_inspect(effects);
+        let mut outcome = self.analyze_found(&before);
         self.persist_view();
         let analysis = self.analysis.take_dirty();
         if analysis {
             self.sync_analysis_preview();
             self.sync_block_overlay();
         }
-        Outcome {
+        outcome.merge(Outcome {
             analysis: self.analysis.take_dirty() || analysis,
             preview: self.preview.take_dirty(),
             ..Outcome::nothing()
-        }
+        });
+        outcome
     }
 
     /// Routes one worker delivery. A temporary file that it announces is
@@ -1489,8 +1497,19 @@ impl Session {
                     .process_ended(&ending_text(&ending), incompatible)
             }
         };
+        self.preview_answer(effects)
+    }
+
+    /// Carries out what the preview asked for after an answer of the
+    /// engine. An Analyze file that the answer found changed goes to the
+    /// record of changed files.
+    fn preview_answer(&mut self, effects: Vec<preview::Effect>) -> Outcome {
         self.send_preview(effects);
-        self.preview_outcome()
+        let mut outcome = self.preview_outcome();
+        if let Some(path) = self.preview.take_changed_file() {
+            outcome.merge(self.file_changed(&path));
+        }
+        outcome
     }
 
     /// Sends preview commands, starting the preview process first if none

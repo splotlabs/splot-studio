@@ -1890,3 +1890,21 @@ fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflat
         }
     ));
 }
+
+/// An answer that the file of a document changed names its path, once.
+/// An answer to an older request names nothing.
+#[test]
+fn a_changed_document_file_names_its_path_once() {
+    let subject = document_subject(7);
+    let Subject::Document { path, .. } = &subject else {
+        unreachable!("a document subject");
+    };
+    let path = path.clone();
+    let (mut preview, opening) = shown(subject);
+    let generation = only(&opening).request_id;
+    let _ = preview.unavailable(generation + 100, PictureFailure::SourceChanged, "old");
+    assert_eq!(preview.take_changed_file(), None);
+    let _ = preview.unavailable(generation, PictureFailure::SourceChanged, "changed");
+    assert_eq!(preview.take_changed_file(), Some(path));
+    assert_eq!(preview.take_changed_file(), None);
+}

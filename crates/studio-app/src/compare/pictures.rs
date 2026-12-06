@@ -38,6 +38,7 @@ use studio_domain::preview::{
 use studio_domain::protocol::Command;
 
 use super::SavedComparison;
+use crate::changed_files::ChangedFiles;
 use crate::engine::PairPictures;
 use crate::preview::{
     MAX_DEATHS, ViewerTool, ZOOMS, anchored_origin, position_in_view, step_zoom,
@@ -286,7 +287,8 @@ struct Plan {
     grain: GrainPolicy,
     /// Sample values of the two sides are comparable as they are.
     exact: bool,
-    /// A file changed after the engine read it. No picture is valid.
+    /// The record of changed files has a report about a file of the
+    /// pair. No picture is valid.
     changed: bool,
 }
 
@@ -419,6 +421,9 @@ pub struct Pictures {
     running: bool,
     deaths: u32,
     broken: Option<String>,
+    /// The identity of a pair whose file the engine found changed. The
+    /// session gives the report to the record of changed files.
+    report: Option<EvidenceIdentity>,
     dirty: bool,
 }
 
@@ -453,6 +458,7 @@ impl Default for Pictures {
             running: false,
             deaths: 0,
             broken: None,
+            report: None,
             dirty: false,
         }
     }
@@ -482,25 +488,17 @@ impl Pictures {
         self.mapping()?.row(self.row)
     }
 
-    /// Whether the engine found that a file of the pair changed after it
-    /// was read. No picture of the pair is valid then.
+    /// Whether the record of changed files has a report about a file of
+    /// the pair. No picture of the pair is valid then.
     #[must_use]
     pub fn changed(&self) -> bool {
         self.plan.as_ref().is_some_and(|plan| plan.changed)
     }
 
-    /// A check read the files of `identity` again and found them as they
-    /// were read. Pictures of the pair are valid again.
-    pub(crate) fn confirm(&mut self, identity: &EvidenceIdentity) {
-        if let Some(plan) = self
-            .plan
-            .as_mut()
-            .filter(|plan| plan.changed && plan.identity == *identity)
-        {
-            plan.changed = false;
-            self.failed = None;
-            self.dirty = true;
-        }
+    /// The identity of the pair whose file the engine found changed since
+    /// the last call.
+    pub(crate) const fn take_change_report(&mut self) -> Option<EvidenceIdentity> {
+        self.report.take()
     }
 
     /// Whether the window reported the size of the area.
@@ -852,6 +850,7 @@ impl Pictures {
         &mut self,
         session: Option<&ComparisonSession>,
         visible: bool,
+        files: &ChangedFiles,
     ) -> Vec<Effect> {
         let identity = session.and_then(ComparisonSession::identity);
         if identity.as_ref() != self.plan.as_ref().map(|plan| &plan.identity) {
@@ -901,6 +900,19 @@ impl Pictures {
                     state: SampleState::Wanted,
                 });
             self.dirty = true;
+        }
+        if let Some(plan) = &mut self.plan {
+            let changed = files.changed(&plan.identity, 0);
+            if plan.changed != changed {
+                plan.changed = changed;
+                // No picture of a changed file stays on screen.
+                self.shown = None;
+                self.failed = None;
+                if changed {
+                    self.sample = None;
+                }
+                self.dirty = true;
+            }
         }
         if self.visible != visible {
             self.visible = visible;
@@ -1511,6 +1523,7 @@ impl Pictures {
         if changed && let Some(plan) = &mut self.plan {
             // No picture of a changed file stays on screen.
             plan.changed = true;
+            self.report = Some(plan.identity.clone());
             self.shown = None;
             self.sample = None;
         }

@@ -79,7 +79,7 @@ pub(crate) mod evidence;
 pub(crate) mod layers;
 pub(crate) mod references;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 pub use block_motion::BlockMotionInput;
 pub(crate) use block_motion::SelectedMotion;
@@ -1401,6 +1401,8 @@ impl Analysis {
         let document = doc.id;
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
+        doc.found = whole_digest(&summary).cloned();
+        doc.changed_on_disk = false;
         if let Origin::Result(ResultOf {
             file: Some(file), ..
         }) = &doc.origin
@@ -1588,7 +1590,10 @@ impl Analysis {
                     "Reading was cancelled before anything was read.".to_owned(),
                     ReadEnd::Cancel,
                 ),
-                Some(AnalysisFailure::SourceChanged) => doc.fail(message, ReadEnd::SourceChanged),
+                Some(AnalysisFailure::SourceChanged) => {
+                    doc.changed_on_disk = true;
+                    doc.fail(message, ReadEnd::SourceChanged);
+                }
                 _ => doc.fail(message, ReadEnd::Failure),
             },
             Asked::Page { generation, first } => {
@@ -2138,11 +2143,14 @@ fn not_the_result(path: &Path, sizes: Option<(SourceFingerprint, SourceFingerpri
 /// A failure of a request on an open document.
 fn fail_or_notice(doc: &mut Document, code: Option<AnalysisFailure>, message: &str) {
     match code {
-        Some(AnalysisFailure::SourceChanged) => doc.fail(
-            "The file changed or was replaced since it was opened. Reopen it to read it again."
-                .to_owned(),
-            ReadEnd::SourceChanged,
-        ),
+        Some(AnalysisFailure::SourceChanged) => {
+            doc.changed_on_disk = true;
+            doc.fail(
+                "The file changed or was replaced since it was opened. Reopen it to read it again."
+                    .to_owned(),
+                ReadEnd::SourceChanged,
+            );
+        }
         Some(AnalysisFailure::UnknownDocument) => doc.fail(
             "The engine no longer has this document open. Reopen it to read it again.".to_owned(),
             ReadEnd::Failure,
