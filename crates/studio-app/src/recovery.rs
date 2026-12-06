@@ -117,7 +117,15 @@ impl Disk for RealDisk {
         match fs::metadata(path) {
             Ok(m) if m.is_file() => FileState::File(SourceFingerprint::of(&m)),
             Ok(_) => FileState::Gone,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => FileState::Gone,
+            // A file in place of a folder of the path is `NotADirectory`.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                FileState::Gone
+            }
             Err(_) => FileState::Unreadable,
         }
     }
@@ -1280,6 +1288,20 @@ mod tests {
         let dangling = dir.path("dangling.obu");
         assert!(std::os::unix::fs::symlink(dir.path("gone.obu"), &dangling).is_ok());
         assert_eq!(RealDisk.fingerprint(&dangling), FileState::Gone);
+    }
+
+    /// Review of #383: a file in place of a folder of the path names no
+    /// file, as the engine says.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_place_of_a_parent_folder_is_gone() {
+        let dir = Scratch::new("fingerprint-parent");
+        let parent = dir.path("folder");
+        assert!(fs::write(&parent, b"a file").is_ok());
+        assert_eq!(
+            RealDisk.fingerprint(&parent.join("clip.obu")),
+            FileState::Gone
+        );
     }
 
     // Unix only: creating a symlink on Windows needs a privilege CI
