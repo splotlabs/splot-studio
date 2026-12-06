@@ -1047,7 +1047,14 @@ impl Compare {
         });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
-        self.picked = (None, None);
+        // Only the picks that this read used are done. A side B that waits
+        // for a side A stays, for example through the read of a restore.
+        if self.picked.0.as_ref() == Some(&operation.setup.a) {
+            self.picked.0 = None;
+        }
+        if self.picked.1.as_ref() == Some(&operation.setup.b) {
+            self.picked.1 = None;
+        }
         self.dirty = true;
         vec![
             Effect::Stop,

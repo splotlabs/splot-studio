@@ -2484,6 +2484,25 @@ fn encode_pair() -> Compare {
     compare
 }
 
+/// Review of #383: the read of a restored pair does not use a side B that
+/// the user picked while the pair waited. That pick still waits for a side A.
+#[test]
+fn a_restore_keeps_a_waiting_side_b_pick() {
+    let mut compare = Compare::restored(encode_pair().saved());
+    assert_eq!(compare.pick(Side::B, stream("new-b.obu", None)), []);
+    assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
+    let [a, b] = requests(&compare.read_saved());
+    assert_eq!(compare.kind(), Some(OperationKind::Restore));
+    compare.event(a, facts(9_000, 5, "aa"));
+    let effects = compare.event(b, facts(700, 5, "bb"));
+    assert_eq!(
+        read_end(&effects),
+        (names(&["clip.y4m", "clip.ivf"]), names(&[]))
+    );
+    assert!(matches!(compare.status(), Status::Ready(_)));
+    assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
+}
+
 /// Item 2 of #383: a pick of side B on a Compare with Source pair has no
 /// side A. The accepted pair stays until a pick of side A reads a new pair.
 #[test]
