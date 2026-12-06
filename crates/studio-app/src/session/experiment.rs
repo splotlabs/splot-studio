@@ -771,6 +771,7 @@ impl Session {
             return;
         };
         let check = self.lab.source_check;
+        self.lab.source_started = self.changed_files.start();
         let post = Arc::clone(&self.post);
         // A file on a slow or network disk must not stop the window. Without
         // a thread the mark stays as it was, and the next show checks again.
@@ -788,7 +789,9 @@ impl Session {
     /// The mark compares the file with the experiment. The report to the
     /// record compares it with the file that the last verifying read found,
     /// or the experiment before one: a new file is a report also while the
-    /// mark shows, and the file that Compare accepted is not.
+    /// mark shows, and the file that Compare accepted is not. A read that
+    /// verified the file after the check started can have found a later
+    /// file than the check, so the check does not report then.
     pub(super) fn experiment_source_checked(&mut self, check: u64, delivery: Delivery) -> Outcome {
         let (Delivery::Fingerprint(found), Some(experiment)) = (delivery, &self.lab.experiment)
         else {
@@ -799,12 +802,11 @@ impl Session {
         }
         let changed = found != Some(experiment.source.fingerprint);
         let path = experiment.source.path.clone();
-        let accepted = self
-            .changed_files
-            .verified_fingerprint(&path)
-            .unwrap_or(experiment.source.fingerprint);
+        let verification = self.changed_files.last_verification(&path);
+        let older = verification.is_some_and(|(ended, _)| ended > self.lab.source_started);
+        let accepted = verification.map_or(experiment.source.fingerprint, |(_, found)| found);
         // A report stands until a read verifies the file again.
-        if found != Some(accepted) && !self.changed_files.reported(&path) {
+        if !older && found != Some(accepted) && !self.changed_files.reported(&path) {
             // The record hides the Compare evidence of the file until a read
             // verifies it again.
             self.changed_files.observe(&path);
@@ -1199,6 +1201,7 @@ mod tests {
         let mut session = session(Some(experiment.clone()));
         let check = |session: &mut Session, found: u64| {
             session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
             let check = session.lab.source_check;
             let delivery = Delivery::Fingerprint(Some(fingerprint(found)));
             let _ = session.experiment_source_checked(check, delivery);
@@ -1234,6 +1237,56 @@ mod tests {
         let delivery = Delivery::Fingerprint(Some(fingerprint(1003)));
         let _ = session.experiment_source_checked(stale, delivery);
         assert!(!session.reports_changed_file(&file), "a stale check");
+    }
+
+    /// Review of #383: a Lab check that started before Compare verified a
+    /// new file B and answers after it found the file before B. It does not
+    /// report B as changed. A check that starts after the verification and
+    /// finds the file before B reports it.
+    #[test]
+    fn a_lab_check_from_before_a_verification_does_not_report() {
+        use studio_domain::compare::{DescribeInput, InputIdentity};
+
+        use crate::engine::Delivery;
+
+        let scratch = Scratch::new("experiment-check-order");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let file = experiment.source.path.to_path_buf().unwrap_or_default();
+        let before = experiment.source.fingerprint;
+        let mut replaced = before;
+        replaced.len += 1;
+        let start = |session: &mut Session| {
+            session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
+            session.lab.source_check
+        };
+        let answer = |session: &mut Session, check| {
+            let delivery = Delivery::Fingerprint(Some(before));
+            let _ = session.experiment_source_checked(check, delivery);
+        };
+        let accept = |session: &mut Session| {
+            let mut source = experiment.source.clone();
+            source.fingerprint = replaced;
+            let side = InputIdentity {
+                input: DescribeInput::Source { source },
+                fingerprint: replaced,
+                digest: None,
+            };
+            let since = session.changed_files.start();
+            session.changed_files.verify(&side, since);
+        };
+        // The check starts, Compare verifies B, the check answers.
+        let mut session = session(Some(experiment.clone()));
+        let check = start(&mut session);
+        accept(&mut session);
+        answer(&mut session, check);
+        assert!(!session.reports_changed_file(&file), "an older sample");
+        // Compare verifies B, then the check starts and answers.
+        let mut session = self::session(Some(experiment.clone()));
+        accept(&mut session);
+        let check = start(&mut session);
+        answer(&mut session, check);
+        assert!(session.reports_changed_file(&file), "a later sample");
     }
 
     /// Items 11 and 12 of #383: the read of a trial pair writes to the one
