@@ -13,7 +13,7 @@ use studio_domain::protocol::{Command, Event};
 use super::files::Notice;
 use super::{Delivery, Outcome, Role, Route, Session, UiEffect, ending_text};
 use crate::compare::Status;
-use crate::metrics::{Effect, Input, Metrics};
+use crate::metrics::{Effect, Input, Measurement, Metrics};
 
 impl Session {
     /// The quality measurement of the comparison.
@@ -51,7 +51,8 @@ impl Session {
                     Status::Ready(session) => Some(session),
                     _ => None,
                 };
-                self.metrics.measure(session)
+                let since = self.changed_files.start();
+                self.metrics.measure(session, since)
             }
             Input::Stop => self.metrics.stop(),
             Input::Select(index) => {
@@ -122,7 +123,7 @@ impl Session {
             Status::Ready(session) => session.identity(),
             _ => None,
         };
-        let effects = self.metrics.sync(identity.as_ref());
+        let effects = self.metrics.sync(identity.as_ref(), &self.changed_files);
         self.run_metrics(effects);
     }
 
@@ -135,26 +136,37 @@ impl Session {
             return Outcome::nothing();
         }
         match delivery {
-            Delivery::Event(envelope) => {
-                let ended = matches!(envelope.body, Event::CompareMeasured { .. });
-                let effects = self.metrics.event(envelope.request_id, envelope.body);
-                self.run_metrics(effects);
-                if ended {
-                    // The journal keeps the last ended measurement.
-                    self.persist();
-                }
-            }
+            Delivery::Event(envelope) => self.metrics_event(envelope.request_id, envelope.body),
             Delivery::Ended(ending) => {
                 self.metrics_worker = None;
                 self.cleanup_metrics_partial();
                 self.metrics.interrupted(&ending_text(&ending));
+                Outcome {
+                    compare: self.metrics.take_dirty(),
+                    ..Outcome::nothing()
+                }
             }
-            _ => return Outcome::nothing(),
+            _ => Outcome::nothing(),
         }
-        Outcome {
-            compare: self.metrics.take_dirty(),
-            ..Outcome::nothing()
+    }
+
+    /// One answer of the process that measures. The end of the measurement
+    /// goes to the record of changed files.
+    pub(super) fn metrics_event(&mut self, request: u64, event: Event) -> Outcome {
+        let ended = matches!(event, Event::CompareMeasured { .. });
+        let active = self.metrics.measurement().is_some_and(Measurement::active);
+        let effects = self.metrics.event(request, event);
+        self.run_metrics(effects);
+        let mut outcome = Outcome::nothing();
+        if ended && active {
+            outcome = self.measurement_ended();
         }
+        if ended {
+            // The journal keeps the last ended measurement.
+            self.persist();
+        }
+        outcome.compare |= self.metrics.take_dirty();
+        outcome
     }
 
     pub(super) fn run_metrics(&mut self, effects: Vec<Effect>) {

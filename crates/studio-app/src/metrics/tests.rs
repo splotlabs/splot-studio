@@ -103,7 +103,7 @@ pub(crate) fn measured(compare: &Compare, rows: &[MetricRow], end: Option<Metric
 }
 
 fn started(metrics: &mut Metrics, compare: &Compare) -> u64 {
-    match metrics.measure(Some(session(compare))).as_slice() {
+    match metrics.measure(Some(session(compare)), 1).as_slice() {
         [Effect::Start(id, command)] => {
             let Command::CompareMeasure {
                 request,
@@ -141,7 +141,7 @@ fn a_y4m_measurement_sends_the_header_proof_from_side_a() {
     });
     let proof = *b"0123456789abcdefFEDCBA9876543210";
     pair.a.y4m_header_proof = Some(proof);
-    let effects = Metrics::default().measure(Some(&pair));
+    let effects = Metrics::default().measure(Some(&pair), 1);
     let [Effect::Start(_, command)] = effects.as_slice() else {
         unreachable!("Expected a measurement: {effects:?}");
     };
@@ -157,7 +157,7 @@ fn a_measurement_collects_its_rows_in_order() {
     let id = started(&mut metrics, &compare);
     assert!(metrics.needs_worker() && !metrics.can_export());
     // One process measures: a second request while it runs starts nothing.
-    assert_eq!(metrics.measure(Some(session(&compare))), []);
+    assert_eq!(metrics.measure(Some(session(&compare)), 1), []);
 
     let page = |first: u64, rows: Vec<MetricRow>| Event::CompareMetricRows { first, rows };
     assert_eq!(
@@ -277,13 +277,22 @@ fn a_changed_comparison_drops_the_measurement() {
     let mut metrics = measured(&compare, &rows, Some(MetricEnd::Cancelled));
     let id = metrics.measurement().map_or(0, |m| m.id);
     // The same session keeps it.
-    assert_eq!(metrics.sync(session(&compare).identity().as_ref()), []);
+    assert_eq!(
+        metrics.sync(
+            session(&compare).identity().as_ref(),
+            &ChangedFiles::default()
+        ),
+        []
+    );
     assert!(metrics.measurement().is_some());
 
     // Another alignment policy: the rows describe other pairs.
     compare.set_basis(studio_domain::compare::AlignmentBasis::AssumedOffset { offset: 1 });
     assert_eq!(
-        metrics.sync(session(&compare).identity().as_ref()),
+        metrics.sync(
+            session(&compare).identity().as_ref(),
+            &ChangedFiles::default()
+        ),
         [Effect::Stop]
     );
     assert!(metrics.measurement().is_none() && !metrics.needs_worker());
@@ -299,22 +308,28 @@ fn a_changed_comparison_drops_the_measurement() {
     };
     assert_eq!(metrics.event(id, late), []);
     assert!(metrics.measurement().is_none());
-    assert_eq!(metrics.sync(session(&compare).identity().as_ref()), []);
+    assert_eq!(
+        metrics.sync(
+            session(&compare).identity().as_ref(),
+            &ChangedFiles::default()
+        ),
+        []
+    );
 
     // A closed comparison takes the measurement with it, with no notice.
     let compare = compared((4, 8), (4, 8));
     let mut metrics = measured(&compare, &rows, None);
-    assert_eq!(metrics.sync(None), [Effect::Stop]);
+    assert_eq!(metrics.sync(None, &ChangedFiles::default()), [Effect::Stop]);
     assert!(metrics.measurement().is_none() && metrics.notice().is_none());
 }
 
 #[test]
 fn a_pair_that_cannot_be_measured_starts_nothing() {
     let mut metrics = Metrics::default();
-    assert_eq!(metrics.measure(None), []);
+    assert_eq!(metrics.measure(None, 1), []);
     // 8-bit against 10-bit: Studio applies no conversion.
     let deep = compared((4, 8), (4, 10));
-    assert_eq!(metrics.measure(Some(session(&deep))), []);
+    assert_eq!(metrics.measure(Some(session(&deep)), 1), []);
     assert!(metrics.measurement().is_none() && !metrics.needs_worker());
     assert!(!metrics.take_dirty());
 }
@@ -458,7 +473,7 @@ fn a_report_needs_an_ended_measurement_and_one_destination() {
     assert!(!running.needs_worker());
     // A new measurement can start.
     assert!(matches!(
-        metrics.measure(Some(session(&compare))).as_slice(),
+        metrics.measure(Some(session(&compare)), 1).as_slice(),
         [Effect::Start(..)]
     ));
 }
@@ -584,7 +599,10 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
     // Another identity: the measurement goes to the store. Nothing is shown.
     compare.set_basis(studio_domain::compare::AlignmentBasis::AssumedOffset { offset: 1 });
     let second = session(&compare).identity();
-    assert_eq!(metrics.sync(second.as_ref()), [Effect::Stop]);
+    assert_eq!(
+        metrics.sync(second.as_ref(), &ChangedFiles::default()),
+        [Effect::Stop]
+    );
     assert!(metrics.measurement().is_none() && metrics.saved().is_none());
     assert_eq!(metrics.earlier().len(), 1);
 
@@ -615,7 +633,10 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
     };
     compare.set_basis(basis);
     assert_eq!(session(&compare).identity(), first);
-    assert_eq!(metrics.sync(first.as_ref()), [Effect::Stop]);
+    assert_eq!(
+        metrics.sync(first.as_ref(), &ChangedFiles::default()),
+        [Effect::Stop]
+    );
     assert_eq!(metrics.saved(), kept.as_ref(), "the first values come back");
     assert!(
         metrics
@@ -625,9 +646,9 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
     assert_eq!(metrics.earlier().len(), 1);
     assert!(metrics.earlier()[0].applies_to(second.as_ref()));
     // The pair while it is read shows nothing and loses nothing.
-    assert_eq!(metrics.sync(None), []);
+    assert_eq!(metrics.sync(None, &ChangedFiles::default()), []);
     assert!(metrics.saved().is_none());
-    assert_eq!(metrics.sync(first.as_ref()), []);
+    assert_eq!(metrics.sync(first.as_ref(), &ChangedFiles::default()), []);
     assert_eq!(metrics.saved(), kept.as_ref());
 }
 
@@ -649,43 +670,55 @@ fn the_store_of_earlier_measurements_is_bounded() {
     assert_eq!(twice.earlier(), &all[..1]);
 }
 
-/// A changed file found by the picture views: the shown measurement does
-/// not apply at once. Its values come back only after the files are read
-/// again with the identity of that measurement.
+/// A file that the record of changed files reports: the shown measurement
+/// does not apply at once, for every policy of the pair. Its values come
+/// back only after a read that started after the report verified the file.
 #[test]
-fn a_changed_file_invalidates_the_measurement_at_once() {
-    let compare = compared((4, 8), (4, 8));
-    let identity = session(&compare).identity();
+fn a_changed_file_hides_the_measurement_until_a_later_read_verifies_it() {
+    let mut compare = compared((4, 8), (4, 8));
+    let identity = session(&compare)
+        .identity()
+        .unwrap_or_else(|| unreachable!());
     let rows = [0, 1, 2, 3].map(|n| row(n, [n, 0, 0]));
     let mut metrics = measured(&compare, &rows, Some(MetricEnd::Complete));
     let kept = metrics.saved().cloned();
-    assert_eq!(metrics.invalidate(identity.as_ref()), [Effect::Stop]);
+    let mut files = ChangedFiles::default();
+    let early = files.start();
+    files.observe(identity.b.input.path());
+    assert_eq!(metrics.sync(Some(&identity), &files), [Effect::Stop]);
     assert!(metrics.measurement().is_none() && metrics.saved().is_none());
     assert!(metrics.notice().is_some_and(|n| n.contains("changed")));
-    assert_eq!(metrics.invalidate(identity.as_ref()), []);
-    // The same session: nothing comes back.
-    assert_eq!(metrics.sync(identity.as_ref()), []);
+    assert_eq!(metrics.sync(Some(&identity), &files), []);
+    // Another policy of the same files, and back: nothing comes back.
+    compare.set_basis(studio_domain::compare::AlignmentBasis::AssumedOffset { offset: 1 });
+    assert_eq!(
+        metrics.sync(session(&compare).identity().as_ref(), &files),
+        []
+    );
+    assert_eq!(metrics.sync(Some(&identity), &files), []);
     assert!(metrics.saved().is_none());
-    // The pair is read again and has the same identity: the values come back.
-    assert_eq!(metrics.sync(None), []);
-    assert_eq!(metrics.sync(identity.as_ref()), []);
+    // A read that started before the report does not clear it.
+    files.verify_identity(&identity, early);
+    assert_eq!(metrics.sync(Some(&identity), &files), []);
+    assert!(metrics.saved().is_none());
+    let late = files.start();
+    files.verify_identity(&identity, late);
+    assert_eq!(metrics.sync(Some(&identity), &files), []);
     assert_eq!(metrics.saved(), kept.as_ref());
-    // A check that finds the files as they were read: the values come back
-    // with the same identity. A check of another identity changes nothing.
-    assert_eq!(metrics.invalidate(identity.as_ref()), [Effect::Stop]);
-    let identity = identity.unwrap_or_else(|| unreachable!());
-    let mut other = identity.clone();
-    other.codec_revision.push('0');
-    metrics.confirm(&other);
-    assert_eq!(metrics.sync(Some(&identity)), []);
-    assert!(metrics.saved().is_none());
-    metrics.confirm(&identity);
     assert_eq!(metrics.notice(), None);
-    assert_eq!(metrics.sync(Some(&identity)), []);
-    assert_eq!(metrics.saved(), kept.as_ref());
-    let identity = Some(identity);
-    // A running measurement stops.
-    let mut running = measured(&compare, &rows[..1], None);
-    assert_eq!(running.invalidate(identity.as_ref()), [Effect::Stop]);
+
+    // A running measurement verifies the files at its end. Only a report
+    // after its start stops it.
+    let mut files = ChangedFiles::default();
+    files.observe(identity.a.input.path());
+    let mut running = Metrics::default();
+    let since = files.start();
+    compare.set_basis(identity.basis);
+    let effects = running.measure(Some(session(&compare)), since);
+    assert!(matches!(effects.as_slice(), [Effect::Start(..)]));
+    assert_eq!(running.sync(Some(&identity), &files), []);
+    assert!(running.measurement().is_some_and(Measurement::active));
+    files.observe(identity.a.input.path());
+    assert_eq!(running.sync(Some(&identity), &files), [Effect::Stop]);
     assert!(running.measurement().is_none() && running.earlier().is_empty());
 }

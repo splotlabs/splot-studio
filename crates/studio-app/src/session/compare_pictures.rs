@@ -84,7 +84,9 @@ impl Session {
             _ => None,
         };
         let visible = self.state.workspace() == Workspace::Compare;
-        let effects = self.compare_pictures.sync(session, visible);
+        let effects = self
+            .compare_pictures
+            .sync(session, visible, &self.changed_files);
         let mut outcome = self.run_compare_pictures(effects);
         outcome.merge(self.sync_first_difference());
         outcome
@@ -95,7 +97,6 @@ impl Session {
             .compare_previewer
             .as_ref()
             .is_some_and(|(n, _)| *n == spawn);
-        let was_changed = self.compare_pictures.changed();
         let effects = match delivery {
             // The slot is emptied also for a process that was let go.
             Delivery::Pairs(slot) => match slot.take() {
@@ -164,24 +165,15 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_) => Vec::new(),
         };
+        self.picture_answer(effects)
+    }
+
+    /// Carries out what the picture area asked for after an answer of the
+    /// engine. A changed file that the answer found goes to the record.
+    pub(super) fn picture_answer(&mut self, effects: Vec<Effect>) -> Outcome {
         let mut outcome = self.run_compare_pictures(effects);
-        if self.compare_pictures.changed() {
-            if !was_changed {
-                // A check that read the files before this change cannot clear it.
-                self.compare.change_found();
-            }
-            outcome.merge(self.sync_first_difference());
-            // The measurement of a changed file is not valid from now on.
-            let identity = match self.compare.status() {
-                Status::Ready(session) => session.identity(),
-                _ => None,
-            };
-            let effects = self.metrics.invalidate(identity.as_ref());
-            if !effects.is_empty() {
-                self.run_metrics(effects);
-                self.persist();
-            }
-            outcome.compare |= self.metrics.take_dirty();
+        if let Some(identity) = self.compare_pictures.take_change_report() {
+            outcome.merge(self.files_changed(&identity));
         }
         outcome
     }

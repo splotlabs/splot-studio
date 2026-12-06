@@ -549,6 +549,19 @@ fn changed_in_analyze(
         session.first_difference().is_some()
     });
     assert_eq!(rig.session.first_difference(), Some(result));
+    // The Analyze document still shows the change that it found before the
+    // file was restored. The scan read the file after that report, so the
+    // syncs of the Analyze workspace keep the verified result.
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .is_some_and(studio_app::analysis::Document::source_changed)
+    );
+    assert_eq!(rig.session.first_difference(), Some(result));
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
+    assert_eq!(rig.session.first_difference(), Some(result));
 }
 
 /// Jumps to Analyze again after Back. The overlay mode is still set and the

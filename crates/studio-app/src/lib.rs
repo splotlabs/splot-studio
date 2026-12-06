@@ -31,6 +31,7 @@ pub mod activity;
 mod advanced;
 pub mod analysis;
 mod batch;
+mod changed_files;
 pub mod compare;
 mod controller;
 pub mod cpu;

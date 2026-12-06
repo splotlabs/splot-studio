@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! The one record of files that changed after Studio read them.
+//!
+//! Every report that a file is not the file that Studio read goes here: a
+//! picture view, a measurement or a scan that found a changed input, a
+//! Compare read that Studio refused for a digest of an accepted file, and
+//! an Analyze document of the file. Evidence that used a changed file does
+//! not apply, whatever its policy or operating point: scores, pictures,
+//! exports and first-difference results ask [`ChangedFiles::changed`].
+//!
+//! Only a read that verified a file again clears it: a Compare read or
+//! check, a complete measurement or a verified scan. Each observation and
+//! each start of a read takes the next tick of one clock. A read clears
+//! only the reports that came before it started, so a report during or
+//! after the read stays, and a report that a reader finds again later
+//! keeps the tick of its first observation.
+
+use studio_domain::analysis::SourceDigest;
+use studio_domain::compare::{EvidenceIdentity, InputIdentity};
+use studio_domain::job::WirePath;
+
+/// What Studio knows about one file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct File {
+    path: WirePath,
+    /// The tick of the last report that the file changed. `0` means none.
+    changed: u64,
+    /// The last digest that a reader found, with its tick.
+    digest: Option<(u64, SourceDigest)>,
+    /// The tick at which the last read that verified the file started.
+    verified: u64,
+}
+
+/// The record of changed files. The session owns the only one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ChangedFiles {
+    clock: u64,
+    files: Vec<File>,
+}
+
+impl ChangedFiles {
+    /// The tick of a read that starts now. Give it to [`Self::verify`]
+    /// when the read verified its files.
+    pub(crate) const fn start(&mut self) -> u64 {
+        self.clock += 1;
+        self.clock
+    }
+
+    fn file(&mut self, path: &WirePath) -> &mut File {
+        if let Some(at) = self.files.iter().position(|file| file.path == *path) {
+            return &mut self.files[at];
+        }
+        self.files.push(File {
+            path: path.clone(),
+            changed: 0,
+            digest: None,
+            verified: 0,
+        });
+        let last = self.files.len() - 1;
+        &mut self.files[last]
+    }
+
+    /// A reader found that the file at `path` is not the file that Studio read.
+    pub(crate) fn observe(&mut self, path: &WirePath) {
+        let tick = self.start();
+        self.file(path).changed = tick;
+    }
+
+    /// A reader read the file at `path` and found `digest`. Evidence with
+    /// another digest of the file does not apply until a later read
+    /// verifies the file.
+    pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest) {
+        let tick = self.start();
+        self.file(path).digest = Some((tick, digest));
+    }
+
+    /// A read that started at tick `since` verified the file at `path`.
+    /// Reports before that tick do not apply to the file now.
+    pub(crate) fn verify(&mut self, path: &WirePath, since: u64) {
+        let file = self.file(path);
+        file.verified = file.verified.max(since);
+    }
+
+    /// A read that started at tick `since` verified both files of `identity`.
+    pub(crate) fn verify_identity(&mut self, identity: &EvidenceIdentity, since: u64) {
+        for side in [&identity.a, &identity.b] {
+            self.verify(side.input.path(), since);
+        }
+    }
+
+    /// Whether a file of `identity` changed after the last read that
+    /// verified it. `since` is the tick of a read that runs now: a report
+    /// before it does not stop it. Ended evidence gives `0`.
+    pub(crate) fn changed(&self, identity: &EvidenceIdentity, since: u64) -> bool {
+        [&identity.a, &identity.b]
+            .into_iter()
+            .any(|side| self.side_changed(side, since))
+    }
+
+    fn side_changed(&self, side: &InputIdentity, since: u64) -> bool {
+        let Some(file) = self
+            .files
+            .iter()
+            .find(|file| file.path == *side.input.path())
+        else {
+            return false;
+        };
+        let after = file.verified.max(since);
+        file.changed > after
+            || file.digest.as_ref().is_some_and(|(tick, digest)| {
+                *tick > after && side.digest.as_ref().is_some_and(|read| read != digest)
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use studio_domain::compare::{AlignmentBasis, COMPARE_SCHEMA, DescribeInput};
+    use studio_domain::job::SourceFingerprint;
+    use studio_domain::layers::LayerDecodeSelection;
+    use studio_domain::preview::GrainPolicy;
+
+    use super::*;
+
+    fn digest(byte: &str) -> SourceDigest {
+        SourceDigest {
+            sha256: byte.repeat(32),
+            bytes: 100,
+        }
+    }
+
+    fn input(name: &str, sha: &str) -> InputIdentity {
+        InputIdentity {
+            input: DescribeInput::Stream {
+                path: path(name),
+                selection: LayerDecodeSelection::Default,
+            },
+            fingerprint: SourceFingerprint {
+                len: 100,
+                modified: Some((1, 0)),
+            },
+            digest: Some(digest(sha)),
+        }
+    }
+
+    fn path(name: &str) -> WirePath {
+        WirePath::Utf8(format!("/media/{name}"))
+    }
+
+    fn identity(grain: GrainPolicy) -> EvidenceIdentity {
+        EvidenceIdentity {
+            schema: COMPARE_SCHEMA,
+            codec_revision: "1234abcd".into(),
+            a: input("a.ivf", "aa"),
+            b: input("b.ivf", "bb"),
+            grain,
+            basis: AlignmentBasis::Timestamps,
+        }
+    }
+
+    #[test]
+    fn a_report_about_one_file_hides_all_evidence_that_used_it() {
+        let mut files = ChangedFiles::default();
+        let read = files.start();
+        files.verify_identity(&identity(GrainPolicy::Skip), read);
+        files.observe(&path("b.ivf"));
+        // The policy is not part of the file: both identities changed.
+        assert!(files.changed(&identity(GrainPolicy::Skip), 0));
+        assert!(files.changed(&identity(GrainPolicy::Apply), 0));
+        let mut other = identity(GrainPolicy::Skip);
+        other.b = input("c.ivf", "cc");
+        assert!(!files.changed(&other, 0));
+    }
+
+    #[test]
+    fn only_a_read_that_started_after_the_report_clears_it() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        let early = files.start();
+        files.observe(&path("a.ivf"));
+        // A read that started before the report cannot clear it.
+        files.verify_identity(&evidence, early);
+        assert!(files.changed(&evidence, 0));
+        let late = files.start();
+        files.verify_identity(&evidence, late);
+        assert!(!files.changed(&evidence, 0));
+        // A report after the read stays.
+        files.observe(&path("a.ivf"));
+        assert!(files.changed(&evidence, 0));
+        // An earlier read that ends after a later one changes nothing.
+        files.verify_identity(&evidence, early);
+        assert!(files.changed(&evidence, 0));
+    }
+
+    #[test]
+    fn a_running_read_is_stopped_only_by_a_report_after_its_start() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        files.observe(&path("a.ivf"));
+        let read = files.start();
+        assert!(files.changed(&evidence, 0));
+        assert!(!files.changed(&evidence, read));
+        files.observe(&path("b.ivf"));
+        assert!(files.changed(&evidence, read));
+    }
+
+    #[test]
+    fn a_digest_that_a_reader_found_counts_only_after_the_last_verification() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        // An old reading of another digest. A later read verified the file.
+        files.observe_digest(&path("a.ivf"), digest("ff"));
+        let read = files.start();
+        files.verify_identity(&evidence, read);
+        assert!(!files.changed(&evidence, 0));
+        // The same digest after the read is no change.
+        files.observe_digest(&path("a.ivf"), digest("aa"));
+        assert!(!files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), digest("ff"));
+        assert!(files.changed(&evidence, 0));
+        let again = files.start();
+        files.verify_identity(&evidence, again);
+        assert!(!files.changed(&evidence, 0));
+    }
+}

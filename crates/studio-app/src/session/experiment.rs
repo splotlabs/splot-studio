@@ -556,7 +556,7 @@ impl Session {
                 }
                 // Only a read of a shown session says this. A trial read has
                 // no picture views.
-                compare::Effect::Checked | compare::Effect::Changed => Ok(()),
+                compare::Effect::Verified { .. } | compare::Effect::Changed(_) => Ok(()),
             };
             if let Err(error) = sent {
                 self.end_measuring(Err(error), now);
@@ -567,7 +567,7 @@ impl Session {
             return;
         };
         let effects = match measuring.compare.status() {
-            Status::Ready(session) => match measuring.metrics.measure_with(session) {
+            Status::Ready(session) => match measuring.metrics.measure_with(session, 0) {
                 Ok(effects) => effects,
                 Err(refusal) => {
                     self.end_measuring(Err(refusal.to_string()), now);

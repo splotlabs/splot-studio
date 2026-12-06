@@ -32,6 +32,8 @@ use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position};
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 
+use crate::changed_files::ChangedFiles;
+
 /// The rows the table shows at one time.
 pub const TABLE_ROWS: usize = 8;
 
@@ -40,6 +42,10 @@ pub(crate) const STRUCTURAL_CHOICES: [Option<StructuralMetric>; 3] = [
     Some(StructuralMetric::SsimWang2004Gaussian11V1),
     Some(StructuralMetric::MsSsimWang2003Gaussian11V1),
 ];
+
+/// The notice when a file of the shown measurement changed after Studio read it.
+const CHANGED: &str = "A file changed after Studio read it. The measurement does not apply. \
+                       Compare the files again.";
 
 /// The most ended measurements of other pairs that Studio keeps. The oldest
 /// is dropped first.
@@ -117,9 +123,17 @@ pub struct Measurement {
     phase: Phase,
     /// The engine process lives: it measures, or it holds the rows for a report.
     held: bool,
+    /// The tick of the record of changed files when the measurement started.
+    since: u64,
 }
 
 impl Measurement {
+    /// The tick of the record of changed files when the measurement started.
+    #[must_use]
+    pub(crate) const fn since(&self) -> u64 {
+        self.since
+    }
+
     /// The engine process holds the rows. A report needs them.
     #[must_use]
     pub const fn held(&self) -> bool {
@@ -286,11 +300,6 @@ pub struct Metrics {
     /// Ended measurements of other identities, oldest first. Each identity
     /// is here once.
     earlier: Vec<SavedMetrics>,
-    /// The identity of a session whose files changed after they were read.
-    /// Its kept measurement is not shown until the session has another
-    /// identity (a read of the files again, or another pair), or until a
-    /// check finds the files as they were read.
-    changed: Option<EvidenceIdentity>,
     selected: Option<usize>,
     export: Option<Export>,
     /// The format of the report whose Save dialog is open.
@@ -438,11 +447,16 @@ impl Metrics {
         MetricRequest::of_with_structural(session, MetricRange::All, self.structural)
     }
 
-    /// Starts a measurement of all matched pairs of `session`.
-    pub(crate) fn measure(&mut self, session: Option<&ComparisonSession>) -> Vec<Effect> {
+    /// Starts a measurement of all matched pairs of `session`. `since` is
+    /// the tick of the record of changed files at its start.
+    pub(crate) fn measure(
+        &mut self,
+        session: Option<&ComparisonSession>,
+        since: u64,
+    ) -> Vec<Effect> {
         // The section shows why a pair cannot be measured.
         session
-            .and_then(|session| self.measure_with(session).ok())
+            .and_then(|session| self.measure_with(session, since).ok())
             .unwrap_or_default()
     }
 
@@ -450,6 +464,7 @@ impl Metrics {
     pub(crate) fn measure_with(
         &mut self,
         session: &ComparisonSession,
+        since: u64,
     ) -> Result<Vec<Effect>, MetricRefusal> {
         if self.measurement.as_ref().is_some_and(Measurement::active) {
             return Ok(Vec::new());
@@ -466,6 +481,7 @@ impl Metrics {
             rows: Vec::new(),
             phase: Phase::Running,
             held: true,
+            since,
         });
         Ok(vec![Effect::Start(
             id,
@@ -496,17 +512,28 @@ impl Metrics {
 
     /// Drops a measurement that `identity` does not own, and keeps its
     /// ended form. Shows the kept measurement of `identity`, when there is
-    /// one. `None` means that the comparison is not read.
-    pub(crate) fn sync(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
+    /// one. `None` means that the comparison is not read. A measurement of
+    /// a file that `files` records as changed does not apply: its ended
+    /// form stays kept and comes back after a read verifies the file.
+    pub(crate) fn sync(
+        &mut self,
+        identity: Option<&EvidenceIdentity>,
+        files: &ChangedFiles,
+    ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        if self.changed.as_ref() != identity {
-            self.changed = None;
-        }
+        let changed = |since| identity.is_some_and(|identity| files.changed(identity, since));
         let stale = self
             .measurement
             .as_ref()
             .is_some_and(|m| identity != Some(&m.request.identity));
-        if stale {
+        // A running measurement verifies the files at its end. Only a
+        // report after its start stops it.
+        let hidden = !stale
+            && self
+                .measurement
+                .as_ref()
+                .is_some_and(|m| changed(if m.active() { m.since } else { 0 }));
+        if stale || hidden {
             self.measurement = None;
             self.selected = None;
             // The session ends the export when it lets the process go.
@@ -514,13 +541,18 @@ impl Metrics {
             self.dirty = true;
             effects.push(Effect::Stop);
         }
-        if let Some(other) = self.saved.take_if(|saved| !saved.applies_to(identity)) {
+        let ended_changed = changed(0);
+        let mut hid_saved = false;
+        if let Some(other) = self
+            .saved
+            .take_if(|saved| !saved.applies_to(identity) || ended_changed)
+        {
+            hid_saved = other.applies_to(identity);
             self.keep(other);
             self.dirty = true;
         }
         let kept = identity
-            .filter(|_| self.saved.is_none() && self.measurement.is_none())
-            .filter(|identity| self.changed.as_ref() != Some(*identity))
+            .filter(|_| self.saved.is_none() && self.measurement.is_none() && !ended_changed)
             .and_then(|identity| {
                 self.earlier
                     .iter()
@@ -531,56 +563,19 @@ impl Metrics {
             self.saved = Some(self.earlier.remove(at));
             self.notice = None;
             self.dirty = true;
+        } else if hidden || hid_saved {
+            self.notice = Some(CHANGED.into());
         } else if stale {
             self.notice = identity.map(|_| {
                 "The comparison changed. The earlier measurement does not apply. Measure again."
                     .into()
             });
-        }
-        effects
-    }
-
-    /// A file of the comparison of `identity` changed after the engine read
-    /// it. The measurement of the shown pair does not apply to the files
-    /// now. Its ended form stays kept for its identity, and comes back
-    /// only after the files are read again with that identity.
-    pub(crate) fn invalidate(&mut self, identity: Option<&EvidenceIdentity>) -> Vec<Effect> {
-        if identity.is_none() {
-            return Vec::new();
-        }
-        // A kept measurement of `identity` does not come back either.
-        self.changed = identity.cloned();
-        if self.measurement.is_none() && self.saved.is_none() {
-            return Vec::new();
-        }
-        self.measurement = None;
-        if let Some(saved) = self.saved.take() {
-            self.keep(saved);
-        }
-        self.selected = None;
-        self.asking = None;
-        self.notice = Some(
-            "A file changed after Studio read it. The measurement does not apply. \
-             Compare the files again."
-                .into(),
-        );
-        self.dirty = true;
-        vec![Effect::Stop]
-    }
-
-    /// A check read the files of `identity` again and found them as they
-    /// were read. A change found before does not apply to them now, so the
-    /// kept measurement of `identity` can come back.
-    pub(crate) fn confirm(&mut self, identity: &EvidenceIdentity) {
-        if self
-            .changed
-            .take_if(|changed| changed == identity)
-            .is_some()
-        {
-            // The notice of the change asked for this check.
+        } else if !ended_changed && self.notice.as_deref() == Some(CHANGED) {
+            // The notice of the change asked for this read.
             self.notice = None;
             self.dirty = true;
         }
+        effects
     }
 
     /// Selects one measured row.
