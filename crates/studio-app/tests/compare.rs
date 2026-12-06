@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
+use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -227,7 +227,8 @@ impl Rig {
                     )
                 }) {
                     let picked = self.picks.pop_front();
-                    self.session.compare_picked(picked);
+                    self.session
+                        .compare_picked_for(self.session.compare_dialog_generation(), picked);
                 }
             }
             let inputs: Vec<PictureInput> = self.picture_inputs.borrow_mut().drain(..).collect();
@@ -1087,10 +1088,19 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
 
     // Two results, chosen one by one. Both keep the settings of their jobs.
     rig.picks.extend([first_ivf.clone(), second_ivf.clone()]);
+    // The accepted pair stays until the read of the new side A ends.
+    let accepted = rig.session.compare().saved();
     rig.inputs.borrow_mut().push(Input::Pick(Side::A));
-    rig.settle("side A", ANSWER_TIMEOUT, |_| true);
+    rig.settle("the read of side A starts", ANSWER_TIMEOUT, |_| true);
+    assert_eq!(rig.session.compare().saved(), accepted);
+    rig.compared("side A with the earlier side B");
+    assert_ne!(rig.session.compare().saved(), accepted);
     rig.inputs.borrow_mut().push(Input::Pick(Side::B));
     rig.compared("the result pair");
+    assert_eq!(
+        grain_description(&rig),
+        "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain."
+    );
     let session = rig.session().clone();
     assert_eq!(session.setup.common_source(), None);
     assert_eq!(session.setup.basis, AlignmentBasis::Timestamps);
@@ -1478,6 +1488,55 @@ fn focused(rig: &Rig, property: AccessibleStringProperty) -> Option<String> {
         .upgrade()
         .and_then(|item| item.accessible_string_property(property))
         .map(|text| text.to_string())
+}
+
+/// The accessible description of the film grain control, found with Tab.
+/// The focus is on an item inside the control that has the label.
+fn grain_description(rig: &Rig) -> String {
+    let window = WindowInner::from_pub(rig.window.window());
+    (0..80)
+        .find_map(|_| {
+            rig.press(Key::Tab);
+            let focus = window.focus_item.borrow().upgrade()?;
+            // An item comes after its parents in the item tree.
+            (0..=focus.index()).rev().find_map(|index| {
+                let at = ItemRc::new(focus.item_tree().clone(), index);
+                at.accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|label| label == "Apply film grain")
+                    .then(|| at.accessible_string_property(AccessibleStringProperty::Description))
+                    .flatten()
+                    .map(|text| text.to_string())
+            })
+        })
+        .unwrap_or_else(|| unreachable!("The film grain control must be available by keyboard."))
+}
+
+/// Review of #383: Read Row Again goes away when the row is read again.
+/// Its activation by keyboard must leave the focus on the picture of the
+/// row, not on a control that no longer exists.
+fn read_row_again_keeps_the_focus(rig: &mut Rig) {
+    rig.area().set_can_retry(true);
+    rig.frame();
+    let found = (0..80).any(|_| {
+        rig.press(Key::Tab);
+        focused_label(rig).as_deref() == Some("Read Row Again")
+    });
+    assert!(found, "Read Row Again must be available by keyboard");
+    rig.press(Key::Return);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Retry]), "{sent:?}");
+    // The view of the read row has no Read Row Again.
+    rig.area().set_can_retry(false);
+    rig.frame();
+    let focus = WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    assert!(focus.is_some(), "The focus must stay on a control.");
+    // The focus is on the picture area: Right steps one row.
+    rig.press(Key::RightArrow);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Step(1)]), "{sent:?}");
 }
 
 /// The accessible label of the control that has the keyboard focus.

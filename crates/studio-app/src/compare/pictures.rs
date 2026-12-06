@@ -30,7 +30,7 @@ use studio_domain::compare::{
     Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideRefusal,
     StreamInput,
 };
-use studio_domain::job::ChromaLayout;
+use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::preview::{
     GrainPolicy, PictureBox, PictureFailure, PictureHeader, PictureOrigin, PictureStage,
     PictureSurface, PictureTarget, PictureView, SamplePlane, SamplePoint,
@@ -189,6 +189,9 @@ pub enum Input {
     MoveSample(i64, i64),
     /// Forget the sample coordinate.
     ClearSample,
+    /// Read the pictures of the row again, after the engine could not
+    /// read one side.
+    Retry,
 }
 
 /// What the session must do for the model.
@@ -263,8 +266,11 @@ struct Values {
 enum SampleState {
     /// Not asked for yet.
     Wanted,
-    /// Asked for with this generation.
-    Sent(u64),
+    /// Not asked for yet, and only for the sides with a picture on screen:
+    /// the engine could not read the values of all sides of the row.
+    WantedVisible,
+    /// Asked for with this generation, for side A and side B when true.
+    Sent(u64, [bool; 2]),
     Read(Values),
     Failed(String),
 }
@@ -421,9 +427,9 @@ pub struct Pictures {
     running: bool,
     deaths: u32,
     broken: Option<String>,
-    /// The identity of a pair whose file the engine found changed. The
-    /// session gives the report to the record of changed files.
-    report: Option<EvidenceIdentity>,
+    /// The files of the request in which the engine found a changed file.
+    /// The session gives the report to the record of changed files.
+    report: Option<Vec<WirePath>>,
     dirty: bool,
 }
 
@@ -470,7 +476,7 @@ impl Pictures {
             || self
                 .sample
                 .as_ref()
-                .is_some_and(|sample| matches!(sample.state, SampleState::Sent(_)))
+                .is_some_and(|sample| matches!(sample.state, SampleState::Sent(..)))
     }
 
     pub(crate) fn released_for_update(&mut self) {
@@ -495,10 +501,18 @@ impl Pictures {
         self.plan.as_ref().is_some_and(|plan| plan.changed)
     }
 
-    /// The identity of the pair whose file the engine found changed since
-    /// the last call.
-    pub(crate) const fn take_change_report(&mut self) -> Option<EvidenceIdentity> {
+    /// The files of the request in which the engine found a changed file
+    /// since the last call. The engine does not say which file changed. A
+    /// request for one side names one file.
+    pub(crate) const fn take_change_report(&mut self) -> Option<Vec<WirePath>> {
         self.report.take()
+    }
+
+    /// The number of picture and sample requests that the area made, for
+    /// tests of what an input asks the engine for.
+    #[must_use]
+    pub const fn requests(&self) -> u64 {
+        self.next_generation - 1
     }
 
     /// Whether the window reported the size of the area.
@@ -747,7 +761,7 @@ impl Pictures {
     /// Marks a sample request in flight as not sent. Returns its generation.
     fn unsend_sample(&mut self) -> Option<u64> {
         let sample = self.sample.as_mut()?;
-        let SampleState::Sent(generation) = sample.state else {
+        let SampleState::Sent(generation, _) = sample.state else {
             return None;
         };
         sample.state = SampleState::Wanted;
@@ -815,16 +829,24 @@ impl Pictures {
         if self.shown.as_ref().is_none_or(|shown| shown.key != key) {
             return;
         }
-        let (Some(plan), Some(sample)) = (&self.plan, &self.sample) else {
+        let (Some(plan), Some(sample), Some(shown)) = (&self.plan, &self.sample, &self.shown)
+        else {
             return;
         };
-        if sample.state != SampleState::Wanted {
-            return;
-        }
+        let visible = match sample.state {
+            SampleState::Wanted => [true, true],
+            SampleState::WantedVisible => [shown.pictures.a.is_some(), shown.pictures.b.is_some()],
+            _ => return,
+        };
         let (point, grain, exact) = (sample.point, plan.grain, plan.exact);
         let Some([a, b]) = self.outputs(key.position) else {
             return;
         };
+        let (a, b) = (a.filter(|_| visible[0]), b.filter(|_| visible[1]));
+        let sides = [a.is_some(), b.is_some()];
+        if sides == [false, false] {
+            return;
+        }
         let generation = self.take_generation();
         out.push(Effect::Send(
             generation,
@@ -834,11 +856,11 @@ impl Pictures {
                 b,
                 grain,
                 point,
-                difference: exact && key.position.is_matched(),
+                difference: exact && sides == [true, true],
             },
         ));
         if let Some(sample) = &mut self.sample {
-            sample.state = SampleState::Sent(generation);
+            sample.state = SampleState::Sent(generation, sides);
         }
         self.running = true;
         self.dirty = true;
@@ -1296,6 +1318,15 @@ impl Pictures {
                     }
                 }
             }
+            Input::Retry => {
+                if self.can_retry() {
+                    self.shown = None;
+                    if let Some(sample) = &mut self.sample {
+                        sample.state = SampleState::Wanted;
+                    }
+                    self.dirty = true;
+                }
+            }
             Input::ClearSample => {
                 let stop = self.unsend_sample();
                 if self.sample.take().is_some() {
@@ -1310,6 +1341,22 @@ impl Pictures {
             }
         }
         self.pump()
+    }
+
+    /// Whether the row on screen is the selected row and the engine could
+    /// not read one of its sides. Only the user asks for it again: the
+    /// same request can fail the same way.
+    fn can_retry(&self) -> bool {
+        let want = self.want();
+        self.shown.as_ref().is_some_and(|shown| {
+            Some(&shown.key) == want.as_ref()
+                && shown
+                    .pictures
+                    .refused
+                    .iter()
+                    .flatten()
+                    .any(|refusal| refusal.code == PictureFailure::Unreadable)
+        })
     }
 
     /// The pictures of one row arrived.
@@ -1389,10 +1436,9 @@ impl Pictures {
                 {
                     return Err(WRONG);
                 }
-                // One zoom and one pan need one geometry on both sides.
-                if let (Some(a), Some(b), Some(shared)) =
-                    (&pictures.a, &pictures.b, self.shared_size())
-                {
+                // One zoom and one pan need one geometry on both sides. The
+                // one picture of a row with one side has the shared size too.
+                if let Some(shared) = self.shared_size() {
                     let geometry = |header: &PictureHeader| {
                         (
                             header.view,
@@ -1400,7 +1446,13 @@ impl Pictures {
                             (header.frame_width, header.frame_height),
                         )
                     };
-                    if geometry(&a.header) != geometry(&b.header) || geometry(&a.header).2 != shared
+                    let mut sides = [&pictures.a, &pictures.b]
+                        .into_iter()
+                        .flatten()
+                        .map(|picture| geometry(&picture.header));
+                    let first = sides.next();
+                    if first.is_some_and(|first| first.2 != shared)
+                        || sides.next().is_some_and(|second| Some(second) != first)
                     {
                         return Err("The pictures of the two sides do not have one geometry.");
                     }
@@ -1444,8 +1496,11 @@ impl Pictures {
         let (Some(position), Some(plan)) = (self.position(), &self.plan) else {
             return Vec::new();
         };
-        let Some(sample) = self.sample.as_mut().filter(|sample| {
-            sample.state == SampleState::Sent(generation) && sample.point == point
+        let Some((sample, sides)) = self.sample.as_mut().and_then(|sample| match sample.state {
+            SampleState::Sent(sent, sides) if sent == generation && sample.point == point => {
+                Some((sample, sides))
+            }
+            _ => None,
         }) else {
             return Vec::new();
         };
@@ -1454,13 +1509,14 @@ impl Pictures {
             (None, _) => true,
             (Some(_), None) => false,
         };
-        let wanted = plan.exact && position.is_matched();
+        let wanted = plan.exact && sides == [true, true];
         let subtracted = match (a, b) {
             (Some(a), Some(b)) if wanted => Some(i32::from(a) - i32::from(b)),
             _ => None,
         };
-        // The values are for the sides the row names, and the difference is theirs.
-        sample.state = if (a.is_some(), b.is_some()) == (position.a.is_some(), position.b.is_some())
+        // The values are for the sides that the request named, and the
+        // difference is theirs.
+        sample.state = if [a.is_some(), b.is_some()] == sides
             && in_depth(a, 0)
             && in_depth(b, 1)
             && difference == subtracted
@@ -1508,22 +1564,43 @@ impl Pictures {
         message: &str,
     ) -> Vec<Effect> {
         let changed = code == PictureFailure::SourceChanged;
+        // The sides that the failed request named.
+        let sides;
         if let Some((_, key)) = self.inflight.take_if(|(current, _)| *current == generation) {
+            sides = [key.position.a.is_some(), key.position.b.is_some()];
             self.shown = None;
             self.failed = Some((key, message.to_owned()));
-        } else if let Some(sample) = self
-            .sample
-            .as_mut()
-            .filter(|sample| sample.state == SampleState::Sent(generation))
+        } else if let Some((sample, sent)) =
+            self.sample.as_mut().and_then(|sample| match sample.state {
+                SampleState::Sent(sent, sides) if sent == generation => Some((sample, sides)),
+                _ => None,
+            })
         {
-            sample.state = SampleState::Failed(format!("Studio cannot read the sample. {message}"));
+            sides = sent;
+            // The engine cannot read a side that has no picture on screen.
+            // The side with a picture can still have values.
+            let visible = self.shown.as_ref().map_or([false, false], |shown| {
+                [shown.pictures.a.is_some(), shown.pictures.b.is_some()]
+            });
+            sample.state = if !changed && sent != visible && visible != [false, false] {
+                SampleState::WantedVisible
+            } else {
+                SampleState::Failed(format!("Studio cannot read the sample. {message}"))
+            };
         } else {
             return Vec::new();
         }
         if changed && let Some(plan) = &mut self.plan {
             // No picture of a changed file stays on screen.
             plan.changed = true;
-            self.report = Some(plan.identity.clone());
+            self.report = Some(
+                [&plan.identity.a, &plan.identity.b]
+                    .into_iter()
+                    .zip(sides)
+                    .filter(|(_, named)| *named)
+                    .map(|(side, _)| side.input.path().clone())
+                    .collect(),
+            );
             self.shown = None;
             self.sample = None;
         }

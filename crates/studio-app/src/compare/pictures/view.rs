@@ -120,6 +120,9 @@ pub struct PicturesView {
     pub marker: Option<(f32, f32)>,
     /// One sentence for screen readers: what is on screen.
     pub spoken: String,
+    /// The engine could not read one side of the row. The user can ask
+    /// for the row again.
+    pub can_retry: bool,
 }
 
 pub(super) const fn mode_label(mode: Mode) -> &'static str {
@@ -235,7 +238,7 @@ impl Pictures {
                 ],
                 false,
             ),
-            SampleState::Wanted | SampleState::Sent(_) => {
+            SampleState::Wanted | SampleState::WantedVisible | SampleState::Sent(..) => {
                 (vec![heading, "Studio reads the values.".into()], false)
             }
             SampleState::Read(values) => {
@@ -253,6 +256,9 @@ impl Pictures {
                         (Some(value), Some(ordinal)) => {
                             format!("{side} = {value}{}, output {ordinal}", depth(index))
                         }
+                        (None, Some(ordinal)) => {
+                            format!("{side}: no value. Studio cannot read output {ordinal}.")
+                        }
                         _ => format!("{side}: no picture in this row"),
                     });
                 }
@@ -260,6 +266,9 @@ impl Pictures {
                     Some(difference) => format!("A − B = {difference:+}"),
                     None if !values.position.is_matched() => {
                         "No difference: the row has one side.".into()
+                    }
+                    None if values.a.is_none() || values.b.is_none() => {
+                        "No difference: one side has no value.".into()
                     }
                     None => "No difference: the sample values cannot be compared.".into(),
                 });
@@ -331,20 +340,32 @@ impl Pictures {
         }
         match self.mode {
             Mode::SideBySide => (Arrangement::Two, [side(Side::A), side(Side::B)]),
-            // A wipe needs two pictures. A refused side shows its reason, and
-            // a row with one side shows that side.
+            // A wipe needs two pictures. A row with one picture shows that
+            // picture, with its own label and the reason of a refused side.
             Mode::Wipe if position.is_matched() && pictures.refused.iter().all(Option::is_none) => {
                 (Arrangement::Wipe, [side(Side::A), side(Side::B)])
             }
             Mode::Wipe => {
-                let present = if pictures.refused[0].is_some()
-                    || (position.a.is_some() && pictures.refused[1].is_none())
-                {
-                    Side::A
-                } else {
-                    Side::B
+                // Without a picture: a side that the row holds, a refused one first.
+                let a = match (&pictures.a, &pictures.b) {
+                    (Some(_), _) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => {
+                        position.a.is_some()
+                            && (pictures.refused[0].is_some() || position.b.is_none())
+                    }
                 };
-                (Arrangement::One, [side(present), Pane::default()])
+                let (present, other) = if a {
+                    (Side::A, Side::B)
+                } else {
+                    (Side::B, Side::A)
+                };
+                let mut pane = side(present);
+                if let (Some(_), Some(refusal)) = (&pane.pixels, &pictures.refused[other as usize])
+                {
+                    pane.label = format!("{}. {}", pane.label, refusal.message);
+                }
+                (Arrangement::One, [pane, Pane::default()])
             }
             Mode::Single | Mode::Difference => (
                 Arrangement::One,
@@ -406,6 +427,7 @@ impl Pictures {
             sample_lines,
             sample_problem,
             marker: self.marker(),
+            can_retry: self.can_retry(),
             ..PicturesView::default()
         };
         if let Some(sample) = &self.sample {

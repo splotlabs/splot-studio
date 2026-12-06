@@ -642,3 +642,168 @@ fn a_retry_that_verified_nothing_keeps_the_earlier_scores() {
     let _ = session.perform_compare(effects);
     assert_eq!(session.metrics.saved().cloned(), kept);
 }
+
+/// Item 13 of #383: a changed file hides the first-difference result and
+/// does not drop it. A read that verifies the same bytes gives it back with
+/// its text. Another comparison drops it.
+#[test]
+fn a_first_difference_that_a_changed_file_hid_comes_back_after_a_verifying_read() {
+    let scanned = || {
+        let mut session = session_with(imported_reference_pair());
+        let _ = session.find_first_difference();
+        let result = verified_scan(&session);
+        let _ = session.finish_difference(ScanEnd::Verified {
+            result: Box::new(result.clone()),
+        });
+        assert_eq!(session.first_difference(), Some(&result));
+        (session, result)
+    };
+    let (mut session, result) = scanned();
+    let said = session.difference_message().to_owned();
+    picture_finds_a_change(&mut session);
+    assert_eq!(session.first_difference(), None);
+    assert_eq!(session.investigation_snapshot().first_difference, None);
+    assert!(session.difference_message().starts_with("A file changed"));
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.first_difference(), Some(&result));
+    assert_eq!(session.difference_message(), said);
+
+    // Another policy is another comparison: the hidden result goes.
+    let (mut session, _) = scanned();
+    picture_finds_a_change(&mut session);
+    session.compare_input(Input::Grain(true), Instant::now());
+    session.compare_input(Input::Grain(false), Instant::now());
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.first_difference(), None);
+    assert_eq!(
+        session.difference_message(),
+        "The comparison changed. Scan again."
+    );
+}
+
+/// Item 15 of #383: a verified end of a scan that comes after the user
+/// stopped the scan still verified the files.
+#[test]
+fn a_verified_scan_end_after_a_stop_verifies_its_files() {
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    picture_finds_a_change(&mut session);
+    unavailable(&session, "the report");
+    let _ = session.find_first_difference();
+    let result = verified_scan(&session);
+    session.set_difference_state(
+        crate::jobs::State::Cancelling,
+        "Studio stops the scan.".into(),
+    );
+    let _ = session.finish_difference(ScanEnd::Verified {
+        result: Box::new(result),
+    });
+    assert_eq!(session.difference_message(), "The scan stopped.");
+    assert_eq!(session.first_difference(), None);
+    assert!(!session.compare_pictures.changed());
+    assert_eq!(session.metrics.saved().cloned(), kept);
+}
+
+/// Item 17 of #383 and its review: each Analyze read has the tick at which
+/// the session sent it. The engine can queue it, so other bytes that it
+/// found count as a change at its end, also against a read that verified
+/// the files while it waited.
+#[test]
+fn an_analyze_read_counts_over_the_whole_time_of_its_read() {
+    let other_digest = |document| {
+        let mut summary = crate::analysis::tests::summary(4);
+        summary.fingerprint.len = 600;
+        summary.digest = Some(Box::new(SourceDigest {
+            sha256: "ff".repeat(32),
+            bytes: 600,
+        }));
+        Event::AnalysisOpened { document, summary }
+    };
+
+    // The session takes the tick when it sends the read to the engine.
+    let mut session = session_with(imported_reference_pair());
+    let effects = session
+        .analysis
+        .input(AnalysisInput::Open(vec![PathBuf::from("/media/old.obu")]));
+    let before = session.changed_files.start();
+    session.send_inspect(effects);
+    let [(_, tick)] = session.analyze_reads[..] else {
+        unreachable!("{:?}", session.analyze_reads);
+    };
+    assert_eq!(tick, before + 1);
+
+    // A read that the engine queued before the import that verified the
+    // files, and that read the file after a change: it ends with other bytes.
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    let started = session.changed_files.start();
+    session.analyze_reads.push((document, started));
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    analyze_answer(&mut session, request, other_digest(document));
+    assert_eq!(session.analyze_reads, [(document, started)]);
+    unavailable(&session, "a queued read with other bytes");
+
+    // A read that started after the last read that verified the files.
+    let mut session = session_with(imported_reference_pair());
+    let _ = measure_to_the_end(&mut session, 5);
+    let (request, document) = open_in_analyze(&mut session);
+    let started = session.changed_files.start();
+    session.analyze_reads.push((document, started));
+    analyze_answer(&mut session, request, other_digest(document));
+    unavailable(&session, "a later read");
+}
+
+/// Item 14 of #383: the session gives a new key of the record of changed
+/// files to the file system on a file thread. The answer comes back as a
+/// delivery, and a report under a symbolic link is then a report about the
+/// file that the link names.
+#[cfg(unix)]
+#[test]
+fn the_session_resolves_a_new_key_of_the_record_away_from_the_window() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+
+    let scratch = crate::testing::Scratch::new("session-file-keys");
+    let real = scratch.0.join("a.ivf");
+    std::fs::write(&real, b"stream").unwrap_or_else(|e| unreachable!("{e}"));
+    let link = scratch.0.join("link.ivf");
+    std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| unreachable!("{e}"));
+    let (sender, posted) = channel();
+    let sender = Mutex::new(sender);
+    let mut session = Session::new(
+        AppState::default(),
+        Err("No engine in this test.".into()),
+        Arc::new(move |route, delivery| {
+            if let Ok(sender) = sender.lock() {
+                let _ = sender.send((route, delivery));
+            }
+        }),
+        None,
+    );
+    // A read found the bytes of the file under its own spelling: no report.
+    session.changed_files.observe_digest(
+        &WirePath::from_path(&real),
+        SourceDigest {
+            sha256: "aa".repeat(32),
+            bytes: 6,
+        },
+        0,
+    );
+    session.changed_files.observe(&WirePath::from_path(&link));
+    let _ = session.sync_written_evidence();
+    let (route, delivery) = posted
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|e| unreachable!("The file thread did not answer. {e}"));
+    assert!(session.reports_changed_file(&link));
+    assert!(!session.reports_changed_file(&real), "before the answer");
+    let _ = session.deliver(route, delivery, Instant::now());
+    assert!(session.reports_changed_file(&real));
+    assert!(session.reports_changed_file(&link));
+}

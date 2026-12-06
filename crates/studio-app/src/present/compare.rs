@@ -912,14 +912,29 @@ pub fn progress(progress: ReadProgress) -> String {
 #[cfg(test)]
 mod tests;
 
+/// The notice of a side B that waits for a side A while the accepted pair
+/// stays. A read of the new pair says what it reads: before it, the pick
+/// shows only here.
+fn pending_b(compare: &Compare) -> Option<String> {
+    let input = compare
+        .pending_b()
+        .filter(|_| compare.running().is_none())?;
+    Some(format!(
+        "You chose {} for side B. Choose an AV2 file or import a reference for side A. \
+         This comparison stays until Studio reads the new files.",
+        name_text(&input.path)
+    ))
+}
+
 /// The text of the whole workspace.
 #[must_use]
 pub fn view(compare: &Compare) -> View {
     let running = compare.running();
+    let pending = pending_b(compare);
     let mut view = View {
         state: State::Empty,
         message: String::new(),
-        notice: [compare.outcome(), compare.notice()]
+        notice: [compare.outcome(), compare.notice(), pending.as_deref()]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()

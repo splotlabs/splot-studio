@@ -39,6 +39,13 @@ pub(super) enum Next {
     Ignore,
 }
 
+impl Request {
+    /// Whether the source is not the file that the job was submitted for.
+    fn source_changed(&self) -> bool {
+        self.source.fingerprint != self.job.fingerprint
+    }
+}
+
 impl Preflight {
     pub(super) const fn new(id: u64, request: Request) -> Self {
         Self {
@@ -103,7 +110,7 @@ impl Preflight {
         let Some(identity) = &self.request.job.identity else {
             return failure("The engine does not report an encoder option schema.");
         };
-        if self.request.source.fingerprint != self.request.job.fingerprint
+        if self.request.source_changed()
             || self.request.source.video_stream != self.request.job.video_stream
         {
             return failure("The source changed after submission. Add the source again.");
@@ -145,6 +152,9 @@ impl Session {
         let started = source
             .ok_or_else(|| "The submitted source has no probe result.".to_owned())
             .and_then(|source| {
+                if source.fingerprint != job.fingerprint {
+                    self.changed_files.observe(&job.source);
+                }
                 if source.fingerprint != job.fingerprint || source.video_stream != job.video_stream
                 {
                     return Err("The source changed after submission. Add the source again.".into());
@@ -257,6 +267,9 @@ impl Session {
         let mut outcome = Outcome::nothing();
         while let Some(request) = self.preflight_queue.pop_front() {
             let preflight = Preflight::new(id, request);
+            if preflight.request.source_changed() {
+                self.changed_files.observe(&preflight.request.job.source);
+            }
             let next = if self
                 .prepared
                 .as_ref()
@@ -456,5 +469,62 @@ mod tests {
         assert_eq!(matching_page(&expected, 0, 0, 1, &expected[..1]), None);
         assert_eq!(matching_page(&expected, 0, 0, 2, &expected[1..]), None);
         assert_eq!(matching_page(&expected, 0, 0, 2, &[]), None);
+    }
+
+    /// Item 11 of #383: a queued job whose source is not the file of its
+    /// submission is a report to the record of changed files.
+    #[test]
+    fn a_queued_job_with_a_changed_source_is_a_report() {
+        use studio_domain::job::{
+            ChromaLayout, Omissions, Rational, SourceColor, SourceFingerprint, SourceReader,
+        };
+
+        use crate::state::AppState;
+        use crate::testing::Scratch;
+
+        let scratch = Scratch::new("preflight-changed");
+        let job = crate::experiment::tests::sample(&scratch.0).trials[0]
+            .job
+            .clone();
+        let facts = |fingerprint| SourceFacts {
+            reader: SourceReader::Y4m,
+            fingerprint,
+            video_stream: job.video_stream,
+            video_tracks: Vec::new(),
+            omissions: Omissions::default(),
+            width: 64,
+            height: 64,
+            frame_rate: Rational { num: 30, den: 1 },
+            pixel_aspect: None,
+            color: SourceColor::default(),
+            bit_depth: 8,
+            chroma: ChromaLayout::Yuv420,
+            frame_count: None,
+            disclosures: Vec::new(),
+        };
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        let request = |source| Request {
+            item: None,
+            job: job.clone(),
+            source,
+        };
+        session
+            .preflight_queue
+            .push_back(request(facts(job.fingerprint)));
+        let _ = session.continue_preflight(7, Instant::now());
+        assert!(!session.changed_files.reported(&job.source));
+
+        let other = SourceFingerprint {
+            len: job.fingerprint.len + 1,
+            ..job.fingerprint
+        };
+        session.preflight_queue.push_back(request(facts(other)));
+        let _ = session.continue_preflight(7, Instant::now());
+        assert!(session.changed_files.reported(&job.source));
     }
 }

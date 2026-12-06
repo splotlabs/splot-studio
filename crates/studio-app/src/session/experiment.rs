@@ -545,18 +545,34 @@ impl Session {
     fn run_trial_read(&mut self, effects: Vec<compare::Effect>, now: Instant) {
         for effect in effects {
             let sent = match effect {
-                compare::Effect::Read(requests) => self.spawn_lab().and_then(|()| {
-                    requests.into_iter().try_for_each(|(id, input)| {
-                        self.send_lab(id, Command::CompareDescribe { input })
+                compare::Effect::Read(requests) => {
+                    let ticket = self.changed_files.start();
+                    if let Some(measuring) = &mut self.lab.measuring {
+                        measuring.compare.read_started(ticket);
+                    }
+                    self.spawn_lab().and_then(|()| {
+                        requests.into_iter().try_for_each(|(id, input)| {
+                            self.send_lab(id, Command::CompareDescribe { input })
+                        })
                     })
-                }),
+                }
                 compare::Effect::Stop => {
                     self.lab_worker = None;
                     Ok(())
                 }
-                // Only a read of a shown session says this. A trial read has
-                // no picture views.
-                compare::Effect::Verified { .. } | compare::Effect::Changed(_) => Ok(()),
+                // A trial read writes to the one record, as a Compare read does.
+                compare::Effect::Verified { inputs, since } => {
+                    for input in &inputs {
+                        self.changed_files.verify(input, since);
+                    }
+                    Ok(())
+                }
+                compare::Effect::Changed(files) => {
+                    for file in &files {
+                        self.changed_files.observe(file);
+                    }
+                    Ok(())
+                }
             };
             if let Err(error) = sent {
                 self.end_measuring(Err(error), now);
@@ -613,6 +629,11 @@ impl Session {
             return;
         };
         self.lab_worker = None;
+        // The scores of a file that changed are not the scores of the trial.
+        let changed = measuring
+            .metrics
+            .measurement()
+            .is_some_and(|m| super::evidence::measurement_end(&mut self.changed_files, m));
         if let Some(trial) = self
             .lab
             .experiment
@@ -620,6 +641,13 @@ impl Session {
             .and_then(|e| e.trials.get_mut(measuring.trial))
         {
             match result {
+                Ok(()) if changed => {
+                    trial.unmeasured = Some(
+                        "A file of the trial changed after Studio read it. Studio did not \
+                         record the scores."
+                            .into(),
+                    );
+                }
                 Ok(()) => {
                     trial.metrics = measuring.metrics.saved().cloned();
                     trial.lowest = measuring
@@ -762,11 +790,17 @@ impl Session {
             return Outcome::nothing();
         };
         let changed = found != Some(experiment.source.fingerprint);
+        let experiment_source = experiment.source.path.clone();
         if check != self.lab.source_check || changed == self.lab.source_changed {
             return Outcome::nothing();
         }
         self.lab.source_changed = changed;
         self.lab.dirty = true;
+        if changed {
+            // The record hides the Compare evidence of the file until a read
+            // verifies it again.
+            self.changed_files.observe(&experiment_source);
+        }
         Outcome {
             experiment: self.lab.take_dirty(),
             ..Outcome::nothing()
@@ -1064,11 +1098,21 @@ mod tests {
             None,
         );
         session.lab.experiment = Some(experiment.clone());
-        let answer = |session: &mut Session| {
+        // The next answer of a source check. The record of changed files
+        // also asks the file system about its keys: those answers apply here.
+        let next = |session: &mut Session| loop {
             let (route, delivery) = checks
                 .recv_timeout(Duration::from_secs(30))
                 .unwrap_or_else(|e| unreachable!("{e}"));
+            if matches!(route, Route::ChangedFileKeys) {
+                let _ = session.deliver(route, delivery, Instant::now());
+                continue;
+            }
             assert!(matches!(route, Route::ExperimentSource(_)), "{route:?}");
+            break (route, delivery);
+        };
+        let answer = |session: &mut Session| {
+            let (route, delivery) = next(session);
             session.deliver(route, delivery, Instant::now())
         };
         let show = |session: &mut Session| {
@@ -1084,9 +1128,12 @@ mod tests {
         // Another file at the source path: the mark, and the results stay.
         std::fs::write(&source, b"another source").unwrap_or_else(|e| unreachable!("{e}"));
         show(&mut session);
+        assert!(!session.reports_changed_file(&source));
         assert!(answer(&mut session).experiment);
         assert!(session.experiment().source_changed());
         assert_eq!(session.experiment().experiment(), Some(&experiment));
+        // Item 11 of #383: the check is a report to the record of changed files.
+        assert!(session.reports_changed_file(&source));
 
         // An older answer does not apply. The original file is back for
         // check 1, then the file goes before check 2.
@@ -1095,9 +1142,7 @@ mod tests {
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment.clone());
         show(&mut session);
-        let older = checks
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let older = next(&mut session);
         std::fs::remove_file(&source).unwrap_or_else(|e| unreachable!("{e}"));
         show(&mut session);
         assert!(!session.deliver(older.0, older.1, Instant::now()).experiment);
@@ -1126,6 +1171,80 @@ mod tests {
         let _ = session.deliver(Route::Job(7), Delivery::Event(envelope), Instant::now());
         assert!(answer(&mut session).experiment);
         assert!(!session.experiment().source_changed());
+    }
+
+    /// Items 11 and 12 of #383: the read of a trial pair writes to the one
+    /// record of changed files, and the scores of a trial ask it.
+    #[test]
+    fn a_trial_read_writes_to_the_record_and_its_scores_ask_it() {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::Effect;
+        use crate::compare::tests::imported_reference_pair;
+        use crate::experiment::Measuring;
+        use crate::metrics::tests::{measured, row};
+
+        let scratch = Scratch::new("experiment-record");
+        let pair = imported_reference_pair();
+        let Status::Ready(ready) = pair.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = ready.identity().unwrap_or_else(|| unreachable!());
+        let file = identity.b.input.path().clone();
+        let rows: Vec<_> = (0..5).map(|n| row(n, [n, 0, 0])).collect();
+        let measuring = || Measuring {
+            trial: 0,
+            compare: imported_reference_pair(),
+            metrics: measured(&pair, &rows, Some(MetricEnd::Complete)),
+        };
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        experiment.trials[0].metrics = None;
+        let lab = || {
+            let mut session = session(Some(experiment.clone()));
+            session.lab.measuring = Some(measuring());
+            session
+        };
+        let trial = |session: &Session| {
+            session
+                .experiment()
+                .experiment()
+                .unwrap_or_else(|| unreachable!())
+                .trials[0]
+                .clone()
+        };
+        let now = Instant::now();
+
+        // The read finds a changed file, then a later read verifies the files.
+        let mut session = lab();
+        session.run_trial_read(vec![Effect::Changed(vec![file.clone()])], now);
+        assert!(session.changed_files.changed(&identity, 0));
+        session.lab.measuring = Some(measuring());
+        let since = session.changed_files.start();
+        let inputs = vec![identity.a.clone(), identity.b.clone()];
+        session.run_trial_read(vec![Effect::Verified { inputs, since }], now);
+        assert!(!session.changed_files.changed(&identity, 0));
+
+        // A report after the start of the measurement: no scores.
+        let mut session = lab();
+        let _ = (session.changed_files.start(), session.changed_files.start());
+        session.changed_files.observe(&file);
+        session.end_measuring(Ok(()), now);
+        let changed = trial(&session);
+        assert!(changed.metrics.is_none());
+        assert!(
+            changed
+                .unmeasured
+                .as_deref()
+                .is_some_and(|why| why.starts_with("A file of the trial changed")),
+            "{:?}",
+            changed.unmeasured
+        );
+
+        // Without a report the scores are recorded.
+        let mut session = lab();
+        session.end_measuring(Ok(()), now);
+        let recorded = trial(&session);
+        assert!(recorded.metrics.is_some() && recorded.unmeasured.is_none());
     }
 
     #[test]

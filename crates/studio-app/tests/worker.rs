@@ -143,6 +143,7 @@ fn event(rx: &Receiver<Delivery>, id: u64, timeout: Duration) -> Event {
         | Delivery::Related(_)
         | Delivery::JournalSaved(_)
         | Delivery::Fingerprint(_)
+        | Delivery::FileKeys(_)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
         | Delivery::PartialCleaned { .. }
@@ -167,6 +168,7 @@ fn expect_clean_end(rx: &Receiver<Delivery>) -> Ending {
         | Delivery::Related(_)
         | Delivery::JournalSaved(_)
         | Delivery::Fingerprint(_)
+        | Delivery::FileKeys(_)
         | Delivery::FreeSpace(_)
         | Delivery::Destinations(_)
         | Delivery::PartialCleaned { .. }
@@ -587,6 +589,7 @@ fn shutdown_mid_job_stops_and_reaps_the_worker() {
                 | Delivery::Related(_)
                 | Delivery::JournalSaved(_)
                 | Delivery::Fingerprint(_)
+                | Delivery::FileKeys(_)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
                 | Delivery::PartialCleaned { .. }
@@ -634,6 +637,7 @@ fn a_killed_worker_ends_without_a_terminal_event() {
                 | Delivery::Related(_)
                 | Delivery::JournalSaved(_)
                 | Delivery::Fingerprint(_)
+                | Delivery::FileKeys(_)
                 | Delivery::FreeSpace(_)
                 | Delivery::Destinations(_)
                 | Delivery::PartialCleaned { .. }

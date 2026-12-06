@@ -19,7 +19,10 @@ fn open_pair(rig: &mut Rig, a: &Path, b: &Path) {
         rig.inputs
             .borrow_mut()
             .push(Sent::Compare(CompareInput::Pick(side)));
-        rig.settle("the comparison input", ANSWER_TIMEOUT, |_| true);
+        // A new side A over an accepted pair is read before side B can change.
+        rig.settle("the comparison input", ANSWER_TIMEOUT, |s| {
+            s.compare().running().is_none()
+        });
     }
     rig.compared("the structural metric pair");
     assert!(matches!(rig.session.compare().status(), Status::Ready(_)));

@@ -792,7 +792,11 @@ fn a_changed_file_removes_every_picture() {
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
     // The area reports the change once, for the record of changed files.
     let identity = session.identity().unwrap_or_else(|| unreachable!());
-    assert_eq!(pictures.take_change_report().as_ref(), Some(&identity));
+    let both = vec![
+        identity.a.input.path().clone(),
+        identity.b.input.path().clone(),
+    ];
+    assert_eq!(pictures.take_change_report(), Some(both));
     assert_eq!(pictures.take_change_report(), None);
     let mut files = ChangedFiles::default();
     files.observe(identity.b.input.path());
@@ -1308,7 +1312,8 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
     assert!(two.panes[0].pixels.is_none() && two.panes[1].pixels.is_some());
     assert_eq!(two.panes[0].label, REASON);
 
-    // A wipe needs both pictures: it shows the reason and no picture.
+    // A wipe needs both pictures. With one, it shows that picture with
+    // its own label, and the reason for the other side.
     let effects = pictures.input(mode(Mode::Wipe, &pictures));
     pictures.pictures(without_side_a(&asked(&effects)));
     let wipe = view(&pictures);
@@ -1316,8 +1321,9 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
         (wipe.stage, wipe.arrangement),
         (Stage::Picture, Arrangement::One)
     );
-    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
-    assert_eq!(wipe.panes[0].label, REASON);
+    assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
+    assert_eq!(wipe.panes[0].label, format!("Side B · output 0. {REASON}"));
+    assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
 
     // A difference needs both sides. An answer with a refusal is not one,
     // and the engine refuses the whole row.
@@ -1403,4 +1409,214 @@ fn the_sample_marker_waits_for_the_picture_of_its_row() {
     assert_eq!(view(&pictures).marker, None);
     show(&mut pictures, &effects);
     assert!(view(&pictures).marker.is_some());
+}
+
+/// The answer to `asked` when the engine cannot read side A.
+fn unreadable_side_a(asked: &Asked) -> PairPictures {
+    let mut pictures = without_side_a(asked);
+    pictures.refused[0] = Some(SideRefusal {
+        code: PictureFailure::Unreadable,
+        message: "Side A: the read failed.".into(),
+    });
+    pictures
+}
+
+/// Item 4 of #383: a row with one side that the engine could not read is
+/// settled. Only the user asks for it again.
+#[test]
+fn the_user_can_read_a_partial_row_again_after_an_unreadable_side() {
+    let (mut pictures, effects) = shown(&alike(0));
+    let first = asked(&effects);
+    // A side that the engine does not support reads the same way again.
+    pictures.pictures(without_side_a(&first));
+    assert!(!view(&pictures).can_retry);
+    assert!(sends_nothing(&pictures.input(Input::Retry)));
+
+    let request = asked(&pictures.input(Input::Step(1)));
+    pictures.pictures(unreadable_side_a(&request));
+    let partial = view(&pictures);
+    assert_eq!(partial.stage, Stage::Picture);
+    assert!(partial.can_retry);
+    // No other input asks for the settled row again.
+    assert!(sends_nothing(&pictures.input(Input::Show(Side::A))));
+
+    let again = asked(&pictures.input(Input::Retry));
+    assert!(again.generation > request.generation);
+    assert_eq!((again.a, again.b), (Some(1), Some(1)));
+    assert_eq!(view(&pictures).stage, Stage::Loading);
+    pictures.pictures(answer(&again, FRAME));
+    let full = view(&pictures);
+    assert_eq!(full.stage, Stage::Picture);
+    assert!(!full.can_retry);
+    assert!(sends_nothing(&pictures.input(Input::Retry)));
+}
+
+/// Item 5 of #383: the one picture of a row with one side has the frame
+/// size that both sides share.
+#[test]
+fn the_picture_of_a_row_with_one_side_has_the_shared_frame_size() {
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    let request = asked(&pictures.input(Input::Seek(4)));
+    assert_eq!((request.a, request.b), (None, Some(4)));
+    pictures.pictures(answer(&request, (32, 24)));
+    let wrong = view(&pictures);
+    assert_eq!(wrong.stage, Stage::Unavailable);
+    assert!(wrong.message.contains("one geometry"), "{}", wrong.message);
+    assert_eq!(pictures.picture_bytes(), 0);
+
+    // A row with a refused side follows the same rule.
+    let request = asked(&pictures.input(Input::Seek(1)));
+    let mut partial = without_side_a(&request);
+    if let Some(b) = &mut partial.b {
+        b.header.frame_width = 32;
+        b.header.frame_height = 24;
+    }
+    pictures.pictures(partial);
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+
+    let request = asked(&pictures.input(Input::Seek(4)));
+    pictures.pictures(answer(&request, FRAME));
+    assert_eq!(view(&pictures).stage, Stage::Picture);
+}
+
+/// Item 7 of #383: when the engine cannot read the values of all sides of
+/// a partial row, Studio reads the values of the side with a picture.
+#[test]
+fn a_partial_row_reads_the_sample_of_the_side_with_a_picture() {
+    let (mut pictures, effects) = shown(&alike(0));
+    pictures.pictures(unreadable_side_a(&asked(&effects)));
+    let (generation, sides, point, difference) =
+        sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    assert_eq!((sides, difference), ([Some(0), Some(0)], true));
+
+    let effects = pictures.unavailable(
+        generation,
+        PictureFailure::Unreadable,
+        "Side A: the read failed.",
+    );
+    let (visible, sides, again, difference) = sample_asked(&effects);
+    assert_eq!((sides, again, difference), ([None, Some(0)], point, false));
+    assert!(!view(&pictures).sample_problem);
+    // An answer with a value of the side that the request did not name is wrong.
+    pictures.sample_answer(visible, point, Some(1), Some(77), None);
+    assert!(view(&pictures).sample_problem);
+
+    let (visible, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    let effects = pictures.unavailable(visible, PictureFailure::Unreadable, "Side A: again.");
+    let (visible, sides, ..) = sample_asked(&effects);
+    assert_eq!(sides, [None, Some(0)]);
+    pictures.sample_answer(visible, point, None, Some(77), None);
+    let read = view(&pictures);
+    assert!(!read.sample_problem);
+    assert_eq!(
+        read.sample_lines,
+        [
+            "Y luma (3, 2)",
+            "A: no value. Studio cannot read output 0.",
+            "B = 77 (10 bits), output 0",
+            "No difference: one side has no value.",
+        ]
+    );
+
+    // The side with a picture can fail too. Studio does not ask again.
+    let (generation, ..) = sample_asked(&pictures.input(Input::MoveSample(1, 0)));
+    let (visible, ..) = sample_asked(&pictures.unavailable(
+        generation,
+        PictureFailure::Unreadable,
+        "Side A: the read failed.",
+    ));
+    let effects = pictures.unavailable(visible, PictureFailure::Unreadable, "Side B: bad.");
+    assert!(sends_nothing(&effects), "{effects:?}");
+    let failed = view(&pictures);
+    assert!(failed.sample_problem);
+    assert_eq!(
+        failed.sample_lines,
+        ["Studio cannot read the sample. Side B: bad."]
+    );
+}
+
+/// Item 16 of #383: a changed file in a request for one side is a report
+/// about the file of that side only.
+#[test]
+fn a_changed_file_report_names_the_sides_of_the_failed_request() {
+    let session = alike(0);
+    let identity = session.identity().unwrap_or_else(|| unreachable!());
+    let (a, b) = (
+        identity.a.input.path().clone(),
+        identity.b.input.path().clone(),
+    );
+
+    // A row with side B only.
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let request = asked(&pictures.input(Input::Seek(4)));
+    assert_eq!((request.a, request.b), (None, Some(4)));
+    pictures.unavailable(
+        request.generation,
+        PictureFailure::SourceChanged,
+        "Changed.",
+    );
+    assert_eq!(pictures.take_change_report(), Some(vec![b.clone()]));
+    assert!(pictures.changed());
+
+    // A sample request of a matched row names both sides.
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let (generation, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    pictures.unavailable(generation, PictureFailure::SourceChanged, "Changed.");
+    assert_eq!(pictures.take_change_report(), Some(vec![a, b.clone()]));
+
+    // A sample request for the side with a picture names that side.
+    let (mut pictures, effects) = shown(&session);
+    pictures.pictures(unreadable_side_a(&asked(&effects)));
+    let (generation, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
+    let (visible, ..) = sample_asked(&pictures.unavailable(
+        generation,
+        PictureFailure::Unreadable,
+        "Side A: the read failed.",
+    ));
+    pictures.unavailable(visible, PictureFailure::SourceChanged, "Changed.");
+    assert_eq!(pictures.take_change_report(), Some(vec![b]));
+}
+
+/// Review of #383: a wipe of a row with side B only, when the engine
+/// refused side B, names side B and its reason. Side A is not in the row.
+#[test]
+fn a_wipe_of_a_row_with_a_refused_side_b_only_names_side_b() {
+    const REASON: &str = "Side B: the read failed.";
+    // The header of the wire has a picture. `PairPictures` itself allows
+    // none, and the view must not name a side that the row does not hold.
+    let refused_b = |asked: &Asked| PairPictures {
+        generation: asked.generation,
+        a: None,
+        b: None,
+        difference: None,
+        refused: [
+            None,
+            Some(SideRefusal {
+                code: PictureFailure::Unreadable,
+                message: REASON.into(),
+            }),
+        ],
+    };
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    let request = asked(&pictures.input(Input::Seek(4)));
+    assert_eq!((request.a, request.b), (None, Some(4)));
+    pictures.pictures(refused_b(&request));
+    let effects = pictures.input(mode(Mode::Wipe, &pictures));
+    if !effects.is_empty() {
+        pictures.pictures(refused_b(&asked(&effects)));
+    }
+    let wipe = view(&pictures);
+    assert_eq!(wipe.arrangement, Arrangement::One);
+    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
+    assert_eq!(wipe.panes[0].label, REASON);
+    assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
+    assert!(
+        !wipe.spoken.contains("Side A has no picture"),
+        "{}",
+        wipe.spoken
+    );
 }
