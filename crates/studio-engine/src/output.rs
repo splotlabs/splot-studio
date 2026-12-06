@@ -154,10 +154,10 @@ impl FileId {
     /// The identity and the metadata of the file or directory `path` names.
     /// One lookup gives both, so they describe the same object.
     ///
-    /// On Windows a path that does not open has no identity here. The
-    /// canonical identity of [`Self::of_path`] is never equal to the native
-    /// identity of an open file, so a comparison would show a file that
-    /// cannot be inspected as another file.
+    /// On Windows a path that does not open has no identity here, not the
+    /// canonical fallback of [`Self::of_path`]. That fallback is never equal
+    /// to the native identity of an open file, so a comparison would show a
+    /// file that cannot be inspected as another file.
     ///
     /// # Errors
     /// Any error from opening `path` or reading its identity or metadata.
@@ -169,9 +169,18 @@ impl FileId {
         }
         #[cfg(windows)]
         {
-            let handle = winapi_util::Handle::from_path_any(path)?;
-            let metadata = handle.as_file().metadata()?;
-            Ok((Self::of_file(handle.as_file(), path)?, metadata))
+            use std::os::windows::fs::OpenOptionsExt;
+
+            // The flag opens a directory too.
+            const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+            // No data access: the share mode of another handle does not
+            // refuse this open, as it does not refuse `fs::metadata`.
+            let file = fs::OpenOptions::new()
+                .access_mode(0)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .open(path)?;
+            let metadata = file.metadata()?;
+            Ok((Self::of_file(&file, path)?, metadata))
         }
         #[cfg(not(any(unix, windows)))]
         {

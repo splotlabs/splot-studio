@@ -1402,10 +1402,12 @@ mod verified_file_tests {
         Ok((id, SourceFingerprint::of(&metadata)))
     }
 
-    /// A path that another handle locks or writes is unreadable, not
-    /// another file.
+    /// Another handle that denies all sharing does not hide the identity of
+    /// the file: the identity check says unchanged. Only a read of its data
+    /// is refused, and then the file is unreadable, not another file. A
+    /// writer also refuses the verified open.
     #[test]
-    fn a_locked_or_written_file_is_unreadable_not_changed() -> io::Result<()> {
+    fn a_locked_file_keeps_its_identity_and_refuses_a_read() -> io::Result<()> {
         use std::os::windows::fs::OpenOptionsExt;
 
         let dir = tempfile::tempdir()?;
@@ -1413,8 +1415,9 @@ mod verified_file_tests {
         std::fs::write(&path, b"source")?;
         let (id, fingerprint) = accepted(&path)?;
         let lock = File::options().read(true).share_mode(0).open(&path)?;
+        assert_eq!(accepted(&path)?, (id.clone(), fingerprint));
         let same = same_file(&path, &id, fingerprint);
-        assert!(matches!(same, Err(Accepted::Unreadable(_))), "{same:?}");
+        assert!(same.is_ok(), "{same:?}");
         let open = open_accepted(&path, fingerprint, open_verified).map(drop);
         assert!(matches!(open, Err(Accepted::Unreadable(_))), "{open:?}");
         drop(lock);
