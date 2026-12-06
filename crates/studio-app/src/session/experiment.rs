@@ -784,23 +784,36 @@ impl Session {
 
     /// The answer of check `check`: a missing file or another identity
     /// marks the experiment. Its results stay.
+    ///
+    /// The mark compares the file with the experiment. The report to the
+    /// record compares it with the file that the last verifying read found,
+    /// or the experiment before one: a new file is a report also while the
+    /// mark shows, and the file that Compare accepted is not.
     pub(super) fn experiment_source_checked(&mut self, check: u64, delivery: Delivery) -> Outcome {
         let (Delivery::Fingerprint(found), Some(experiment)) = (delivery, &self.lab.experiment)
         else {
             return Outcome::nothing();
         };
+        if check != self.lab.source_check {
+            return Outcome::nothing();
+        }
         let changed = found != Some(experiment.source.fingerprint);
-        let experiment_source = experiment.source.path.clone();
-        if check != self.lab.source_check || changed == self.lab.source_changed {
+        let path = experiment.source.path.clone();
+        let accepted = self
+            .changed_files
+            .verified_fingerprint(&path)
+            .unwrap_or(experiment.source.fingerprint);
+        // A report stands until a read verifies the file again.
+        if found != Some(accepted) && !self.changed_files.reported(&path) {
+            // The record hides the Compare evidence of the file until a read
+            // verifies it again.
+            self.changed_files.observe(&path);
+        }
+        if changed == self.lab.source_changed {
             return Outcome::nothing();
         }
         self.lab.source_changed = changed;
         self.lab.dirty = true;
-        if changed {
-            // The record hides the Compare evidence of the file until a read
-            // verifies it again.
-            self.changed_files.observe(&experiment_source);
-        }
         Outcome {
             experiment: self.lab.take_dirty(),
             ..Outcome::nothing()
@@ -1163,6 +1176,64 @@ mod tests {
         let _ = session.deliver(Route::Job(7), Delivery::Event(envelope), Instant::now());
         assert!(answer(&mut session).experiment);
         assert!(!session.experiment().source_changed());
+    }
+
+    /// Review of #383: the Lab reports each new file at the source path to
+    /// the record, also while its warning shows. A check that finds the
+    /// file that Compare accepted again does not report it.
+    #[test]
+    fn a_lab_check_reports_a_new_change_while_its_warning_shows() {
+        use studio_domain::compare::{DescribeInput, InputIdentity};
+        use studio_domain::job::SourceFingerprint;
+
+        use crate::engine::Delivery;
+
+        let scratch = Scratch::new("experiment-new-change");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let path = experiment.source.path.clone();
+        let file = path.to_path_buf().unwrap_or_default();
+        let fingerprint = |len| SourceFingerprint {
+            len,
+            modified: Some((1, 0)),
+        };
+        let mut session = session(Some(experiment.clone()));
+        let check = |session: &mut Session, found: u64| {
+            session.lab.source_check += 1;
+            let check = session.lab.source_check;
+            let delivery = Delivery::Fingerprint(Some(fingerprint(found)));
+            let _ = session.experiment_source_checked(check, delivery);
+        };
+        let accept = |session: &mut Session, len: u64| {
+            let mut source = experiment.source.clone();
+            source.fingerprint = fingerprint(len);
+            let side = InputIdentity {
+                input: DescribeInput::Source { source },
+                fingerprint: fingerprint(len),
+                digest: None,
+            };
+            let since = session.changed_files.start();
+            session.changed_files.verify(&side, since);
+        };
+        // The experiment has A. The Lab finds B, and Compare accepts B.
+        check(&mut session, 1001);
+        assert!(session.experiment().source_changed());
+        assert!(session.reports_changed_file(&file));
+        accept(&mut session, 1001);
+        assert!(!session.reports_changed_file(&file));
+        // The Lab finds B again: no new report.
+        check(&mut session, 1001);
+        assert!(!session.reports_changed_file(&file), "still B");
+        // The file is now C: a new report, with the warning already shown.
+        check(&mut session, 1002);
+        assert!(session.experiment().source_changed());
+        assert!(session.reports_changed_file(&file), "C is not B");
+        // A stale answer does not report.
+        accept(&mut session, 1002);
+        let stale = session.lab.source_check;
+        session.lab.source_check += 1;
+        let delivery = Delivery::Fingerprint(Some(fingerprint(1003)));
+        let _ = session.experiment_source_checked(stale, delivery);
+        assert!(!session.reports_changed_file(&file), "a stale check");
     }
 
     /// Items 11 and 12 of #383: the read of a trial pair writes to the one

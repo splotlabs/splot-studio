@@ -28,7 +28,7 @@
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::{EvidenceIdentity, InputIdentity};
-use studio_domain::job::WirePath;
+use studio_domain::job::{SourceFingerprint, WirePath};
 
 /// What Studio knows about one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,6 +41,8 @@ struct File {
     bytes: Option<Known>,
     /// The tick at which the last read that verified the file started.
     verified: u64,
+    /// The size and modification time of the file that that read verified.
+    fingerprint: Option<SourceFingerprint>,
 }
 
 /// Bytes that a read found, and the ticks between which it read them: the
@@ -118,6 +120,7 @@ impl ChangedFiles {
             changed: 0,
             bytes: None,
             verified: 0,
+            fingerprint: None,
         });
         let last = self.files.len() - 1;
         &mut self.files[last]
@@ -158,7 +161,10 @@ impl ChangedFiles {
     pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
         let ended = self.start();
         let file = self.file(side.input.path());
-        file.verified = file.verified.max(since);
+        if since >= file.verified {
+            file.verified = since;
+            file.fingerprint = Some(side.fingerprint);
+        }
         learn(
             file,
             Known {
@@ -192,6 +198,16 @@ impl ChangedFiles {
         self.files
             .iter()
             .any(|file| file.path == path && file.changed > file.verified)
+    }
+
+    /// The size and modification time of the file at `path` that the last
+    /// read that verified it found, if a read verified it.
+    pub(crate) fn verified_fingerprint(&self, path: &WirePath) -> Option<SourceFingerprint> {
+        let path = key(path);
+        self.files
+            .iter()
+            .find(|file| file.path == path)
+            .and_then(|file| file.fingerprint)
     }
 
     fn side_changed(&self, side: &InputIdentity, since: u64) -> bool {
@@ -616,6 +632,7 @@ mod tests {
             changed: 0,
             bytes: None,
             verified: 0,
+            fingerprint: None,
         };
         for (started, ended, bytes) in reads {
             let (started, ended, bytes) = (*started, *ended, bytes.clone());
