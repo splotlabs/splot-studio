@@ -17,10 +17,12 @@
 //! started, so a report during or after the read stays, and a report that
 //! a reader finds again later keeps the tick of its first observation.
 //!
-//! A digest of the whole file that a reader found is what the file holds
-//! at that tick. Evidence made from other bytes does not apply until a
-//! read verifies the file. A later digest replaces it: evidence with that
-//! digest was made from the same bytes as the file now holds.
+//! The record also keeps the last bytes that the file is known to hold: the
+//! digest of the whole file that a reader found, or the digest that a
+//! verifying read confirmed. Evidence made from other bytes does not apply,
+//! also after a read that verified other bytes. A later digest replaces an
+//! earlier one: evidence with that digest was made from the bytes that the
+//! file holds now.
 
 use studio_domain::analysis::SourceDigest;
 use studio_domain::compare::{EvidenceIdentity, InputIdentity};
@@ -32,7 +34,9 @@ struct File {
     path: WirePath,
     /// The tick of the last report that the file changed. `0` means none.
     changed: u64,
-    /// The last digest that a reader found, with its tick.
+    /// The last digest of the whole file that a reader found or that a
+    /// verifying read confirmed, with its tick. `None` after a read that
+    /// verified a side without a digest.
     digest: Option<(u64, SourceDigest)>,
     /// The tick at which the last read that verified the file started.
     verified: u64,
@@ -83,22 +87,28 @@ impl ChangedFiles {
         self.file(path).digest = Some((tick, digest));
     }
 
-    /// A read that started at tick `since` verified the file at `path`.
-    /// Reports before that tick do not apply to the file now.
-    pub(crate) fn verify(&mut self, path: &WirePath, since: u64) {
-        let file = self.file(path);
+    /// A read that started at tick `since` verified the file of `side`: it
+    /// holds the bytes of the side's digest. Reports before that tick do not
+    /// apply to the file now. A digest that a reader found after that tick
+    /// stays the last known bytes.
+    pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
+        let file = self.file(side.input.path());
         file.verified = file.verified.max(since);
+        if file.digest.as_ref().is_none_or(|(tick, _)| *tick < since) {
+            file.digest = side.digest.clone().map(|digest| (since, digest));
+        }
     }
 
     /// A read that started at tick `since` verified both files of `identity`.
     pub(crate) fn verify_identity(&mut self, identity: &EvidenceIdentity, since: u64) {
         for side in [&identity.a, &identity.b] {
-            self.verify(side.input.path(), since);
+            self.verify(side, since);
         }
     }
 
     /// Whether a file of `identity` changed after the last read that
-    /// verified it. `since` is the tick of a read that runs now: a report
+    /// verified it, or is known to hold other bytes than the identity.
+    /// `since` is the tick of a read that runs now: a report or a digest
     /// before it does not stop it. Ended evidence gives `0`.
     pub(crate) fn changed(&self, identity: &EvidenceIdentity, since: u64) -> bool {
         [&identity.a, &identity.b]
@@ -114,10 +124,9 @@ impl ChangedFiles {
         else {
             return false;
         };
-        let after = file.verified.max(since);
-        file.changed > after
+        file.changed > file.verified.max(since)
             || file.digest.as_ref().is_some_and(|(tick, digest)| {
-                *tick > after && side.digest.as_ref().is_some_and(|read| read != digest)
+                *tick > since && side.digest.as_ref().is_some_and(|read| read != digest)
             })
     }
 }
@@ -230,6 +239,25 @@ mod tests {
         let again = files.start();
         files.verify_identity(&evidence, again);
         assert!(!files.changed(&evidence, 0));
+    }
+
+    #[test]
+    fn a_read_that_verified_other_bytes_keeps_the_evidence_blocked() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        let mut other = identity(GrainPolicy::Skip);
+        other.a = input("a.ivf", "ff");
+        files.observe_digest(&path("a.ivf"), digest("ff"));
+        let read = files.start();
+        files.verify_identity(&other, read);
+        assert!(!files.changed(&other, 0));
+        // The file holds the bytes of `other`, not those of the evidence.
+        assert!(files.changed(&evidence, 0));
+        // A read that verifies the bytes of the evidence gives it back.
+        let again = files.start();
+        files.verify_identity(&evidence, again);
+        assert!(!files.changed(&evidence, 0));
+        assert!(files.changed(&other, 0));
     }
 
     #[test]

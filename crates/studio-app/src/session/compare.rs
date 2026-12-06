@@ -380,7 +380,7 @@ impl Session {
                 Effect::Stop => continue,
                 Effect::Verified { inputs, since } => {
                     for input in &inputs {
-                        self.changed_files.verify(input.input.path(), since);
+                        self.changed_files.verify(input, since);
                     }
                     if self.shown_pair_changed() {
                         self.compare.changed_during_check();
