@@ -125,13 +125,21 @@ impl ChangedFiles {
     /// spellings that a writer gave to the record resolve. The evidence of a
     /// comparison has the spellings of the read that verified it.
     // shortcut: until the file system answers for a new key, a symbolic link,
-    // a `..` part or another letter case gives a second key for one file.
+    // a `..` part or another letter case gives a second key for one file. The
+    // file system answers once for each key: a link that names another file
+    // after the answer keeps the old alias, because readers do not read the
+    // file system. A report of either file still applies to its own key.
     fn key(&self, path: &WirePath) -> WirePath {
-        let lexical = lexical(path);
-        self.aliases
-            .iter()
-            .find(|(alias, _)| *alias == lexical)
-            .map_or(lexical, |(_, canonical)| canonical.clone())
+        let mut key = lexical(path);
+        // An alias can name a key that has an alias. `alias` makes no cycle;
+        // the limit only stops a loop.
+        for _ in 0..=self.aliases.len() {
+            match self.aliases.iter().find(|(alias, _)| *alias == key) {
+                Some((_, canonical)) => key = canonical.clone(),
+                None => break,
+            }
+        }
+        key
     }
 
     /// The new keys that the file system must resolve. The session gives
@@ -142,9 +150,9 @@ impl ChangedFiles {
 
     /// The file system resolved `key` to `canonical`. A record under `key`
     /// joins the record of `canonical`: the last report, the last
-    /// verification and the bytes of the read that ended last.
+    /// verification and what both knew about the bytes, by [`learn`].
     pub(crate) fn alias(&mut self, key: &WirePath, canonical: &WirePath) {
-        let canonical = lexical(canonical);
+        let canonical = self.key(canonical);
         if canonical == *key || self.aliases.iter().any(|(alias, _)| alias == key) {
             return;
         }
@@ -154,19 +162,19 @@ impl ChangedFiles {
         };
         let spelled = self.files.remove(at);
         self.dirty = true;
-        match self.files.iter_mut().find(|file| file.path == canonical) {
-            Some(file) => {
-                file.changed = file.changed.max(spelled.changed);
-                file.verified = file.verified.max(spelled.verified);
-                let ended = |file: &File| file.bytes.as_ref().map_or(0, |known| known.ended);
-                if ended(&spelled) > ended(file) {
-                    file.bytes = spelled.bytes;
-                }
+        if let Some(file) = self.files.iter_mut().find(|file| file.path == canonical) {
+            file.changed = file.changed.max(spelled.changed);
+            file.verified = file.verified.max(spelled.verified);
+            if let Some(found) = spelled.bytes {
+                learn(file, found);
             }
-            None => self.files.push(File {
+        } else {
+            // The file system can resolve the new key further.
+            self.unresolved.push(canonical.clone());
+            self.files.push(File {
                 path: canonical,
                 ..spelled
-            }),
+            });
         }
     }
 
@@ -176,9 +184,8 @@ impl ChangedFiles {
         if let Some(at) = self.files.iter().position(|file| file.path == path) {
             return &mut self.files[at];
         }
-        if !self.aliases.iter().any(|(_, canonical)| *canonical == path) {
-            self.unresolved.push(path.clone());
-        }
+        // Also the end of an alias: the file system can resolve it further.
+        self.unresolved.push(path.clone());
         self.files.push(File {
             path,
             changed: 0,
@@ -200,53 +207,39 @@ impl ChangedFiles {
     /// known. The SHA-256 and the size of the whole file name its bytes, so
     /// evidence with that digest was made from the bytes that the file held.
     ///
-    /// The read happened at some time between its start and now, and each
-    /// side of the rule takes the time that is safe for it:
-    ///
-    /// - Bytes that are not the known bytes are a change as late as now:
-    ///   they hide evidence that a read verified before now.
-    /// - Bytes that are the known bytes confirm them only from `started`.
-    ///   They never clear a report, so a report while the read ran stays.
-    /// - When the known bytes are from a read that can have ended after
-    ///   this read started, Studio cannot tell which bytes came last. The
-    ///   file is changed now until a later read verifies it.
+    /// The read happened at some time between its start and now. [`learn`]
+    /// adds the bytes to what the record knows. A digest never clears a
+    /// report.
     pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest, started: u64) {
         let ended = self.start();
         let file = self.file(path);
-        let found = Known {
-            started,
-            ended,
-            bytes: Bytes::Digest(digest),
-        };
-        match &mut file.bytes {
-            Some(known) if known.bytes == found.bytes => {
-                known.started = known.started.max(started);
-                known.ended = ended;
-            }
-            Some(known) if known.ended >= started => {
-                file.changed = ended;
-                file.bytes = Some(found);
-            }
-            _ => file.bytes = Some(found),
-        }
+        learn(
+            file,
+            Known {
+                started,
+                ended,
+                bytes: Bytes::Digest(digest),
+            },
+        );
     }
 
     /// A read that started at tick `since` and ends now verified the file
     /// of `side`: it holds the bytes of the side's digest, or for a side
     /// without a digest, bytes of its size. Reports before that tick do not
-    /// apply to the file now. Bytes that a reader found in a read that can
-    /// have ended after that tick stay the last known bytes.
+    /// apply to the file now. [`learn`] adds the bytes to what the record
+    /// knows: other bytes from a read at the same time are a report.
     pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
         let ended = self.start();
         let file = self.file(side.input.path());
         file.verified = file.verified.max(since);
-        if file.bytes.as_ref().is_none_or(|known| known.ended < since) {
-            file.bytes = Some(Known {
+        learn(
+            file,
+            Known {
                 started: since,
                 ended,
                 bytes: Bytes::of(side),
-            });
-        }
+            },
+        );
     }
 
     /// A read that started at tick `since` verified both files of `identity`.
@@ -284,6 +277,57 @@ impl ChangedFiles {
                 .bytes
                 .as_ref()
                 .is_some_and(|known| known.ended > since && !holds(side, &known.bytes))
+    }
+}
+
+/// Adds bytes that a read `found` to what `file` knows. Each read happened
+/// at some time in its window, so each side of the rule takes the time that
+/// is safe for it:
+///
+/// - A read that started after the other read ended: its bytes are what
+///   the file holds. A read that ended before the other started adds
+///   nothing.
+/// - Two reads whose windows overlap and the same bytes: the file held
+///   them. A size and a digest of that size can be the same bytes, and the
+///   digest stays.
+/// - Two reads whose windows overlap and other bytes: Studio cannot tell
+///   which came last. The file is changed until the end of the later
+///   window, so only a read that starts after it verifies the file.
+fn learn(file: &mut File, found: Known) {
+    let Some(known) = &mut file.bytes else {
+        file.bytes = Some(found);
+        return;
+    };
+    if found.started > known.ended {
+        file.bytes = Some(found);
+        return;
+    }
+    if known.started > found.ended {
+        return;
+    }
+    let same = match (&known.bytes, &found.bytes) {
+        (Bytes::Size(len), other) | (other, Bytes::Size(len)) => size(other) == *len,
+        (Bytes::Digest(a), Bytes::Digest(b)) => a == b,
+    };
+    if same {
+        known.started = known.started.max(found.started);
+        known.ended = known.ended.max(found.ended);
+        if matches!(known.bytes, Bytes::Size(_)) {
+            known.bytes = found.bytes;
+        }
+    } else {
+        file.changed = file.changed.max(known.ended).max(found.ended);
+        if found.ended > known.ended {
+            file.bytes = Some(found);
+        }
+    }
+}
+
+/// The size of the bytes.
+const fn size(bytes: &Bytes) -> u64 {
+    match bytes {
+        Bytes::Digest(digest) => digest.bytes,
+        Bytes::Size(len) => *len,
     }
 }
 
@@ -633,6 +677,10 @@ mod tests {
         assert!(files.take_dirty());
         assert!(files.changed(&evidence, 0));
         assert!(files.changed(&linked, 0));
+        // The moved record is asked about again: the end of the link.
+        for (key, canonical) in canonical_keys(files.take_unresolved()) {
+            files.alias(&key, &canonical);
+        }
         assert_eq!(files.take_unresolved(), []);
         assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
         // A read under the other spelling clears the report for both.
@@ -640,6 +688,90 @@ mod tests {
         files.verify_identity(&linked, again);
         assert!(!files.changed(&evidence, 0));
         assert_eq!(files.take_unresolved(), [], "the key is known");
+    }
+
+    /// Evidence of `a.ivf` with the digest of `sha`, at `name`.
+    fn at(name: &str, sha: &str) -> EvidenceIdentity {
+        let mut evidence = identity(GrainPolicy::Skip);
+        evidence.a = input(name, sha);
+        evidence
+    }
+
+    /// Review of #383: a verification and a digest from reads whose windows
+    /// overlap, with other bytes. Studio cannot tell which bytes came last:
+    /// neither evidence applies until a read that starts later.
+    #[test]
+    fn a_verification_and_other_bytes_at_the_same_time_hide_both() {
+        let (verified, other) = (at("a.ivf", "aa"), at("a.ivf", "ff"));
+        // Analyze [1, 3] ends inside Compare [2, 4], and Analyze [3, 4]
+        // inside Compare [1, 5].
+        for analyze_first in [true, false] {
+            let mut files = ChangedFiles::default();
+            let (analyze, compare) = if analyze_first {
+                let analyze = files.start();
+                (analyze, files.start())
+            } else {
+                let compare = files.start();
+                (files.start(), compare)
+            };
+            files.observe_digest(&path("a.ivf"), digest("ff"), analyze);
+            files.verify(&verified.a, compare);
+            assert!(files.changed(&verified, 0), "{analyze_first}");
+            assert!(files.changed(&other, 0), "{analyze_first}");
+            let later = files.start();
+            files.verify(&verified.a, later);
+            assert!(!files.changed(&verified, 0), "{analyze_first}");
+            assert!(files.changed(&other, 0), "{analyze_first}");
+        }
+    }
+
+    /// Review of #383: two keys of one file join with the same rule. Key K
+    /// has `ff` from [1, 4], key C a verification of `aa` in [2, 3].
+    #[test]
+    fn two_keys_with_other_bytes_at_the_same_time_join_as_a_change() {
+        for into_c in [true, false] {
+            let mut files = ChangedFiles::default();
+            let analyze = files.start();
+            let compare = files.start();
+            files.verify(&input("c.ivf", "aa"), compare);
+            files.observe_digest(&path("k.ivf"), digest("ff"), analyze);
+            let (from, to) = (path("k.ivf"), path("c.ivf"));
+            if into_c {
+                files.alias(&from, &to);
+            } else {
+                files.alias(&to, &from);
+            }
+            assert!(files.changed(&at("c.ivf", "aa"), 0), "{into_c}");
+            assert!(files.changed(&at("c.ivf", "ff"), 0), "{into_c}");
+            assert!(files.changed(&at("k.ivf", "ff"), 0), "{into_c}");
+        }
+    }
+
+    /// Review of #383: the end of an alias can resolve further. A key
+    /// follows the aliases to their end, and a moved record is asked about.
+    #[test]
+    fn an_alias_of_an_alias_is_one_file() {
+        let mut files = ChangedFiles::default();
+        let verified = at("c2.ivf", "aa");
+        let read = files.start();
+        files.verify(&verified.a, read);
+        files.observe(&path("k.ivf"));
+        let _ = files.take_unresolved();
+        files.alias(&path("k.ivf"), &path("c.ivf"));
+        assert_eq!(files.take_unresolved(), [path("c.ivf")]);
+        files.alias(&path("c.ivf"), &path("c2.ivf"));
+        assert!(files.changed(&verified, 0));
+        assert!(files.changed(&at("k.ivf", "aa"), 0));
+        assert_eq!(files.files.len(), 1);
+        // A read under the first spelling clears the report of the file.
+        let again = files.start();
+        files.verify(&at("k.ivf", "aa").a, again);
+        assert!(!files.changed(&verified, 0));
+        // A writer of the end of an alias asks about it too.
+        let mut files = ChangedFiles::default();
+        files.alias(&path("k.ivf"), &path("c.ivf"));
+        files.observe(&path("c.ivf"));
+        assert_eq!(files.take_unresolved(), [path("c.ivf")]);
     }
 
     #[test]
