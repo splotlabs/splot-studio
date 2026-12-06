@@ -2454,6 +2454,27 @@ fn a_side_a_pick_keeps_the_accepted_pair_until_the_new_pair_is_read() {
     assert_ne!(compare.saved(), saved);
 }
 
+/// Review of #383: a new side A reads the side B in use again. Bytes of
+/// side B that are not its accepted digest refuse the read, as an import
+/// does: the user did not pick them. The accepted pair stays.
+#[test]
+fn a_side_a_pick_refuses_a_changed_side_b_that_the_user_did_not_pick() {
+    let mut compare = layered_pair();
+    let before = ready(&compare).clone();
+    let saved = compare.saved();
+    let [a, b] = requests(&compare.pick(Side::A, stream("new.obu", None)));
+    compare.event(a, facts(800, 12, "cc"));
+    let effects = compare.event(b, facts(600, 12, "zz"));
+    assert_eq!(read_end(&effects), (names(&[]), names(&["two.obu"])));
+    assert_eq!(ready(&compare), &before);
+    assert_eq!(compare.saved(), saved);
+    let outcome = compare.outcome().unwrap_or_default();
+    assert!(
+        outcome.contains("Side B does not match its accepted digest"),
+        "{outcome}"
+    );
+}
+
 /// The pair of `clip.ivf` with the source of its encode job.
 fn encode_pair() -> Compare {
     let mut compare = Compare::default();

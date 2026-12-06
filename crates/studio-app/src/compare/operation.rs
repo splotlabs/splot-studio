@@ -303,7 +303,9 @@ impl Running<'_> {
             (OperationKind::OperatingPoint(point), _) if point == side && digest(accepted_side) => {
                 Some((self.refused(&digest_refusal(side)), changed()))
             }
-            (OperationKind::Import, Side::B) if !picked_b && digest(&accepted.b) => {
+            (OperationKind::Import | OperationKind::ReplacePair, Side::B)
+                if !picked_b && digest(&accepted.b) =>
+            {
                 Some((self.refused(&digest_refusal(side)), changed()))
             }
             (OperationKind::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {
