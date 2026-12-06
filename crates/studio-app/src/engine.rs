@@ -265,6 +265,9 @@ pub enum Delivery {
     /// The size and modification time of a file, or `None` when it is not a
     /// readable regular file.
     Fingerprint(Option<studio_domain::job::SourceFingerprint>),
+    /// The canonical path of each key of the record of changed files that
+    /// the file system resolved.
+    FileKeys(Vec<(studio_domain::job::WirePath, studio_domain::job::WirePath)>),
     /// The bytes that the user can write in a folder, or why Studio could
     /// not read them.
     FreeSpace(Result<u64, String>),
@@ -712,6 +715,7 @@ impl EngineStatus {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }

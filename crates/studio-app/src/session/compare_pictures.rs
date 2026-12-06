@@ -159,6 +159,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -172,8 +173,11 @@ impl Session {
     /// engine. A changed file that the answer found goes to the record.
     pub(super) fn picture_answer(&mut self, effects: Vec<Effect>) -> Outcome {
         let mut outcome = self.run_compare_pictures(effects);
-        if let Some(identity) = self.compare_pictures.take_change_report() {
-            outcome.merge(self.files_changed(&identity));
+        if let Some(files) = self.compare_pictures.take_change_report() {
+            for file in &files {
+                self.changed_files.observe(file);
+            }
+            outcome.merge(self.sync_evidence());
         }
         outcome
     }

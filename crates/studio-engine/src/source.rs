@@ -232,9 +232,36 @@ fn compared(
         fingerprint: Some(fingerprint),
         video_stream: Some(video_stream),
     };
-    let source = open_file(path, selection, file, native_only)?;
-    source.check_verified()?;
-    Ok(source)
+    let held = file.try_clone();
+    match open_file(path, selection, file, native_only) {
+        Ok(source) => {
+            source.check_verified()?;
+            Ok(source)
+        }
+        Err(stop) => {
+            // Routing reads the file, and the tools read the path. Each can
+            // fail because the accepted file changed. The change comes first.
+            let checked = held
+                .and_then(|held| {
+                    let stamp = FileChangeStamp::of(&held.metadata()?);
+                    let id = FileId::of_file(&held, path)?;
+                    Ok(still_verified(path, &id, fingerprint, &held, stamp))
+                })
+                .unwrap_or(Ok(()));
+            Err(change_first(checked, stop))
+        }
+    }
+}
+
+/// The end of a read that failed with `stop`. A change that `checked`
+/// shows wins. A file that cannot be inspected keeps `stop`.
+pub(crate) fn change_first(checked: Result<(), Stop>, stop: Stop) -> Stop {
+    match checked {
+        Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
+            Stop::Failed(failure)
+        }
+        _ => stop,
+    }
 }
 
 /// Routes an open file and checks it against the input contract and
@@ -396,6 +423,11 @@ impl Source {
     /// [`Stop::Cancelled`], or a failure of the scan, the decoder start or
     /// the header check.
     pub fn start(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
+        self.start_media(cancel)
+            .map_err(|stop| change_first(self.unchanged(), stop))
+    }
+
+    fn start_media(&mut self, cancel: &AtomicBool) -> Result<(), Stop> {
         let Frames::Media {
             probed, decoding, ..
         } = &mut self.frames
@@ -429,6 +461,11 @@ impl Source {
     /// # Errors
     /// As [`Self::read_frame`], or when the decode cannot start.
     pub fn position_at(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
+        self.seek_to(index, read_ahead)
+            .map_err(|stop| change_first(self.unchanged(), stop))
+    }
+
+    fn seek_to(&mut self, index: u64, read_ahead: u64) -> Result<(), Stop> {
         if let Some(seek) = &self.seek {
             let (offset, at) = match seek.record {
                 Some(record) => (record.saturating_mul(index), index),
@@ -566,14 +603,17 @@ impl Source {
         read: impl FnOnce(&File) -> io::Result<T>,
     ) -> Result<T, Stop> {
         self.check_verified()?;
-        let read_error = |e| invalid(format!("Cannot read the source. {e}"));
         let mut file = &self.identity_file;
-        let position = file.stream_position().map_err(read_error)?;
-        file.rewind().map_err(read_error)?;
-        let result = read(file);
-        file.seek(SeekFrom::Start(position)).map_err(read_error)?;
+        let result = (|| {
+            let position = file.stream_position()?;
+            file.rewind()?;
+            let result = read(file);
+            file.seek(SeekFrom::Start(position))?;
+            result
+        })();
+        // The check comes before the error of the read: a change wins.
         self.check_verified()?;
-        result.map_err(read_error)
+        result.map_err(|e| invalid(format!("Cannot read the source. {e}")))
     }
 
     /// Hash the file already opened. Restore the shared cursor before the
@@ -584,14 +624,17 @@ impl Source {
     ) -> Result<crate::artifact::SourceIdentity, Stop> {
         self.unchanged()?;
         let mut file = &self.identity_file;
-        let position = file.stream_position().map_err(hash_io)?;
-        file.seek(SeekFrom::Start(0)).map_err(hash_io)?;
-        let digest = crate::artifact::hash_source(&mut file, cancel);
-        file.seek(SeekFrom::Start(position)).map_err(hash_io)?;
-        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
-            return Err(Stop::Cancelled);
-        }
-        let sha256 = digest.map_err(hash_io)?;
+        let digest = (|| {
+            let position = file.stream_position().map_err(hash_io)?;
+            file.seek(SeekFrom::Start(0)).map_err(hash_io)?;
+            let digest = crate::artifact::hash_source(&mut file, cancel);
+            file.seek(SeekFrom::Start(position)).map_err(hash_io)?;
+            if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                return Err(Stop::Cancelled);
+            }
+            digest.map_err(hash_io)
+        })();
+        let sha256 = digest.map_err(|stop| change_first(self.unchanged(), stop))?;
         self.unchanged()?;
         let adapter = match &self.frames {
             Frames::Y4m(_) => None,
@@ -627,7 +670,9 @@ impl Source {
     /// miscounted stream, [`FailureCode::SourceChanged`], or
     /// [`FailureCode::Encoder`] when called before [`Self::start`].
     pub fn read_frame(&mut self) -> Result<Option<[Vec<u16>; 3]>, Stop> {
-        let frame = self.next_frame()?;
+        let frame = self
+            .next_frame()
+            .map_err(|stop| change_first(self.unchanged(), stop))?;
         if frame.is_some() {
             self.position += 1;
         }
@@ -782,8 +827,14 @@ fn accepted_stop(accepted: Accepted) -> Stop {
 /// Opens the file the app accepted with `expected`, with `open`. A missing
 /// file, another object type or another fingerprint is a change. An open
 /// error is a change too, unless the path still names the expected file:
-/// Windows refuses to open a directory or a file that waits for deletion.
-/// Another stat error is [`accepted_error`].
+/// Windows refuses to open a directory. Another stat error is
+/// [`accepted_error`].
+///
+/// A file that waits for deletion on Windows is unreadable, not changed.
+/// Windows refuses its open and its stat with the access error that it also
+/// gives for a file the user cannot read, so the two are the same here. The
+/// read is refused in both cases. The accepted evidence stays until the path
+/// names nothing: then the stat reports a missing file, which is a change.
 pub(crate) fn open_accepted(
     path: &Path,
     expected: SourceFingerprint,
@@ -838,7 +889,7 @@ impl FileChangeStamp {
     }
 }
 
-/// Check both the path and the original handle before using verified evidence.
+/// Check both the original handle and the path before using verified evidence.
 pub(crate) fn still_verified(
     path: &Path,
     id: &FileId,
@@ -869,8 +920,11 @@ pub(crate) fn verified_file(
                 Err(Accepted::Changed)
             }
         });
+    // The handle first, the path last. One lookup of the path shows a
+    // replacement by its identity and a write to the same file by its status
+    // time, so the last check sees each kind of change before it.
     // A change seen by either check wins over the other check's error.
-    match (handle, same_file(path, id, fingerprint)) {
+    match (handle, named_file(path, id, fingerprint, Some(stamp))) {
         (Err(Accepted::Changed), _) | (_, Err(Accepted::Changed)) => Err(Accepted::Changed),
         (Err(error), _) | (_, Err(error)) => Err(error),
         (Ok(()), Ok(())) => Ok(()),
@@ -889,9 +943,22 @@ pub(crate) fn still_the_same(
 /// Whether `path` still names the file `id` with `seen`. A stat error is
 /// classified by [`accepted_error`].
 pub(crate) fn same_file(path: &Path, id: &FileId, seen: SourceFingerprint) -> Result<(), Accepted> {
-    let now = std::fs::metadata(path).map_err(accepted_error)?;
-    // Another fingerprint is a change, whatever the identity lookup gives.
-    if SourceFingerprint::of(&now) != seen || FileId::of_path(path).map_err(accepted_error)? != *id
+    named_file(path, id, seen, None)
+}
+
+/// [`same_file`], and with `stamp` also whether the file is as its handle
+/// saw it. The fingerprint, the identity and the stamp come from one lookup
+/// of the path, so a replacement between two lookups cannot mix two files.
+fn named_file(
+    path: &Path,
+    id: &FileId,
+    seen: SourceFingerprint,
+    stamp: Option<FileChangeStamp>,
+) -> Result<(), Accepted> {
+    let (now_id, now) = FileId::with_metadata(path).map_err(accepted_error)?;
+    if SourceFingerprint::of(&now) != seen
+        || now_id != *id
+        || stamp.is_some_and(|stamp| FileChangeStamp::of(&now) != stamp)
     {
         return Err(Accepted::Changed);
     }
@@ -1160,6 +1227,73 @@ mod accepted_file_tests {
         Ok(())
     }
 
+    /// The accepted file is replaced after it opened, by a file with its
+    /// size and modification time that no reader takes. The routing failure
+    /// does not hide the change.
+    #[cfg(unix)]
+    #[test]
+    fn a_routing_failure_does_not_hide_a_replaced_source() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.mkv");
+        let other = dir.path().join("other.mkv");
+        std::fs::write(&path, b"not a media file")?;
+        std::fs::write(&other, b"another bad file")?;
+        File::options()
+            .write(true)
+            .open(&other)?
+            .set_modified(std::fs::metadata(&path)?.modified()?)?;
+        let fingerprint = SourceFingerprint::of(&std::fs::metadata(&path)?);
+        assert_eq!(
+            fingerprint,
+            SourceFingerprint::of(&std::fs::metadata(&other)?)
+        );
+        let open = |path: &Path| read_options().open(path);
+        // The unchanged file keeps the routing refusal.
+        assert_ne!(
+            code(open_compared(&path, fingerprint, 0, open)),
+            Some(FailureCode::SourceChanged)
+        );
+        let replaced = |path: &Path| {
+            let file = open(path)?;
+            std::fs::rename(&other, path)?;
+            Ok(file)
+        };
+        assert_eq!(
+            code(open_compared(&path, fingerprint, 0, replaced)),
+            Some(FailureCode::SourceChanged)
+        );
+        Ok(())
+    }
+
+    /// The check of the path is the last check of a verified file. It shows
+    /// a write that keeps the size and the modification time.
+    #[cfg(unix)]
+    #[test]
+    fn the_path_check_shows_a_write_that_keeps_the_fingerprint() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, metadata) = FileId::with_metadata(&path)?;
+        assert_eq!(id, FileId::of_path(&path)?);
+        let (fingerprint, stamp) = (
+            SourceFingerprint::of(&metadata),
+            FileChangeStamp::of(&metadata),
+        );
+        assert!(named_file(&path, &id, fingerprint, Some(stamp)).is_ok());
+        // The status time has a coarse clock on some file systems.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let writer = File::options().write(true).open(&path)?;
+        io::Write::write_all(&mut &writer, b"change")?;
+        writer.set_modified(metadata.modified()?)?;
+        drop(writer);
+        assert!(same_file(&path, &id, fingerprint).is_ok());
+        assert!(matches!(
+            named_file(&path, &id, fingerprint, Some(stamp)),
+            Err(Accepted::Changed)
+        ));
+        Ok(())
+    }
+
     /// A stat that the system refuses, for example in a directory that
     /// cannot be searched, does not show a change.
     #[cfg(unix)]
@@ -1256,5 +1390,87 @@ mod verified_file_tests {
         drop(other_reader);
         drop(reader);
         std::fs::remove_file(path)
+    }
+
+    fn accepted(path: &Path) -> io::Result<(FileId, SourceFingerprint)> {
+        let (id, metadata) = FileId::with_metadata(path)?;
+        Ok((id, SourceFingerprint::of(&metadata)))
+    }
+
+    /// Another handle that denies all sharing does not hide the identity of
+    /// the file: the identity check says unchanged. Only a read of its data
+    /// is refused, and then the file is unreadable, not another file. A
+    /// writer also refuses the verified open.
+    #[test]
+    fn a_locked_file_keeps_its_identity_and_refuses_a_read() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, fingerprint) = accepted(&path)?;
+        let lock = File::options().read(true).share_mode(0).open(&path)?;
+        assert_eq!(accepted(&path)?, (id.clone(), fingerprint));
+        let same = same_file(&path, &id, fingerprint);
+        assert!(same.is_ok(), "{same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Unreadable(_))), "{open:?}");
+        drop(lock);
+
+        let writer = File::options().write(true).open(&path)?;
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Unreadable(_))), "{open:?}");
+        drop(writer);
+        assert!(same_file(&path, &id, fingerprint).is_ok());
+        assert!(open_accepted(&path, fingerprint, open_verified).is_ok());
+        Ok(())
+    }
+
+    /// A directory at the path is a change. A file that waits for deletion
+    /// is unreadable until its name is gone; then it is a change.
+    #[test]
+    fn a_directory_or_a_deleted_file_follows_the_rule() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, fingerprint) = accepted(&path)?;
+        let holder = File::open(&path)?;
+        std::fs::remove_file(&path)?;
+        // Windows removes the name at once when the file system supports it.
+        let gone = matches!(std::fs::metadata(&path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let expected = |accepted: &Result<(), Accepted>| match accepted {
+            Err(Accepted::Changed) => gone,
+            Err(Accepted::Unreadable(_)) => !gone,
+            Ok(()) => false,
+        };
+        let same = same_file(&path, &id, fingerprint);
+        assert!(expected(&same), "gone: {gone}, {same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(expected(&open), "gone: {gone}, {open:?}");
+        drop(holder);
+
+        std::fs::create_dir(&path)?;
+        let same = same_file(&path, &id, fingerprint);
+        assert!(matches!(same, Err(Accepted::Changed)), "{same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Changed)), "{open:?}");
+        Ok(())
+    }
+
+    /// The held handle of a verified read denies a write and a deletion, so
+    /// the path keeps the held file and the held source opens.
+    #[test]
+    fn a_held_source_keeps_its_path() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.y4m");
+        std::fs::write(&path, b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\0\0\0\0\0\0")?;
+        let held = open_verified(&path)?;
+        let fingerprint = SourceFingerprint::of(&held.metadata()?);
+        assert!(File::options().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        let source = open_held(&path, fingerprint, 0, &held).map_err(io::Error::other)?;
+        assert!(source.check_verified().is_ok());
+        Ok(())
     }
 }

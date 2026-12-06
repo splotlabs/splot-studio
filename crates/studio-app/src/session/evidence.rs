@@ -12,6 +12,8 @@ use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::job::WirePath;
 
 use super::{Outcome, Session};
+use crate::changed_files::ChangedFiles;
+use crate::metrics::Measurement;
 
 /// What one read of an Analyze document found about the file now at its
 /// path: the engine id of the read, the path, whether the engine found that
@@ -37,9 +39,17 @@ impl Session {
         self.sync_evidence()
     }
 
+    /// Whether the record of changed files has a report about the file at
+    /// `path` that no read cleared.
+    #[must_use]
+    pub fn reports_changed_file(&self, path: &std::path::Path) -> bool {
+        self.changed_files.reported(&WirePath::from_path(path))
+    }
+
     /// Brings every reader of the record up to date. The journal keeps the
     /// measurements that the readers moved.
     pub(super) fn sync_evidence(&mut self) -> Outcome {
+        let _ = self.changed_files.take_dirty();
         let mut outcome = self.sync_comparison();
         if self.metrics.take_dirty() {
             outcome.compare = true;
@@ -48,29 +58,67 @@ impl Session {
         outcome
     }
 
-    /// The measurement ended, with an end of the engine or without one. A
-    /// measurement that found a changed input is a report about its files.
-    /// The engine keeps rows only after it checked both digests to the end
-    /// of the files, also after a stop or another failure. So an end with
-    /// rows, or a complete end, verified the files. Every other end only
-    /// brings the readers up to date.
+    /// A writer outside the comparison changed the record: a job, a queue
+    /// check or the Lab. Brings the readers up to date once. The session
+    /// calls this after each dispatch and delivery, so it also gives the new
+    /// keys of the record to the file system.
+    pub(super) fn sync_written_evidence(&mut self) -> Outcome {
+        self.resolve_changed_file_keys();
+        if self.changed_files.take_dirty() {
+            self.sync_evidence()
+        } else {
+            Outcome::nothing()
+        }
+    }
+
+    /// Asks the file system for the canonical paths of the new keys of the
+    /// record, away from the UI thread. Without a thread the keys stay as
+    /// they are: one file can then have two keys.
+    fn resolve_changed_file_keys(&mut self) {
+        let keys = self.changed_files.take_unresolved();
+        if keys.is_empty() {
+            return;
+        }
+        let post = std::sync::Arc::clone(&self.post);
+        let _ = crate::file_task::thread()
+            .name("changed-file-keys".into())
+            .spawn(move || {
+                let found = crate::changed_files::canonical_keys(keys);
+                post(
+                    super::Route::ChangedFileKeys,
+                    crate::engine::Delivery::FileKeys(found),
+                );
+            });
+    }
+
+    /// The canonical paths of new keys of the record. Two keys of one file
+    /// become one, and the readers see what the other key had.
+    pub(super) fn changed_file_keys(&mut self, delivery: crate::engine::Delivery) -> Outcome {
+        if let crate::engine::Delivery::FileKeys(found) = delivery {
+            for (key, canonical) in found {
+                self.changed_files.alias(&key, &canonical);
+            }
+        }
+        self.sync_written_evidence()
+    }
+
+    /// The measurement ended, with an end of the engine or without one.
+    /// [`measurement_end`] gives it to the record.
     pub(super) fn measurement_ended(&mut self) -> Outcome {
         let Some(measurement) = self.metrics.measurement().filter(|m| !m.active()) else {
             return Outcome::nothing();
         };
-        let identity = measurement.request().identity.clone();
-        match measurement.end() {
-            Some(MetricEnd::Failed {
-                code: AnalysisFailure::SourceChanged,
-                ..
-            }) => self.files_changed(&identity),
-            Some(end) if *end == MetricEnd::Complete || !measurement.rows().is_empty() => {
-                self.changed_files
-                    .verify_identity(&identity, measurement.since());
-                self.sync_evidence()
-            }
-            _ => self.sync_evidence(),
-        }
+        measurement_end(&mut self.changed_files, measurement);
+        self.sync_evidence()
+    }
+
+    /// The tick at which the session sent Analyze read `read`. A read that
+    /// the session did not see start can be from any time: `0`.
+    fn analyze_read_tick(&self, read: u64) -> u64 {
+        self.analyze_reads
+            .iter()
+            .find(|(id, _)| *id == read)
+            .map_or(0, |(_, tick)| *tick)
     }
 
     /// What the Analyze documents found about their files.
@@ -108,16 +156,45 @@ impl Session {
                 found = true;
             }
             if let Some(digest) = digest.filter(|_| !had_digest) {
-                self.changed_files.observe_digest(&path, digest);
+                let since = self.analyze_read_tick(read);
+                self.changed_files.observe_digest(&path, digest, since);
                 found = true;
             }
         }
+        let documents = self.analysis.documents();
+        self.analyze_reads
+            .retain(|(read, _)| documents.iter().any(|doc| doc.id() == *read));
         if found {
             self.sync_evidence()
         } else {
             Outcome::nothing()
         }
     }
+}
+
+/// Gives the end of `measurement` to the record. Returns whether a file of
+/// the measurement is changed now. A measurement that found a changed input
+/// is a report about its files. The engine keeps rows only after it checked
+/// both digests to the end of the files, also after a stop or another
+/// failure. So an end with rows, or a complete end, verified the files.
+/// Every other end writes nothing.
+pub(super) fn measurement_end(files: &mut ChangedFiles, measurement: &Measurement) -> bool {
+    let identity = &measurement.request().identity;
+    match measurement.end() {
+        Some(MetricEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            ..
+        }) => {
+            for side in [&identity.a, &identity.b] {
+                files.observe(side.input.path());
+            }
+        }
+        Some(end) if *end == MetricEnd::Complete || !measurement.rows().is_empty() => {
+            files.verify_identity(identity, measurement.since());
+        }
+        _ => {}
+    }
+    files.changed(identity, 0)
 }
 
 #[cfg(test)]

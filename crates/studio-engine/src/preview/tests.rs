@@ -40,6 +40,84 @@ fn superseded_samples_are_not_queued() {
     ));
 }
 
+/// A stop that arrives with a change of the played file drops the refusal.
+/// The playback that the stop replaced still ends.
+#[test]
+fn a_stop_that_races_a_file_change_still_ends_the_playback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("document.ivf");
+    std::fs::write(&path, b"changed")?;
+    let play = |fingerprint| Request::Play {
+        generation: 7,
+        // The document that Analyze accepted had another length.
+        target: PictureTarget::Document {
+            document: 1,
+            path: WirePath::from_path(&path),
+            fingerprint,
+            digest: Box::new(SourceDigest {
+                sha256: "0".repeat(64),
+                bytes: 8,
+            }),
+            selection: LayerDecodeSelection::Default,
+        },
+        from: 0,
+        display: Display {
+            view: PictureView::Fit,
+            size: PictureBox::clamped(2, 2),
+            options: PictureOptions::default(),
+        },
+    };
+    let accepted = SourceFingerprint {
+        len: 8,
+        modified: None,
+    };
+    let serve = |superseded: bool| {
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 1,
+            generation: 7,
+            last_progress: Cell::default(),
+        };
+        if superseded {
+            shared.submit(2, Request::Stop);
+        }
+        Previews::default().serve(&context, play(accepted));
+        let mut state = shared.lock();
+        let events: Vec<Event> = state
+            .queue
+            .drain(..)
+            .filter_map(|item| match item {
+                Item::Event(envelope) => Some(envelope.body),
+                Item::Picture(..) => None,
+            })
+            .collect();
+        events
+    };
+    assert!(matches!(
+        serve(false).as_slice(),
+        [Event::PictureUnavailable {
+            generation: 7,
+            code: PictureFailure::SourceChanged,
+            ..
+        }]
+    ));
+    assert_eq!(
+        serve(true),
+        [Event::PlaybackEnded {
+            generation: 7,
+            frame: None,
+        }]
+    );
+    Ok(())
+}
+
 fn reference_target(
     path: &std::path::Path,
     reference: studio_domain::compare::ExternalReference,
@@ -106,15 +184,10 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_domain::compare::PairedOutput;
 
+    type Ask = fn(&mut Previews, &Context<'_>, &compare::Sides, Display) -> Outcome<()>;
+
     let directory = tempfile::tempdir()?;
-    let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
-    let sides = [
-        Some(PairedOutput {
-            target: target.clone(),
-            ordinal: 0,
-        }),
-        None,
-    ];
+    let path = directory.path().join("reference.yuv");
     let shared = Shared::default();
     let context = Context {
         shared: &shared,
@@ -131,32 +204,51 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
             grain: GrainPolicy::Skip,
         },
     };
-    let mut previews = Previews::default();
-    // This keeps both the rendered picture and the decoded frame for a sample request.
-    let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
-    assert!(warm.is_ok(), "{warm:?}");
-    assert!(previews.cache.get(&target, 0, display).is_some());
-    let [
-        Entry {
-            target: Target::Reference(open),
-            ..
+    let asks: [Ask; 3] = [
+        |previews, context, sides, display| {
+            let target = &sides[0].as_ref().ok_or_else(no_side_a)?.target;
+            previews.picture(context, target, PictureFrame::Index { index: 0 }, display)
         },
-    ] = previews.targets.as_mut_slice()
-    else {
-        return Err("Expected the warm reference reader.".into());
-    };
-    reference::replace_bytes(&mut open.reader, 0, &[17])?;
-    open.reader.resume(&|| false)?;
-    let point = SamplePoint {
-        plane: SamplePlane::Y,
-        x: 0,
-        y: 0,
-    };
-    for outcome in [
-        previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display),
-        previews.pair_pictures(&context, &sides, PairContent::Sides, display),
-        previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
-    ] {
+        |previews, context, sides, display| {
+            previews.pair_pictures(context, sides, PairContent::Sides, display)
+        },
+        |previews, context, sides, _| {
+            let point = SamplePoint {
+                plane: SamplePlane::Y,
+                x: 0,
+                y: 0,
+            };
+            previews.pair_sample(context, sides, GrainPolicy::Skip, point, false)
+        },
+    ];
+    // Each consumer gets its own warm worker. A refusal closes the reader,
+    // so a second consumer of one worker would read a cold file.
+    for ask in asks {
+        let target = clockless_raw_target(&path)?;
+        let sides = [
+            Some(PairedOutput {
+                target: target.clone(),
+                ordinal: 0,
+            }),
+            None,
+        ];
+        let mut previews = Previews::default();
+        // This keeps both the rendered picture and the decoded frame for a sample request.
+        let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(warm.is_ok(), "{warm:?}");
+        assert!(previews.cache.get(&target, 0, display).is_some());
+        let [
+            Entry {
+                target: Target::Reference(open),
+                ..
+            },
+        ] = previews.targets.as_mut_slice()
+        else {
+            return Err("Expected the warm reference reader.".into());
+        };
+        reference::replace_bytes(&mut open.reader, 0, &[17])?;
+        open.reader.resume(&|| false)?;
+        let outcome = ask(&mut previews, &context, &sides, display);
         assert!(
             matches!(
                 outcome,
@@ -166,6 +258,10 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
         );
     }
     Ok(())
+}
+
+fn no_side_a() -> Stopped {
+    Stopped::unavailable(PictureFailure::InvalidRequest, "The row names no side A.")
 }
 
 #[test]
@@ -344,9 +440,10 @@ fn a_replaced_result_opens_again_on_the_next_request() -> Result<(), Box<dyn std
     Ok(())
 }
 
-/// A row can show side A while side B is refused. When side B opens again
-/// on another file at the same path, the row decodes that file. It does not
-/// show the frame decoded from the file before.
+/// A row that resumes a changed side B ends as a change: side A does not
+/// answer alone. When side B opens again on another file at the same path,
+/// the row decodes that file. It does not show the frame decoded from the
+/// file before.
 #[test]
 fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn std::error::Error>> {
     use studio_domain::compare::PairedOutput;
@@ -375,15 +472,15 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
         size: PictureBox::clamped(64, 64),
         options: PictureOptions::default(),
     };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
     let row = |previews: &mut Previews| {
-        let shared = Shared::default();
-        let context = Context {
-            shared: &shared,
-            serial: 0,
-            request_id: 1,
-            generation: 1,
-            last_progress: Cell::default(),
-        };
         let answer = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
         assert!(answer.is_ok(), "{answer:?}");
         let pair = shared.lock().pair.take();
@@ -391,7 +488,9 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
             .ok_or("The row sent no pictures.")
     };
     let mut previews = Previews::default();
-    row(&mut previews)?;
+    let (first, _) = row(&mut previews)?;
+    let old = first.b.ok_or("Side B has no picture before the change.")?;
+    assert_eq!((old.width, old.height), (64, 64));
 
     std::fs::write(
         &b_path,
@@ -399,13 +498,20 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
             "../../../../tests/fixtures/c01-reference-layout/c01-reference-layout-8bit.ivf"
         ),
     )?;
-    let (partial, _) = row(&mut previews)?;
+    let changed = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
     assert!(
-        partial.a.is_some() && partial.refused[1].is_some(),
-        "{partial:?}"
+        matches!(&changed, Err(Stopped::Unavailable(PictureFailure::SourceChanged, message))
+            if message.starts_with("Side B: ")),
+        "{changed:?}"
     );
+    assert!(shared.lock().pair.is_none());
     let (reopened, pixels) = row(&mut previews)?;
     let (fresh, fresh_pixels) = row(&mut Previews::default())?;
+    let replacement = reopened
+        .b
+        .as_ref()
+        .ok_or("Side B has no picture of the new file.")?;
+    assert_eq!((replacement.width, replacement.height), (64, 48));
     assert_eq!(reopened.b, fresh.b);
     assert!(
         pixels == fresh_pixels,
@@ -531,7 +637,8 @@ fn a_change_of_an_opened_side_ends_the_row() -> Result<(), Box<dyn std::error::E
 
 /// A protocol peer can name a Studio output in a row. A change or removal
 /// of that output after it opened ends the row as a change. A stat that the
-/// folder refuses is not a change.
+/// folder refuses is not a change, but it ends the row too: the picture of
+/// that output is not verified.
 #[cfg(unix)]
 #[test]
 fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::error::Error>> {
@@ -574,7 +681,13 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
     let ask = |change: Box<dyn FnOnce()>| {
         assert!(std::fs::write(&a_path, STREAM).is_ok());
         compare::BEFORE_OPEN.set(Some((Side::B, change)));
-        Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display)
+        let answer =
+            Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(
+            compare::BEFORE_OPEN.take().is_none(),
+            "The change did not run."
+        );
+        answer
     };
     let replace = a_path.clone();
     let remove = a_path.clone();
@@ -598,8 +711,70 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))?;
     // A privileged user reads the folder anyway.
     if stat_refused {
-        assert!(answer.is_ok(), "{answer:?}");
+        assert!(
+            matches!(&answer, Err(Stopped::Unavailable(PictureFailure::Unreadable, message))
+                if message.starts_with("Side A: ")),
+            "{answer:?}"
+        );
     }
+    Ok(())
+}
+
+/// A row that resumes an open output checks the identity of the file. A
+/// replacement with the same size and modification time ends the row.
+#[cfg(unix)]
+#[test]
+fn a_resumed_result_that_another_file_replaced_ends_the_row()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::PairedOutput;
+    use studio_domain::job::WirePath;
+
+    const STREAM: &[u8] =
+        include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("a.ivf");
+    let replacement = directory.path().join("replacement.ivf");
+    std::fs::write(&path, STREAM)?;
+    std::fs::write(&replacement, STREAM)?;
+    std::fs::File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(std::fs::metadata(&path)?.modified()?)?;
+    let sides = [
+        Some(PairedOutput {
+            target: PictureTarget::Result {
+                path: WirePath::from_path(&path),
+                source: None,
+            },
+            ordinal: 0,
+        }),
+        None,
+    ];
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    let mut previews = Previews::default();
+    let first = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    assert!(first.is_ok(), "{first:?}");
+    std::fs::rename(&replacement, &path)?;
+    let replaced = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    assert!(
+        matches!(&replaced, Err(Stopped::Unavailable(PictureFailure::SourceChanged, message))
+            if message.starts_with("Side A: ")),
+        "{replaced:?}"
+    );
+    let reopened = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+    assert!(reopened.is_ok(), "{reopened:?}");
     Ok(())
 }
 
@@ -612,7 +787,7 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
 {
     use std::os::unix::fs::PermissionsExt;
 
-    use studio_domain::compare::{PairedOutput, Side};
+    use studio_domain::compare::{PairedOutput, Side, SideRefusal};
     use studio_domain::job::WirePath;
 
     // A failed test on this thread can leave its hook.
@@ -667,10 +842,22 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
     // A privileged user searches the folder anyway.
     let refused = std::fs::metadata(folder.join("reference.y4m")).is_err();
     search(0o700)?;
-    compare::BEFORE_OPEN.set(None);
+    // Both hooks ran, with or without the privilege.
+    assert!(compare::BEFORE_OPEN.take().is_none());
     // Side A is refused in the pair header, and the row still answers.
     if refused {
         assert!(answer.is_ok(), "{answer:?}");
+        let (_, header, _) = shared.lock().pair.take().ok_or("Expected a row.")?;
+        assert!(header.a.is_none() && header.b.is_some(), "{header:?}");
+        assert!(
+            matches!(
+                &header.refused,
+                [Some(SideRefusal { code: PictureFailure::Unreadable, message }), None]
+                    if message.starts_with("Side A: ")
+            ),
+            "{:?}",
+            header.refused
+        );
     }
     Ok(())
 }
@@ -929,6 +1116,7 @@ fn playback_releases_the_retained_reference_handle_at_end() -> Result<(), Box<dy
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
+        &mut None,
         &mut |header, _| frames.push(header.frame),
     );
     assert!(outcome.is_ok(), "{outcome:?}");
@@ -1009,6 +1197,7 @@ fn playback_reports_clockless_reference_timing_guidance() -> Result<(), Box<dyn 
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
             },
+            &mut None,
             &mut |_, _| {},
         );
         assert!(matches!(
@@ -1050,6 +1239,7 @@ fn playback_refuses_a_reference_ordinal_out_of_range_before_timing()
                 size: PictureBox::clamped(2, 2),
                 options: PictureOptions::default(),
             },
+            &mut None,
             &mut |_, _| {},
         );
         assert!(
@@ -1093,6 +1283,7 @@ fn playback_reports_a_reference_change_after_the_first_picture()
             size: PictureBox::clamped(2, 2),
             options: PictureOptions::default(),
         },
+        &mut None,
         &mut |header, pixels| {
             assert_eq!(header.frame, 0);
             context.picture(header, pixels);

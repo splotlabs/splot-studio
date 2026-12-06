@@ -135,6 +135,12 @@ fn measured_with(request: &MetricRequest, fails_after_pages: bool) -> (Vec<Metri
         &mut |first, page| {
             assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
             assert!(page.len() <= MAX_METRIC_ROWS_PER_MESSAGE && !page.is_empty());
+            // Each emitted row is the next pair that the request names.
+            let pairs: Vec<_> = request.pairs_from(first).take(page.len()).collect();
+            assert_eq!(
+                page.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+                pairs
+            );
             pages.extend_from_slice(page);
         },
     )
@@ -933,6 +939,47 @@ fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
 
 /// A stop after the reference refusal, while side B gets its digest check,
 /// ends the measurement as a stop. A changed side B still comes first.
+/// The reference refuses the request and is read no more. A replacement
+/// during the hash of side B still ends the measurement as a change.
+/// Windows denies the replacement while the reference handle is open.
+#[cfg(unix)]
+#[test]
+fn a_refused_reference_that_is_replaced_during_the_hash_of_side_b_changed() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let request = out_of_range_reference_request(&b.path)?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    fs::copy(&a, &replacement)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&a)?.modified()?)?;
+    let outcome = run(
+        &request,
+        None,
+        &|| false,
+        // The refused request reads no pair. Only the hash of side B polls this.
+        &|| {
+            if replacement.exists() {
+                assert!(fs::rename(&replacement, &a).is_ok());
+            }
+            false
+        },
+        &AtomicBool::new(false),
+        &mut |_| unreachable!("A refused reference measures no row."),
+    );
+    assert!(!replacement.exists());
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&a)?),
+        request.identity.a.fingerprint
+    );
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
 #[test]
 fn a_stop_after_a_setup_refusal_ends_as_a_stop() -> TestResult {
     let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
@@ -1777,6 +1824,60 @@ fn an_unreadable_side_hides_neither_a_change_nor_a_stop() -> TestResult {
     Ok(())
 }
 
+/// A source without a digest has no verified file. Its reader checks it
+/// again after the read of the bytes that follow the last picture of side B.
+#[test]
+fn a_source_that_changes_during_the_tail_read_of_side_b_keeps_no_row() -> TestResult {
+    use studio_domain::compare::EncodeProvenance;
+
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.y4m");
+    moving_y4m(&source, 3)?;
+    let (job, b, report) = encode_job(&source)?;
+    let encode = EncodeProvenance::of(&job, &report, &[]).ok_or("Record the encode.")?;
+    let mut setup = ComparisonSetup::new(
+        Reference::EncodeSource,
+        StreamInput {
+            path: WirePath::from_path(&b),
+            selection: LayerDecodeSelection::Default,
+            encode: Some(Box::new(encode)),
+        },
+    );
+    setup.grain = GrainPolicy::Skip;
+    let (revision, facts_a) = described(&setup.describe(Side::A)?)?;
+    let (_, facts_b) = described(&setup.describe(Side::B)?)?;
+    let session = ComparisonSession::resolve(setup, revision, facts_a, facts_b)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.identity.a.digest = None;
+
+    let rows = Cell::new(0);
+    let changed = Cell::new(false);
+    let outcome = run(
+        &request,
+        None,
+        &|| false,
+        &|| {
+            // After the last row, only the tail read of side B polls this.
+            if rows.get() == 3 && !changed.replace(true) {
+                let appended = File::options()
+                    .append(true)
+                    .open(&source)
+                    .and_then(|mut file| io::Write::write_all(&mut file, b"more"));
+                assert!(appended.is_ok());
+            }
+            false
+        },
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert!(changed.get());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
 /// A stop during the scan of an encode source does not hide side B bytes
 /// that changed while the size and the modification time stayed.
 #[test]
@@ -1824,24 +1925,16 @@ fn a_stop_in_a_source_scan_still_checks_the_digest_of_side_b() -> TestResult {
         request.identity.b.fingerprint
     );
 
-    let measured = measure(
+    // Only the scan sees the stop: the request itself is not cancelled, so
+    // the source opens and the stop cannot come from an earlier check.
+    let outcome = run(
         &request,
         None,
-        &|| true,
+        &|| false,
         &|| false,
         &AtomicBool::new(true),
-        &mut |_, _| {},
+        &mut |_| unreachable!("The stop ends the scan before the first pair."),
     );
-    let Some((rows, end, _)) = measured else {
-        return Err("The measurement must end.".into());
-    };
-    assert_eq!(rows, []);
-    assert_eq!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::SourceChanged,
-            message: changed(Side::B).message,
-        }
-    );
+    assert_eq!(outcome.err(), Some(changed(Side::B)));
     Ok(())
 }

@@ -868,6 +868,33 @@ mod tests {
         Ok(())
     }
 
+    /// Windows denies write access while the stream is open for the read,
+    /// so the stream cannot grow and the stop stays a stop.
+    #[cfg(windows)]
+    #[test]
+    fn a_write_is_denied_while_a_stream_is_read() -> TestResult {
+        let bytes = include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+        let (_directory, path) = fixture(bytes)?;
+        let denied = std::cell::Cell::new(false);
+        let stopped = describe_stream(
+            &WirePath::from_path(&path),
+            LayerDecodeSelection::Default,
+            DecodeLimits::DEFAULT,
+            &|| {
+                denied.set(std::fs::File::options().append(true).open(&path).is_err());
+                true
+            },
+            &mut |_, _| {},
+        );
+        assert!(denied.get());
+        assert_eq!(
+            stopped.err().map(|refusal| refusal.code),
+            Some(AnalysisFailure::Cancelled)
+        );
+        assert_eq!(std::fs::read(&path)?, bytes);
+        Ok(())
+    }
+
     #[test]
     fn preflight_refuses_outputs_above_the_decode_limit() -> TestResult {
         let (_directory, path) = fixture(include_bytes!(

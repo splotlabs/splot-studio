@@ -47,6 +47,7 @@ export struct CompareSetting {
 
 // Whether the stop or cancel control of the reference setup has the focus.
 // When the setup closes, the bottom control of the comparison takes it.
+// The empty state has no bottom control: Import Reference takes it.
 global SetupFocus {
     in-out property <bool> held;
 }
@@ -81,6 +82,8 @@ export global Comparison {
     in property <bool> alignment-problem;
     in property <[string]> segments;
     in-out property <bool> grain;
+    // Side A is an imported reference: the grain policy changes side B only.
+    in property <bool> grain-side-b-only;
 
     in property <string> settings-status;
     in property <[CompareSetting]> settings;
@@ -170,6 +173,14 @@ component SideCard inherits PanelCard {
                 text: "Import Reference…";
                 description: "Choose an independent Y4M or raw sample file for side A.";
                 enabled: !root.busy && !Comparison.reference-setup;
+                property <bool> setup-closed: !Comparison.reference-setup
+                    && Comparison.state == CompareState.empty;
+                changed setup-closed => {
+                    if self.setup-closed && SetupFocus.held {
+                        SetupFocus.held = false;
+                        self.focus();
+                    }
+                }
                 clicked => {
                     Comparison.pick-reference();
                 }
@@ -631,7 +642,9 @@ export component CompareView inherits ScrollView {
 
             CheckBox {
                 text: "Apply film grain";
-                accessible-description: "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
+                accessible-description: Comparison.grain-side-b-only
+                    ? "Compare side B with the film grain that its stream signals. Clear it to compare side B before grain. This changes side B only. The reference keeps the variant that you imported."
+                    : "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain.";
                 checked <=> Comparison.grain;
                 enabled: !root.busy;
                 toggled => {

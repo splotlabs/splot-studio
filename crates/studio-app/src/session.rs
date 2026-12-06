@@ -107,6 +107,8 @@ pub enum Route {
     Experiment(u64),
     /// The check of the source identity of the experiment, by check number.
     ExperimentSource(u64),
+    /// The canonical paths of new keys of the record of changed files.
+    ChangedFileKeys,
     /// The check of the free space of the output folder of the experiment
     /// preview, by check number.
     ExperimentSpace(u64),
@@ -137,7 +139,7 @@ pub enum UiEffect {
     /// Show the native Open dialog, to open AV2 streams in Analyze.
     ShowAnalyzeDialog,
     /// Show the native Open dialog for one AV2 file of a comparison. Answer
-    /// with [`Session::compare_picked`].
+    /// with [`Session::compare_picked_for`].
     ShowCompareDialog,
     /// Choose a local Y4M or raw sample file for side A.
     ShowReferenceDialog,
@@ -282,6 +284,9 @@ pub struct Session {
     /// The files that changed after Studio read them. Every reader of the
     /// evidence of a comparison asks it.
     changed_files: crate::changed_files::ChangedFiles,
+    /// The engine id of each Analyze read of an open document, with the
+    /// tick of the record of changed files when the read started.
+    analyze_reads: Vec<(u64, u64)>,
     metrics: crate::metrics::Metrics,
     /// The inspect process that measures the comparison, with its spawn number.
     metrics_worker: Option<(u64, Worker)>,
@@ -393,6 +398,7 @@ impl Session {
             compare_dialog: None,
             compare_dialog_generation: 0,
             changed_files: crate::changed_files::ChangedFiles::default(),
+            analyze_reads: Vec::new(),
             metrics: crate::metrics::Metrics::restored(metrics, earlier_metrics),
             metrics_worker: None,
             metrics_workers_started: 0,
@@ -626,6 +632,7 @@ impl Session {
         self.advance_export(now);
         outcome.experiment |= self.check_output_space(false);
         outcome.merge(self.settle_experiment(now));
+        outcome.merge(self.sync_written_evidence());
         outcome.preview = self.preview.take_dirty();
         outcome
     }
@@ -1127,6 +1134,11 @@ impl Session {
     /// stream is what reports it.
     fn send_inspect(&mut self, effects: Vec<analysis::Effect>) {
         for effect in effects {
+            if let Command::AnalysisOpenProgressive { document, .. } = &effect.command {
+                // The engine can queue the read: this is its earliest time.
+                let tick = self.changed_files.start();
+                self.analyze_reads.push((*document, tick));
+            }
             if self.inspector.is_none() {
                 let spawn = self.inspectors_started;
                 self.inspectors_started += 1;
@@ -1168,6 +1180,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1210,6 +1223,7 @@ impl Session {
     pub fn deliver(&mut self, route: Route, delivery: Delivery, now: Instant) -> Outcome {
         let announced = record::announced(&delivery);
         let mut outcome = self.deliver_to(route, delivery, now);
+        outcome.merge(self.sync_written_evidence());
         outcome.compare |= self.take_difference_dirty();
         if !self.shut_down && matches!(route, Route::Batch(_) | Route::Metrics(_)) {
             self.persist_staged();
@@ -1279,6 +1293,7 @@ impl Session {
             Route::TempRecorded(key) => self.temp_journalled(key, delivery),
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
+            Route::ChangedFileKeys => self.changed_file_keys(delivery),
             Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
             Route::Destinations(id) => self.destinations_checked(id, delivery, now),
             Route::SourceSize(id) => self.source_size_read(id, &delivery, now),
@@ -1296,6 +1311,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1343,6 +1359,16 @@ impl Session {
         }) if failure.code == FailureCode::SourceChanged)
         {
             self.check_experiment_source();
+            // The engine found that the source is not the file of the job.
+            let source = self
+                .state
+                .items()
+                .iter()
+                .find(|item| item.attempt().is_some_and(|attempt| attempt.request == id))
+                .map(|item| WirePath::from_path(item.source()));
+            if let Some(source) = source {
+                self.changed_files.observe(&source);
+            }
         }
         let reaped = matches!(delivery, Delivery::Ended(_))
             && self.job.as_ref().is_some_and(|(current, _)| *current == id);
@@ -1361,6 +1387,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1434,6 +1461,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }

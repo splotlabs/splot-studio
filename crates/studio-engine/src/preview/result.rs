@@ -66,8 +66,9 @@ struct Session {
 pub struct ResultPictures {
     path: PathBuf,
     fingerprint: SourceFingerprint,
+    id: FileId,
     /// Present for a document, whose identity must match analysis.
-    document_id: Option<(FileId, FileChangeStamp)>,
+    document: Option<FileChangeStamp>,
     verified_bytes: u64,
     selection: LayerDecodeSelection,
     file: File,
@@ -130,11 +131,11 @@ impl ResultPictures {
         let reader = file
             .try_clone()
             .map_err(|e| unreadable(format!("Cannot read the preview file. {e}")))?;
-        let (indexed, document_id, verified_bytes) = if let Some((_, digest)) = document {
+        let id = FileId::of_file(&file, &path).map_err(inspect_error)?;
+        let (indexed, document, verified_bytes) = if let Some((_, digest)) = document {
             if digest.bytes > fingerprint.len {
                 return Err(changed());
             }
-            let id = FileId::of_file(&file, &path).map_err(inspect_error)?;
             let stamp = FileChangeStamp::of(&metadata);
             source::still_verified(&path, &id, fingerprint, &file, stamp)
                 .map_err(Stopped::from_stop)?;
@@ -154,11 +155,7 @@ impl ResultPictures {
             let time_base = header
                 .map(|header| (header.timebase_numerator, header.timebase_denominator))
                 .filter(|(num, den)| *num != 0 && *den != 0);
-            (
-                (Vec::new(), None, time_base),
-                Some((id, stamp)),
-                digest.bytes,
-            )
+            ((Vec::new(), None, time_base), Some(stamp), digest.bytes)
         } else {
             (index(reader), None, fingerprint.len)
         };
@@ -167,7 +164,8 @@ impl ResultPictures {
         Ok(Self {
             path,
             fingerprint,
-            document_id,
+            id,
+            document,
             verified_bytes,
             selection: LayerDecodeSelection::Default,
             file,
@@ -214,15 +212,23 @@ impl ResultPictures {
         self.check_as(PictureFailure::SourceChanged)
     }
 
-    /// Only a missing path or another fingerprint is a change of an output
-    /// that is not a document. Another stat error is unreadable.
+    /// Only a missing path, another file or another fingerprint is a change
+    /// of an output that is not a document. Another stat error is unreadable.
     fn check_as(&self, change: PictureFailure) -> Outcome<()> {
-        if let Some((id, stamp)) = &self.document_id {
-            return source::still_verified(&self.path, id, self.fingerprint, &self.file, *stamp)
-                .map_err(Stopped::from_stop);
+        if let Some(stamp) = self.document {
+            return source::still_verified(
+                &self.path,
+                &self.id,
+                self.fingerprint,
+                &self.file,
+                stamp,
+            )
+            .map_err(Stopped::from_stop);
         }
-        match std::fs::metadata(&self.path).map_err(source::accepted_error) {
-            Ok(now) if SourceFingerprint::of(&now) == self.fingerprint => Ok(()),
+        match FileId::with_metadata(&self.path).map_err(source::accepted_error) {
+            Ok((id, now)) if id == self.id && SourceFingerprint::of(&now) == self.fingerprint => {
+                Ok(())
+            }
             Ok(_) => Err(Stopped::unavailable(
                 change,
                 "the output file changed; open it again",
@@ -238,7 +244,7 @@ impl ResultPictures {
     }
 
     pub const fn is_document(&self) -> bool {
-        self.document_id.is_some()
+        self.document.is_some()
     }
 
     pub fn frame_count(&self) -> Option<u64> {

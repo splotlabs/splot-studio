@@ -205,7 +205,10 @@ impl Rig {
                     match effect {
                         UiEffect::ShowCompareDialog => {
                             let picked = self.picks.pop_front();
-                            self.session.compare_picked(picked);
+                            self.session.compare_picked_for(
+                                self.session.compare_dialog_generation(),
+                                picked,
+                            );
                         }
                         UiEffect::ShowMetricsSaveDialog { file_name, format } => {
                             let extension = match format {
@@ -735,7 +738,8 @@ fn a_pair_is_measured_selected_and_reported_in_the_running_window() {
     rig.inputs
         .borrow_mut()
         .push(Sent::Compare(CompareInput::Pick(Side::A)));
-    rig.settle("side A", ANSWER_TIMEOUT, |_| true);
+    // The accepted pair and its measurement stay until the new pair is read.
+    rig.compared("side A with the earlier side B");
     assert!(rig.session.metrics().measurement().is_none() && !rig.session.measuring());
     rig.inputs
         .borrow_mut()

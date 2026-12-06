@@ -144,16 +144,25 @@ impl Geometry {
         Ok(header_bytes + self.frame_bytes)
     }
 
+    /// Reads one record. `remaining` is the number of bytes from the start
+    /// of the record to the end of its file or of its indexed span.
     fn read_record(
         &self,
         reader: &mut impl Read,
         ordinal: u64,
+        remaining: u64,
         row: &mut Vec<u8>,
         mut output: Option<&mut [Vec<u16>; 3]>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<u64, Error> {
         let header_bytes = if self.marker {
-            read_frame_header(reader, row)?
+            let header_bytes = read_frame_header(reader, row)?;
+            // A FRAME line with tags is longer than the marker. Refuse a
+            // short record before its rows are read.
+            if remaining.saturating_sub(header_bytes) < self.frame_bytes {
+                return Err(INCOMPLETE_FRAME);
+            }
+            header_bytes
         } else {
             0
         };
@@ -606,7 +615,14 @@ fn index_records(
         // This hash sees the same bytes as the full-file hash, after buffering.
         let mut record = HashReader::new(&mut *buffer);
         for _ in 0..records.records_per_group {
-            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            let bytes = geometry.read_record(
+                &mut record,
+                frames,
+                file_bytes - offset,
+                row,
+                None,
+                cancelled,
+            )?;
             offset += bytes;
             frames += 1;
             #[cfg(test)]
@@ -655,13 +671,15 @@ fn index_selected_records(
     let mut offset = geometry.header_bytes;
     let mut frames = 0;
     while offset < file_bytes {
+        let remaining = file_bytes - offset;
         let bytes = if ordinals.peek() == Some(&frames) {
             if records.len() as u64 >= maximum {
                 return Err(Error::Layout("Select fewer reference outputs."));
             }
             ordinals.next();
             let mut record = HashReader::new(&mut *buffer);
-            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            let bytes =
+                geometry.read_record(&mut record, frames, remaining, row, None, cancelled)?;
             records.push(SelectedRecord {
                 ordinal: frames,
                 offset,
@@ -670,7 +688,7 @@ fn index_selected_records(
             });
             bytes
         } else {
-            geometry.read_record(buffer, frames, row, None, cancelled)?
+            geometry.read_record(buffer, frames, remaining, row, None, cancelled)?
         };
         offset += bytes;
         frames += 1;
@@ -766,6 +784,29 @@ fn open_reference(
     Ok((file, metadata))
 }
 
+/// A reference file that opened and then was refused. Its bytes gave no
+/// reader, but the caller can still see that the file changed later.
+pub(crate) struct Opened {
+    file: File,
+    path: PathBuf,
+    id: FileId,
+    stamp: FileChangeStamp,
+    fingerprint: SourceFingerprint,
+}
+
+impl Opened {
+    pub(crate) fn unchanged(&self) -> Result<(), Error> {
+        source::verified_file(
+            &self.path,
+            &self.id,
+            self.fingerprint,
+            &self.file,
+            self.stamp,
+        )
+        .map_err(accepted)
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -801,8 +842,11 @@ impl Reader {
             None,
             |_| Ok(()),
         )
+        .map_err(|(error, _)| error)
     }
 
+    /// A refusal comes with the file, if it opened: the measurement checks
+    /// the file again after its last read of the other side.
     pub(crate) fn open_for_measurement(
         reference: Input,
         expected: (SourceFingerprint, &SourceDigest),
@@ -810,7 +854,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         ordinals: &mut dyn Iterator<Item = u64>,
         accepts_layout: impl Fn(SampleDomain) -> bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, (Error, Option<Box<Opened>>)> {
         Self::open_indexed(
             reference,
             Some(expected),
@@ -834,9 +878,10 @@ impl Reader {
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
         check_layout: impl Fn(SampleDomain) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, (Error, Option<Box<Opened>>)> {
+        let unopened = |error| (error, None);
         if cancelled() {
-            return Err(Error::Cancelled);
+            return Err(unopened(Error::Cancelled));
         }
         let Input {
             path,
@@ -844,77 +889,95 @@ impl Reader {
             raw_layout,
         } = reference;
         if let Some(parsed) = &raw_layout {
-            check_layout(parsed.0)?;
+            check_layout(parsed.0).map_err(unopened)?;
         }
-        let (mut file, metadata) = open_reference(&path, expected.map(|(expected, _)| expected))?;
-        let fingerprint = SourceFingerprint::of(&metadata);
-        if let Some((_, _, _, size)) = &raw_layout
-            && *size != fingerprint.len
-        {
-            return Err(Error::Layout(
-                "The file length does not match the reference layout. Check the frame count and strides.",
-            ));
-        }
-        let stamp = FileChangeStamp::of(&metadata);
-        let id = FileId::of_file(&file, &path)?;
-        let mut hashed =
-            HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
-        let mut buffer = BufReader::new(&mut hashed);
-        let mut row = Vec::new();
-        let parsed: Result<_, Error> = (|| {
-            let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout {
-                (domain, geometry, rate)
-            } else {
-                let expected_header = expected.map(|(_, digest)| digest).zip(y4m_header_proof);
-                let parsed = y4m(&mut buffer, grain, expected_header)?;
-                check_layout(parsed.0)?;
-                parsed
-            };
-            let (records, frames) = RecordIndex::build(
-                &geometry,
-                fingerprint.len,
-                &mut buffer,
-                &mut row,
-                cancelled,
-                progress,
-                selected,
-            )?;
-            Ok((domain, geometry, records, rate, frames))
-        })();
-        let header_refusal = y4m_header_proof.is_some()
-            && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
-        let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
-            // A changed file can fail layout validation before its digest is complete.
-            io::copy(&mut buffer, &mut io::sink())
-        } else {
-            Ok(0)
-        };
-        let digest = hashed.finish();
-        let (domain, geometry, records, rate, frames) = settle(
-            source::verified_file(&path, &id, fingerprint, &file, stamp).map_err(accepted),
-            cancelled(),
-            rest,
-            header_refusal || expected.is_none_or(|(_, want)| *want == digest),
-            parsed,
-        )?;
-        if digest.bytes != fingerprint.len {
-            return Err(Error::Changed);
-        }
-        Ok(Self {
-            file: Some(file),
+        let (file, metadata) =
+            open_reference(&path, expected.map(|(expected, _)| expected)).map_err(unopened)?;
+        let id = FileId::of_file(&file, &path).map_err(|error| unopened(error.into()))?;
+        let mut opened = Opened {
+            file,
             path,
             id,
-            stamp,
-            fingerprint,
-            digest,
-            domain,
-            geometry,
-            records,
-            proof_pages: VecDeque::new(),
-            rate,
-            frames,
-            row,
-        })
+            stamp: FileChangeStamp::of(&metadata),
+            fingerprint: SourceFingerprint::of(&metadata),
+        };
+        let fingerprint = opened.fingerprint;
+        let mut row = Vec::new();
+        // A refusal after this line leaves the file with the caller.
+        let indexed: Result<_, Error> = (|| {
+            if let Some((_, _, _, size)) = &raw_layout
+                && *size != fingerprint.len
+            {
+                return Err(Error::Layout(
+                    "The file length does not match the reference layout. Check the frame count and strides.",
+                ));
+            }
+            let expected = expected.map(|(_, digest)| digest);
+            let mut hashed = HashReader::new(Checked::new(
+                (&mut opened.file).take(fingerprint.len),
+                cancelled,
+            ));
+            let mut buffer = BufReader::new(&mut hashed);
+            let parsed: Result<_, Error> = (|| {
+                let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout
+                {
+                    (domain, geometry, rate)
+                } else {
+                    let expected_header = expected.zip(y4m_header_proof);
+                    let parsed = y4m(&mut buffer, grain, expected_header)?;
+                    check_layout(parsed.0)?;
+                    parsed
+                };
+                let (records, frames) = RecordIndex::build(
+                    &geometry,
+                    fingerprint.len,
+                    &mut buffer,
+                    &mut row,
+                    cancelled,
+                    progress,
+                    selected,
+                )?;
+                Ok((domain, geometry, records, rate, frames))
+            })();
+            let header_refusal = y4m_header_proof.is_some()
+                && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
+            let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
+                // A changed file can fail layout validation before its digest is complete.
+                io::copy(&mut buffer, &mut io::sink())
+            } else {
+                Ok(0)
+            };
+            let digest = hashed.finish();
+            let parts = settle(
+                opened.unchanged(),
+                cancelled(),
+                rest,
+                header_refusal || expected.is_none_or(|want| *want == digest),
+                parsed,
+            )?;
+            if digest.bytes != fingerprint.len {
+                return Err(Error::Changed);
+            }
+            Ok((digest, parts))
+        })();
+        match indexed {
+            Ok((digest, (domain, geometry, records, rate, frames))) => Ok(Self {
+                file: Some(opened.file),
+                path: opened.path,
+                id: opened.id,
+                stamp: opened.stamp,
+                fingerprint,
+                digest,
+                domain,
+                geometry,
+                records,
+                proof_pages: VecDeque::new(),
+                rate,
+                frames,
+                row,
+            }),
+            Err(error) => Err((error, Some(Box::new(opened)))),
+        }
     }
 
     pub(crate) fn facts(&self) -> SideFacts {
@@ -1132,6 +1195,7 @@ impl Reader {
                     self.geometry.read_record(
                         &mut record,
                         at,
+                        span.end - offset,
                         &mut self.row,
                         output.take(),
                         cancelled,
@@ -1215,6 +1279,7 @@ impl Reader {
                 .read_record(
                     &mut hashed,
                     record.ordinal,
+                    record.bytes,
                     &mut self.row,
                     output,
                     cancelled,
@@ -1258,7 +1323,8 @@ impl Reader {
 /// Ends every hashed reference read in one order. A changed file wins over
 /// a stop, a stop over a read error, and different bytes over a file that
 /// cannot be inspected and over the parse result, because a changed file
-/// can fail to parse.
+/// can fail to parse. A change that the parse found, such as another Y4M
+/// header, is a changed file.
 fn settle<T>(
     unchanged: Result<(), Error>,
     cancelled: bool,
@@ -1266,7 +1332,7 @@ fn settle<T>(
     same_bytes: bool,
     parsed: Result<T, Error>,
 ) -> Result<T, Error> {
-    if let Err(Error::Changed) = unchanged {
+    if matches!(unchanged, Err(Error::Changed)) || matches!(parsed, Err(Error::Changed)) {
         return Err(Error::Changed);
     }
     if cancelled {
@@ -1658,7 +1724,8 @@ mod tests {
             &|| false,
             &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         let RecordIndex::Selected(records) = &reader.records else {
             return Err("Expected selected records.".into());
         };
@@ -1682,15 +1749,59 @@ mod tests {
         Ok(())
     }
 
+    /// A payload that the scan must not read.
+    struct Unread;
+
+    impl Read for Unread {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("The scan read the payload."))
+        }
+    }
+
+    /// The first record is complete. The FRAME line of the second record has
+    /// a tag, and its rows are one byte short. The scan refuses the record
+    /// after the FRAME line. It does not read the rows.
+    #[test]
+    fn a_short_later_tagged_record_is_refused_after_its_frame_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
+        let geometry = Geometry {
+            header_bytes: 27,
+            marker: true,
+            ..geometry
+        };
+        let mut lines = b"FRAME\n".to_vec();
+        lines.resize(lines.len() + usize::try_from(geometry.frame_bytes)?, 0);
+        lines.extend_from_slice(b"FRAME XNOTE=a\n");
+        let file_bytes = geometry.header_bytes + lines.len() as u64 + geometry.frame_bytes - 1;
+        let mut row = Vec::new();
+        let all = index_records(
+            &geometry,
+            file_bytes,
+            &mut Cursor::new(&lines).chain(Unread),
+            &mut row,
+            &|| false,
+            &mut |_, _| {},
+        );
+        let selected = index_selected_records(
+            &geometry,
+            file_bytes,
+            &mut Cursor::new(&lines).chain(Unread),
+            &mut row,
+            &|| false,
+            &mut [0, 1].into_iter(),
+            2,
+        );
+        let expected = Some(INCOMPLETE_FRAME.to_string());
+        assert_eq!(all.err().map(|e| e.to_string()), expected);
+        assert_eq!(selected.err().map(|e| e.to_string()), expected);
+        Ok(())
+    }
+
     #[test]
     fn a_payload_shorter_than_one_record_is_refused_before_the_scan()
     -> Result<(), Box<dyn std::error::Error>> {
-        struct Unread;
-        impl Read for Unread {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::other("The scan read the payload."))
-            }
-        }
         let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
         let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
         let geometry = Geometry {
@@ -1792,7 +1903,8 @@ mod tests {
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         let mut unchanged = Reader::open_for_measurement(
             Input::new(&reference)?,
             expected,
@@ -1800,7 +1912,8 @@ mod tests {
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         assert_eq!(
             unchanged.read_measurement_at(1, &|| false)?[0],
             [5, 6, 7, 8]
@@ -2114,6 +2227,52 @@ mod tests {
             settle(Err(Error::Changed), true, Ok(0), true, Ok(())),
             Err(Error::Changed)
         ));
+        assert!(matches!(
+            settle(Ok(()), true, Ok(0), true, Err::<(), _>(Error::Changed)),
+            Err(Error::Changed)
+        ));
+    }
+
+    /// The header of the file is not the header that the proof names. A
+    /// stop that arrives after the header parse does not hide that change.
+    #[test]
+    fn a_stop_does_not_hide_a_y4m_header_change_that_the_parse_found()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let open = |cancelled: &dyn Fn() -> bool| {
+            Reader::open_for_measurement(
+                Input::new(&reference)?,
+                (facts.fingerprint, digest),
+                Some([0; 32]),
+                cancelled,
+                &mut std::iter::once(0),
+                |_| true,
+            )
+            .map(|_| ())
+            .map_err(|(error, _)| error)
+        };
+        // The entry check and the read of the header pass. Then the stop arrives.
+        let checks = Cell::new(0);
+        let stop_after_the_header = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        };
+        assert!(matches!(open(&stop_after_the_header), Err(Error::Changed)));
+        assert_eq!(checks.get(), 3);
+        assert!(matches!(open(&|| true), Err(Error::Cancelled)));
+        Ok(())
     }
 
     #[test]
@@ -2179,7 +2338,7 @@ mod tests {
                 &mut std::iter::once(0),
                 |_| true,
             ),
-            Err(Error::Changed)
+            Err((Error::Changed, _))
         ));
         std::fs::remove_dir(&path)?;
 

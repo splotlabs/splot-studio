@@ -748,7 +748,11 @@ pub fn bind_compare_pictures(
         let send = send.clone();
         move |dx, dy| send(Input::MoveSample(i64::from(dx), i64::from(dy)))
     });
-    global.on_clear_sample(move || send(Input::ClearSample));
+    global.on_clear_sample({
+        let send = send.clone();
+        move || send(Input::ClearSample)
+    });
+    global.on_retry(move || send(Input::Retry));
 }
 
 /// Wires the panel notes, bookmarks, and result selection to `send`, as

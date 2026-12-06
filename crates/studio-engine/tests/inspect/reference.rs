@@ -164,6 +164,12 @@ fn sample_with_grain(
         difference: true,
     })?;
     assert!(pixels.is_none());
+    if let Event::CompareSample {
+        point: answered, ..
+    } = &event.body
+    {
+        assert_eq!(*answered, point);
+    }
     Ok(event.body)
 }
 
@@ -206,19 +212,19 @@ fn limited_rgb(preview: &mut Inspect, output: &PairedOutput) -> TestResult {
 
 fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u8) -> TestResult {
     let [a, b] = sides;
+    let display = DifferenceDisplay {
+        signed: false,
+        gain: 1,
+    };
+    let view = PictureView::Native { x: 0, y: 0 };
     let (event, pixels) = preview_request(preview, |generation| Command::ComparePictures {
         generation,
         a: Some(a.clone()),
         b: Some(b.clone()),
         grain: GRAIN,
         surface: PictureSurface::Y,
-        content: PairContent::Difference {
-            display: DifferenceDisplay {
-                signed: false,
-                gain: 1,
-            },
-        },
-        view: PictureView::Native { x: 0, y: 0 },
+        content: PairContent::Difference { display },
+        view,
         size: SIZE,
     })?;
     let Event::ComparePictures { pictures } = event.body else {
@@ -228,6 +234,8 @@ fn difference_picture(preview: &mut Inspect, sides: &[PairedOutput; 2], depth: u
     let header = pictures.difference.ok_or("Read the difference header.")?;
     assert_eq!((header.plane, header.bit_depth), (SamplePlane::Y, depth));
     assert_eq!((header.width, header.height), (64, 48));
+    assert_eq!((header.frame_width, header.frame_height), (64, 48));
+    assert_eq!((header.display, header.view), (display, view));
     assert_eq!(
         pixels.ok_or("Read the difference pixels.")?,
         vec![0; 64 * 48 * 3]
@@ -297,6 +305,7 @@ fn external_raw_outputs_match_exact_av2_samples_and_timestamps_at_both_depths() 
         );
         for (row, ordinal) in rows.iter().zip(0..) {
             assert_eq!((row.a, row.b, row.sse), (ordinal, ordinal, [0; 3]));
+            assert!(request.accepts_row(row));
         }
 
         let middle = outputs(&pair, 2)?;
@@ -635,6 +644,7 @@ fn raw_reference_accepts_assigned_and_unspecified_cicp_codes() -> TestResult {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
@@ -683,6 +693,11 @@ fn invalid_reference_bytes_or_layout_never_produce_facts() -> TestResult {
         (129, stride),
         (u64::MAX, stride),
         (u64::MAX - 1, "A reference frame exceeds the 64 MiB limit"),
+        // The wrapped product with the 48 rows is the true luma size.
+        (
+            (1 << 62) + 128,
+            "A reference frame exceeds the 64 MiB limit",
+        ),
     ] {
         let mut invalid = layout.clone();
         invalid.planes[0].row_bytes = row_bytes;
@@ -901,7 +916,7 @@ fn reference_requests_refuse_hostile_ordinals_coordinates_and_incompatible_domai
 
 #[test]
 fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() -> TestResult {
-    use super::super::metrics::measure_emitted;
+    use super::super::metrics::{measure_emitted, measure_refused};
 
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
@@ -953,8 +968,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         SourceFingerprint::of(&fs::metadata(&stream)?),
         request.identity.b.fingerprint
     );
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, []);
+    let end = measure_refused(&mut inspect, &request, None)?;
     assert_eq!(
         end,
         MetricEnd::Failed {
@@ -968,8 +982,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
         return Err("Select an external reference.".into());
     };
     reference.format = ReferenceFormat::Raw(layout);
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, [] as [MetricRow; 0]);
+    let end = measure_refused(&mut inspect, &request, None)?;
     assert_eq!(
         end,
         MetricEnd::Failed {
@@ -1014,7 +1027,7 @@ fn measurement_refuses_mismatched_raw_geometry_before_opening_the_reference() ->
 
 #[test]
 fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
-    use super::super::metrics::measure_with_proof;
+    use super::super::metrics::{measure_refused, measure_with_proof};
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("single.y4m");
     let mut bytes = b"YUV4MPEG2 W64 H48 F24:1 Ip C420jpeg\nFRAME\n".to_vec();
@@ -1045,8 +1058,7 @@ fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
     assert_eq!(end, MetricEnd::Complete);
     assert_eq!(rows.len(), 1);
     let mut refused = |input: &MetricRequest, evidence, expected| -> TestResult {
-        let (_, rows, end) = measure_with_proof(&mut inspect, input, evidence)?;
-        assert_eq!(rows, [] as [MetricRow; 0]);
+        let end = measure_refused(&mut inspect, input, evidence)?;
         assert!(
             matches!(end, MetricEnd::Failed { code, .. } if code == expected),
             "{end:?}"
@@ -1113,6 +1125,7 @@ fn measurement_checks_y4m_geometry_before_indexing_frames() -> TestResult {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestResult {
     let dir = tempfile::tempdir()?;
     let mut inspect = Inspect::spawn()?;
@@ -1149,6 +1162,8 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
         _ => None,
     };
     let mut warm = Inspect::spawn_mode("preview")?;
+    // This worker gets no other request before its old row is asked again.
+    let mut warm_pair = Inspect::spawn_mode("preview")?;
     let mut rendered = Inspect::spawn_mode("preview")?;
     // Repeat the requests to exercise rendered pictures and held samples from the caches.
     for _ in 0..2 {
@@ -1162,6 +1177,8 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
         assert_eq!(pixels.ok_or("Read the paired planes.")?, [16; 6]);
         assert_sample(&sample(&mut warm, &old_row, point)?, point, 16);
         limited_rgb(&mut rendered, &old_row[0])?;
+        let (_, pixels) = pair(&mut warm_pair, &old_row)?;
+        assert_eq!(pixels.ok_or("Read the paired planes.")?, [16; 6]);
     }
 
     // Both workers stay open while the producer overwrites the reference.
@@ -1187,11 +1204,12 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
             matches!(
                 event,
                 Event::CompareSample {
+                    point: answered,
                     a: Some(17),
                     b: Some(16),
                     difference: Some(1),
                     ..
-                }
+                } if answered == point
             ),
             "{event:?}"
         );
@@ -1202,18 +1220,22 @@ fn changing_reference_bytes_at_the_same_path_invalidates_old_evidence() -> TestR
     limited_rgb(&mut rendered, &outputs(&new, 0)?[0])?;
 
     // The warmed pair request ends as a whole, and the new pair renders.
-    let (answer, pixels) = pair(&mut warm, &old_row)?;
+    let (answer, pixels) = pair(&mut warm_pair, &old_row)?;
     assert_sample_refused(&answer.body, PictureFailure::SourceChanged);
     assert!(pixels.is_none());
     let new_row = outputs(&new, 0)?;
-    let (answer, pixels) = pair(&mut warm, &new_row)?;
+    let (answer, pixels) = pair(&mut warm_pair, &new_row)?;
     assert_eq!(
         frames(&answer.body),
         Some((Some(new_row[0].ordinal), Some(new_row[1].ordinal))),
         "{:?}",
         answer.body
     );
-    assert!(pixels.is_some());
+    // Side A shows the sample of the new reference, not the cached picture.
+    assert_eq!(
+        pixels.ok_or("Read the paired planes.")?,
+        [17, 17, 17, 16, 16, 16]
+    );
     Ok(())
 }
 
@@ -1282,6 +1304,11 @@ fn grain_free_streams_accept_both_opposite_reference_policies() -> TestResult {
         let (_, rows, end) = measure(&mut inspect, &request)?;
         assert_eq!(end, MetricEnd::Complete);
         assert_eq!(rows.len(), 4);
+        assert!(rows.iter().all(|row| request.accepts_row(row)));
+        assert_eq!(
+            rows.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+            request.pairs().collect::<Vec<_>>()
+        );
         assert!(rows.iter().all(|row| row.sse == [0; 3]));
         assert!(
             rows.iter()
@@ -1353,6 +1380,11 @@ fn mixed_grain_outputs_require_matching_policies_only_on_signaled_pictures() -> 
         let (_, rows, end) = measure(&mut inspect, &request)?;
         assert_eq!(end, MetricEnd::Complete);
         assert_eq!(rows.len(), 7);
+        assert!(rows.iter().all(|row| request.accepts_row(row)));
+        assert_eq!(
+            rows.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+            request.pairs().collect::<Vec<_>>()
+        );
         assert!(rows.iter().all(|row| row.sse == [0; 3]));
 
         pair.setup.grain = opposite;
@@ -1376,6 +1408,8 @@ fn mixed_grain_outputs_require_matching_policies_only_on_signaled_pictures() -> 
         // The four grain-free pairs before the signaled picture, in order.
         let ordinals: Vec<_> = rows.iter().map(|row| (row.a, row.b)).collect();
         assert_eq!(ordinals, [(0, 0), (1, 1), (2, 2), (3, 3)]);
+        assert_eq!(ordinals, request.pairs().take(4).collect::<Vec<_>>());
+        assert!(rows.iter().all(|row| request.accepts_row(row)));
         assert!(rows.iter().all(|row| row.sse == [0; 3]));
         assert!(matches!(
             end,

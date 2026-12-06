@@ -82,12 +82,31 @@ pub(super) fn measure_emitted(
             Event::CompareMetricRows { first, rows: page } => {
                 assert_eq!(usize::try_from(first).ok(), Some(rows.len()));
                 assert!(!page.is_empty() && page.len() <= request.rows_per_message());
+                // Each row is the next pair of the request, with its policy.
+                let pairs: Vec<_> = request.pairs_from(first).take(page.len()).collect();
+                assert_eq!(
+                    page.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+                    pairs
+                );
+                assert!(page.iter().all(|row| request.accepts_row(row)));
                 rows.extend(page);
             }
             Event::CompareMeasured { measured, end } => return Ok((id, rows, measured, end)),
             other => return Err(format!("{other:?}").into()),
         }
     }
+}
+
+/// Runs a measurement that a check of the inputs refuses before the first
+/// pair. It sends no page. Returns how it ended.
+pub(super) fn measure_refused(
+    inspect: &mut Inspect,
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+) -> Result<MetricEnd, Box<dyn Error>> {
+    let (_, pages, measured, end) = measure_emitted(inspect, request, y4m_header_proof)?;
+    assert_eq!((pages, measured), (Vec::new(), 0), "{end:?}");
+    Ok(end)
 }
 
 /// The sum of squared differences of each plane of each frame, by a plain
@@ -157,8 +176,7 @@ fn source_setup_failure_still_checks_side_b() -> TestResult {
         studio_domain::job::SourceFingerprint::of(&fs::metadata(&path)?),
         request.identity.b.fingerprint
     );
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, []);
+    let end = measure_refused(&mut inspect, &request, None)?;
     assert!(
         matches!(
             end,
@@ -201,8 +219,7 @@ fn an_unreadable_side_b_and_a_missing_source_keep_their_codes() -> TestResult {
     fs::set_permissions(&b, fs::Permissions::from_mode(0o644))?;
 
     fs::remove_file(job.source.to_path_buf()?)?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, []);
+    let end = measure_refused(&mut inspect, &request, None)?;
     assert_eq!(code(&end), Some(AnalysisFailure::SourceChanged), "{end:?}");
     Ok(())
 }
@@ -243,8 +260,7 @@ fn structural_queries_check_the_decoded_native_domain() -> TestResult {
             }
         ));
         Clip::new(64, 48, color, 4).write(&job.source.to_path_buf()?)?;
-        let (_, rows, end) = measure(&mut inspect, &request)?;
-        assert_eq!(rows, []);
+        let end = measure_refused(&mut inspect, &request, None)?;
         assert!(matches!(
             end,
             MetricEnd::Failed {
@@ -576,8 +592,7 @@ fn a_report_comes_from_the_newest_measurement_only() -> TestResult {
 
     // The source changed after the comparison was read: nothing is measured.
     Clip::new(64, 48, "420", 5).write(&job.source.to_path_buf()?)?;
-    let (_, rows, end) = measure(&mut inspect, &request)?;
-    assert_eq!(rows, []);
+    let end = measure_refused(&mut inspect, &request, None)?;
     assert!(
         matches!(&end, MetricEnd::Failed { code, .. } if *code == AnalysisFailure::SourceChanged),
         "{end:?}"
