@@ -79,31 +79,18 @@ pub(crate) struct ChangedFiles {
     files: Vec<File>,
     /// A writer changed the record and the readers do not know it.
     dirty: bool,
-    /// The canonical path of each key that the file system resolved.
-    aliases: Vec<(WirePath, WirePath)>,
-    /// The new keys that the session has not given to the file system yet.
-    unresolved: Vec<WirePath>,
 }
 
-/// The key of `path` before the file system resolves it: the absolute path
-/// without `.` parts and repeated separators.
-fn lexical(path: &WirePath) -> WirePath {
+/// The one key of the file at `path`: its absolute path without `.` parts
+/// and repeated separators. Every writer and reader of the record uses it.
+// shortcut: a symbolic link, a `..` part or another letter case gives a second
+// key for one file. Upgrade when the engine reports the identity of the file
+// that it read.
+fn key(path: &WirePath) -> WirePath {
     path.to_path_buf()
         .ok()
         .and_then(|path| std::path::absolute(path).ok())
         .map_or_else(|| path.clone(), |path| WirePath::from_path(&path))
-}
-
-/// The canonical path of each of `keys` that the file system can resolve:
-/// symbolic links and `..` parts resolved, the letter case of the disk.
-/// The session runs this away from the UI thread.
-pub(crate) fn canonical_keys(keys: Vec<WirePath>) -> Vec<(WirePath, WirePath)> {
-    keys.into_iter()
-        .filter_map(|key| {
-            let canonical = std::fs::canonicalize(key.to_path_buf().ok()?).ok()?;
-            Some((key, WirePath::from_path(&canonical)))
-        })
-        .collect()
 }
 
 impl ChangedFiles {
@@ -120,72 +107,12 @@ impl ChangedFiles {
         std::mem::replace(&mut self.dirty, false)
     }
 
-    /// The one key of the file at `path`. Every writer and reader of the
-    /// record uses it. A reader cannot ask the file system, so only the
-    /// spellings that a writer gave to the record resolve. The evidence of a
-    /// comparison has the spellings of the read that verified it.
-    // shortcut: until the file system answers for a new key, a symbolic link,
-    // a `..` part or another letter case gives a second key for one file. The
-    // file system answers once for each key: a link that names another file
-    // after the answer keeps the old alias, because readers do not read the
-    // file system. A report of either file still applies to its own key.
-    fn key(&self, path: &WirePath) -> WirePath {
-        let mut key = lexical(path);
-        // An alias can name a key that has an alias. `alias` makes no cycle;
-        // the limit only stops a loop.
-        for _ in 0..=self.aliases.len() {
-            match self.aliases.iter().find(|(alias, _)| *alias == key) {
-                Some((_, canonical)) => key = canonical.clone(),
-                None => break,
-            }
-        }
-        key
-    }
-
-    /// The new keys that the file system must resolve. The session gives
-    /// their canonical paths to [`Self::alias`].
-    pub(crate) fn take_unresolved(&mut self) -> Vec<WirePath> {
-        std::mem::take(&mut self.unresolved)
-    }
-
-    /// The file system resolved `key` to `canonical`. A record under `key`
-    /// joins the record of `canonical`: the last report, the last
-    /// verification and what both knew about the bytes, by [`learn`].
-    pub(crate) fn alias(&mut self, key: &WirePath, canonical: &WirePath) {
-        let canonical = self.key(canonical);
-        if canonical == *key || self.aliases.iter().any(|(alias, _)| alias == key) {
-            return;
-        }
-        self.aliases.push((key.clone(), canonical.clone()));
-        let Some(at) = self.files.iter().position(|file| file.path == *key) else {
-            return;
-        };
-        let spelled = self.files.remove(at);
-        self.dirty = true;
-        if let Some(file) = self.files.iter_mut().find(|file| file.path == canonical) {
-            file.changed = file.changed.max(spelled.changed);
-            file.verified = file.verified.max(spelled.verified);
-            if let Some(found) = spelled.bytes {
-                learn(file, found);
-            }
-        } else {
-            // The file system can resolve the new key further.
-            self.unresolved.push(canonical.clone());
-            self.files.push(File {
-                path: canonical,
-                ..spelled
-            });
-        }
-    }
-
     fn file(&mut self, path: &WirePath) -> &mut File {
         self.dirty = true;
-        let path = self.key(path);
+        let path = key(path);
         if let Some(at) = self.files.iter().position(|file| file.path == path) {
             return &mut self.files[at];
         }
-        // Also the end of an alias: the file system can resolve it further.
-        self.unresolved.push(path.clone());
         self.files.push(File {
             path,
             changed: 0,
@@ -261,14 +188,14 @@ impl ChangedFiles {
 
     /// Whether the file at `path` has a report that no read cleared.
     pub(crate) fn reported(&self, path: &WirePath) -> bool {
-        let path = self.key(path);
+        let path = key(path);
         self.files
             .iter()
             .any(|file| file.path == path && file.changed > file.verified)
     }
 
     fn side_changed(&self, side: &InputIdentity, since: u64) -> bool {
-        let path = self.key(side.input.path());
+        let path = key(side.input.path());
         let Some(file) = self.files.iter().find(|file| file.path == path) else {
             return false;
         };
@@ -644,52 +571,6 @@ mod tests {
         assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
     }
 
-    /// Item 14 of #383: the file system resolves a new key away from the UI
-    /// thread. After its answer, two spellings of one file through a
-    /// symbolic link are one record: a report under one spelling hides the
-    /// evidence under the other, and a read under either clears it.
-    #[cfg(unix)]
-    #[test]
-    fn two_spellings_through_a_symbolic_link_are_one_file_after_the_answer() {
-        let scratch = crate::testing::Scratch::new("changed-files-link");
-        let real = scratch.0.join("a.ivf");
-        std::fs::write(&real, b"stream").unwrap_or_else(|e| unreachable!("{e}"));
-        let link = scratch.0.join("link.ivf");
-        std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| unreachable!("{e}"));
-        let spelled = |path: &std::path::Path| {
-            let mut evidence = identity(GrainPolicy::Skip);
-            evidence.a.input = DescribeInput::Stream {
-                path: WirePath::from_path(path),
-                selection: LayerDecodeSelection::Default,
-            };
-            evidence
-        };
-        let (evidence, linked) = (spelled(&real), spelled(&link));
-        let mut files = ChangedFiles::default();
-        let first = files.start();
-        files.verify_identity(&evidence, first);
-        files.observe(&WirePath::from_path(&link));
-        assert!(!files.changed(&evidence, 0), "two keys before the answer");
-        let _ = files.take_dirty();
-        for (key, canonical) in canonical_keys(files.take_unresolved()) {
-            files.alias(&key, &canonical);
-        }
-        assert!(files.take_dirty());
-        assert!(files.changed(&evidence, 0));
-        assert!(files.changed(&linked, 0));
-        // The moved record is asked about again: the end of the link.
-        for (key, canonical) in canonical_keys(files.take_unresolved()) {
-            files.alias(&key, &canonical);
-        }
-        assert_eq!(files.take_unresolved(), []);
-        assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
-        // A read under the other spelling clears the report for both.
-        let again = files.start();
-        files.verify_identity(&linked, again);
-        assert!(!files.changed(&evidence, 0));
-        assert_eq!(files.take_unresolved(), [], "the key is known");
-    }
-
     /// Evidence of `a.ivf` with the digest of `sha`, at `name`.
     fn at(name: &str, sha: &str) -> EvidenceIdentity {
         let mut evidence = identity(GrainPolicy::Skip);
@@ -723,55 +604,6 @@ mod tests {
             assert!(!files.changed(&verified, 0), "{analyze_first}");
             assert!(files.changed(&other, 0), "{analyze_first}");
         }
-    }
-
-    /// Review of #383: two keys of one file join with the same rule. Key K
-    /// has `ff` from [1, 4], key C a verification of `aa` in [2, 3].
-    #[test]
-    fn two_keys_with_other_bytes_at_the_same_time_join_as_a_change() {
-        for into_c in [true, false] {
-            let mut files = ChangedFiles::default();
-            let analyze = files.start();
-            let compare = files.start();
-            files.verify(&input("c.ivf", "aa"), compare);
-            files.observe_digest(&path("k.ivf"), digest("ff"), analyze);
-            let (from, to) = (path("k.ivf"), path("c.ivf"));
-            if into_c {
-                files.alias(&from, &to);
-            } else {
-                files.alias(&to, &from);
-            }
-            assert!(files.changed(&at("c.ivf", "aa"), 0), "{into_c}");
-            assert!(files.changed(&at("c.ivf", "ff"), 0), "{into_c}");
-            assert!(files.changed(&at("k.ivf", "ff"), 0), "{into_c}");
-        }
-    }
-
-    /// Review of #383: the end of an alias can resolve further. A key
-    /// follows the aliases to their end, and a moved record is asked about.
-    #[test]
-    fn an_alias_of_an_alias_is_one_file() {
-        let mut files = ChangedFiles::default();
-        let verified = at("c2.ivf", "aa");
-        let read = files.start();
-        files.verify(&verified.a, read);
-        files.observe(&path("k.ivf"));
-        let _ = files.take_unresolved();
-        files.alias(&path("k.ivf"), &path("c.ivf"));
-        assert_eq!(files.take_unresolved(), [path("c.ivf")]);
-        files.alias(&path("c.ivf"), &path("c2.ivf"));
-        assert!(files.changed(&verified, 0));
-        assert!(files.changed(&at("k.ivf", "aa"), 0));
-        assert_eq!(files.files.len(), 1);
-        // A read under the first spelling clears the report of the file.
-        let again = files.start();
-        files.verify(&at("k.ivf", "aa").a, again);
-        assert!(!files.changed(&verified, 0));
-        // A writer of the end of an alias asks about it too.
-        let mut files = ChangedFiles::default();
-        files.alias(&path("k.ivf"), &path("c.ivf"));
-        files.observe(&path("c.ivf"));
-        assert_eq!(files.take_unresolved(), [path("c.ivf")]);
     }
 
     #[test]
