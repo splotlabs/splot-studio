@@ -601,3 +601,27 @@ fn an_analyze_read_that_finds_other_bytes_hides_the_evidence() {
     );
     unavailable(&session, "a change during the read");
 }
+
+/// A new read of a file that the engine finds changed is a new report, also
+/// when an older failed document of the same path found a change before.
+#[test]
+fn a_new_analyze_read_that_finds_a_change_reports_it_again() {
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    let changed = |document| Event::AnalysisFailed {
+        document,
+        code: AnalysisFailure::SourceChanged,
+        message: "The file changed.".into(),
+    };
+    let (request, document) = open_in_analyze(&mut session);
+    analyze_answer(&mut session, request, changed(document));
+    unavailable(&session, "the first read");
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.metrics.saved().cloned(), kept);
+    let (request, document) = open_in_analyze(&mut session);
+    analyze_answer(&mut session, request, changed(document));
+    assert_eq!(session.analysis.documents().len(), 2);
+    unavailable(&session, "the second read");
+}

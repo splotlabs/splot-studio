@@ -13,10 +13,11 @@ use studio_domain::job::WirePath;
 
 use super::{Outcome, Session};
 
-/// What one Analyze document found about the file now at its path: the
-/// path, whether the engine found that the file changed during or after its
-/// read, and the digest of the whole file that the engine read.
-pub(super) type Finding = (PathBuf, bool, Option<SourceDigest>);
+/// What one read of an Analyze document found about the file now at its
+/// path: the engine id of the read, the path, whether the engine found that
+/// the file changed during or after the read, and the digest of the whole
+/// file that the read found.
+pub(super) type Finding = (u64, PathBuf, bool, Option<SourceDigest>);
 
 impl Session {
     /// A reader found that a file of `identity` changed. The reader cannot
@@ -79,6 +80,7 @@ impl Session {
             .iter()
             .map(|doc| {
                 (
+                    doc.id(),
                     doc.path().to_path_buf(),
                     doc.changed_on_disk(),
                     doc.found_digest().cloned(),
@@ -88,20 +90,18 @@ impl Session {
     }
 
     /// Gives what the Analyze documents found since `before` to the record.
-    /// A finding that a document still shows is not a new report: it keeps
-    /// the tick of its first observation. The record compares a digest with
+    /// A finding that the same read still shows is not a new report: it
+    /// keeps the tick of its first observation. Each read has its own
+    /// engine id, so a finding of an older read of the path hides nothing. The record compares a digest with
     /// the digests of the evidence. A document that holds another file than
     /// its own baseline is no report, because the baseline is not the read
     /// of Compare.
     pub(super) fn analyze_found(&mut self, before: &[Finding]) -> Outcome {
         let mut found = false;
-        for (path, changed, digest) in self.analyze_findings() {
-            let earlier = before.iter().filter(|(old, ..)| *old == path);
-            let (mut was_changed, mut had_digest) = (false, false);
-            for (_, old_changed, old_digest) in earlier {
-                was_changed |= *old_changed;
-                had_digest |= digest.is_some() && *old_digest == digest;
-            }
+        for (read, path, changed, digest) in self.analyze_findings() {
+            let earlier = before.iter().find(|(old, ..)| *old == read);
+            let was_changed = earlier.is_some_and(|(_, _, old, _)| *old);
+            let had_digest = earlier.is_some_and(|(.., old)| digest.is_some() && *old == digest);
             let path = WirePath::from_path(&path);
             if changed && !was_changed {
                 self.changed_files.observe(&path);
