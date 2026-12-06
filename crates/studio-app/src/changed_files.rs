@@ -215,8 +215,10 @@ impl ChangedFiles {
 ///   the file holds. A read that ended before the other started adds
 ///   nothing.
 /// - Two reads whose windows overlap and the same bytes: the file held
-///   them. A size and a digest of that size can be the same bytes, and the
-///   digest stays.
+///   them at some time in each window, so the known window is the whole
+///   time of both. A narrower window would let a later read with other
+///   bytes that overlaps only the wider one count as older. A size and a
+///   digest of that size can be the same bytes, and the digest stays.
 /// - Two reads whose windows overlap and other bytes: Studio cannot tell
 ///   which came last. The file is changed until the end of the later
 ///   window, so only a read that starts after it verifies the file.
@@ -237,7 +239,7 @@ fn learn(file: &mut File, found: Known) {
         (Bytes::Digest(a), Bytes::Digest(b)) => a == b,
     };
     if same {
-        known.started = known.started.max(found.started);
+        known.started = known.started.min(found.started);
         known.ended = known.ended.max(found.ended);
         if matches!(known.bytes, Bytes::Size(_)) {
             known.bytes = found.bytes;
@@ -604,6 +606,47 @@ mod tests {
             assert!(!files.changed(&verified, 0), "{analyze_first}");
             assert!(files.changed(&other, 0), "{analyze_first}");
         }
+    }
+
+    /// A file of `a.ivf` that knows the bytes of each read in `reads`, in
+    /// that order, as `(started, ended, bytes)`.
+    fn learned(reads: &[(u64, u64, Bytes)]) -> File {
+        let mut file = File {
+            path: path("a.ivf"),
+            changed: 0,
+            bytes: None,
+            verified: 0,
+        };
+        for (started, ended, bytes) in reads {
+            let (started, ended, bytes) = (*started, *ended, bytes.clone());
+            learn(
+                &mut file,
+                Known {
+                    started,
+                    ended,
+                    bytes,
+                },
+            );
+        }
+        file
+    }
+
+    /// Review of #383: two reads with the same bytes whose windows overlap
+    /// join to the whole time of both. A read with other bytes that
+    /// overlaps only the longer window is a change, not an older read.
+    #[test]
+    fn overlapping_reads_with_the_same_bytes_keep_the_whole_window() {
+        let (aa, ff) = (Bytes::Digest(digest("aa")), Bytes::Digest(digest("ff")));
+        let file = learned(&[(5, 6, aa.clone()), (1, 10, aa), (2, 4, ff)]);
+        assert_eq!(file.changed, 10);
+        // A size does not narrow the window of a digest of that size.
+        let (aa, ff) = (Bytes::Digest(digest("aa")), Bytes::Digest(digest("ff")));
+        let file = learned(&[(1, 5, aa), (4, 6, Bytes::Size(100)), (2, 3, ff)]);
+        assert_eq!(file.changed, 6);
+        assert_eq!(
+            file.bytes.map(|known| (known.started, known.ended)),
+            Some((1, 6))
+        );
     }
 
     #[test]
