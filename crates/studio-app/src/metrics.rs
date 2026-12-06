@@ -343,8 +343,19 @@ impl Metrics {
         metrics
     }
 
-    /// Puts an ended measurement into the store of earlier ones.
+    /// Puts an ended measurement into the store of earlier ones. One that
+    /// measured no pair and did not complete verified nothing: it does not
+    /// take the place of a kept measurement of the same identity.
     fn keep(&mut self, saved: SavedMetrics) {
+        let verified_nothing = saved.measured == 0 && saved.end != MetricEnd::Complete;
+        if verified_nothing
+            && self
+                .earlier
+                .iter()
+                .any(|kept| kept.request.identity == saved.request.identity)
+        {
+            return;
+        }
         self.earlier
             .retain(|kept| kept.request.identity != saved.request.identity);
         self.earlier.push(saved);

@@ -625,3 +625,20 @@ fn a_new_analyze_read_that_finds_a_change_reports_it_again() {
     assert_eq!(session.analysis.documents().len(), 2);
     unavailable(&session, "the second read");
 }
+
+/// A retry after a report that stops before its first row verified
+/// nothing. It does not take the place of the kept scores of the same
+/// pair, which come back after a read verifies the files.
+#[test]
+fn a_retry_that_verified_nothing_keeps_the_earlier_scores() {
+    let mut session = session_with(imported_reference_pair());
+    let kept = measure_to_the_end(&mut session, 5);
+    picture_finds_a_change(&mut session);
+    let id = start_measurement(&mut session);
+    end_measurement(&mut session, id, 0, MetricEnd::Cancelled);
+    unavailable(&session, "the retry");
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.metrics.saved().cloned(), kept);
+}
