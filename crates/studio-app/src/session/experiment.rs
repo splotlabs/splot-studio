@@ -1098,11 +1098,21 @@ mod tests {
             None,
         );
         session.lab.experiment = Some(experiment.clone());
-        let answer = |session: &mut Session| {
+        // The next answer of a source check. The record of changed files
+        // also asks the file system about its keys: those answers apply here.
+        let next = |session: &mut Session| loop {
             let (route, delivery) = checks
                 .recv_timeout(Duration::from_secs(30))
                 .unwrap_or_else(|e| unreachable!("{e}"));
+            if matches!(route, Route::ChangedFileKeys) {
+                let _ = session.deliver(route, delivery, Instant::now());
+                continue;
+            }
             assert!(matches!(route, Route::ExperimentSource(_)), "{route:?}");
+            break (route, delivery);
+        };
+        let answer = |session: &mut Session| {
+            let (route, delivery) = next(session);
             session.deliver(route, delivery, Instant::now())
         };
         let show = |session: &mut Session| {
@@ -1132,9 +1142,7 @@ mod tests {
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment.clone());
         show(&mut session);
-        let older = checks
-            .recv_timeout(Duration::from_secs(30))
-            .unwrap_or_else(|e| unreachable!("{e}"));
+        let older = next(&mut session);
         std::fs::remove_file(&source).unwrap_or_else(|e| unreachable!("{e}"));
         show(&mut session);
         assert!(!session.deliver(older.0, older.1, Instant::now()).experiment);

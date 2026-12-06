@@ -159,6 +159,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }

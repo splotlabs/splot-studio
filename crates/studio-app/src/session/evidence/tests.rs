@@ -759,3 +759,51 @@ fn an_analyze_read_counts_over_the_whole_time_of_its_read() {
     analyze_answer(&mut session, request, other_digest(document));
     unavailable(&session, "a later read");
 }
+
+/// Item 14 of #383: the session gives a new key of the record of changed
+/// files to the file system on a file thread. The answer comes back as a
+/// delivery, and a report under a symbolic link is then a report about the
+/// file that the link names.
+#[cfg(unix)]
+#[test]
+fn the_session_resolves_a_new_key_of_the_record_away_from_the_window() {
+    use std::sync::Mutex;
+    use std::sync::mpsc::channel;
+
+    let scratch = crate::testing::Scratch::new("session-file-keys");
+    let real = scratch.0.join("a.ivf");
+    std::fs::write(&real, b"stream").unwrap_or_else(|e| unreachable!("{e}"));
+    let link = scratch.0.join("link.ivf");
+    std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| unreachable!("{e}"));
+    let (sender, posted) = channel();
+    let sender = Mutex::new(sender);
+    let mut session = Session::new(
+        AppState::default(),
+        Err("No engine in this test.".into()),
+        Arc::new(move |route, delivery| {
+            if let Ok(sender) = sender.lock() {
+                let _ = sender.send((route, delivery));
+            }
+        }),
+        None,
+    );
+    // A read found the bytes of the file under its own spelling: no report.
+    session.changed_files.observe_digest(
+        &WirePath::from_path(&real),
+        SourceDigest {
+            sha256: "aa".repeat(32),
+            bytes: 6,
+        },
+        0,
+    );
+    session.changed_files.observe(&WirePath::from_path(&link));
+    let _ = session.sync_written_evidence();
+    let (route, delivery) = posted
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap_or_else(|e| unreachable!("The file thread did not answer. {e}"));
+    assert!(session.reports_changed_file(&link));
+    assert!(!session.reports_changed_file(&real), "before the answer");
+    let _ = session.deliver(route, delivery, Instant::now());
+    assert!(session.reports_changed_file(&real));
+    assert!(session.reports_changed_file(&link));
+}

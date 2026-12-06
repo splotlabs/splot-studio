@@ -79,18 +79,31 @@ pub(crate) struct ChangedFiles {
     files: Vec<File>,
     /// A writer changed the record and the readers do not know it.
     dirty: bool,
+    /// The canonical path of each key that the file system resolved.
+    aliases: Vec<(WirePath, WirePath)>,
+    /// The new keys that the session has not given to the file system yet.
+    unresolved: Vec<WirePath>,
 }
 
-/// The one key of the file at `path`: its absolute path without `.` parts
-/// and repeated separators. Every writer and reader of the record uses it.
-// shortcut: a symbolic link, a `..` part or another letter case gives a second
-// key for one file. Upgrade when a reader can ask the file system off the UI
-// thread for the identity of the file.
-fn key(path: &WirePath) -> WirePath {
+/// The key of `path` before the file system resolves it: the absolute path
+/// without `.` parts and repeated separators.
+fn lexical(path: &WirePath) -> WirePath {
     path.to_path_buf()
         .ok()
         .and_then(|path| std::path::absolute(path).ok())
         .map_or_else(|| path.clone(), |path| WirePath::from_path(&path))
+}
+
+/// The canonical path of each of `keys` that the file system can resolve:
+/// symbolic links and `..` parts resolved, the letter case of the disk.
+/// The session runs this away from the UI thread.
+pub(crate) fn canonical_keys(keys: Vec<WirePath>) -> Vec<(WirePath, WirePath)> {
+    keys.into_iter()
+        .filter_map(|key| {
+            let canonical = std::fs::canonicalize(key.to_path_buf().ok()?).ok()?;
+            Some((key, WirePath::from_path(&canonical)))
+        })
+        .collect()
 }
 
 impl ChangedFiles {
@@ -107,11 +120,64 @@ impl ChangedFiles {
         std::mem::replace(&mut self.dirty, false)
     }
 
+    /// The one key of the file at `path`. Every writer and reader of the
+    /// record uses it. A reader cannot ask the file system, so only the
+    /// spellings that a writer gave to the record resolve. The evidence of a
+    /// comparison has the spellings of the read that verified it.
+    // shortcut: until the file system answers for a new key, a symbolic link,
+    // a `..` part or another letter case gives a second key for one file.
+    fn key(&self, path: &WirePath) -> WirePath {
+        let lexical = lexical(path);
+        self.aliases
+            .iter()
+            .find(|(alias, _)| *alias == lexical)
+            .map_or(lexical, |(_, canonical)| canonical.clone())
+    }
+
+    /// The new keys that the file system must resolve. The session gives
+    /// their canonical paths to [`Self::alias`].
+    pub(crate) fn take_unresolved(&mut self) -> Vec<WirePath> {
+        std::mem::take(&mut self.unresolved)
+    }
+
+    /// The file system resolved `key` to `canonical`. A record under `key`
+    /// joins the record of `canonical`: the last report, the last
+    /// verification and the bytes of the read that ended last.
+    pub(crate) fn alias(&mut self, key: &WirePath, canonical: &WirePath) {
+        let canonical = lexical(canonical);
+        if canonical == *key || self.aliases.iter().any(|(alias, _)| alias == key) {
+            return;
+        }
+        self.aliases.push((key.clone(), canonical.clone()));
+        let Some(at) = self.files.iter().position(|file| file.path == *key) else {
+            return;
+        };
+        let spelled = self.files.remove(at);
+        self.dirty = true;
+        match self.files.iter_mut().find(|file| file.path == canonical) {
+            Some(file) => {
+                file.changed = file.changed.max(spelled.changed);
+                file.verified = file.verified.max(spelled.verified);
+                let ended = |file: &File| file.bytes.as_ref().map_or(0, |known| known.ended);
+                if ended(&spelled) > ended(file) {
+                    file.bytes = spelled.bytes;
+                }
+            }
+            None => self.files.push(File {
+                path: canonical,
+                ..spelled
+            }),
+        }
+    }
+
     fn file(&mut self, path: &WirePath) -> &mut File {
         self.dirty = true;
-        let path = key(path);
+        let path = self.key(path);
         if let Some(at) = self.files.iter().position(|file| file.path == path) {
             return &mut self.files[at];
+        }
+        if !self.aliases.iter().any(|(_, canonical)| *canonical == path) {
+            self.unresolved.push(path.clone());
         }
         self.files.push(File {
             path,
@@ -202,14 +268,14 @@ impl ChangedFiles {
 
     /// Whether the file at `path` has a report that no read cleared.
     pub(crate) fn reported(&self, path: &WirePath) -> bool {
-        let path = key(path);
+        let path = self.key(path);
         self.files
             .iter()
             .any(|file| file.path == path && file.changed > file.verified)
     }
 
     fn side_changed(&self, side: &InputIdentity, since: u64) -> bool {
-        let path = key(side.input.path());
+        let path = self.key(side.input.path());
         let Some(file) = self.files.iter().find(|file| file.path == path) else {
             return false;
         };
@@ -532,6 +598,48 @@ mod tests {
         files.verify_identity(&spelled, read);
         assert!(!files.changed(&evidence, 0));
         assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
+    }
+
+    /// Item 14 of #383: the file system resolves a new key away from the UI
+    /// thread. After its answer, two spellings of one file through a
+    /// symbolic link are one record: a report under one spelling hides the
+    /// evidence under the other, and a read under either clears it.
+    #[cfg(unix)]
+    #[test]
+    fn two_spellings_through_a_symbolic_link_are_one_file_after_the_answer() {
+        let scratch = crate::testing::Scratch::new("changed-files-link");
+        let real = scratch.0.join("a.ivf");
+        std::fs::write(&real, b"stream").unwrap_or_else(|e| unreachable!("{e}"));
+        let link = scratch.0.join("link.ivf");
+        std::os::unix::fs::symlink(&real, &link).unwrap_or_else(|e| unreachable!("{e}"));
+        let spelled = |path: &std::path::Path| {
+            let mut evidence = identity(GrainPolicy::Skip);
+            evidence.a.input = DescribeInput::Stream {
+                path: WirePath::from_path(path),
+                selection: LayerDecodeSelection::Default,
+            };
+            evidence
+        };
+        let (evidence, linked) = (spelled(&real), spelled(&link));
+        let mut files = ChangedFiles::default();
+        let first = files.start();
+        files.verify_identity(&evidence, first);
+        files.observe(&WirePath::from_path(&link));
+        assert!(!files.changed(&evidence, 0), "two keys before the answer");
+        let _ = files.take_dirty();
+        for (key, canonical) in canonical_keys(files.take_unresolved()) {
+            files.alias(&key, &canonical);
+        }
+        assert!(files.take_dirty());
+        assert!(files.changed(&evidence, 0));
+        assert!(files.changed(&linked, 0));
+        assert_eq!(files.take_unresolved(), []);
+        assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
+        // A read under the other spelling clears the report for both.
+        let again = files.start();
+        files.verify_identity(&linked, again);
+        assert!(!files.changed(&evidence, 0));
+        assert_eq!(files.take_unresolved(), [], "the key is known");
     }
 
     #[test]

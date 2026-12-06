@@ -107,6 +107,8 @@ pub enum Route {
     Experiment(u64),
     /// The check of the source identity of the experiment, by check number.
     ExperimentSource(u64),
+    /// The canonical paths of new keys of the record of changed files.
+    ChangedFileKeys,
     /// The check of the free space of the output folder of the experiment
     /// preview, by check number.
     ExperimentSpace(u64),
@@ -1178,6 +1180,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1290,6 +1293,7 @@ impl Session {
             Route::TempRecorded(key) => self.temp_journalled(key, delivery),
             Route::Experiment(spawn) => self.deliver_experiment(spawn, delivery, now),
             Route::ExperimentSource(check) => self.experiment_source_checked(check, delivery),
+            Route::ChangedFileKeys => self.changed_file_keys(delivery),
             Route::ExperimentSpace(check) => self.output_space_checked(check, delivery),
             Route::Destinations(id) => self.destinations_checked(id, delivery, now),
             Route::SourceSize(id) => self.source_size_read(id, &delivery, now),
@@ -1307,6 +1311,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1382,6 +1387,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1455,6 +1461,7 @@ impl Session {
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
             | Delivery::Fingerprint(_)
+            | Delivery::FileKeys(_)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }

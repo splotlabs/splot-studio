@@ -59,13 +59,47 @@ impl Session {
     }
 
     /// A writer outside the comparison changed the record: a job, a queue
-    /// check or the Lab. Brings the readers up to date once.
+    /// check or the Lab. Brings the readers up to date once. The session
+    /// calls this after each dispatch and delivery, so it also gives the new
+    /// keys of the record to the file system.
     pub(super) fn sync_written_evidence(&mut self) -> Outcome {
+        self.resolve_changed_file_keys();
         if self.changed_files.take_dirty() {
             self.sync_evidence()
         } else {
             Outcome::nothing()
         }
+    }
+
+    /// Asks the file system for the canonical paths of the new keys of the
+    /// record, away from the UI thread. Without a thread the keys stay as
+    /// they are: one file can then have two keys.
+    fn resolve_changed_file_keys(&mut self) {
+        let keys = self.changed_files.take_unresolved();
+        if keys.is_empty() {
+            return;
+        }
+        let post = std::sync::Arc::clone(&self.post);
+        let _ = crate::file_task::thread()
+            .name("changed-file-keys".into())
+            .spawn(move || {
+                let found = crate::changed_files::canonical_keys(keys);
+                post(
+                    super::Route::ChangedFileKeys,
+                    crate::engine::Delivery::FileKeys(found),
+                );
+            });
+    }
+
+    /// The canonical paths of new keys of the record. Two keys of one file
+    /// become one, and the readers see what the other key had.
+    pub(super) fn changed_file_keys(&mut self, delivery: crate::engine::Delivery) -> Outcome {
+        if let crate::engine::Delivery::FileKeys(found) = delivery {
+            for (key, canonical) in found {
+                self.changed_files.alias(&key, &canonical);
+            }
+        }
+        self.sync_written_evidence()
     }
 
     /// The measurement ended, with an end of the engine or without one.
