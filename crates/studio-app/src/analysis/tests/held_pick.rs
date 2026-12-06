@@ -221,7 +221,19 @@ fn a_stop_or_another_output_discards_a_held_pick() {
     // The user moved to another output before a picture of it came.
     let (mut analysis, wide) = picked();
     let _ = analysis.sync_overlay(None);
-    analysis.forget_held_pick();
+    let _ = analysis.forget_held_pick();
+    assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    assert_eq!(analysis.selected_block(), None);
+}
+
+/// Review of #383: navigation forgets the pick before the preview sync
+/// removes the picture. The sync must not hold the pending pick again, or a
+/// return to the output replays it.
+#[test]
+fn navigation_before_the_sync_discards_a_pending_pick() {
+    let (mut analysis, wide) = picked();
+    let _ = analysis.forget_held_pick();
+    let _ = analysis.sync_overlay(None);
     assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
     assert_eq!(analysis.selected_block(), None);
 }

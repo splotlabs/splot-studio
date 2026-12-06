@@ -586,10 +586,18 @@ impl Analysis {
         out
     }
 
-    /// The user moved to another output or document. A held pick is of the
-    /// output that the user left.
-    pub(crate) fn forget_held_pick(&mut self) {
+    /// The user moved to another output or document. A held pick, and a
+    /// point pick that still waits for its capture, are of the output that
+    /// the user left. The preview sync after the navigation must not hold
+    /// the pick again, so its capture stops now.
+    #[must_use]
+    pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
         self.overlay.held_pick = None;
+        let mut out = Vec::new();
+        if matches!(self.overlay.pending, Some((_, Capture::Point(..)))) {
+            self.cancel_overlay(&mut out);
+        }
+        out
     }
 
     #[allow(clippy::too_many_lines)]
