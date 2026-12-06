@@ -238,7 +238,8 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
     let now = Instant::now();
     let effect = rig.session.compare_input(input, now);
     assert!(effect.ui.contains(&UiEffect::ShowReferenceDialog));
-    rig.session.compare_picked(Some(raw.clone()));
+    rig.session
+        .compare_picked_for(rig.session.compare_dialog_generation(), Some(raw.clone()));
     render(rig);
     assert!(rig.window.global::<Comparison>().get_reference_setup());
 

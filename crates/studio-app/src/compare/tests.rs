@@ -1034,6 +1034,7 @@ fn another_operating_point_reads_its_side_again() {
 
     // One declared point: the control is shown but disabled, with a reason.
     // No declared point: no control.
+    compare.close();
     compare.pick(Side::A, stream("one.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
     compare.event(a, layered(500, 12, "aa", &declared[..1]));
@@ -1406,6 +1407,14 @@ fn a_policy_edit_before_a_restore_is_not_a_changed_file() {
     );
     assert_eq!(restored.notice(), None);
     assert_eq!(restored.saved(), recorded);
+    let pair = ready(&restored);
+    assert_eq!(
+        (pair.setup.grain, pair.setup.basis),
+        (
+            GrainPolicy::Apply,
+            AlignmentBasis::AssumedOffset { offset: 1 }
+        )
+    );
 }
 
 #[test]
@@ -2037,6 +2046,11 @@ pub(crate) fn running(kind: OperationKind) -> Compare {
             compare.pick(Side::B, stream("new.obu", None));
             compare
         }
+        OperationKind::ReplacePair => {
+            let mut compare = layered_pair();
+            compare.pick(Side::A, stream("new.obu", None));
+            compare
+        }
         OperationKind::OperatingPoint(side) => {
             let mut compare = layered_pair();
             compare.select(side, fixture_points()[1]);
@@ -2383,5 +2397,223 @@ fn compare_with_source_over_an_import_names_the_import() {
             );
             assert_eq!(compare.outcome(), None);
         }
+    }
+}
+
+/// Item 1 of #383: a pick of side A keeps the accepted pair and what the
+/// journal records until Studio read the new side A.
+#[test]
+fn a_side_a_pick_keeps_the_accepted_pair_until_the_new_pair_is_read() {
+    let mut compare = layered_pair();
+    let before = ready(&compare).clone();
+    let saved = compare.saved();
+    assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
+
+    // A stop, an engine end and a refusal each return to the accepted pair.
+    for end in 0..3 {
+        let [a, _] = requests(&compare.pick(Side::A, stream("new.obu", None)));
+        assert_eq!(compare.kind(), Some(OperationKind::ReplacePair));
+        assert_eq!(ready(&compare), &before);
+        assert_eq!(compare.saved(), saved);
+        // A second pick waits for the read.
+        assert_eq!(compare.pick(Side::B, stream("other.obu", None)), []);
+        let effects = match end {
+            0 => compare.stop_by_user(),
+            1 => compare.interrupted("It ended."),
+            _ => compare.event(
+                a,
+                Event::CompareFailed {
+                    code: AnalysisFailure::Unsupported,
+                    message: "Not an AV2 stream.".into(),
+                },
+            ),
+        };
+        assert_eq!(effects, [Effect::Stop]);
+        assert!(!compare.reading());
+        assert_eq!(ready(&compare), &before);
+        assert_eq!(compare.saved(), saved);
+        assert!(
+            compare
+                .outcome()
+                .is_some_and(|text| text.contains("new.obu and two.obu")),
+            "{:?}",
+            compare.outcome()
+        );
+    }
+
+    let [a, b] = requests(&compare.pick(Side::A, stream("new.obu", None)));
+    assert_eq!(compare.outcome(), None);
+    compare.event(a, facts(800, 12, "cc"));
+    assert_eq!(ready(&compare), &before, "side B is not read yet");
+    assert_eq!(
+        read_end(&compare.event(b, facts(600, 12, "bb"))),
+        (names(&["new.obu", "two.obu"]), names(&[]))
+    );
+    let session = ready(&compare);
+    assert_eq!(session.setup.a, Reference::Stream(stream("new.obu", None)));
+    assert_ne!(compare.saved(), saved);
+}
+
+/// The pair of `clip.ivf` with the source of its encode job.
+fn encode_pair() -> Compare {
+    let mut compare = Compare::default();
+    let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
+    compare.event(a, facts(9_000, 5, "aa"));
+    compare.event(b, facts(700, 5, "bb"));
+    compare
+}
+
+/// Item 2 of #383: a pick of side B on a Compare with Source pair has no
+/// side A. The accepted pair stays until a pick of side A reads a new pair.
+#[test]
+fn a_side_b_pick_on_an_encode_pair_keeps_it_until_a_new_pair_is_read() {
+    let mut compare = encode_pair();
+    let before = ready(&compare).clone();
+    let saved = compare.saved();
+
+    assert_eq!(compare.pick(Side::B, stream("new-b.obu", None)), []);
+    assert_eq!(ready(&compare), &before);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
+    let notice = crate::present::compare::view(&compare).notice;
+    assert!(
+        notice.contains("You chose new-b.obu for side B."),
+        "{notice}"
+    );
+
+    // The pick of side A reads the new pair. A failure keeps the accepted
+    // pair and the picked side B.
+    let effects = compare.pick(Side::A, stream("new-a.obu", None));
+    let [Effect::Read(sent)] = effects.as_slice() else {
+        unreachable!("{effects:?}");
+    };
+    assert_eq!(
+        sent.iter()
+            .map(|(_, input)| input.path())
+            .collect::<Vec<_>>(),
+        [
+            &WirePath::Utf8("/media/new-a.obu".into()),
+            &WirePath::Utf8("/media/new-b.obu".into())
+        ]
+    );
+    assert_eq!(compare.kind(), Some(OperationKind::ReplacePair));
+    assert_eq!(compare.stop_by_user(), [Effect::Stop]);
+    assert_eq!(ready(&compare), &before);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
+
+    let [a, b] = requests(&compare.pick(Side::A, stream("new-a.obu", None)));
+    compare.event(a, facts(800, 5, "cc"));
+    assert_eq!(
+        read_end(&compare.event(b, facts(900, 5, "dd"))),
+        (names(&["new-a.obu", "new-b.obu"]), names(&[]))
+    );
+    assert_eq!(
+        ready(&compare).setup,
+        ComparisonSetup::new(
+            Reference::Stream(stream("new-a.obu", None)),
+            stream("new-b.obu", None)
+        )
+    );
+    assert_eq!(compare.pending_b(), None);
+}
+
+/// Item 2 of #383, from the reference setup: the import reads the picked
+/// side B. Its digest is not the digest of the accepted side B, and that
+/// is no refusal, because the user picked the file.
+#[test]
+fn an_import_after_a_side_b_pick_on_an_encode_pair_reads_the_picked_file() {
+    let mut compare = encode_pair();
+    let before = ready(&compare).clone();
+    let saved = compare.saved();
+    let draft = WirePath::Utf8("/media/reference.y4m".into());
+    compare.set_reference_draft(Some(draft.clone()));
+    assert_eq!(compare.pick(Side::B, stream("new-b.obu", None)), []);
+    assert_eq!(ready(&compare), &before);
+    assert_eq!(compare.saved(), saved);
+    assert!(compare.reference_draft().is_some(), "the setup stays");
+
+    // A stopped import keeps the pair, the setup and the picked side B.
+    requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    assert!(compare.importing());
+    assert_eq!(compare.stop_by_user(), [Effect::Stop]);
+    assert_eq!(ready(&compare), &before);
+    assert_eq!(compare.saved(), saved);
+    assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
+    assert!(compare.reference_draft().is_some());
+
+    let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.event(a, facts(500, 5, "cc"));
+    let confirmation = compare.event(b, facts(900, 5, "dd"));
+    assert_eq!(
+        read_end(&confirm(&mut compare, &confirmation, facts(500, 5, "cc"))),
+        (names(&["reference.y4m", "new-b.obu"]), names(&[]))
+    );
+    let session = ready(&compare);
+    assert!(matches!(&session.setup.a, Reference::External(reference) if reference.path == draft));
+    assert_eq!(session.setup.b, stream("new-b.obu", None));
+    assert_eq!(compare.pending_b(), None);
+    assert_eq!(compare.reference_draft(), None);
+}
+
+/// Item 3 of #383: an assumed offset stays only for the reference that it
+/// was set for: the same path, layout and digest. An import at the same
+/// path and the restore of a saved comparison follow one rule.
+#[test]
+fn an_assumed_offset_stays_only_for_the_same_reference_digest_and_layout() {
+    const OFFSET: AlignmentBasis = AlignmentBasis::AssumedOffset { offset: 1 };
+    const DROPPED: &str = "The reference is not the reference of the assumed offset.";
+    let layout = include_str!("../../../../tests/fixtures/c01-reference-layout/layout-8bit.json");
+    let dropped = |compare: &Compare| {
+        let basis = ready(compare).setup.basis;
+        let said = compare.notice().is_some_and(|text| text.contains(DROPPED));
+        assert_eq!(said, basis != OFFSET, "{:?}", compare.notice());
+        assert!(matches!(basis, OFFSET | AlignmentBasis::Timestamps));
+        // The journal records the alignment that Studio shows.
+        assert_eq!(
+            compare
+                .saved()
+                .and_then(|saved| saved.identity)
+                .map(|identity| identity.basis),
+            Some(basis)
+        );
+        said
+    };
+    let offset_pair = || {
+        let mut compare = imported_reference_pair();
+        compare.set_basis(OFFSET);
+        compare
+    };
+
+    // The same file again: the offset stays.
+    let mut compare = offset_pair();
+    import_reference_as(&mut compare, "reference.y4m", "aa", "bb", 0);
+    assert!(!dropped(&compare));
+    // Other bytes at the same path.
+    import_reference_as(&mut compare, "reference.y4m", "cc", "bb", 0);
+    assert!(dropped(&compare));
+
+    // The same bytes read with another layout.
+    let mut compare = offset_pair();
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [a, b] = requests(&compare.import_reference(true, GrainPolicy::Skip, layout));
+    compare.event(a, facts(500, 5, "aa"));
+    let second = compare.event(b, facts(600, 5, "bb"));
+    confirm(&mut compare, &second, facts(500, 5, "aa"));
+    assert!(dropped(&compare));
+
+    // A restore of the saved comparison: the same reference, then other bytes.
+    for (sha, changed) in [("aa", false), ("cc", true)] {
+        let mut restored = Compare::restored(offset_pair().saved());
+        let [a, b] = requests(&restored.read_saved());
+        restored.event(a, facts(500, 5, sha));
+        restored.event(b, facts(600, 5, "bb"));
+        assert_eq!(dropped(&restored), changed);
+        assert_eq!(
+            restored
+                .notice()
+                .is_some_and(|text| text.starts_with("A file or the codec changed")),
+            changed
+        );
     }
 }

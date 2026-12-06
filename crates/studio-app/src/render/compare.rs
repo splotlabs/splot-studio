@@ -140,6 +140,10 @@ pub fn render_compare(window: &AppWindow, compare: &Compare) {
     global.set_alignment_problem(view.alignment_problem);
     global.set_segments(lines(&view.segments));
     global.set_grain(view.grain);
+    global.set_grain_side_b_only(matches!(
+        compare.status().setup().map(|setup| &setup.a),
+        Some(studio_domain::compare::Reference::External(_))
+    ));
     global.set_settings_status(view.settings_status.into());
     global.set_settings(model(
         view.settings

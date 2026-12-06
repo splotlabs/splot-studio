@@ -24,6 +24,9 @@ pub enum OperationKind {
     Import,
     /// Reads a new side B. Side A stays.
     ReplaceB,
+    /// Reads a new pair of picked files. The accepted pair stays until
+    /// the read succeeds.
+    ReplacePair,
     /// Reads the stream of this side at another operating point.
     OperatingPoint(Side),
 }
@@ -50,7 +53,7 @@ impl OperationKind {
     pub const fn replaces_accepted(self) -> bool {
         matches!(
             self,
-            Self::Import | Self::ReplaceB | Self::OperatingPoint(_)
+            Self::Import | Self::ReplaceB | Self::ReplacePair | Self::OperatingPoint(_)
         )
     }
 }
@@ -95,9 +98,10 @@ impl Running<'_> {
                 "side {side} {} at the selected operating point",
                 self.name(side)
             ),
-            OperationKind::Restore | OperationKind::NewPair | OperationKind::Check => {
-                pair_text(self.setup)
-            }
+            OperationKind::Restore
+            | OperationKind::NewPair
+            | OperationKind::ReplacePair
+            | OperationKind::Check => pair_text(self.setup),
         }
     }
 
@@ -110,7 +114,7 @@ impl Running<'_> {
             OperationKind::Restore => {
                 format!("Studio reads the saved comparison of {pair}. It decodes each stream once.")
             }
-            OperationKind::NewPair => {
+            OperationKind::NewPair | OperationKind::ReplacePair => {
                 format!("Studio reads {pair}. It decodes each stream once.")
             }
             OperationKind::Check => {
@@ -136,7 +140,9 @@ impl Running<'_> {
     #[must_use]
     pub const fn stop_label(&self) -> &'static str {
         match self.kind {
-            OperationKind::Restore | OperationKind::NewPair => "Stop Reading",
+            OperationKind::Restore | OperationKind::NewPair | OperationKind::ReplacePair => {
+                "Stop Reading"
+            }
             OperationKind::Check => "Stop Check",
             OperationKind::Import => "Stop Import",
             OperationKind::ReplaceB => "Stop Reading Side B",
@@ -156,7 +162,9 @@ impl Running<'_> {
             OperationKind::Import => {
                 format!("Stop the import of {object}. The reference setup stays.")
             }
-            OperationKind::ReplaceB | OperationKind::OperatingPoint(_) => {
+            OperationKind::ReplaceB
+            | OperationKind::ReplacePair
+            | OperationKind::OperatingPoint(_) => {
                 format!("Stop the read of {object}. The comparison stays as it is.")
             }
         }
@@ -270,14 +278,16 @@ impl Running<'_> {
 
     /// Why the facts of `side` from one engine answer cannot replace the
     /// accepted pair. Only an explicit file pick can replace the accepted
-    /// bytes of a side. A refusal for a digest also gives the accepted
-    /// file that is not the file that Studio read.
+    /// bytes of a side: `picked_b` says that the user picked the side B of
+    /// this read. A refusal for a digest also gives the accepted file that
+    /// is not the file that Studio read.
     pub(super) fn refusal(
         &self,
         side: Side,
         facts: &SideFacts,
         revision: &str,
         accepted: &EvidenceIdentity,
+        picked_b: bool,
     ) -> Option<(String, Option<WirePath>)> {
         let digest =
             |identity: &InputIdentity| facts.digest.is_none() || facts.digest != identity.digest;
@@ -293,7 +303,7 @@ impl Running<'_> {
             (OperationKind::OperatingPoint(point), _) if point == side && digest(accepted_side) => {
                 Some((self.refused(&digest_refusal(side)), changed()))
             }
-            (OperationKind::Import, Side::B) if digest(&accepted.b) => {
+            (OperationKind::Import, Side::B) if !picked_b && digest(&accepted.b) => {
                 Some((self.refused(&digest_refusal(side)), changed()))
             }
             (OperationKind::ReplaceB, Side::A) if facts.digest != accepted.a.digest => {

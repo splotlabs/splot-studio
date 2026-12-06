@@ -137,7 +137,7 @@ pub enum UiEffect {
     /// Show the native Open dialog, to open AV2 streams in Analyze.
     ShowAnalyzeDialog,
     /// Show the native Open dialog for one AV2 file of a comparison. Answer
-    /// with [`Session::compare_picked`].
+    /// with [`Session::compare_picked_for`].
     ShowCompareDialog,
     /// Choose a local Y4M or raw sample file for side A.
     ShowReferenceDialog,
