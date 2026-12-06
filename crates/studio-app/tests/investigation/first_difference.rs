@@ -763,17 +763,37 @@ fn at_block_capture(rig: &mut Rig, act: impl FnOnce(&mut Rig)) {
     }
 }
 
-/// Review of #383: the user leaves the output of a jump while its block
-/// capture waits. The pick goes, and a return to the output does not
-/// replay it.
-fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+/// Opens side B of the mismatch in Analyze and runs `leave` while the block
+/// capture of the jump waits.
+fn jump_and_leave(rig: &mut Rig, inputs: &Cell<Option<Action>>, leave: fn(&mut Rig)) {
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
     rig.session.preview_input(PreviewInput::Resized {
         stage: PictureBox::clamped(256, 128),
         thumb: PictureBox::clamped(64, 36),
     });
-    at_block_capture(rig, |rig| {
+    at_block_capture(rig, leave);
+}
+
+/// Waits until `output`, the output of the jump, shows again with nothing
+/// asked, and checks that no block is selected. Then goes back to Compare.
+fn no_block_back(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
+    rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
+        session.preview().view().state == studio_app::preview::StageState::Picture
+            && session.preview().view().position == output
+            && !session.analysis().waiting()
+    });
+    assert_eq!(rig.output(), Some(output));
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+}
+
+/// Review of #383: the user leaves the output of a jump while its block
+/// capture waits. The pick goes, and a return to the output does not
+/// replay it.
+fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    jump_and_leave(rig, inputs, |rig| {
         rig.session.filmstrip_input(FilmstripInput::Pick(1));
     });
     rig.settle("the other output", ANSWER_TIMEOUT, |session| {
@@ -782,15 +802,52 @@ fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vec
     });
     assert_eq!(rig.output(), Some(1));
     rig.session.filmstrip_input(FilmstripInput::Pick(2));
-    rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
-        session.preview().view().state == studio_app::preview::StageState::Picture
-            && !session.analysis().waiting()
-    });
-    assert_eq!(rig.output(), Some(2));
-    assert_eq!(rig.session.analysis().selected_block(), None);
-    send(rig, inputs, Action::Back);
-    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    no_block_back(rig, inputs, 2);
     selected_sample(rig, vector);
+}
+
+/// Review of #383: a timeline selection moves the output only when the
+/// answer of its locate request comes. The user leaves the output of a
+/// jump at `output` that way while its block capture waits, and comes back
+/// the same way before the picture of output 2 comes. The pick goes, and
+/// the return does not replay it.
+fn left_by_timeline(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
+    use studio_app::analysis::Input as AnalysisInput;
+    use studio_domain::timeline::TimelineTarget;
+
+    jump_and_leave(rig, inputs, |rig| {
+        rig.session
+            .analysis_input(AnalysisInput::TimelineSelect(TimelineTarget::Output {
+                index: 2,
+            }));
+    });
+    // The preview goes to output 2 before its picture comes.
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    while rig.session.preview().view().position != 2 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        rig.session.deliver(route, delivery, Instant::now());
+    }
+    rig.session
+        .analysis_input(AnalysisInput::TimelineSelect(TimelineTarget::Output {
+            index: output,
+        }));
+    // The picture of output 2 waits until the locate answer of the return
+    // is in, so the return comes before it.
+    let mut held = Vec::new();
+    while rig.session.preview().view().position != output {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        if matches!(route, Route::Inspect(_)) {
+            rig.session.deliver(route, delivery, Instant::now());
+        } else {
+            held.push((route, delivery));
+        }
+    }
+    for (route, delivery) in held {
+        rig.session.deliver(route, delivery, Instant::now());
+    }
+    no_block_back(rig, inputs, output);
 }
 
 /// Review of #383: a pick of the current thumbnail does not change the
@@ -1039,6 +1096,7 @@ fn later_chroma_event(
     );
     assert_eq!(pictures.get_sample_copy(), lines);
 
+    left_by_timeline(&mut rig, &inputs, 3);
     // Review of #383: End on the last output does not change the output,
     // so the pick of the jump stays and selects its block.
     analyze_block_of(

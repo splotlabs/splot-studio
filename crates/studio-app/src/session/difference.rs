@@ -29,6 +29,10 @@ pub(super) struct Difference {
     rechecking: Option<Box<ScanResult>>,
     return_from_side: Option<Side>,
     sample: Option<AnalyzeSample>,
+    /// The document and the output of the last jump to a mismatch in
+    /// Analyze, and whether Analyze showed it or the user navigated since.
+    jump: Option<(u64, u64)>,
+    arrived: bool,
     /// The tick of the record of changed files when the scan started.
     since: u64,
     dirty: bool,
@@ -456,6 +460,7 @@ impl Session {
 
     pub(super) fn leave_mismatch_analysis(&mut self) {
         self.difference.sample = None;
+        self.difference.jump = None;
         self.difference.return_from_side = None;
     }
 
@@ -463,20 +468,32 @@ impl Session {
         std::mem::replace(&mut self.difference.dirty, false)
     }
 
-    /// The shown document and the output that the preview shows or goes to.
-    pub(super) fn shown_output(&self) -> (Option<u64>, Option<u64>) {
-        (
-            self.analysis.shown().map(crate::analysis::Document::id),
-            self.preview.active_output_ordinal(),
-        )
+    /// The user navigated in Analyze. From now on, another output than the
+    /// output of the jump is an output that the user went to.
+    pub(super) const fn mismatch_navigated(&mut self) {
+        self.difference.arrived = true;
     }
 
-    /// A navigation ended. When it left the output or the document that was
-    /// shown `before`, the sample and the pick of the mismatch are of the
-    /// output that the user left. A step that the preview clamps, or a pick
-    /// of the current output, keeps them. Call it before the preview sync.
-    pub(super) fn leave_mismatch_analysis_sample(&mut self, before: (Option<u64>, Option<u64>)) {
-        if self.shown_output() != before {
+    /// Follows the document and the output that Analyze shows or goes to.
+    /// When Analyze leaves the output of the jump after it showed it or the
+    /// user navigated, the sample and the pick of the mismatch are of an
+    /// output that the user left: the pick must not come back with that
+    /// output. A step that the preview clamps, or a pick of the current
+    /// output, keeps them. Every path that changes the output comes here
+    /// before the overlay sync: inputs, the filmstrip and the answers of
+    /// the engine, a timeline locate answer among them.
+    fn follow_mismatch_output(&mut self) {
+        let Some((document, output)) = self.difference.jump else {
+            return;
+        };
+        let shown = (
+            self.analysis.shown().map(crate::analysis::Document::id),
+            self.preview.active_output_ordinal(),
+        );
+        if shown == (Some(document), Some(output)) {
+            self.difference.arrived = true;
+        } else if self.difference.arrived {
+            self.difference.jump = None;
             self.difference.sample = None;
             let effects = self.analysis.forget_held_pick();
             self.send_inspect(effects);
@@ -484,10 +501,13 @@ impl Session {
     }
 
     pub(super) fn set_mismatch_analysis_sample(&mut self, sample: AnalyzeSample) {
+        self.difference.jump = Some((sample.document, sample.output));
+        self.difference.arrived = false;
         self.difference.sample = Some(sample);
     }
 
     pub(super) fn sync_mismatch_analysis_sample(&mut self) {
+        self.follow_mismatch_output();
         let Some(sample) = self.difference.sample.as_ref() else {
             return;
         };
