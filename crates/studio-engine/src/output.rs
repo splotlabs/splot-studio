@@ -151,6 +151,29 @@ impl FileId {
         }
     }
 
+    /// The identity and the metadata of the file or directory `path` names.
+    /// One lookup gives both, so they describe the same object.
+    ///
+    /// # Errors
+    /// Any error from opening `path` or reading its identity or metadata.
+    pub(crate) fn with_metadata(path: &Path) -> io::Result<(Self, fs::Metadata)> {
+        #[cfg(unix)]
+        {
+            let metadata = fs::metadata(path)?;
+            Ok((Self::from_metadata(&metadata), metadata))
+        }
+        #[cfg(not(unix))]
+        {
+            #[cfg(windows)]
+            if let Ok(handle) = winapi_util::Handle::from_path_any(path) {
+                let metadata = handle.as_file().metadata()?;
+                return Ok((Self::of_file(handle.as_file(), path)?, metadata));
+            }
+            let metadata = fs::metadata(path)?;
+            Ok((Self::canonical(path)?, metadata))
+        }
+    }
+
     #[cfg(unix)]
     fn from_metadata(metadata: &fs::Metadata) -> Self {
         use std::os::unix::fs::MetadataExt;

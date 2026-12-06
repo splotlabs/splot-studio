@@ -232,9 +232,32 @@ fn compared(
         fingerprint: Some(fingerprint),
         video_stream: Some(video_stream),
     };
-    let source = open_file(path, selection, file, native_only)?;
-    source.check_verified()?;
-    Ok(source)
+    let held = file.try_clone();
+    match open_file(path, selection, file, native_only) {
+        Ok(source) => {
+            source.check_verified()?;
+            Ok(source)
+        }
+        Err(Stop::Failed(failure)) if failure.code != FailureCode::SourceChanged => {
+            // Routing reads the file, and the tools read the path. Each can
+            // fail because the accepted file changed. The change comes first.
+            let still_accepted = held.and_then(|held| {
+                let stamp = FileChangeStamp::of(&held.metadata()?);
+                Ok(verified_file(
+                    path,
+                    &FileId::of_file(&held, path)?,
+                    fingerprint,
+                    &held,
+                    stamp,
+                ))
+            });
+            Err(match still_accepted {
+                Ok(Err(Accepted::Changed)) => changed(),
+                _ => Stop::Failed(failure),
+            })
+        }
+        Err(stop) => Err(stop),
+    }
 }
 
 /// Routes an open file and checks it against the input contract and
@@ -782,8 +805,14 @@ fn accepted_stop(accepted: Accepted) -> Stop {
 /// Opens the file the app accepted with `expected`, with `open`. A missing
 /// file, another object type or another fingerprint is a change. An open
 /// error is a change too, unless the path still names the expected file:
-/// Windows refuses to open a directory or a file that waits for deletion.
-/// Another stat error is [`accepted_error`].
+/// Windows refuses to open a directory. Another stat error is
+/// [`accepted_error`].
+///
+/// A file that waits for deletion on Windows is unreadable, not changed.
+/// Windows refuses its open and its stat with the access error that it also
+/// gives for a file the user cannot read, so the two are the same here. The
+/// read is refused in both cases. The accepted evidence stays until the path
+/// names nothing: then the stat reports a missing file, which is a change.
 pub(crate) fn open_accepted(
     path: &Path,
     expected: SourceFingerprint,
@@ -838,7 +867,7 @@ impl FileChangeStamp {
     }
 }
 
-/// Check both the path and the original handle before using verified evidence.
+/// Check both the original handle and the path before using verified evidence.
 pub(crate) fn still_verified(
     path: &Path,
     id: &FileId,
@@ -869,8 +898,11 @@ pub(crate) fn verified_file(
                 Err(Accepted::Changed)
             }
         });
+    // The handle first, the path last. One lookup of the path shows a
+    // replacement by its identity and a write to the same file by its status
+    // time, so the last check sees each kind of change before it.
     // A change seen by either check wins over the other check's error.
-    match (handle, same_file(path, id, fingerprint)) {
+    match (handle, named_file(path, id, fingerprint, Some(stamp))) {
         (Err(Accepted::Changed), _) | (_, Err(Accepted::Changed)) => Err(Accepted::Changed),
         (Err(error), _) | (_, Err(error)) => Err(error),
         (Ok(()), Ok(())) => Ok(()),
@@ -889,9 +921,22 @@ pub(crate) fn still_the_same(
 /// Whether `path` still names the file `id` with `seen`. A stat error is
 /// classified by [`accepted_error`].
 pub(crate) fn same_file(path: &Path, id: &FileId, seen: SourceFingerprint) -> Result<(), Accepted> {
-    let now = std::fs::metadata(path).map_err(accepted_error)?;
-    // Another fingerprint is a change, whatever the identity lookup gives.
-    if SourceFingerprint::of(&now) != seen || FileId::of_path(path).map_err(accepted_error)? != *id
+    named_file(path, id, seen, None)
+}
+
+/// [`same_file`], and with `stamp` also whether the file is as its handle
+/// saw it. The fingerprint, the identity and the stamp come from one lookup
+/// of the path, so a replacement between two lookups cannot mix two files.
+fn named_file(
+    path: &Path,
+    id: &FileId,
+    seen: SourceFingerprint,
+    stamp: Option<FileChangeStamp>,
+) -> Result<(), Accepted> {
+    let (now_id, now) = FileId::with_metadata(path).map_err(accepted_error)?;
+    if SourceFingerprint::of(&now) != seen
+        || now_id != *id
+        || stamp.is_some_and(|stamp| FileChangeStamp::of(&now) != stamp)
     {
         return Err(Accepted::Changed);
     }
@@ -1157,6 +1202,73 @@ mod accepted_file_tests {
         std::fs::create_dir(&path)?;
         assert_eq!(code(compared(&path)), Some(FailureCode::SourceChanged));
         assert_eq!(code(open(&path, job)), Some(FailureCode::InvalidSource));
+        Ok(())
+    }
+
+    /// The accepted file is replaced after it opened, by a file with its
+    /// size and modification time that no reader takes. The routing failure
+    /// does not hide the change.
+    #[cfg(unix)]
+    #[test]
+    fn a_routing_failure_does_not_hide_a_replaced_source() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.mkv");
+        let other = dir.path().join("other.mkv");
+        std::fs::write(&path, b"not a media file")?;
+        std::fs::write(&other, b"another bad file")?;
+        File::options()
+            .write(true)
+            .open(&other)?
+            .set_modified(std::fs::metadata(&path)?.modified()?)?;
+        let fingerprint = SourceFingerprint::of(&std::fs::metadata(&path)?);
+        assert_eq!(
+            fingerprint,
+            SourceFingerprint::of(&std::fs::metadata(&other)?)
+        );
+        let open = |path: &Path| read_options().open(path);
+        // The unchanged file keeps the routing refusal.
+        assert_ne!(
+            code(open_compared(&path, fingerprint, 0, open)),
+            Some(FailureCode::SourceChanged)
+        );
+        let replaced = |path: &Path| {
+            let file = open(path)?;
+            std::fs::rename(&other, path)?;
+            Ok(file)
+        };
+        assert_eq!(
+            code(open_compared(&path, fingerprint, 0, replaced)),
+            Some(FailureCode::SourceChanged)
+        );
+        Ok(())
+    }
+
+    /// The check of the path is the last check of a verified file. It shows
+    /// a write that keeps the size and the modification time.
+    #[cfg(unix)]
+    #[test]
+    fn the_path_check_shows_a_write_that_keeps_the_fingerprint() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, metadata) = FileId::with_metadata(&path)?;
+        assert_eq!(id, FileId::of_path(&path)?);
+        let (fingerprint, stamp) = (
+            SourceFingerprint::of(&metadata),
+            FileChangeStamp::of(&metadata),
+        );
+        assert!(named_file(&path, &id, fingerprint, Some(stamp)).is_ok());
+        // The status time has a coarse clock on some file systems.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        let writer = File::options().write(true).open(&path)?;
+        io::Write::write_all(&mut &writer, b"change")?;
+        writer.set_modified(metadata.modified()?)?;
+        drop(writer);
+        assert!(same_file(&path, &id, fingerprint).is_ok());
+        assert!(matches!(
+            named_file(&path, &id, fingerprint, Some(stamp)),
+            Err(Accepted::Changed)
+        ));
         Ok(())
     }
 
