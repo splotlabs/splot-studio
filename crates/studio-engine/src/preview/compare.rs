@@ -220,8 +220,8 @@ impl Previews {
     /// replaced during a read passes with no answer; the next request checks
     /// its files again. Then a change of a file this request opened wins over
     /// every other answer, then a newer request, then a refusal in the
-    /// outcome. Then an output that cannot be inspected ends the row: its
-    /// picture is not verified. Only this sends the answer.
+    /// outcome. Then an output or a document that cannot be inspected ends
+    /// the row: its picture is not verified. Only this sends the answer.
     pub(super) fn finish<T>(
         &mut self,
         context: &Context<'_>,
@@ -240,6 +240,16 @@ impl Previews {
                 continue;
             };
             let Some(entry) = self.targets.iter().find(|entry| entry.key == output.target) else {
+                // The other side named the same file, and its check closed
+                // the file after this side read it.
+                if matches!(
+                    output.target,
+                    PictureTarget::Result { .. } | PictureTarget::Document { .. }
+                ) {
+                    unverified.get_or_insert_with(|| {
+                        unreadable(side, "The file was not checked after its read.")
+                    });
+                }
                 continue;
             };
             let checked = match &entry.target {
@@ -251,6 +261,9 @@ impl Previews {
                     return Err(changed);
                 }
                 // A source and a reference authenticate the bytes they read.
+                // An output and a document do not. A document refuses an
+                // unreadable file in each read too: a refused check can come
+                // from the status of its handle, so the bytes are not proven.
                 Err(stopped) if matches!(entry.target, Target::Result(_)) => {
                     unverified.get_or_insert(stopped);
                 }
