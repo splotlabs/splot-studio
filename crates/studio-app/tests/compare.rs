@@ -1777,12 +1777,51 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     assert_ne!(accepted.view.comparison, old.view.comparison);
     assert_eq!(accepted.view.metrics, None);
     assert_eq!(accepted.first_difference, None);
-    assert_eq!(
-        pictures::view(rig.session.compare_pictures()).sample_copy,
-        ""
-    );
+    // The accepted point has no shared sample grid with the reference. The
+    // sample selection and the old values are gone, and a request gives none.
+    let no_sample = |rig: &Rig| {
+        let view = pictures::view(rig.session.compare_pictures());
+        assert!(!view.shared);
+        assert_eq!(view.sample_lines, [""; 0]);
+        assert_eq!(
+            (view.sample_x.as_str(), view.sample_copy.as_str()),
+            ("", "")
+        );
+    };
+    no_sample(rig);
     rig.session.deliver(route, terminal, Instant::now());
     assert!(rig.session.first_difference().is_none());
+    rig.picture_inputs
+        .borrow_mut()
+        .push(PictureInput::Sample(Some(0), Some(0)));
+    rig.settle("the refused sample request", ANSWER_TIMEOUT, |_| true);
+    no_sample(rig);
+    comparable_point_again(rig, &old_sample);
+}
+
+/// Selects the comparable operating point of side B again, after a point
+/// with no shared sample grid.
+fn comparable_point_again(rig: &mut Rig, old_sample: &[String]) {
+    // The comparable point again. No value stays from the earlier pair: the
+    // values come from a new read of the accepted pair. This point gives the
+    // same decoded output as before, so the read gives the same values.
+    rig.session
+        .compare_input(Input::OperatingPoint(Side::B, 2), Instant::now());
+    rig.compared("the comparable operating point again");
+    let accepted = pictures::view(rig.session.compare_pictures());
+    assert!(accepted.shared);
+    assert_eq!(accepted.sample_lines, [""; 0]);
+    assert_eq!(accepted.sample_copy, "");
+    assert_eq!(rig.sample(0, 0), old_sample);
+    assert_eq!(
+        old_sample,
+        [
+            "Y luma (0, 0)",
+            "A = 0 (8 bits), output 0",
+            "B = 36 (8 bits), output 0",
+            "A − B = -36"
+        ]
+    );
 }
 
 /// The AV2 conformance fixture with global and local operating points.

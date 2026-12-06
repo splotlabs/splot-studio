@@ -440,6 +440,7 @@ impl Session {
 
     pub(super) fn cancel_mismatch_analysis_sample(&mut self) {
         self.difference.sample = None;
+        self.analysis.forget_held_pick();
     }
 
     pub(super) fn set_mismatch_analysis_sample(&mut self, sample: AnalyzeSample) {
