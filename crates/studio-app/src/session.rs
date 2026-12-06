@@ -1133,7 +1133,7 @@ impl Session {
     fn send_inspect(&mut self, effects: Vec<analysis::Effect>) {
         for effect in effects {
             if let Command::AnalysisOpenProgressive { document, .. } = &effect.command {
-                // The digest that the read finds counts from here.
+                // The engine can queue the read: this is its earliest time.
                 let tick = self.changed_files.start();
                 self.analyze_reads.push((*document, tick));
             }

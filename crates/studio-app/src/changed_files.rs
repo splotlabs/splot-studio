@@ -36,11 +36,21 @@ struct File {
     path: WirePath,
     /// The tick of the last report that the file changed. `0` means none.
     changed: u64,
-    /// What Studio last knew about the bytes of the whole file, with its
-    /// tick: from a reader or from a verifying read.
-    bytes: Option<(u64, Bytes)>,
+    /// What Studio last knew about the bytes of the whole file: from a
+    /// reader or from a verifying read.
+    bytes: Option<Known>,
     /// The tick at which the last read that verified the file started.
     verified: u64,
+}
+
+/// Bytes that a read found, and the ticks between which it read them: the
+/// start of the read and the delivery of its end. A read can wait in a
+/// queue of the engine, so the bytes are from some time in that window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Known {
+    started: u64,
+    ended: u64,
+    bytes: Bytes,
 }
 
 /// What Studio knows about the bytes of a whole file.
@@ -119,31 +129,57 @@ impl ChangedFiles {
         self.file(path).changed = tick;
     }
 
-    /// A read that started at tick `since` read the whole file at `path`
-    /// and found `digest`. Evidence with another digest of the file does
-    /// not apply until a later read verifies the file. Only the last digest
-    /// counts: the SHA-256 and the size of the whole file name its bytes, so
-    /// evidence with the digest that the file has now was made from the
-    /// bytes that it holds now. The digest has the tick of the start of its
-    /// read: it says nothing against a read that started later, whichever
-    /// of the two ended first.
-    pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest, since: u64) {
+    /// A read that was sent at tick `started` and ends now read the whole
+    /// file at `path` and found `digest`. Give `0` when the start is not
+    /// known. The SHA-256 and the size of the whole file name its bytes, so
+    /// evidence with that digest was made from the bytes that the file held.
+    ///
+    /// The read happened at some time between its start and now, and each
+    /// side of the rule takes the time that is safe for it:
+    ///
+    /// - Bytes that are not the known bytes are a change as late as now:
+    ///   they hide evidence that a read verified before now.
+    /// - Bytes that are the known bytes confirm them only from `started`.
+    ///   They never clear a report, so a report while the read ran stays.
+    /// - When the known bytes are from a read that can have ended after
+    ///   this read started, Studio cannot tell which bytes came last. The
+    ///   file is changed now until a later read verifies it.
+    pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest, started: u64) {
+        let ended = self.start();
         let file = self.file(path);
-        if file.bytes.as_ref().is_none_or(|(tick, _)| *tick <= since) {
-            file.bytes = Some((since, Bytes::Digest(digest)));
+        let found = Known {
+            started,
+            ended,
+            bytes: Bytes::Digest(digest),
+        };
+        match &mut file.bytes {
+            Some(known) if known.bytes == found.bytes => {
+                known.started = known.started.max(started);
+                known.ended = ended;
+            }
+            Some(known) if known.ended >= started => {
+                file.changed = ended;
+                file.bytes = Some(found);
+            }
+            _ => file.bytes = Some(found),
         }
     }
 
-    /// A read that started at tick `since` verified the file of `side`: it
-    /// holds the bytes of the side's digest, or for a side without a digest,
-    /// bytes of its size. Reports before that tick do not apply to the file
-    /// now. A digest that a reader found after that tick stays the last
-    /// known bytes.
+    /// A read that started at tick `since` and ends now verified the file
+    /// of `side`: it holds the bytes of the side's digest, or for a side
+    /// without a digest, bytes of its size. Reports before that tick do not
+    /// apply to the file now. Bytes that a reader found in a read that can
+    /// have ended after that tick stay the last known bytes.
     pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
+        let ended = self.start();
         let file = self.file(side.input.path());
         file.verified = file.verified.max(since);
-        if file.bytes.as_ref().is_none_or(|(tick, _)| *tick < since) {
-            file.bytes = Some((since, Bytes::of(side)));
+        if file.bytes.as_ref().is_none_or(|known| known.ended < since) {
+            file.bytes = Some(Known {
+                started: since,
+                ended,
+                bytes: Bytes::of(side),
+            });
         }
     }
 
@@ -181,7 +217,7 @@ impl ChangedFiles {
             || file
                 .bytes
                 .as_ref()
-                .is_some_and(|(tick, known)| *tick > since && !holds(side, known))
+                .is_some_and(|known| known.ended > since && !holds(side, &known.bytes))
     }
 }
 
@@ -418,25 +454,65 @@ mod tests {
         assert!(files.changed(&evidence, 0));
     }
 
-    /// Item 17 of #383: a digest has the tick of the start of its read. A
-    /// read that started before a verifying read and ended after it says
-    /// nothing against the verified bytes.
+    /// Review of #383: a read can wait in the queue of the engine, so it
+    /// read the file at some time between its start and its end. Other
+    /// bytes count as a change at the end: a read that was sent before a
+    /// verification and ends after it hides the verified evidence.
     #[test]
-    fn a_digest_of_a_read_that_started_before_a_verification_does_not_count() {
+    fn a_digest_with_other_bytes_counts_from_the_end_of_its_read() {
         let mut files = ChangedFiles::default();
         let evidence = identity(GrainPolicy::Skip);
         let analyze = files.start();
         let read = files.start();
         files.verify_identity(&evidence, read);
+        // The file changed after the verification and the queued read found it.
         files.observe_digest(&path("a.ivf"), digest("ff"), analyze);
+        assert!(files.changed(&evidence, 0));
+        assert!(files.changed(&evidence, read), "it stops the read too");
+        // Only a read that started after the end verifies the file again.
+        files.verify_identity(&evidence, read);
+        assert!(files.changed(&evidence, 0));
+        let again = files.start();
+        files.verify_identity(&evidence, again);
         assert!(!files.changed(&evidence, 0));
-        // A read that started after the verification counts.
+        // Other bytes from a read that started after the last end hide the
+        // evidence, and nothing is unsure: their own evidence applies.
         let later = files.start();
         files.observe_digest(&path("a.ivf"), digest("ff"), later);
         assert!(files.changed(&evidence, 0));
-        // An older read that ends now does not replace the later digest.
+        let mut other = identity(GrainPolicy::Skip);
+        other.a = input("a.ivf", "ff");
+        assert!(!files.changed(&other, 0));
+    }
+
+    /// Review of #383: the known bytes found again confirm them only from
+    /// the start of the read. They never clear a report while the read ran,
+    /// and they do not give back evidence when other bytes came during it.
+    #[test]
+    fn a_digest_of_the_known_bytes_confirms_them_only_from_its_start() {
+        let mut files = ChangedFiles::default();
+        let evidence = identity(GrainPolicy::Skip);
+        let read = files.start();
+        files.verify_identity(&evidence, read);
+        let analyze = files.start();
+        files.observe(&path("a.ivf"));
+        files.observe_digest(&path("a.ivf"), digest("aa"), analyze);
+        assert!(files.changed(&evidence, 0), "the report while it ran stays");
+
+        // Other bytes that another read found while this read ran: Studio
+        // cannot tell which came last.
+        let mut files = ChangedFiles::default();
+        let analyze = files.start();
+        let other = files.start();
+        files.observe_digest(&path("a.ivf"), digest("ff"), other);
         files.observe_digest(&path("a.ivf"), digest("aa"), analyze);
         assert!(files.changed(&evidence, 0));
+        let mut changed = identity(GrainPolicy::Skip);
+        changed.a = input("a.ivf", "ff");
+        assert!(files.changed(&changed, 0));
+        let again = files.start();
+        files.verify_identity(&evidence, again);
+        assert!(!files.changed(&evidence, 0));
     }
 
     /// Item 14 of #383: two spellings of one path are one file.

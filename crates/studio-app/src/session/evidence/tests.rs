@@ -708,11 +708,12 @@ fn a_verified_scan_end_after_a_stop_verifies_its_files() {
     assert_eq!(session.metrics.saved().cloned(), kept);
 }
 
-/// Item 17 of #383: each Analyze read has the tick of its start. A digest
-/// that a read found counts from that tick, so a read that started before
-/// a verifying read says nothing against the verified bytes.
+/// Item 17 of #383 and its review: each Analyze read has the tick at which
+/// the session sent it. The engine can queue it, so other bytes that it
+/// found count as a change at its end, also against a read that verified
+/// the files while it waited.
 #[test]
-fn an_analyze_read_counts_from_the_tick_of_its_start() {
+fn an_analyze_read_counts_over_the_whole_time_of_its_read() {
     let other_digest = |document| {
         let mut summary = crate::analysis::tests::summary(4);
         summary.fingerprint.len = 600;
@@ -735,9 +736,10 @@ fn an_analyze_read_counts_from_the_tick_of_its_start() {
     };
     assert_eq!(tick, before + 1);
 
-    // A read that started before the import that verified the files.
+    // A read that the engine queued before the import that verified the
+    // files, and that read the file after a change: it ends with other bytes.
     let mut session = session_with(imported_reference_pair());
-    let kept = measure_to_the_end(&mut session, 5);
+    let _ = measure_to_the_end(&mut session, 5);
     let (request, document) = open_in_analyze(&mut session);
     let started = session.changed_files.start();
     session.analyze_reads.push((document, started));
@@ -745,9 +747,8 @@ fn an_analyze_read_counts_from_the_tick_of_its_start() {
     let effects = import_again(&mut session.compare, ticket);
     let _ = session.perform_compare(effects);
     analyze_answer(&mut session, request, other_digest(document));
-    assert_eq!(session.metrics.saved().cloned(), kept);
-    assert!(!session.compare_pictures.changed());
     assert_eq!(session.analyze_reads, [(document, started)]);
+    unavailable(&session, "a queued read with other bytes");
 
     // A read that started after the last read that verified the files.
     let mut session = session_with(imported_reference_pair());
