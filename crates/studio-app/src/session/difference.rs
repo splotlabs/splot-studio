@@ -463,10 +463,24 @@ impl Session {
         std::mem::replace(&mut self.difference.dirty, false)
     }
 
-    pub(super) fn cancel_mismatch_analysis_sample(&mut self) {
-        self.difference.sample = None;
-        let effects = self.analysis.forget_held_pick();
-        self.send_inspect(effects);
+    /// The shown document and the output that the preview shows or goes to.
+    pub(super) fn shown_output(&self) -> (Option<u64>, Option<u64>) {
+        (
+            self.analysis.shown().map(crate::analysis::Document::id),
+            self.preview.active_output_ordinal(),
+        )
+    }
+
+    /// A navigation ended. When it left the output or the document that was
+    /// shown `before`, the sample and the pick of the mismatch are of the
+    /// output that the user left. A step that the preview clamps, or a pick
+    /// of the current output, keeps them. Call it before the preview sync.
+    pub(super) fn leave_mismatch_analysis_sample(&mut self, before: (Option<u64>, Option<u64>)) {
+        if self.shown_output() != before {
+            self.difference.sample = None;
+            let effects = self.analysis.forget_held_pick();
+            self.send_inspect(effects);
+        }
     }
 
     pub(super) fn set_mismatch_analysis_sample(&mut self, sample: AnalyzeSample) {

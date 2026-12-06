@@ -501,11 +501,12 @@ impl Session {
                     | preview::Input::End
                     | preview::Input::SeekOutput(_)
             );
-        if navigating {
-            self.cancel_mismatch_analysis_sample();
-        }
+        let before = self.shown_output();
         let effects = self.preview.input(input);
         self.send_preview(effects);
+        if navigating {
+            self.leave_mismatch_analysis_sample(before);
+        }
         self.sync_live();
         if self.note_picture_view() {
             self.persist_view();
@@ -866,11 +867,12 @@ impl Session {
                 | preview::FilmstripInput::Step(_)
                 | preview::FilmstripInput::JumpEnd(_)
         );
-        if navigating {
-            self.cancel_mismatch_analysis_sample();
-        }
+        let before = self.shown_output();
         let effects = self.preview.filmstrip_input(input);
         self.send_preview(effects);
+        if navigating {
+            self.leave_mismatch_analysis_sample(before);
+        }
         if navigating
             && self
                 .analysis
@@ -954,7 +956,7 @@ impl Session {
                 .and_then(|document| self.preview.history_view(document.id()));
             self.analysis.save_reference_view(view);
         }
-        if matches!(
+        let navigating = matches!(
             input,
             analysis::Input::TimelineSelect(_)
                 | analysis::Input::TimelineStep(_)
@@ -962,15 +964,17 @@ impl Session {
                 | analysis::Input::Back
                 | analysis::Input::Forward
                 | analysis::Input::Show(_)
-        ) {
-            self.cancel_mismatch_analysis_sample();
-        }
+        );
+        let before = self.shown_output();
         let effects = self.analysis.input(input);
         self.send_inspect(effects);
         // A document shown now, or relinked, may not be read yet.
         self.read_if_shown();
         self.persist_view();
         self.sync_analysis_preview();
+        if navigating {
+            self.leave_mismatch_analysis_sample(before);
+        }
         self.sync_block_overlay();
         outcome.analysis = self.analysis.take_dirty();
         outcome.preview = self.preview.take_dirty();

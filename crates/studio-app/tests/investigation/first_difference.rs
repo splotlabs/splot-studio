@@ -18,7 +18,7 @@ use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
-use studio_app::preview::{Dirty, Input as PreviewInput};
+use studio_app::preview::{Dirty, FilmstripInput, Input as PreviewInput};
 use studio_app::session::Route;
 use studio_app::{BlockOverlay, ComparePictures, Comparison, FirstDifference, Palette};
 use studio_domain::compare::metrics::Coverage;
@@ -511,7 +511,7 @@ fn handoff_focus(rig: &Rig, inputs: &Cell<Option<Action>>) {
 /// Opens side B of the mismatch in Analyze. The owning block and the exact
 /// sample of the mismatch are selected, in the verified file.
 fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
-    analyze_block_of(rig, inputs, 2, COORDINATE, vector.a + 1);
+    analyze_block_of(rig, inputs, 2, COORDINATE, vector.a + 1, None);
     render(rig);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
@@ -520,13 +520,15 @@ fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &V
 }
 
 /// Opens side B in Analyze at the mismatch `point` of `output`, where side B
-/// has the value `b`.
+/// has the value `b`. With `at_capture`, the user does it while the block
+/// capture of the jump waits for its first evidence.
 fn analyze_block_of(
     rig: &mut Rig,
     inputs: &Cell<Option<Action>>,
     output: u64,
     point: SamplePoint,
     b: u16,
+    at_capture: Option<fn(&mut Rig)>,
 ) {
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
@@ -535,6 +537,9 @@ fn analyze_block_of(
         stage: PictureBox::clamped(256, 128),
         thumb: PictureBox::clamped(64, 36),
     });
+    if let Some(at_capture) = at_capture {
+        at_block_capture(rig, at_capture);
+    }
     let b = b.to_string();
     rig.settle(
         "the owning Analyze block and exact sample",
@@ -694,23 +699,9 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
         stage: PictureBox::clamped(256, 128),
         thumb: PictureBox::clamped(64, 36),
     });
-    // The first block evidence answers the capture of the jump. The capture
-    // is still pending when the user stops it.
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
-        let evidence = matches!(route, Route::Inspect(_))
-            && matches!(&delivery, Delivery::Event(envelope)
-                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
-        if evidence {
-            rig.session.block_overlay_input(BlockOverlayInput::Stop);
-        }
-        rig.session.deliver(route, delivery, Instant::now());
-        if evidence {
-            break;
-        }
-    }
+    at_block_capture(rig, |rig| {
+        rig.session.block_overlay_input(BlockOverlayInput::Stop);
+    });
     let b = (vector.a + 1).to_string();
     rig.settle(
         "the sample without block evidence",
@@ -748,6 +739,76 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     assert_eq!(rig.session.compare_pictures().saved_view(), view);
+    selected_sample(rig, vector);
+}
+
+/// Does `act` while the block capture of a jump waits: the first block
+/// evidence answers that capture, and `act` runs before it is delivered.
+fn at_block_capture(rig: &mut Rig, act: impl FnOnce(&mut Rig)) {
+    let mut act = Some(act);
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        let evidence = matches!(route, Route::Inspect(_))
+            && matches!(&delivery, Delivery::Event(envelope)
+                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
+        if evidence && let Some(act) = act.take() {
+            act(rig);
+        }
+        rig.session.deliver(route, delivery, Instant::now());
+        if evidence {
+            return;
+        }
+    }
+}
+
+/// Review of #383: the user leaves the output of a jump while its block
+/// capture waits. The pick goes, and a return to the output does not
+/// replay it.
+fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    send(rig, inputs, Action::AnalyzeB);
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(256, 128),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    at_block_capture(rig, |rig| {
+        rig.session.filmstrip_input(FilmstripInput::Pick(1));
+    });
+    rig.settle("the other output", ANSWER_TIMEOUT, |session| {
+        session.preview().view().state == studio_app::preview::StageState::Picture
+            && !session.analysis().waiting()
+    });
+    assert_eq!(rig.output(), Some(1));
+    rig.session.filmstrip_input(FilmstripInput::Pick(2));
+    rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
+        session.preview().view().state == studio_app::preview::StageState::Picture
+            && !session.analysis().waiting()
+    });
+    assert_eq!(rig.output(), Some(2));
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    selected_sample(rig, vector);
+}
+
+/// Review of #383: a pick of the current thumbnail does not change the
+/// output. The pick of the jump stays and
+/// selects its block.
+fn kept_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    analyze_block_of(
+        rig,
+        inputs,
+        2,
+        COORDINATE,
+        vector.a + 1,
+        Some(|rig| {
+            rig.session.filmstrip_input(FilmstripInput::Pick(2));
+        }),
+    );
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     selected_sample(rig, vector);
 }
 
@@ -978,7 +1039,18 @@ fn later_chroma_event(
     );
     assert_eq!(pictures.get_sample_copy(), lines);
 
-    analyze_block_of(&mut rig, &inputs, 3, LATER_COORDINATE, b);
+    // Review of #383: End on the last output does not change the output,
+    // so the pick of the jump stays and selects its block.
+    analyze_block_of(
+        &mut rig,
+        &inputs,
+        3,
+        LATER_COORDINATE,
+        b,
+        Some(|rig| {
+            rig.session.preview_input(PreviewInput::End);
+        }),
+    );
     render(&rig);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
@@ -1039,6 +1111,8 @@ pub(super) fn exercise(
         render(&rig);
         let result = scan_result(&rig, &vector);
         stopped_block_capture(&mut rig, &action, &vector);
+        left_block_capture(&mut rig, &action, &vector);
+        kept_block_capture(&mut rig, &action, &vector);
         // The jump after the stopped capture, then a second jump after Back.
         navigate(&mut rig, &action, &vector);
         jump_again(&mut rig, &action, &vector);
