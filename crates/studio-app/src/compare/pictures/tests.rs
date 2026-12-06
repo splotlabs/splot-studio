@@ -1579,3 +1579,44 @@ fn a_changed_file_report_names_the_sides_of_the_failed_request() {
     pictures.unavailable(visible, PictureFailure::SourceChanged, "Changed.");
     assert_eq!(pictures.take_change_report(), Some(vec![b]));
 }
+
+/// Review of #383: a wipe of a row with side B only, when the engine
+/// refused side B, names side B and its reason. Side A is not in the row.
+#[test]
+fn a_wipe_of_a_row_with_a_refused_side_b_only_names_side_b() {
+    const REASON: &str = "Side B: the read failed.";
+    // The header of the wire has a picture. `PairPictures` itself allows
+    // none, and the view must not name a side that the row does not hold.
+    let refused_b = |asked: &Asked| PairPictures {
+        generation: asked.generation,
+        a: None,
+        b: None,
+        difference: None,
+        refused: [
+            None,
+            Some(SideRefusal {
+                code: PictureFailure::Unreadable,
+                message: REASON.into(),
+            }),
+        ],
+    };
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    let request = asked(&pictures.input(Input::Seek(4)));
+    assert_eq!((request.a, request.b), (None, Some(4)));
+    pictures.pictures(refused_b(&request));
+    let effects = pictures.input(mode(Mode::Wipe, &pictures));
+    if !effects.is_empty() {
+        pictures.pictures(refused_b(&asked(&effects)));
+    }
+    let wipe = view(&pictures);
+    assert_eq!(wipe.arrangement, Arrangement::One);
+    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
+    assert_eq!(wipe.panes[0].label, REASON);
+    assert!(wipe.spoken.contains(REASON), "{}", wipe.spoken);
+    assert!(
+        !wipe.spoken.contains("Side A has no picture"),
+        "{}",
+        wipe.spoken
+    );
+}

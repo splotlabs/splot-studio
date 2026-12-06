@@ -346,7 +346,16 @@ impl Pictures {
                 (Arrangement::Wipe, [side(Side::A), side(Side::B)])
             }
             Mode::Wipe => {
-                let (present, other) = if pictures.a.is_some() || pictures.b.is_none() {
+                // Without a picture: a side that the row holds, a refused one first.
+                let a = match (&pictures.a, &pictures.b) {
+                    (Some(_), _) => true,
+                    (None, Some(_)) => false,
+                    (None, None) => {
+                        position.a.is_some()
+                            && (pictures.refused[0].is_some() || position.b.is_none())
+                    }
+                };
+                let (present, other) = if a {
                     (Side::A, Side::B)
                 } else {
                     (Side::B, Side::A)
