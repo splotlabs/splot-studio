@@ -200,56 +200,59 @@ pub(crate) fn open_compared(
     video_stream: u32,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<Source, Stop> {
-    let (file, _) = open_accepted(path, fingerprint, open).map_err(|error| match error {
+    let (file, metadata) = open_accepted(path, fingerprint, open).map_err(|error| match error {
         Accepted::Changed => changed(),
         Accepted::Unreadable(e) => invalid(format!("Cannot open the source. {e}")),
     })?;
-    compared(path, fingerprint, video_stream, file, false)
+    let stamp = FileChangeStamp::of(&metadata);
+    compared(path, fingerprint, video_stream, file, stamp, false)
 }
 
 /// Opens a compared source for a verified sample read: reuse the file
-/// already held for hashing and restrict the reader to native Y4M.
+/// already held for hashing, with the change stamp it had when it was
+/// verified, and restrict the reader to native Y4M.
 pub(crate) fn open_held(
     path: &Path,
     fingerprint: SourceFingerprint,
     video_stream: u32,
     held: &File,
+    stamp: FileChangeStamp,
 ) -> Result<Source, Stop> {
     let file = held
         .try_clone()
         .map_err(|e| invalid(format!("Cannot open the source. {e}")))?;
-    compared(path, fingerprint, video_stream, file, true)
+    compared(path, fingerprint, video_stream, file, stamp, true)
 }
 
+/// Routes the accepted `file`, which had `stamp` when it was accepted.
 fn compared(
     path: &Path,
     fingerprint: SourceFingerprint,
     video_stream: u32,
     file: File,
+    stamp: FileChangeStamp,
     native_only: bool,
 ) -> Result<Source, Stop> {
     let selection = Selection {
         fingerprint: Some(fingerprint),
         video_stream: Some(video_stream),
     };
+    let id = FileId::of_file(&file, path);
     let held = file.try_clone();
-    match open_file(path, selection, file, native_only) {
-        Ok(source) => {
-            source.check_verified()?;
-            Ok(source)
-        }
-        Err(stop) => {
-            // Routing reads the file, and the tools read the path. Each can
-            // fail because the accepted file changed. The change comes first.
-            let checked = held
-                .and_then(|held| {
-                    let stamp = FileChangeStamp::of(&held.metadata()?);
-                    let id = FileId::of_file(&held, path)?;
-                    Ok(still_verified(path, &id, fingerprint, &held, stamp))
-                })
-                .unwrap_or(Ok(()));
-            Err(change_first(checked, stop))
-        }
+    let routed = open_file(path, selection, file, native_only);
+    // Routing reads the file, and the tools read the path. Each can fail or
+    // pass because the accepted file changed. The change comes first.
+    let checked = match (&id, &held) {
+        (Ok(id), Ok(held)) => verified_file(path, id, fingerprint, held, stamp),
+        // Without a second handle, the path shows a replacement or a write.
+        (Ok(id), Err(_)) => named_file(path, id, fingerprint, Some(stamp)),
+        // Without an identity, the path shows another file.
+        (Err(_), _) => named_path(path, fingerprint),
+    }
+    .map_err(accepted_stop);
+    match routed {
+        Ok(source) => checked.map(|()| source),
+        Err(stop) => Err(change_first(checked, stop)),
     }
 }
 
@@ -840,28 +843,32 @@ pub(crate) fn open_accepted(
     expected: SourceFingerprint,
     open: impl FnOnce(&Path) -> io::Result<File>,
 ) -> Result<(File, std::fs::Metadata), Accepted> {
-    let named = |metadata: &std::fs::Metadata| {
-        metadata.is_file() && SourceFingerprint::of(metadata) == expected
-    };
-    let still_named = || {
-        let metadata = std::fs::metadata(path).map_err(accepted_error)?;
-        if named(&metadata) {
-            Ok(())
-        } else {
-            Err(Accepted::Changed)
-        }
-    };
     // Before opening: opening a FIFO waits for a writer.
-    still_named()?;
-    let file = open(path).map_err(|error| match still_named() {
+    named_path(path, expected)?;
+    let file = open(path).map_err(|error| match named_path(path, expected) {
         Ok(()) => Accepted::Unreadable(error),
         Err(accepted) => accepted,
     })?;
     let metadata = file.metadata().map_err(Accepted::Unreadable)?;
-    if !named(&metadata) {
+    if !named(&metadata, expected) {
         return Err(Accepted::Changed);
     }
     Ok((file, metadata))
+}
+
+fn named(metadata: &std::fs::Metadata, expected: SourceFingerprint) -> bool {
+    metadata.is_file() && SourceFingerprint::of(metadata) == expected
+}
+
+/// Whether `path` names a regular file with the fingerprint `expected`. A
+/// stat error is classified by [`accepted_error`].
+fn named_path(path: &Path, expected: SourceFingerprint) -> Result<(), Accepted> {
+    let metadata = std::fs::metadata(path).map_err(accepted_error)?;
+    if named(&metadata, expected) {
+        Ok(())
+    } else {
+        Err(Accepted::Changed)
+    }
 }
 
 /// Detects a Unix file change even if its modification time is restored.
@@ -1336,6 +1343,38 @@ mod accepted_file_tests {
         Ok(())
     }
 
+    /// The accepted file is written in place after it was verified, with
+    /// its size and modification time kept. The routing of the held file
+    /// fails or passes on the new bytes. The change stamp of the verified
+    /// file shows the write in both cases.
+    #[cfg(unix)]
+    #[test]
+    fn a_held_source_shows_a_write_that_keeps_the_fingerprint() -> io::Result<()> {
+        let y4m: &[u8] = b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\0\0\0\0\0\0";
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.y4m");
+        for rewrite in [vec![b'x'; y4m.len()], y4m.to_vec()] {
+            std::fs::write(&path, y4m)?;
+            let held = read_options().open(&path)?;
+            let metadata = held.metadata()?;
+            let (fingerprint, stamp) = (
+                SourceFingerprint::of(&metadata),
+                FileChangeStamp::of(&metadata),
+            );
+            // The status time has a coarse clock on some file systems.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            let writer = File::options().write(true).open(&path)?;
+            io::Write::write_all(&mut &writer, &rewrite)?;
+            writer.set_modified(metadata.modified()?)?;
+            drop(writer);
+            assert_eq!(
+                code(open_held(&path, fingerprint, 0, &held, stamp)),
+                Some(FailureCode::SourceChanged)
+            );
+        }
+        Ok(())
+    }
+
     /// A change that the open handle shows wins over a refused stat of the path.
     #[cfg(unix)]
     #[test]
@@ -1466,10 +1505,12 @@ mod verified_file_tests {
         let path = dir.path().join("source.y4m");
         std::fs::write(&path, b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\0\0\0\0\0\0")?;
         let held = open_verified(&path)?;
-        let fingerprint = SourceFingerprint::of(&held.metadata()?);
+        let metadata = held.metadata()?;
+        let fingerprint = SourceFingerprint::of(&metadata);
         assert!(File::options().write(true).open(&path).is_err());
         assert!(std::fs::remove_file(&path).is_err());
-        let source = open_held(&path, fingerprint, 0, &held).map_err(io::Error::other)?;
+        let stamp = FileChangeStamp::of(&metadata);
+        let source = open_held(&path, fingerprint, 0, &held, stamp).map_err(io::Error::other)?;
         assert!(source.check_verified().is_ok());
         Ok(())
     }

@@ -192,8 +192,14 @@ fn verified_source_reader_refuses_a_replacement_with_the_same_fingerprint() -> T
         .ok_or("Open the native source for verification.")?;
     let format = PictureFormat::of(&facts.domain.ok_or("Read the native sample format.")?);
     let stop = AtomicBool::new(false);
-    let mut reader = SourceSide::open(&source, &format, None, &stop, Some(&verified.file))
-        .map_err(|error| error.message)?;
+    let mut reader = SourceSide::open(
+        &source,
+        &format,
+        None,
+        &stop,
+        Some((&verified.file, verified.stamp)),
+    )
+    .map_err(|error| error.message)?;
     let Some((0, Held::Planes([y, _, _]))) = reader.next().map_err(|error| error.message)? else {
         return Err("Read the first native source frame.".into());
     };
@@ -212,9 +218,15 @@ fn verified_source_reader_refuses_a_replacement_with_the_same_fingerprint() -> T
         return Err("Read the replacement frame through the ordinary source reader.".into());
     };
     assert_eq!(y, [22; 4]);
-    let refusal = SourceSide::open(&source, &format, None, &stop, Some(&verified.file))
-        .err()
-        .ok_or("Refuse to pair the verified file with the replacement.")?;
+    let refusal = SourceSide::open(
+        &source,
+        &format,
+        None,
+        &stop,
+        Some((&verified.file, verified.stamp)),
+    )
+    .err()
+    .ok_or("Refuse to pair the verified file with the replacement.")?;
     assert_eq!(refusal.code, AnalysisFailure::SourceChanged);
     Ok(())
 }

@@ -525,7 +525,7 @@ fn open_source(
         &request.format,
         request.native_domains.map(|[a, _]| a),
         stop,
-        file_a.map(|file| &file.file),
+        file_a.map(|file| (&file.file, file.stamp)),
     )
     .map(Some)
 }
@@ -977,7 +977,7 @@ impl SourceSide {
         format: &PictureFormat,
         domain: Option<SampleDomain>,
         stop: &AtomicBool,
-        verified: Option<&File>,
+        verified: Option<(&File, FileChangeStamp)>,
     ) -> Result<Self, Refusal> {
         let path = reference
             .path
@@ -985,7 +985,7 @@ impl SourceSide {
             .map_err(|error| Refusal::new(AnalysisFailure::InvalidRequest, error.to_string()))?;
         let (fingerprint, stream) = (reference.fingerprint, reference.video_stream);
         let mut source = match verified {
-            Some(file) => source::open_held(&path, fingerprint, stream, file),
+            Some((file, stamp)) => source::open_held(&path, fingerprint, stream, file, stamp),
             None => source::open_compared(&path, fingerprint, stream, |path| {
                 source::read_options().open(path)
             }),
