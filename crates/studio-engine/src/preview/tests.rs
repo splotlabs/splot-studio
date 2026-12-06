@@ -184,15 +184,10 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
 -> Result<(), Box<dyn std::error::Error>> {
     use studio_domain::compare::PairedOutput;
 
+    type Ask = fn(&mut Previews, &Context<'_>, &compare::Sides, Display) -> Outcome<()>;
+
     let directory = tempfile::tempdir()?;
-    let target = clockless_raw_target(&directory.path().join("reference.yuv"))?;
-    let sides = [
-        Some(PairedOutput {
-            target: target.clone(),
-            ordinal: 0,
-        }),
-        None,
-    ];
+    let path = directory.path().join("reference.yuv");
     let shared = Shared::default();
     let context = Context {
         shared: &shared,
@@ -209,32 +204,51 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
             grain: GrainPolicy::Skip,
         },
     };
-    let mut previews = Previews::default();
-    // This keeps both the rendered picture and the decoded frame for a sample request.
-    let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
-    assert!(warm.is_ok(), "{warm:?}");
-    assert!(previews.cache.get(&target, 0, display).is_some());
-    let [
-        Entry {
-            target: Target::Reference(open),
-            ..
+    let asks: [Ask; 3] = [
+        |previews, context, sides, display| {
+            let target = &sides[0].as_ref().ok_or_else(no_side_a)?.target;
+            previews.picture(context, target, PictureFrame::Index { index: 0 }, display)
         },
-    ] = previews.targets.as_mut_slice()
-    else {
-        return Err("Expected the warm reference reader.".into());
-    };
-    reference::replace_bytes(&mut open.reader, 0, &[17])?;
-    open.reader.resume(&|| false)?;
-    let point = SamplePoint {
-        plane: SamplePlane::Y,
-        x: 0,
-        y: 0,
-    };
-    for outcome in [
-        previews.picture(&context, &target, PictureFrame::Index { index: 0 }, display),
-        previews.pair_pictures(&context, &sides, PairContent::Sides, display),
-        previews.pair_sample(&context, &sides, GrainPolicy::Skip, point, false),
-    ] {
+        |previews, context, sides, display| {
+            previews.pair_pictures(context, sides, PairContent::Sides, display)
+        },
+        |previews, context, sides, _| {
+            let point = SamplePoint {
+                plane: SamplePlane::Y,
+                x: 0,
+                y: 0,
+            };
+            previews.pair_sample(context, sides, GrainPolicy::Skip, point, false)
+        },
+    ];
+    // Each consumer gets its own warm worker. A refusal closes the reader,
+    // so a second consumer of one worker would read a cold file.
+    for ask in asks {
+        let target = clockless_raw_target(&path)?;
+        let sides = [
+            Some(PairedOutput {
+                target: target.clone(),
+                ordinal: 0,
+            }),
+            None,
+        ];
+        let mut previews = Previews::default();
+        // This keeps both the rendered picture and the decoded frame for a sample request.
+        let warm = previews.pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(warm.is_ok(), "{warm:?}");
+        assert!(previews.cache.get(&target, 0, display).is_some());
+        let [
+            Entry {
+                target: Target::Reference(open),
+                ..
+            },
+        ] = previews.targets.as_mut_slice()
+        else {
+            return Err("Expected the warm reference reader.".into());
+        };
+        reference::replace_bytes(&mut open.reader, 0, &[17])?;
+        open.reader.resume(&|| false)?;
+        let outcome = ask(&mut previews, &context, &sides, display);
         assert!(
             matches!(
                 outcome,
@@ -244,6 +258,10 @@ fn cached_reference_pictures_and_samples_check_record_bytes()
         );
     }
     Ok(())
+}
+
+fn no_side_a() -> Stopped {
+    Stopped::unavailable(PictureFailure::InvalidRequest, "The row names no side A.")
 }
 
 #[test]
@@ -470,7 +488,9 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
             .ok_or("The row sent no pictures.")
     };
     let mut previews = Previews::default();
-    row(&mut previews)?;
+    let (first, _) = row(&mut previews)?;
+    let old = first.b.ok_or("Side B has no picture before the change.")?;
+    assert_eq!((old.width, old.height), (64, 64));
 
     std::fs::write(
         &b_path,
@@ -487,6 +507,11 @@ fn a_reopened_result_side_does_not_reuse_its_old_frame() -> Result<(), Box<dyn s
     assert!(shared.lock().pair.is_none());
     let (reopened, pixels) = row(&mut previews)?;
     let (fresh, fresh_pixels) = row(&mut Previews::default())?;
+    let replacement = reopened
+        .b
+        .as_ref()
+        .ok_or("Side B has no picture of the new file.")?;
+    assert_eq!((replacement.width, replacement.height), (64, 48));
     assert_eq!(reopened.b, fresh.b);
     assert!(
         pixels == fresh_pixels,
@@ -656,7 +681,13 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
     let ask = |change: Box<dyn FnOnce()>| {
         assert!(std::fs::write(&a_path, STREAM).is_ok());
         compare::BEFORE_OPEN.set(Some((Side::B, change)));
-        Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display)
+        let answer =
+            Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display);
+        assert!(
+            compare::BEFORE_OPEN.take().is_none(),
+            "The change did not run."
+        );
+        answer
     };
     let replace = a_path.clone();
     let remove = a_path.clone();
@@ -756,7 +787,7 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
 {
     use std::os::unix::fs::PermissionsExt;
 
-    use studio_domain::compare::{PairedOutput, Side};
+    use studio_domain::compare::{PairedOutput, Side, SideRefusal};
     use studio_domain::job::WirePath;
 
     // A failed test on this thread can leave its hook.
@@ -811,10 +842,22 @@ fn a_released_reference_reader_keeps_the_ordinary_refusal() -> Result<(), Box<dy
     // A privileged user searches the folder anyway.
     let refused = std::fs::metadata(folder.join("reference.y4m")).is_err();
     search(0o700)?;
-    compare::BEFORE_OPEN.set(None);
+    // Both hooks ran, with or without the privilege.
+    assert!(compare::BEFORE_OPEN.take().is_none());
     // Side A is refused in the pair header, and the row still answers.
     if refused {
         assert!(answer.is_ok(), "{answer:?}");
+        let (_, header, _) = shared.lock().pair.take().ok_or("Expected a row.")?;
+        assert!(header.a.is_none() && header.b.is_some(), "{header:?}");
+        assert!(
+            matches!(
+                &header.refused,
+                [Some(SideRefusal { code: PictureFailure::Unreadable, message }), None]
+                    if message.starts_with("Side A: ")
+            ),
+            "{:?}",
+            header.refused
+        );
     }
     Ok(())
 }

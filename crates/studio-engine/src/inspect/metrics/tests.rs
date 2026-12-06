@@ -135,6 +135,12 @@ fn measured_with(request: &MetricRequest, fails_after_pages: bool) -> (Vec<Metri
         &mut |first, page| {
             assert_eq!(usize::try_from(first).ok(), Some(pages.len()));
             assert!(page.len() <= MAX_METRIC_ROWS_PER_MESSAGE && !page.is_empty());
+            // Each emitted row is the next pair that the request names.
+            let pairs: Vec<_> = request.pairs_from(first).take(page.len()).collect();
+            assert_eq!(
+                page.iter().map(|row| (row.a, row.b)).collect::<Vec<_>>(),
+                pairs
+            );
             pages.extend_from_slice(page);
         },
     )
@@ -1919,24 +1925,16 @@ fn a_stop_in_a_source_scan_still_checks_the_digest_of_side_b() -> TestResult {
         request.identity.b.fingerprint
     );
 
-    let measured = measure(
+    // Only the scan sees the stop: the request itself is not cancelled, so
+    // the source opens and the stop cannot come from an earlier check.
+    let outcome = run(
         &request,
         None,
-        &|| true,
+        &|| false,
         &|| false,
         &AtomicBool::new(true),
-        &mut |_, _| {},
+        &mut |_| unreachable!("The stop ends the scan before the first pair."),
     );
-    let Some((rows, end, _)) = measured else {
-        return Err("The measurement must end.".into());
-    };
-    assert_eq!(rows, []);
-    assert_eq!(
-        end,
-        MetricEnd::Failed {
-            code: AnalysisFailure::SourceChanged,
-            message: changed(Side::B).message,
-        }
-    );
+    assert_eq!(outcome.err(), Some(changed(Side::B)));
     Ok(())
 }
