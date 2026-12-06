@@ -24,11 +24,10 @@ use slint::platform::{Platform, WindowAdapter};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel};
 use studio_app::engine::{Delivery, ENGINE_NAME};
 use studio_app::queue::ItemState;
-use studio_app::recovery::{Disk, Kind, RealDisk};
+use studio_app::recovery::{Disk, FileState, Kind, RealDisk};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
 use studio_app::workspace::Workspace;
-use studio_domain::job::SourceFingerprint;
 use studio_domain::protocol::BuildIdentity;
 
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -74,7 +73,7 @@ impl Disk for SlowPath {
         RealDisk.kind(path)
     }
 
-    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+    fn fingerprint(&self, path: &Path) -> FileState {
         RealDisk.fingerprint(path)
     }
 }

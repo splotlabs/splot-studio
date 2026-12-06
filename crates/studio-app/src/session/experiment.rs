@@ -31,7 +31,7 @@ use crate::experiment::{
 use crate::free_space;
 use crate::metrics::{self, Phase};
 use crate::queue::{ItemId, ItemState};
-use crate::recovery::{Disk, RealDisk};
+use crate::recovery::{Disk, FileState, RealDisk};
 use crate::state::{RelatedAction, Trials};
 
 /// Something the user did in the experiment panel.
@@ -784,7 +784,9 @@ impl Session {
     }
 
     /// The answer of check `check`: a missing file or another identity
-    /// marks the experiment. Its results stay.
+    /// marks the experiment. Its results stay. A file that Studio cannot
+    /// read changes nothing: it is not a change, and the next check asks
+    /// again.
     ///
     /// The mark compares the file with the experiment. The report to the
     /// record compares it with the file that the last verifying read found,
@@ -800,6 +802,11 @@ impl Session {
         if check != self.lab.source_check {
             return Outcome::nothing();
         }
+        let found = match found {
+            FileState::File(fingerprint) => Some(fingerprint),
+            FileState::Gone => None,
+            FileState::Unreadable => return Outcome::nothing(),
+        };
         let changed = found != Some(experiment.source.fingerprint);
         let path = experiment.source.path.clone();
         let verification = self.changed_files.last_verification(&path);
@@ -1102,6 +1109,7 @@ mod tests {
         std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         let (sent, checks) = mpsc::channel();
         let mut session = Session::new(
@@ -1144,6 +1152,7 @@ mod tests {
         // check 1, then the file goes before check 2.
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment.clone());
         show(&mut session);
@@ -1162,6 +1171,7 @@ mod tests {
         std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment);
         let failed = Event::Failed {
@@ -1203,7 +1213,8 @@ mod tests {
             session.lab.source_check += 1;
             session.lab.source_started = session.changed_files.start();
             let check = session.lab.source_check;
-            let delivery = Delivery::Fingerprint(Some(fingerprint(found)));
+            let delivery =
+                Delivery::Fingerprint(crate::recovery::FileState::File(fingerprint(found)));
             let _ = session.experiment_source_checked(check, delivery);
         };
         let accept = |session: &mut Session, len: u64| {
@@ -1234,7 +1245,7 @@ mod tests {
         accept(&mut session, 1002);
         let stale = session.lab.source_check;
         session.lab.source_check += 1;
-        let delivery = Delivery::Fingerprint(Some(fingerprint(1003)));
+        let delivery = Delivery::Fingerprint(crate::recovery::FileState::File(fingerprint(1003)));
         let _ = session.experiment_source_checked(stale, delivery);
         assert!(!session.reports_changed_file(&file), "a stale check");
     }
@@ -1261,7 +1272,7 @@ mod tests {
             session.lab.source_check
         };
         let answer = |session: &mut Session, check| {
-            let delivery = Delivery::Fingerprint(Some(before));
+            let delivery = Delivery::Fingerprint(crate::recovery::FileState::File(before));
             let _ = session.experiment_source_checked(check, delivery);
         };
         let accept = |session: &mut Session| {
@@ -1287,6 +1298,51 @@ mod tests {
         let check = start(&mut session);
         answer(&mut session, check);
         assert!(session.reports_changed_file(&file), "a later sample");
+    }
+
+    /// Review of #383: only a missing path or an object that is not a file
+    /// is a change of the source. A source that Studio cannot read is not
+    /// reported to the record of changed files.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_source_is_not_a_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::engine::Delivery;
+        use crate::recovery::{Disk, RealDisk};
+
+        let scratch = Scratch::new("experiment-unreadable");
+        let folder = scratch.0.join("closed");
+        std::fs::create_dir(&folder).unwrap_or_else(|e| unreachable!("{e}"));
+        let source = folder.join("source.y4m");
+        std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        experiment.source.path = studio_domain::job::WirePath::from_path(&source);
+        let mut session = session(Some(experiment));
+        let check = |session: &mut Session| {
+            session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
+            let check = session.lab.source_check;
+            let found = RealDisk.fingerprint(&source);
+            let _ = session.experiment_source_checked(check, Delivery::Fingerprint(found));
+        };
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|e| unreachable!("{e}"));
+        };
+        mode(0o000);
+        // The superuser reads the file anyway: nothing to test then.
+        let unreadable = std::fs::metadata(&source).is_err();
+        if unreadable {
+            check(&mut session);
+        }
+        mode(0o755);
+        assert!(!session.reports_changed_file(&source), "an unreadable file");
+        assert!(!session.experiment().source_changed());
+        std::fs::remove_file(&source).unwrap_or_else(|e| unreachable!("{e}"));
+        check(&mut session);
+        assert!(session.reports_changed_file(&source), "a removed file");
+        assert!(session.experiment().source_changed());
     }
 
     /// Items 11 and 12 of #383: the read of a trial pair writes to the one

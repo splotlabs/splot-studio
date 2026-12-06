@@ -46,6 +46,28 @@ pub enum Kind {
     Other,
 }
 
+/// What a check of the file at a path found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileState {
+    /// A file, with its size and modification time.
+    File(SourceFingerprint),
+    /// Nothing is at the path, or the object there is not a file.
+    Gone,
+    /// The file system did not tell, for example for a permission error.
+    Unreadable,
+}
+
+impl FileState {
+    /// The size and modification time of a file that the check found.
+    #[must_use]
+    pub const fn file(self) -> Option<SourceFingerprint> {
+        match self {
+            Self::File(fingerprint) => Some(fingerprint),
+            Self::Gone | Self::Unreadable => None,
+        }
+    }
+}
+
 /// The questions recovery asks the file system.
 pub trait Disk {
     /// What is at `path`.
@@ -57,9 +79,10 @@ pub trait Disk {
     }
 
     /// The size and modification time of the file at `path`, following a
-    /// symlink as the engine does; `None` when that cannot be told.
-    fn fingerprint(&self, _path: &Path) -> Option<SourceFingerprint> {
-        None
+    /// symlink as the engine does. Only a missing path or an object that is
+    /// not a file is [`FileState::Gone`].
+    fn fingerprint(&self, _path: &Path) -> FileState {
+        FileState::Unreadable
     }
 
     /// The absolute path of `path` with each link resolved, as
@@ -90,11 +113,13 @@ impl Disk for RealDisk {
         }
     }
 
-    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
-        fs::metadata(path)
-            .ok()
-            .filter(fs::Metadata::is_file)
-            .map(|m| SourceFingerprint::of(&m))
+    fn fingerprint(&self, path: &Path) -> FileState {
+        match fs::metadata(path) {
+            Ok(m) if m.is_file() => FileState::File(SourceFingerprint::of(&m)),
+            Ok(_) => FileState::Gone,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => FileState::Gone,
+            Err(_) => FileState::Unreadable,
+        }
     }
 
     fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
@@ -1247,13 +1272,14 @@ mod tests {
         assert!(std::os::unix::fs::symlink(&file, &link).is_ok());
         let of_file = fs::metadata(&file).ok().map(|m| SourceFingerprint::of(&m));
         assert_eq!(of_file.map(|f| f.len), Some(12));
+        let of_file = of_file.map_or(FileState::Unreadable, FileState::File);
         assert_eq!(RealDisk.fingerprint(&link), of_file);
         assert_eq!(RealDisk.fingerprint(&file), of_file);
-        // A folder, and a link to nothing: no fingerprint.
-        assert_eq!(RealDisk.fingerprint(&dir.path("")), None);
+        // A folder, and a link to nothing: no file.
+        assert_eq!(RealDisk.fingerprint(&dir.path("")), FileState::Gone);
         let dangling = dir.path("dangling.obu");
         assert!(std::os::unix::fs::symlink(dir.path("gone.obu"), &dangling).is_ok());
-        assert_eq!(RealDisk.fingerprint(&dangling), None);
+        assert_eq!(RealDisk.fingerprint(&dangling), FileState::Gone);
     }
 
     // Unix only: creating a symlink on Windows needs a privilege CI

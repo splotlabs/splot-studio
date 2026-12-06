@@ -262,9 +262,8 @@ pub enum Delivery {
     Advanced(AdvancedReply),
     /// A related job source and settings preflight finished.
     Related(crate::state::RelatedResolution),
-    /// The size and modification time of a file, or `None` when it is not a
-    /// readable regular file.
-    Fingerprint(Option<studio_domain::job::SourceFingerprint>),
+    /// What a check of a file found.
+    Fingerprint(crate::recovery::FileState),
     /// The bytes that the user can write in a folder, or why Studio could
     /// not read them.
     FreeSpace(Result<u64, String>),

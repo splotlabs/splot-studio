@@ -28,14 +28,13 @@ use studio_app::queue::{Attempt, Cause, Ending, Interruption, ItemState, Partial
 #[cfg(target_os = "linux")]
 use studio_app::recovery::check_partial_path;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use studio_app::recovery::{Disk, Kind, RealDisk};
+use studio_app::recovery::{Disk, FileState, Kind, RealDisk};
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent, Startup};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use studio_app::workspace::Workspace;
 use studio_app::{Opening, Prepared};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-use studio_domain::job::SourceFingerprint;
 use studio_domain::job::{FailureCode, Stage};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
@@ -663,7 +662,7 @@ impl Disk for HeldPartials {
         RealDisk.kind(path)
     }
 
-    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+    fn fingerprint(&self, path: &Path) -> FileState {
         RealDisk.fingerprint(path)
     }
 }
