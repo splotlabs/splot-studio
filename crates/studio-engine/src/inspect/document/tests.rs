@@ -1543,6 +1543,27 @@ fn restoring_modification_time_does_not_hide_a_source_change()
     Ok(())
 }
 
+/// The source changes during the first read, and the read stops. The change
+/// wins over the stop. Windows denies the write to an open source.
+#[cfg(unix)]
+#[test]
+fn a_stopped_first_read_does_not_hide_a_source_change() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("source.obu");
+    std::fs::write(&path, annex_b())?;
+    let polls = Cell::new(0);
+    // The first poll is before the read; the second is in the first read.
+    let change_and_stop = || {
+        polls.set(polls.get() + 1);
+        polls.get() == 2 && std::fs::write(&path, b"changed").is_ok()
+    };
+    let Err(refusal) = Document::open(&WirePath::from_path(&path), &change_and_stop) else {
+        return Err("the changed source opened".into());
+    };
+    assert_eq!(refusal.code, AnalysisFailure::SourceChanged, "{refusal:?}");
+    Ok(())
+}
+
 #[cfg(windows)]
 #[test]
 fn an_indexed_source_cannot_be_modified_while_open() -> Result<(), Box<dyn std::error::Error>> {
