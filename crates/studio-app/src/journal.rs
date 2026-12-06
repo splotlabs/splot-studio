@@ -161,14 +161,19 @@ impl Journal {
         }
     }
 
-    /// Refuses external reference data in a journal of an earlier `version`.
-    /// No Studio writes it there, so it is damage, as for an investigation
-    /// file. The load rules then keep the queue without the view when they
-    /// can, or move the journal aside.
+    /// Refuses external reference data and a mismatch bookmark in a journal
+    /// of an earlier `version`. No Studio writes them there, so they are
+    /// damage, as for an investigation file. The load rules then keep the
+    /// queue without the view when they can, or move the journal aside.
     fn in_format(self, version: u32) -> serde_json::Result<Self> {
         if version < EXTERNAL_REFERENCE_VERSION && self.has_external_reference() {
             return Err(serde::de::Error::custom(
                 "an external reference in a format that has none",
+            ));
+        }
+        if version < MISMATCH_BOOKMARK_VERSION && self.view.investigation.has_mismatch_bookmark() {
+            return Err(serde::de::Error::custom(
+                "a first-difference bookmark in a format that has none",
             ));
         }
         Ok(self)
