@@ -759,3 +759,61 @@ fn an_analyze_read_counts_over_the_whole_time_of_its_read() {
     analyze_answer(&mut session, request, other_digest(document));
     unavailable(&session, "a later read");
 }
+
+/// Review of #383: Analyze shows a mismatch of the scanned pair and a
+/// changed file hides the result. When the result comes back for the same
+/// pair, Back to Compare stays. When the comparison changed and the result
+/// goes, the way back goes too: it would open the other pair.
+#[test]
+fn a_dropped_first_difference_takes_the_way_back_from_analyze() {
+    use studio_domain::compare::Side;
+    use studio_domain::compare::scan::Mismatch;
+    use studio_domain::preview::{SamplePlane, SamplePoint};
+
+    let jumped = || {
+        let mut session = session_with(imported_reference_pair());
+        let _ = session.find_first_difference();
+        let mut result = verified_scan(&session);
+        // The first sample of the first pair differs.
+        result.scanned_pairs = 0;
+        result.scanned_samples = 1;
+        result.outcome = ScanOutcome::FirstMismatch {
+            sample: Mismatch {
+                output_a: 0,
+                output_b: 0,
+                point: SamplePoint {
+                    plane: SamplePlane::Y,
+                    x: 0,
+                    y: 0,
+                },
+                a: 10,
+                b: 11,
+                delta: 1,
+            },
+        };
+        let _ = session.finish_difference(ScanEnd::Verified {
+            result: Box::new(result),
+        });
+        let _ = session.analyze_mismatch(Side::B, Instant::now());
+        assert!(session.can_return_to_comparison());
+        picture_finds_a_change(&mut session);
+        session
+    };
+    // The same pair again: the result and the way back stay.
+    let mut session = jumped();
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert!(session.first_difference().is_some());
+    assert!(session.can_return_to_comparison());
+
+    // Another comparison: the result and the way back go.
+    let mut session = jumped();
+    session.compare_input(Input::Grain(true), Instant::now());
+    session.compare_input(Input::Grain(false), Instant::now());
+    let ticket = session.changed_files.start();
+    let effects = import_again(&mut session.compare, ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(session.first_difference(), None);
+    assert!(!session.can_return_to_comparison());
+}

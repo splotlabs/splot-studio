@@ -356,6 +356,8 @@ impl Session {
             } else if compared.as_ref() == Some(&result.identity) {
                 self.difference.result = Some(result);
             } else {
+                // Back to Compare would open another pair.
+                self.difference.return_from_side = None;
                 self.set_difference_state(
                     State::Stopped,
                     "The comparison changed. Scan again.".into(),
