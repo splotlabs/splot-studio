@@ -1369,4 +1369,83 @@ mod verified_file_tests {
         drop(reader);
         std::fs::remove_file(path)
     }
+
+    fn accepted(path: &Path) -> io::Result<(FileId, SourceFingerprint)> {
+        let (id, metadata) = FileId::with_metadata(path)?;
+        Ok((id, SourceFingerprint::of(&metadata)))
+    }
+
+    /// A path that another handle locks or writes is unreadable, not
+    /// another file.
+    #[test]
+    fn a_locked_or_written_file_is_unreadable_not_changed() -> io::Result<()> {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, fingerprint) = accepted(&path)?;
+        let lock = File::options().read(true).share_mode(0).open(&path)?;
+        let same = same_file(&path, &id, fingerprint);
+        assert!(matches!(same, Err(Accepted::Unreadable(_))), "{same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Unreadable(_))), "{open:?}");
+        drop(lock);
+
+        let writer = File::options().write(true).open(&path)?;
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Unreadable(_))), "{open:?}");
+        drop(writer);
+        assert!(same_file(&path, &id, fingerprint).is_ok());
+        assert!(open_accepted(&path, fingerprint, open_verified).is_ok());
+        Ok(())
+    }
+
+    /// A directory at the path is a change. A file that waits for deletion
+    /// is unreadable until its name is gone; then it is a change.
+    #[test]
+    fn a_directory_or_a_deleted_file_follows_the_rule() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.ivf");
+        std::fs::write(&path, b"source")?;
+        let (id, fingerprint) = accepted(&path)?;
+        let holder = File::open(&path)?;
+        std::fs::remove_file(&path)?;
+        // Windows removes the name at once when the file system supports it.
+        let gone = matches!(std::fs::metadata(&path),
+            Err(error) if error.kind() == io::ErrorKind::NotFound);
+        let expected = |accepted: &Result<(), Accepted>| match accepted {
+            Err(Accepted::Changed) => gone,
+            Err(Accepted::Unreadable(_)) => !gone,
+            Ok(()) => false,
+        };
+        let same = same_file(&path, &id, fingerprint);
+        assert!(expected(&same), "gone: {gone}, {same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(expected(&open), "gone: {gone}, {open:?}");
+        drop(holder);
+
+        std::fs::create_dir(&path)?;
+        let same = same_file(&path, &id, fingerprint);
+        assert!(matches!(same, Err(Accepted::Changed)), "{same:?}");
+        let open = open_accepted(&path, fingerprint, open_verified).map(drop);
+        assert!(matches!(open, Err(Accepted::Changed)), "{open:?}");
+        Ok(())
+    }
+
+    /// The held handle of a verified read denies a write and a deletion, so
+    /// the path keeps the held file and the held source opens.
+    #[test]
+    fn a_held_source_keeps_its_path() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.y4m");
+        std::fs::write(&path, b"YUV4MPEG2 W2 H2 F24:1 Ip C420\nFRAME\n\0\0\0\0\0\0")?;
+        let held = open_verified(&path)?;
+        let fingerprint = SourceFingerprint::of(&held.metadata()?);
+        assert!(File::options().write(true).open(&path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        let source = open_held(&path, fingerprint, 0, &held).map_err(io::Error::other)?;
+        assert!(source.check_verified().is_ok());
+        Ok(())
+    }
 }

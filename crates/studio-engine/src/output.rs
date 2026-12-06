@@ -154,6 +154,11 @@ impl FileId {
     /// The identity and the metadata of the file or directory `path` names.
     /// One lookup gives both, so they describe the same object.
     ///
+    /// On Windows a path that does not open has no identity here. The
+    /// canonical identity of [`Self::of_path`] is never equal to the native
+    /// identity of an open file, so a comparison would show a file that
+    /// cannot be inspected as another file.
+    ///
     /// # Errors
     /// Any error from opening `path` or reading its identity or metadata.
     pub(crate) fn with_metadata(path: &Path) -> io::Result<(Self, fs::Metadata)> {
@@ -162,13 +167,14 @@ impl FileId {
             let metadata = fs::metadata(path)?;
             Ok((Self::from_metadata(&metadata), metadata))
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            #[cfg(windows)]
-            if let Ok(handle) = winapi_util::Handle::from_path_any(path) {
-                let metadata = handle.as_file().metadata()?;
-                return Ok((Self::of_file(handle.as_file(), path)?, metadata));
-            }
+            let handle = winapi_util::Handle::from_path_any(path)?;
+            let metadata = handle.as_file().metadata()?;
+            Ok((Self::of_file(handle.as_file(), path)?, metadata))
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
             let metadata = fs::metadata(path)?;
             Ok((Self::canonical(path)?, metadata))
         }
