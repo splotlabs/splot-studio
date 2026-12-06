@@ -347,13 +347,21 @@ fn unranged_reference_keeps_side_b(rig: &mut Rig) {
     );
     assert!(single.showing_b && single.panes[0].pixels.is_some());
     assert!(rig.area().get_has_first());
-    // Side A shows its reason from the same answer.
+    // Side A shows its reason from the same answer: Studio sends no request.
+    let requests = rig.session.compare_pictures().requests();
     let single = rig.pictured("side A alone", &[PictureInput::Show(Side::A)]);
     assert!(!single.showing_b && single.panes[0].label.contains(REASON));
     assert!(!rig.area().get_has_first());
+    assert_eq!(rig.session.compare_pictures().requests(), requests);
+    // A wipe needs both pictures. It shows side B, with the reason for side A.
     let wipe = rig.pictured("a wipe without side A", &[mode("Wipe")]);
-    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
-    assert!(rig.area().get_first_label().contains(REASON));
+    assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
+    assert!(rig.area().get_has_first());
+    let label = rig.area().get_first_label();
+    assert!(
+        label.starts_with("Side B") && label.contains(REASON),
+        "{label}"
+    );
     rig.pictured(
         "side B again",
         &[mode("A or B"), PictureInput::Show(Side::B)],

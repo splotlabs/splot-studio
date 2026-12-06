@@ -69,6 +69,8 @@ export global ComparePictures {
     in property <float> marker-x;
     in property <float> marker-y;
     in property <string> spoken;
+    // The engine could not read one side of the row.
+    in property <bool> can-retry;
 
     callback choose-mode(int);
     callback show-side(int);
@@ -91,6 +93,7 @@ export global ComparePictures {
     callback read-sample(string, string);
     callback move-sample(int, int);
     callback clear-sample();
+    callback retry();
 }
 
 // One picture in its own frame: scaled to fit, or at whole pixels per
@@ -916,6 +919,19 @@ export component ComparePicturesPanel inherits FocusScope {
         wrap: word-wrap;
         accessible-role: text;
         accessible-live-region: polite;
+    }
+
+    if ComparePictures.can-retry: HorizontalLayout {
+        alignment: start;
+
+        ActionButton {
+            compact: true;
+            text: "Read Row Again";
+            description: "Read the pictures of this row again. Studio could not read one side.";
+            clicked => {
+                ComparePictures.retry();
+            }
+        }
     }
 
     for note in ComparePictures.notes: Caption {
