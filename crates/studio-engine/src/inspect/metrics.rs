@@ -372,7 +372,7 @@ fn read_pairs(
         .ok_or_else(|| invalid("Side B must be an AV2 stream."))?;
     // Reference preflight holds no rows to verify after a stop.
     let mut reference_a = open_reference(request, reference, y4m_header_proof, cancelled);
-    let source_a = open_source(request, file_a.as_ref(), cancelled, stop);
+    let mut source_a = open_source(request, file_a.as_ref(), cancelled, stop);
     let has_source = matches!(identity.a.input, DescribeInput::Source { .. });
     let mut hashed_a = if has_source {
         None
@@ -380,19 +380,18 @@ fn read_pairs(
         file_a.as_mut().map(|file| file.hashed(ended))
     };
     let mut hashed_b = file_b.hashed(ended);
-    let outcome = match &mut reference_a {
-        Ok(reader) => source_a.and_then(|source_a| {
-            pairs(
-                request,
-                hashed_a.as_mut(),
-                &mut hashed_b,
-                reader.as_mut(),
-                cancelled,
-                source_a,
-                on_pair,
-            )
-        }),
-        Err(error) => Err(reference_refusal(error)),
+    let outcome = match (&mut reference_a, &mut source_a) {
+        (Ok(reader), Ok(source_a)) => pairs(
+            request,
+            hashed_a.as_mut(),
+            &mut hashed_b,
+            reader.as_mut(),
+            cancelled,
+            source_a.as_mut(),
+            on_pair,
+        ),
+        (Ok(_), Err(error)) => Err(error.clone()),
+        (Err((error, _)), _) => Err(reference_refusal(error)),
     };
     // A setup failure can hide a changed stream. Keep the failure until the
     // digest check. Only a change, or a stop of the reference preflight, ends
@@ -413,7 +412,7 @@ fn read_pairs(
     } else {
         let mut digest_a = hashed_a.map(|hashed| rest(hashed, ended)).transpose();
         if has_source {
-            // The native reader shared this handle's cursor. It is now closed.
+            // The native reader shared the cursor of this handle. It reads no more.
             digest_a = file_a
                 .as_mut()
                 .map(|file| file.digest_from_start(ended))
@@ -427,9 +426,17 @@ fn read_pairs(
         file_a.as_ref().map_or(Ok(()), VerifiedFile::unchanged),
         file_b.unchanged(),
         match &reference_a {
-            Ok(Some(reader)) => reader
-                .unchanged()
-                .map_err(|error| reference_refusal(&error)),
+            Ok(Some(reader)) => reader.unchanged(),
+            // A refused reference that opened is not read again. A change
+            // of it still comes before the refusal.
+            Err((_, Some(opened))) => opened.unchanged(),
+            _ => Ok(()),
+        }
+        .map_err(|error| reference_refusal(&error)),
+        // A source without a digest has no verified file. Its reader makes
+        // the check after the last read of side B.
+        match &source_a {
+            Ok(Some(source)) => source.unchanged(),
             _ => Ok(()),
         },
     ]) {
@@ -479,7 +486,7 @@ fn open_reference(
     reference: Option<(reference::Input, &SourceDigest)>,
     y4m_header_proof: Option<[u8; 32]>,
     cancelled: &dyn Fn() -> bool,
-) -> Result<Option<reference::Reader>, reference::Error> {
+) -> Result<Option<reference::Reader>, (reference::Error, Option<Box<reference::Opened>>)> {
     reference
         .map(|(input, digest)| {
             reference::Reader::open_for_measurement(
@@ -564,7 +571,7 @@ fn pairs(
     stream_b: &mut Hashed<'_>,
     reference_a: Option<&mut reference::Reader>,
     cancelled: &dyn Fn() -> bool,
-    source_a: Option<SourceSide>,
+    source_a: Option<&mut SourceSide>,
     on_pair: &mut ReadPair<'_>,
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
@@ -576,9 +583,9 @@ fn pairs(
         (Some(hashed), DescribeInput::Stream { selection, .. }) => Pictures::Stream(Box::new(
             StreamSide::new(hashed, identity.grain, *selection)?,
         )),
-        (_, DescribeInput::Source { .. }) => Pictures::Source(Box::new(
-            source_a.ok_or_else(|| invalid("Side A has no source."))?,
-        )),
+        (_, DescribeInput::Source { .. }) => {
+            Pictures::Source(source_a.ok_or_else(|| invalid("Side A has no source."))?)
+        }
         (_, DescribeInput::Reference { .. }) => {
             Pictures::Reference(reference_a.ok_or_else(|| invalid("Side A has no reference."))?)
         }
@@ -782,7 +789,7 @@ impl VerifiedFile {
 /// The pictures of one side in display order.
 enum Pictures<'a, R: Read> {
     Reference(&'a mut reference::Reader),
-    Source(Box<SourceSide>),
+    Source(&'a mut SourceSide),
     Stream(Box<StreamSide<R>>),
 }
 
@@ -828,12 +835,7 @@ impl<R: Read> Pictures<'_, R> {
 
     fn unchanged(&self) -> Result<(), Refusal> {
         match self {
-            Self::Source(source) => source.source.unchanged().map_err(|stop| match stop {
-                Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {
-                    Refusal::new(AnalysisFailure::Io, failure.message)
-                }
-                _ => changed(Side::A),
-            }),
+            Self::Source(source) => source.unchanged(),
             Self::Stream(_) | Self::Reference(_) => Ok(()),
         }
     }
@@ -1006,6 +1008,15 @@ impl SourceSide {
         }
         source.start(stop).map_err(stopped)?;
         Ok(Self { source })
+    }
+
+    fn unchanged(&self) -> Result<(), Refusal> {
+        self.source.unchanged().map_err(|stop| match stop {
+            Stop::Failed(failure) if failure.code == FailureCode::InvalidSource => {
+                Refusal::new(AnalysisFailure::Io, failure.message)
+            }
+            _ => changed(Side::A),
+        })
     }
 
     fn next(&mut self) -> Result<Option<(u64, Held)>, Refusal> {

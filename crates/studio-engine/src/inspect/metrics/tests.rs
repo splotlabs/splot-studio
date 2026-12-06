@@ -933,6 +933,47 @@ fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
 
 /// A stop after the reference refusal, while side B gets its digest check,
 /// ends the measurement as a stop. A changed side B still comes first.
+/// The reference refuses the request and is read no more. A replacement
+/// during the hash of side B still ends the measurement as a change.
+/// Windows denies the replacement while the reference handle is open.
+#[cfg(unix)]
+#[test]
+fn a_refused_reference_that_is_replaced_during_the_hash_of_side_b_changed() -> TestResult {
+    let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
+    let request = out_of_range_reference_request(&b.path)?;
+    let a = b.path.with_file_name("reference.y4m");
+    let replacement = b.path.with_file_name("replacement.y4m");
+    fs::copy(&a, &replacement)?;
+    File::options()
+        .write(true)
+        .open(&replacement)?
+        .set_modified(fs::metadata(&a)?.modified()?)?;
+    let outcome = run(
+        &request,
+        None,
+        &|| false,
+        // The refused request reads no pair. Only the hash of side B polls this.
+        &|| {
+            if replacement.exists() {
+                assert!(fs::rename(&replacement, &a).is_ok());
+            }
+            false
+        },
+        &AtomicBool::new(false),
+        &mut |_| unreachable!("A refused reference measures no row."),
+    );
+    assert!(!replacement.exists());
+    assert_eq!(
+        SourceFingerprint::of(&fs::metadata(&a)?),
+        request.identity.a.fingerprint
+    );
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
+    Ok(())
+}
+
 #[test]
 fn a_stop_after_a_setup_refusal_ends_as_a_stop() -> TestResult {
     let b = copy("syn-4frame-dct-adst-tools-off-200x104.ivf")?;
@@ -1774,6 +1815,60 @@ fn an_unreadable_side_hides_neither_a_change_nor_a_stop() -> TestResult {
             assert_eq!(end, expected);
         }
     }
+    Ok(())
+}
+
+/// A source without a digest has no verified file. Its reader checks it
+/// again after the read of the bytes that follow the last picture of side B.
+#[test]
+fn a_source_that_changes_during_the_tail_read_of_side_b_keeps_no_row() -> TestResult {
+    use studio_domain::compare::EncodeProvenance;
+
+    let directory = tempfile::tempdir()?;
+    let source = directory.path().join("source.y4m");
+    moving_y4m(&source, 3)?;
+    let (job, b, report) = encode_job(&source)?;
+    let encode = EncodeProvenance::of(&job, &report, &[]).ok_or("Record the encode.")?;
+    let mut setup = ComparisonSetup::new(
+        Reference::EncodeSource,
+        StreamInput {
+            path: WirePath::from_path(&b),
+            selection: LayerDecodeSelection::Default,
+            encode: Some(Box::new(encode)),
+        },
+    );
+    setup.grain = GrainPolicy::Skip;
+    let (revision, facts_a) = described(&setup.describe(Side::A)?)?;
+    let (_, facts_b) = described(&setup.describe(Side::B)?)?;
+    let session = ComparisonSession::resolve(setup, revision, facts_a, facts_b)?;
+    let mut request = MetricRequest::of(&session, MetricRange::All)?;
+    request.identity.a.digest = None;
+
+    let rows = Cell::new(0);
+    let changed = Cell::new(false);
+    let outcome = run(
+        &request,
+        None,
+        &|| false,
+        &|| {
+            // After the last row, only the tail read of side B polls this.
+            if rows.get() == 3 && !changed.replace(true) {
+                let appended = File::options()
+                    .append(true)
+                    .open(&source)
+                    .and_then(|mut file| io::Write::write_all(&mut file, b"more"));
+                assert!(appended.is_ok());
+            }
+            false
+        },
+        &AtomicBool::new(false),
+        &mut |_| rows.set(rows.get() + 1),
+    );
+    assert!(changed.get());
+    assert_eq!(
+        outcome.err().map(|error| error.code),
+        Some(AnalysisFailure::SourceChanged)
+    );
     Ok(())
 }
 

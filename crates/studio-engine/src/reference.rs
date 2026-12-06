@@ -784,6 +784,29 @@ fn open_reference(
     Ok((file, metadata))
 }
 
+/// A reference file that opened and then was refused. Its bytes gave no
+/// reader, but the caller can still see that the file changed later.
+pub(crate) struct Opened {
+    file: File,
+    path: PathBuf,
+    id: FileId,
+    stamp: FileChangeStamp,
+    fingerprint: SourceFingerprint,
+}
+
+impl Opened {
+    pub(crate) fn unchanged(&self) -> Result<(), Error> {
+        source::verified_file(
+            &self.path,
+            &self.id,
+            self.fingerprint,
+            &self.file,
+            self.stamp,
+        )
+        .map_err(accepted)
+    }
+}
+
 pub(crate) struct Reader {
     file: Option<File>,
     path: PathBuf,
@@ -819,8 +842,11 @@ impl Reader {
             None,
             |_| Ok(()),
         )
+        .map_err(|(error, _)| error)
     }
 
+    /// A refusal comes with the file, if it opened: the measurement checks
+    /// the file again after its last read of the other side.
     pub(crate) fn open_for_measurement(
         reference: Input,
         expected: (SourceFingerprint, &SourceDigest),
@@ -828,7 +854,7 @@ impl Reader {
         cancelled: &dyn Fn() -> bool,
         ordinals: &mut dyn Iterator<Item = u64>,
         accepts_layout: impl Fn(SampleDomain) -> bool,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, (Error, Option<Box<Opened>>)> {
         Self::open_indexed(
             reference,
             Some(expected),
@@ -852,9 +878,10 @@ impl Reader {
         progress: &mut dyn FnMut(u64, u64),
         selected: Option<&mut dyn Iterator<Item = u64>>,
         check_layout: impl Fn(SampleDomain) -> Result<(), Error>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, (Error, Option<Box<Opened>>)> {
+        let unopened = |error| (error, None);
         if cancelled() {
-            return Err(Error::Cancelled);
+            return Err(unopened(Error::Cancelled));
         }
         let Input {
             path,
@@ -862,77 +889,95 @@ impl Reader {
             raw_layout,
         } = reference;
         if let Some(parsed) = &raw_layout {
-            check_layout(parsed.0)?;
+            check_layout(parsed.0).map_err(unopened)?;
         }
-        let (mut file, metadata) = open_reference(&path, expected.map(|(expected, _)| expected))?;
-        let fingerprint = SourceFingerprint::of(&metadata);
-        if let Some((_, _, _, size)) = &raw_layout
-            && *size != fingerprint.len
-        {
-            return Err(Error::Layout(
-                "The file length does not match the reference layout. Check the frame count and strides.",
-            ));
-        }
-        let stamp = FileChangeStamp::of(&metadata);
-        let id = FileId::of_file(&file, &path)?;
-        let mut hashed =
-            HashReader::new(Checked::new((&mut file).take(fingerprint.len), cancelled));
-        let mut buffer = BufReader::new(&mut hashed);
-        let mut row = Vec::new();
-        let parsed: Result<_, Error> = (|| {
-            let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout {
-                (domain, geometry, rate)
-            } else {
-                let expected_header = expected.map(|(_, digest)| digest).zip(y4m_header_proof);
-                let parsed = y4m(&mut buffer, grain, expected_header)?;
-                check_layout(parsed.0)?;
-                parsed
-            };
-            let (records, frames) = RecordIndex::build(
-                &geometry,
-                fingerprint.len,
-                &mut buffer,
-                &mut row,
-                cancelled,
-                progress,
-                selected,
-            )?;
-            Ok((domain, geometry, records, rate, frames))
-        })();
-        let header_refusal = y4m_header_proof.is_some()
-            && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
-        let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
-            // A changed file can fail layout validation before its digest is complete.
-            io::copy(&mut buffer, &mut io::sink())
-        } else {
-            Ok(0)
-        };
-        let digest = hashed.finish();
-        let (domain, geometry, records, rate, frames) = settle(
-            source::verified_file(&path, &id, fingerprint, &file, stamp).map_err(accepted),
-            cancelled(),
-            rest,
-            header_refusal || expected.is_none_or(|(_, want)| *want == digest),
-            parsed,
-        )?;
-        if digest.bytes != fingerprint.len {
-            return Err(Error::Changed);
-        }
-        Ok(Self {
-            file: Some(file),
+        let (file, metadata) =
+            open_reference(&path, expected.map(|(expected, _)| expected)).map_err(unopened)?;
+        let id = FileId::of_file(&file, &path).map_err(|error| unopened(error.into()))?;
+        let mut opened = Opened {
+            file,
             path,
             id,
-            stamp,
-            fingerprint,
-            digest,
-            domain,
-            geometry,
-            records,
-            proof_pages: VecDeque::new(),
-            rate,
-            frames,
-            row,
-        })
+            stamp: FileChangeStamp::of(&metadata),
+            fingerprint: SourceFingerprint::of(&metadata),
+        };
+        let fingerprint = opened.fingerprint;
+        let mut row = Vec::new();
+        // A refusal after this line leaves the file with the caller.
+        let indexed: Result<_, Error> = (|| {
+            if let Some((_, _, _, size)) = &raw_layout
+                && *size != fingerprint.len
+            {
+                return Err(Error::Layout(
+                    "The file length does not match the reference layout. Check the frame count and strides.",
+                ));
+            }
+            let expected = expected.map(|(_, digest)| digest);
+            let mut hashed = HashReader::new(Checked::new(
+                (&mut opened.file).take(fingerprint.len),
+                cancelled,
+            ));
+            let mut buffer = BufReader::new(&mut hashed);
+            let parsed: Result<_, Error> = (|| {
+                let (domain, geometry, rate) = if let Some((domain, geometry, rate, _)) = raw_layout
+                {
+                    (domain, geometry, rate)
+                } else {
+                    let expected_header = expected.zip(y4m_header_proof);
+                    let parsed = y4m(&mut buffer, grain, expected_header)?;
+                    check_layout(parsed.0)?;
+                    parsed
+                };
+                let (records, frames) = RecordIndex::build(
+                    &geometry,
+                    fingerprint.len,
+                    &mut buffer,
+                    &mut row,
+                    cancelled,
+                    progress,
+                    selected,
+                )?;
+                Ok((domain, geometry, records, rate, frames))
+            })();
+            let header_refusal = y4m_header_proof.is_some()
+                && matches!(parsed, Err(Error::MeasurementLayout | Error::Changed));
+            let rest = if parsed.is_err() && !header_refusal && expected.is_some() && !cancelled() {
+                // A changed file can fail layout validation before its digest is complete.
+                io::copy(&mut buffer, &mut io::sink())
+            } else {
+                Ok(0)
+            };
+            let digest = hashed.finish();
+            let parts = settle(
+                opened.unchanged(),
+                cancelled(),
+                rest,
+                header_refusal || expected.is_none_or(|want| *want == digest),
+                parsed,
+            )?;
+            if digest.bytes != fingerprint.len {
+                return Err(Error::Changed);
+            }
+            Ok((digest, parts))
+        })();
+        match indexed {
+            Ok((digest, (domain, geometry, records, rate, frames))) => Ok(Self {
+                file: Some(opened.file),
+                path: opened.path,
+                id: opened.id,
+                stamp: opened.stamp,
+                fingerprint,
+                digest,
+                domain,
+                geometry,
+                records,
+                proof_pages: VecDeque::new(),
+                rate,
+                frames,
+                row,
+            }),
+            Err(error) => Err((error, Some(Box::new(opened)))),
+        }
     }
 
     pub(crate) fn facts(&self) -> SideFacts {
@@ -1679,7 +1724,8 @@ mod tests {
             &|| false,
             &mut [0, 2, MAX_RECORD_GROUPS].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         let RecordIndex::Selected(records) = &reader.records else {
             return Err("Expected selected records.".into());
         };
@@ -1857,7 +1903,8 @@ mod tests {
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         let mut unchanged = Reader::open_for_measurement(
             Input::new(&reference)?,
             expected,
@@ -1865,7 +1912,8 @@ mod tests {
             &|| false,
             &mut [1, 2].into_iter(),
             |_| true,
-        )?;
+        )
+        .map_err(|(error, _)| error)?;
         assert_eq!(
             unchanged.read_measurement_at(1, &|| false)?[0],
             [5, 6, 7, 8]
@@ -2213,6 +2261,7 @@ mod tests {
                 |_| true,
             )
             .map(|_| ())
+            .map_err(|(error, _)| error)
         };
         // The entry check and the read of the header pass. Then the stop arrives.
         let checks = Cell::new(0);
@@ -2289,7 +2338,7 @@ mod tests {
                 &mut std::iter::once(0),
                 |_| true,
             ),
-            Err(Error::Changed)
+            Err((Error::Changed, _))
         ));
         std::fs::remove_dir(&path)?;
 
