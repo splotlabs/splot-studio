@@ -144,16 +144,25 @@ impl Geometry {
         Ok(header_bytes + self.frame_bytes)
     }
 
+    /// Reads one record. `remaining` is the number of bytes from the start
+    /// of the record to the end of its file or of its indexed span.
     fn read_record(
         &self,
         reader: &mut impl Read,
         ordinal: u64,
+        remaining: u64,
         row: &mut Vec<u8>,
         mut output: Option<&mut [Vec<u16>; 3]>,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<u64, Error> {
         let header_bytes = if self.marker {
-            read_frame_header(reader, row)?
+            let header_bytes = read_frame_header(reader, row)?;
+            // A FRAME line with tags is longer than the marker. Refuse a
+            // short record before its rows are read.
+            if remaining.saturating_sub(header_bytes) < self.frame_bytes {
+                return Err(INCOMPLETE_FRAME);
+            }
+            header_bytes
         } else {
             0
         };
@@ -606,7 +615,14 @@ fn index_records(
         // This hash sees the same bytes as the full-file hash, after buffering.
         let mut record = HashReader::new(&mut *buffer);
         for _ in 0..records.records_per_group {
-            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            let bytes = geometry.read_record(
+                &mut record,
+                frames,
+                file_bytes - offset,
+                row,
+                None,
+                cancelled,
+            )?;
             offset += bytes;
             frames += 1;
             #[cfg(test)]
@@ -655,13 +671,15 @@ fn index_selected_records(
     let mut offset = geometry.header_bytes;
     let mut frames = 0;
     while offset < file_bytes {
+        let remaining = file_bytes - offset;
         let bytes = if ordinals.peek() == Some(&frames) {
             if records.len() as u64 >= maximum {
                 return Err(Error::Layout("Select fewer reference outputs."));
             }
             ordinals.next();
             let mut record = HashReader::new(&mut *buffer);
-            let bytes = geometry.read_record(&mut record, frames, row, None, cancelled)?;
+            let bytes =
+                geometry.read_record(&mut record, frames, remaining, row, None, cancelled)?;
             records.push(SelectedRecord {
                 ordinal: frames,
                 offset,
@@ -670,7 +688,7 @@ fn index_selected_records(
             });
             bytes
         } else {
-            geometry.read_record(buffer, frames, row, None, cancelled)?
+            geometry.read_record(buffer, frames, remaining, row, None, cancelled)?
         };
         offset += bytes;
         frames += 1;
@@ -1132,6 +1150,7 @@ impl Reader {
                     self.geometry.read_record(
                         &mut record,
                         at,
+                        span.end - offset,
                         &mut self.row,
                         output.take(),
                         cancelled,
@@ -1215,6 +1234,7 @@ impl Reader {
                 .read_record(
                     &mut hashed,
                     record.ordinal,
+                    record.bytes,
                     &mut self.row,
                     output,
                     cancelled,
@@ -1258,7 +1278,8 @@ impl Reader {
 /// Ends every hashed reference read in one order. A changed file wins over
 /// a stop, a stop over a read error, and different bytes over a file that
 /// cannot be inspected and over the parse result, because a changed file
-/// can fail to parse.
+/// can fail to parse. A change that the parse found, such as another Y4M
+/// header, is a changed file.
 fn settle<T>(
     unchanged: Result<(), Error>,
     cancelled: bool,
@@ -1266,7 +1287,7 @@ fn settle<T>(
     same_bytes: bool,
     parsed: Result<T, Error>,
 ) -> Result<T, Error> {
-    if let Err(Error::Changed) = unchanged {
+    if matches!(unchanged, Err(Error::Changed)) || matches!(parsed, Err(Error::Changed)) {
         return Err(Error::Changed);
     }
     if cancelled {
@@ -1682,15 +1703,59 @@ mod tests {
         Ok(())
     }
 
+    /// A payload that the scan must not read.
+    struct Unread;
+
+    impl Read for Unread {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::Error::other("The scan read the payload."))
+        }
+    }
+
+    /// The first record is complete. The FRAME line of the second record has
+    /// a tag, and its rows are one byte short. The scan refuses the record
+    /// after the FRAME line. It does not read the rows.
+    #[test]
+    fn a_short_later_tagged_record_is_refused_after_its_frame_line()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
+        let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
+        let geometry = Geometry {
+            header_bytes: 27,
+            marker: true,
+            ..geometry
+        };
+        let mut lines = b"FRAME\n".to_vec();
+        lines.resize(lines.len() + usize::try_from(geometry.frame_bytes)?, 0);
+        lines.extend_from_slice(b"FRAME XNOTE=a\n");
+        let file_bytes = geometry.header_bytes + lines.len() as u64 + geometry.frame_bytes - 1;
+        let mut row = Vec::new();
+        let all = index_records(
+            &geometry,
+            file_bytes,
+            &mut Cursor::new(&lines).chain(Unread),
+            &mut row,
+            &|| false,
+            &mut |_, _| {},
+        );
+        let selected = index_selected_records(
+            &geometry,
+            file_bytes,
+            &mut Cursor::new(&lines).chain(Unread),
+            &mut row,
+            &|| false,
+            &mut [0, 1].into_iter(),
+            2,
+        );
+        let expected = Some(INCOMPLETE_FRAME.to_string());
+        assert_eq!(all.err().map(|e| e.to_string()), expected);
+        assert_eq!(selected.err().map(|e| e.to_string()), expected);
+        Ok(())
+    }
+
     #[test]
     fn a_payload_shorter_than_one_record_is_refused_before_the_scan()
     -> Result<(), Box<dyn std::error::Error>> {
-        struct Unread;
-        impl Read for Unread {
-            fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
-                Err(io::Error::other("The scan read the payload."))
-            }
-        }
         let layout: RawReferenceLayout = serde_json::from_str(RAW_10_BIT_LAYOUT)?;
         let (_, geometry, _, _) = raw(&layout, GrainPolicy::Skip)?;
         let geometry = Geometry {
@@ -2114,6 +2179,51 @@ mod tests {
             settle(Err(Error::Changed), true, Ok(0), true, Ok(())),
             Err(Error::Changed)
         ));
+        assert!(matches!(
+            settle(Ok(()), true, Ok(0), true, Err::<(), _>(Error::Changed)),
+            Err(Error::Changed)
+        ));
+    }
+
+    /// The header of the file is not the header that the proof names. A
+    /// stop that arrives after the header parse does not hide that change.
+    #[test]
+    fn a_stop_does_not_hide_a_y4m_header_change_that_the_parse_found()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let path = directory.path().join("reference.y4m");
+        std::fs::write(
+            &path,
+            b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x01\x02\x03\x04",
+        )?;
+        let reference = ExternalReference {
+            path: WirePath::from_path(&path),
+            grain: GrainPolicy::Skip,
+            format: ReferenceFormat::Y4m,
+        };
+        let facts = Reader::open(&reference, None, &|| false, &mut |_, _| {})?.facts();
+        let digest = facts.digest.as_ref().ok_or("Read the reference digest.")?;
+        let open = |cancelled: &dyn Fn() -> bool| {
+            Reader::open_for_measurement(
+                Input::new(&reference)?,
+                (facts.fingerprint, digest),
+                Some([0; 32]),
+                cancelled,
+                &mut std::iter::once(0),
+                |_| true,
+            )
+            .map(|_| ())
+        };
+        // The entry check and the read of the header pass. Then the stop arrives.
+        let checks = Cell::new(0);
+        let stop_after_the_header = || {
+            checks.set(checks.get() + 1);
+            checks.get() > 2
+        };
+        assert!(matches!(open(&stop_after_the_header), Err(Error::Changed)));
+        assert_eq!(checks.get(), 3);
+        assert!(matches!(open(&|| true), Err(Error::Cancelled)));
+        Ok(())
     }
 
     #[test]
