@@ -720,6 +720,98 @@ fn a_changed_or_removed_result_output_ends_the_row() -> Result<(), Box<dyn std::
     Ok(())
 }
 
+/// Side A reads its file, then a folder that refuses a stat hides it before
+/// side B opens. The row ends as unreadable: the picture of side A is not
+/// verified. This holds when side B names the same output, whose refused
+/// check closes the file before the end of the row, and for a document.
+#[cfg(unix)]
+#[test]
+fn an_unchecked_output_or_document_ends_the_row() -> Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::PermissionsExt;
+
+    use sha2::{Digest as _, Sha256};
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::{PairedOutput, Side};
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    const STREAM: &[u8] =
+        include_bytes!("../../tests/preview/fixtures/syn-frame-sef-families-64x64.ivf");
+    // A failed test on this thread can leave its hook.
+    compare::BEFORE_OPEN.set(None);
+    let directory = tempfile::tempdir()?;
+    let folder = directory.path().join("a");
+    std::fs::create_dir(&folder)?;
+    let a_path = folder.join("a.ivf");
+    let b_path = directory.path().join("b.ivf");
+    std::fs::write(&a_path, STREAM)?;
+    std::fs::write(&b_path, STREAM)?;
+    let output = |path: &std::path::Path| PairedOutput {
+        target: PictureTarget::Result {
+            path: WirePath::from_path(path),
+            source: None,
+        },
+        ordinal: 0,
+    };
+    let document = PairedOutput {
+        target: PictureTarget::Document {
+            document: 1,
+            path: WirePath::from_path(&a_path),
+            fingerprint: SourceFingerprint::of(&std::fs::metadata(&a_path)?),
+            digest: Box::new(SourceDigest {
+                sha256: crate::artifact::hex(&Sha256::digest(STREAM)),
+                bytes: STREAM.len() as u64,
+            }),
+            selection: LayerDecodeSelection::Default,
+        },
+        ordinal: 0,
+    };
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 1,
+        generation: 1,
+        last_progress: Cell::default(),
+    };
+    let display = Display {
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 64),
+        options: PictureOptions::default(),
+    };
+    for sides in [
+        [Some(output(&a_path)), Some(output(&a_path))],
+        [Some(document.clone()), Some(output(&b_path))],
+    ] {
+        let lock = folder.clone();
+        compare::BEFORE_OPEN.set(Some((
+            Side::B,
+            Box::new(move || {
+                assert!(
+                    std::fs::set_permissions(lock, std::fs::Permissions::from_mode(0o000)).is_ok()
+                );
+            }),
+        )));
+        let answer =
+            Previews::default().pair_pictures(&context, &sides, PairContent::Sides, display);
+        let stat_refused = std::fs::metadata(&a_path).is_err();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755))?;
+        assert!(
+            compare::BEFORE_OPEN.take().is_none(),
+            "The change did not run."
+        );
+        // A privileged user reads the folder anyway.
+        if stat_refused {
+            assert!(
+                matches!(&answer, Err(Stopped::Unavailable(PictureFailure::Unreadable, message))
+                    if message.starts_with("Side A: ")),
+                "{answer:?}"
+            );
+        }
+    }
+    Ok(())
+}
+
 /// A row that resumes an open output checks the identity of the file. A
 /// replacement with the same size and modification time ends the row.
 #[cfg(unix)]

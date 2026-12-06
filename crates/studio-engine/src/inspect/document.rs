@@ -442,7 +442,7 @@ impl OpeningDocument<'_> {
         let mut cache_cancelled = false;
         if has_prefix && let Some(cache) = &mut document.cache {
             match cache.advance(&document.summary, cancelled.as_ref()) {
-                Ok(Progress::Warm(entry)) => {
+                Progress::Warm(entry) => {
                     let (index, summary) = *entry;
                     document.check()?;
                     document.index = index;
@@ -450,13 +450,12 @@ impl OpeningDocument<'_> {
                     self.scan = None;
                     return Ok(true);
                 }
-                Ok(Progress::Reading) => {
+                Progress::Reading => {
                     document.check()?;
                     return Ok(false);
                 }
-                Ok(Progress::Cold) => {}
-                Err(error) if error.code == AnalysisFailure::Cancelled => cache_cancelled = true,
-                Err(error) => return Err(change_before(document.check(), error)),
+                Progress::Cold => {}
+                Progress::Cancelled => cache_cancelled = true,
             }
         }
         let Some(scan) = &mut self.scan else {
@@ -467,13 +466,12 @@ impl OpeningDocument<'_> {
         let rows = document.index.len();
         let mut outcome = None;
         for _ in 0..256 {
-            let step = scan.step(fingerprint.len, &mut document.index, &|| {
+            // After the open, a read error or a stop is an outcome, and the
+            // check below runs. A step fails only when a reader invariant
+            // breaks: the open found the framing and any IVF header already.
+            outcome = scan.step(fingerprint.len, &mut document.index, &|| {
                 cache_cancelled || cancelled()
-            });
-            outcome = match step {
-                Ok(outcome) => outcome,
-                Err(error) => return Err(change_before(document.check(), error)),
-            };
+            })?;
             if outcome.is_some()
                 || document.index.len() - rows >= 256
                 || scan.units.get_ref().get_ref().hash.bytes - start >= 4 << 20
