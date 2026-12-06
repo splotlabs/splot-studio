@@ -1297,7 +1297,7 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
         assert!(!flipped.showing_b && flipped.panes[0].pixels.is_none());
         assert_eq!(flipped.panes[0].label, REASON);
         assert!(flipped.spoken.contains(REASON), "{}", flipped.spoken);
-    assert!(!flipped.spoken.contains(".."), "{}", flipped.spoken);
+        assert!(!flipped.spoken.contains(".."), "{}", flipped.spoken);
     }
     assert!(sends_nothing(&pictures.input(Input::Hold(false))));
     assert!(view(&pictures).panes[0].pixels.is_some());
