@@ -1114,9 +1114,25 @@ fn open<'a>(
     target: &PictureTarget,
     context: &Context<'_>,
 ) -> Outcome<&'a mut Entry> {
+    open_for(targets, cache, target, context, false)
+}
+
+/// [`open`]. In a comparison `row`, an open output that changed is a change:
+/// the row ends, and its other side does not answer alone.
+fn open_for<'a>(
+    targets: &'a mut Vec<Entry>,
+    cache: &mut cache::Cache<PictureTarget>,
+    target: &PictureTarget,
+    context: &Context<'_>,
+    row: bool,
+) -> Outcome<&'a mut Entry> {
     if let Some(at) = targets.iter().position(|entry| entry.key == *target) {
         let mut entry = targets.remove(at);
-        match entry.target.resume(context) {
+        let resumed = match &entry.target {
+            Target::Result(result) if row => result.check_row(),
+            _ => entry.target.resume(context),
+        };
+        match resumed {
             Ok(()) => targets.push(entry),
             Err(stopped) => {
                 // The next request verifies a reference again. Keep its index and pictures.
