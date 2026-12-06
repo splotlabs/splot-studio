@@ -106,8 +106,8 @@ fn point_captures(effects: &[Effect]) -> Vec<(u64, BlockQuery)> {
         .collect()
 }
 
-/// An open document, and the pending capture of a mismatch pick in it.
-fn picked() -> (Analysis, BlockPicture) {
+/// An open document with the digest that a mismatch pick needs.
+fn verified() -> Analysis {
     let (mut analysis, _) = opened(6);
     if let Phase::Open(summary) = &mut analysis.documents[0].phase {
         summary.digest = Some(Box::new(SourceDigest {
@@ -115,10 +115,28 @@ fn picked() -> (Analysis, BlockPicture) {
             bytes: summary.fingerprint.len,
         }));
     }
+    analysis
+}
+
+/// An open document, and the pending capture of a mismatch pick in it.
+fn picked() -> (Analysis, BlockPicture) {
+    let mut analysis = verified();
     let wide = picture(&analysis, 1, 64);
     let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
     assert_eq!(point_captures(&effects).len(), 1);
     (analysis, wide)
+}
+
+/// An open document, and the request id of the pending capture of a
+/// mismatch pick in it.
+pub(super) fn pending_pick() -> (Analysis, u64) {
+    let mut analysis = verified();
+    let picture = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(picture), POINT, None);
+    let [(request, _)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    (analysis, request)
 }
 
 #[test]

@@ -198,8 +198,8 @@ impl Analysis {
         self.cancel_reference_preview(at);
         let doc = &mut self.documents[at];
         if let Some((reference, _)) = doc.references.pending.take() {
-            self.pending.remove(&reference);
             let document = doc.id;
+            self.stop_request(reference);
             self.send(document, Asked::Cancel, out, |document| {
                 Command::AnalysisCancelReferences {
                     document,
@@ -213,7 +213,7 @@ impl Analysis {
     pub(super) fn cancel_reference_preview(&mut self, at: usize) {
         if let Some(PreviewLookup::Pending(request)) = self.documents[at].references.preview.take()
         {
-            self.pending.remove(&request);
+            self.stop_request(request);
         }
     }
 

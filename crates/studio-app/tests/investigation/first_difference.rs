@@ -582,13 +582,6 @@ fn changed_in_analyze(
     result: &ScanResult,
 ) {
     analyze_owning_block(rig, inputs, vector);
-    // A capture that is pending now can find the change, and the map change
-    // below stops it. Studio drops the reply of a stopped capture.
-    rig.settle(
-        "the block captures of the jump",
-        ANSWER_TIMEOUT,
-        |session| !session.analysis().waiting(),
-    );
     let modified = ok(ok(fs::metadata(av2)).modified());
     let mut changed = vector.av2.to_vec();
     let last = changed.len() - 1;

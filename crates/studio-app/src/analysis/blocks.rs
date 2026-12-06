@@ -152,7 +152,7 @@ impl Analysis {
     pub(super) fn cancel_blocks(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.stop_blocks(at, out);
         if let Some(request) = self.documents[at].blocks.pending {
-            self.pending.remove(&request);
+            self.stop_request(request);
         }
         self.documents[at].blocks = Blocks::default();
     }

@@ -952,7 +952,7 @@ impl Analysis {
         let Some((request, _)) = self.overlay.pending.take() else {
             return;
         };
-        if let Some((document, _)) = self.pending.remove(&request) {
+        if let Some((document, _)) = self.stop_request(request) {
             self.send(document, Asked::Cancel, out, |document| {
                 Command::AnalysisCancelBlocks {
                     document,

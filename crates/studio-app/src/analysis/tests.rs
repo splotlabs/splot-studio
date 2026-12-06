@@ -1358,6 +1358,7 @@ mod bookmark;
 mod held_pick;
 mod layers;
 mod lifecycle;
+mod stopped;
 
 #[test]
 fn closing_cancels_validation_and_old_syntax_cannot_reach_a_new_generation() {
