@@ -556,7 +556,13 @@ mod tests {
     #[test]
     fn every_spelling_of_one_file_names_one_file() -> TestResult {
         let (directory, path) = fixture(Y4M)?;
-        let file = WirePath::from_path(&std::fs::canonicalize(&path)?);
+        // The key of the file: on Windows the plain form of the canonical path.
+        let canonical = std::fs::canonicalize(&path);
+        let file = WirePath::from_path(&studio_domain::file_key::file_key(
+            &path,
+            canonical,
+            || true,
+        )?);
         let folder = directory.path().join("folder");
         std::fs::create_dir(&folder)?;
         let mut spellings = vec![path.clone(), folder.join("..").join("stream")];

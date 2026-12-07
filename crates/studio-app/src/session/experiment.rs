@@ -18,6 +18,7 @@ use std::time::Instant;
 
 use studio_domain::compare::metrics::{PictureFormat, StructuralMetric};
 use studio_domain::compare::{ComparisonSetup, Reference, StreamInput};
+use studio_domain::file_key::file_key;
 use studio_domain::job::{JobPurpose, JobSpec, SourceFacts, WirePath};
 use studio_domain::preview::SourceRef;
 use studio_domain::protocol::{Command, OptionsIdentity};
@@ -811,8 +812,14 @@ impl Session {
         let path = experiment.source.path.clone();
         let started = self.lab.source_started;
         match &file {
-            // A report stands until a read verifies the file again.
-            Some(file) if !self.changed_files.reported(file) => {
+            Some(file) => {
+                // The path names `file` now, also when the file has a
+                // report or did not change.
+                self.changed_files.resolved(&path, Some(file), started);
+                // A report stands until a read verifies the file again.
+                if self.changed_files.reported(file) {
+                    return self.experiment_marked(changed);
+                }
                 let verification = self.changed_files.last_verification(file);
                 let older = verification.is_some_and(|(ended, _)| ended > started);
                 let accepted =
@@ -829,10 +836,15 @@ impl Session {
                 }
             }
             None if !self.changed_files.path_reported(&path) => {
-                self.changed_files.missing(&path, started);
+                self.changed_files.resolved(&path, None, started);
             }
-            Some(_) | None => {}
+            None => {}
         }
+        self.experiment_marked(changed)
+    }
+
+    /// Shows whether the source of the experiment changed.
+    fn experiment_marked(&mut self, changed: bool) -> Outcome {
         if changed == self.lab.source_changed {
             return Outcome::nothing();
         }
@@ -923,10 +935,11 @@ impl Session {
     }
 }
 
-/// What the file at `path` is now, and its canonical path. The check reads
-/// the file at the canonical path, so what it found is about that file.
+/// What the file at `path` is now, and its key, by the rule of the engine
+/// reads. The check reads the file at the key, so what it found is about
+/// that file.
 fn check_source(path: &Path) -> (FileState, Option<WirePath>) {
-    match fs::canonicalize(path) {
+    match file_key(path, fs::canonicalize(path), || fs::metadata(path).is_ok()) {
         Ok(file) => (
             RealDisk.fingerprint(&file),
             Some(WirePath::from_path(&file)),
@@ -1228,6 +1241,16 @@ mod tests {
         assert!(!session.experiment().source_changed());
     }
 
+    /// The fingerprint of the source of `experiment` with the size `len`.
+    fn source_fingerprint(
+        experiment: &Experiment,
+        len: u64,
+    ) -> studio_domain::job::SourceFingerprint {
+        let mut fingerprint = experiment.source.fingerprint;
+        fingerprint.len = len;
+        fingerprint
+    }
+
     /// Review of #383: the Lab reports each new file at the source path to
     /// the record, also while its warning shows. A check that finds the
     /// file that Compare accepted again does not report it.
@@ -1293,6 +1316,68 @@ mod tests {
         assert!(!session.reports_changed_file(&file), "a stale check");
     }
 
+    /// #387: a Lab check that finds the source path naming another file
+    /// records that, also when that file did not change. The evidence of
+    /// the file that the path named before is then hidden.
+    #[test]
+    fn a_lab_check_that_finds_another_file_at_the_path_records_it() {
+        use studio_domain::compare::{
+            AlignmentBasis, COMPARE_SCHEMA, DescribeInput, EvidenceIdentity, InputIdentity,
+        };
+        use studio_domain::job::WirePath;
+        use studio_domain::preview::GrainPolicy;
+
+        use crate::engine::Delivery;
+
+        let scratch = Scratch::new("experiment-retarget");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let path = experiment.source.path.clone();
+        let copy = WirePath::from_path(&scratch.0.join("copy.y4m"));
+        let side = |path: &WirePath, len| {
+            let mut source = experiment.source.clone();
+            source.path = path.clone();
+            source.fingerprint.len = len;
+            InputIdentity {
+                input: DescribeInput::Source { source },
+                fingerprint: source_fingerprint(&experiment, len),
+                digest: None,
+            }
+        };
+        let len = experiment.source.fingerprint.len;
+        let mut session = session(Some(experiment.clone()));
+        // Compare read the source at its path, and the copy under its own path.
+        let since = session.changed_files.start();
+        session
+            .changed_files
+            .verify(&side(&path, len), Some(&path), since);
+        session
+            .changed_files
+            .verify(&side(&copy, len + 1), Some(&copy), since);
+        let identity = EvidenceIdentity {
+            schema: COMPARE_SCHEMA,
+            codec_revision: "1234abcd".into(),
+            a: side(&path, len),
+            b: side(&path, len),
+            grain: GrainPolicy::Skip,
+            basis: AlignmentBasis::Timestamps,
+        };
+        let files = [Some(path.clone()), Some(path.clone())];
+        assert!(!session.changed_files.changed(&identity, &files, 0));
+        // The source path names the copy now. The copy did not change.
+        session.lab.source_check += 1;
+        session.lab.source_started = session.changed_files.start();
+        let check = session.lab.source_check;
+        let found = source_fingerprint(&experiment, len + 1);
+        let delivery =
+            Delivery::Fingerprint(crate::recovery::FileState::File(found), Some(copy.clone()));
+        let _ = session.experiment_source_checked(check, delivery);
+        assert!(
+            !session.changed_files.reported(&copy),
+            "the copy did not change"
+        );
+        assert!(session.changed_files.changed(&identity, &files, 0));
+    }
+
     /// Review of #383: a Lab check that started before Compare verified a
     /// new file B and answers after it found the file before B. It does not
     /// report B as changed. A check that starts after the verification and
@@ -1344,6 +1429,22 @@ mod tests {
         let check = start(&mut session);
         answer(&mut session, check);
         assert!(session.reports_changed_file(&file), "a later sample");
+    }
+
+    /// #387: the Lab check keys a file as the engine reads do. On Windows
+    /// that is the plain form of a short canonical path, not `\\?\`.
+    #[cfg(windows)]
+    #[test]
+    fn a_lab_check_keys_the_source_as_the_engine_does() -> std::io::Result<()> {
+        let scratch = Scratch::new("experiment-key");
+        let source = scratch.0.join("source.y4m");
+        std::fs::write(&source, b"the source")?;
+        let (_, file) = super::check_source(&source);
+        let key =
+            studio_domain::file_key::file_key(&source, std::fs::canonicalize(&source), || true)?;
+        assert_eq!(file, Some(studio_domain::job::WirePath::from_path(&key)));
+        assert!(!key.to_string_lossy().starts_with(r"\\?\"));
+        Ok(())
     }
 
     /// Review of #383: only a missing path or an object that is not a file

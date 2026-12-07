@@ -19,6 +19,7 @@ use std::sync::atomic::AtomicBool;
 
 use splot_encode::y4m::{Y4mColorRange, Y4mError, Y4mHeader, Y4mReader};
 use splot_encode::{ChromaSamplePosition, ContentDescription, MAX_FRAME_DIMENSION, PixelFormat};
+use studio_domain::file_key::file_key;
 use studio_domain::job::{
     ChromaLayout, ChromaSiting, Disclosure, FailureCode, Omissions, Rational, SourceColor,
     SourceFacts, SourceFingerprint, SourceReader, VideoTrack, WirePath,
@@ -167,122 +168,18 @@ struct Decoding {
     read: u64,
 }
 
-/// Rewrites `path` to the canonical path of the file that it names now,
-/// and returns that path. The app keys its evidence by this path, so read
-/// the rewritten path: a later resolve can name another file. A path that
-/// names no file stays unchanged, and its read fails as before.
+/// Rewrites `path` to the key of the file that it names now (see
+/// [`file_key`]), and returns that key. The app keys its evidence by this
+/// path, so read the rewritten path: a later resolve can name another file.
+/// A path that names no file stays unchanged, and its read fails as before.
 pub(crate) fn resolve(path: &mut WirePath) -> Option<WirePath> {
-    resolve_with(path, |path| std::fs::canonicalize(path))
-}
-
-/// `resolve` with the canonicalization as a parameter, so that a test can
-/// make it fail.
-fn resolve_with(
-    path: &mut WirePath,
-    canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
-) -> Option<WirePath> {
     let asked = path.to_path_buf().ok()?;
-    let file = match canonicalize(&asked) {
-        #[cfg(windows)]
-        Ok(file) => plain(file),
-        #[cfg(not(windows))]
-        Ok(file) => file,
-        // Some volumes open a file that canonicalize cannot resolve, for
-        // example RAM disks and cloud or network file systems on Windows
-        // (rust-lang/rust#48249). Such a file gets the lexical absolute path
-        // as its key. Limit: other spellings of that file and links to it
-        // are then other files.
-        Err(_) if std::fs::metadata(&asked).is_ok() => std::path::absolute(&asked).ok()?,
-        Err(_) => return None,
-    };
+    let file = file_key(&asked, std::fs::canonicalize(&asked), || {
+        std::fs::metadata(&asked).is_ok()
+    })
+    .ok()?;
     *path = WirePath::from_path(&file);
     Some(path.clone())
-}
-
-/// The plain form of the verbatim path that `canonicalize` gives on
-/// Windows, when the plain form names the same file. The media tools and the
-/// messages then get the usual form of the path.
-#[cfg(windows)]
-fn plain(file: PathBuf) -> PathBuf {
-    use std::path::{Component, Prefix};
-
-    let verbatim = matches!(
-        file.components().next(),
-        Some(Component::Prefix(prefix))
-            if matches!(prefix.kind(), Prefix::VerbatimDisk(_) | Prefix::VerbatimUNC(..))
-    );
-    if !verbatim {
-        return file;
-    }
-    file.to_str()
-        .and_then(plain_windows_path)
-        .map_or(file, PathBuf::from)
-}
-
-/// The plain form of the verbatim Windows path `verbatim`:
-/// `\\?\C:\a` gives `C:\a` and `\\?\UNC\server\share\a` gives
-/// `\\server\share\a`. `None` when the plain form would not name the
-/// same file: Windows removes a trailing dot or space of a component,
-/// gives a device for a reserved name, splits at `/`, and limits a plain
-/// path to `MAX_PATH`.
-#[cfg(any(windows, test))]
-fn plain_windows_path(verbatim: &str) -> Option<String> {
-    // MAX_PATH less the terminating NUL, in UTF-16 units.
-    const LONGEST: usize = 259;
-    let (plain, components) = if let Some(rest) = verbatim.strip_prefix(r"\\?\UNC\") {
-        (format!(r"\\{rest}"), rest)
-    } else {
-        let rest = verbatim.strip_prefix(r"\\?\")?;
-        let drive = rest.get(..3)?;
-        let mut letter = drive.chars();
-        let is_drive =
-            letter.next().is_some_and(|c| c.is_ascii_alphabetic()) && letter.as_str() == r":\";
-        if !is_drive {
-            return None;
-        }
-        (rest.to_owned(), &rest[3..])
-    };
-    let valid = |component: &str| {
-        !component.is_empty()
-            && component != "."
-            && component != ".."
-            && !component.ends_with(['.', ' '])
-            && !component
-                .chars()
-                .any(|c| c < ' ' || matches!(c, '<' | '>' | ':' | '"' | '/' | '|' | '?' | '*'))
-            && !reserved(component)
-    };
-    // A drive root has no component after the drive.
-    let all_valid = components.is_empty() || components.split('\\').all(valid);
-    (all_valid && plain.encode_utf16().count() <= LONGEST).then_some(plain)
-}
-
-/// Whether Windows gives a device for the plain path component `name`.
-#[cfg(any(windows, test))]
-fn reserved(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
-    let upper = stem.to_ascii_uppercase();
-    match upper.as_str() {
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$" => true,
-        _ => ["COM", "LPT"].iter().any(|device| {
-            upper.strip_prefix(device).is_some_and(|number| {
-                matches!(
-                    number,
-                    "1" | "2"
-                        | "3"
-                        | "4"
-                        | "5"
-                        | "6"
-                        | "7"
-                        | "8"
-                        | "9"
-                        | "\u{b9}"
-                        | "\u{b2}"
-                        | "\u{b3}"
-                )
-            })
-        }),
-    }
 }
 
 /// Opens `path` read-only, routes it, and checks it against the input
@@ -1635,115 +1532,17 @@ mod verified_file_tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod plain_path_tests {
-    use super::{WirePath, plain_windows_path, resolve_with};
-
-    #[test]
-    fn a_file_that_canonicalize_cannot_resolve_has_its_absolute_path_as_key() -> std::io::Result<()>
-    {
-        let dir = tempfile::tempdir()?;
-        std::fs::write(dir.path().join("a.y4m"), b"")?;
-        let fails = |_: &std::path::Path| Err(std::io::Error::other("no final path"));
-        let key = |spelling: std::path::PathBuf| {
-            let mut path = WirePath::from_path(&spelling);
-            let key = resolve_with(&mut path, fails);
-            assert_eq!(key.as_ref(), Some(&path), "the read uses the key");
-            key
-        };
-        let expected = Some(WirePath::from_path(&dir.path().join("a.y4m")));
-        assert_eq!(key(dir.path().join("a.y4m")), expected);
-        assert_eq!(key(dir.path().join(".").join("a.y4m")), expected);
-        let doubled = format!(
-            "{}{}{}a.y4m",
-            dir.path().display(),
-            std::path::MAIN_SEPARATOR,
-            std::path::MAIN_SEPARATOR
-        );
-        assert_eq!(key(doubled.into()), expected);
-        // A path that names no file stays unresolved.
-        let mut missing = WirePath::from_path(&dir.path().join("b.y4m"));
-        assert_eq!(resolve_with(&mut missing, fails), None);
-        assert_eq!(missing, WirePath::from_path(&dir.path().join("b.y4m")));
-        Ok(())
-    }
-
-    #[test]
-    fn a_verbatim_path_becomes_plain_when_it_names_the_same_file() {
-        let plain = |verbatim| plain_windows_path(verbatim);
-        assert_eq!(
-            plain(r"\\?\C:\media\a.y4m").as_deref(),
-            Some(r"C:\media\a.y4m")
-        );
-        assert_eq!(plain(r"\\?\d:\").as_deref(), Some(r"d:\"));
-        assert_eq!(
-            plain(r"\\?\UNC\server\share\a.ivf").as_deref(),
-            Some(r"\\server\share\a.ivf")
-        );
-        assert_eq!(
-            plain(r"\\?\C:\x\com10.y4m").as_deref(),
-            Some(r"C:\x\com10.y4m")
-        );
-        assert_eq!(
-            plain(r"\\?\C:\x\console.y4m").as_deref(),
-            Some(r"C:\x\console.y4m")
-        );
-    }
-
-    #[test]
-    fn a_verbatim_path_stays_verbatim_when_the_plain_form_names_another_file() {
-        for verbatim in [
-            // Windows removes a trailing dot or space of a plain component.
-            r"\\?\C:\media\a.",
-            r"\\?\C:\media\a ",
-            r"\\?\C:\dir.\a.y4m",
-            // A reserved name is a device in a plain path.
-            r"\\?\C:\media\NUL",
-            r"\\?\C:\media\con.y4m",
-            r"\\?\C:\media\Com1 .txt",
-            r"\\?\C:\media\lpt9",
-            "\\\\?\\C:\\media\\COM\u{b9}",
-            r"\\?\C:\media\CONIN$",
-            // A plain path splits at `/` and does not keep `.` or `..`.
-            r"\\?\C:\a/b",
-            r"\\?\C:\a\..\b",
-            r"\\?\C:\a\.\b",
-            r"\\?\C:\a\\b",
-            r"\\?\UNC\server\\a",
-            // Not a drive or a UNC share.
-            r"\\?\Volume{0}\a",
-            r"\\?\C:",
-            r"C:\media\a.y4m",
-            r"\\server\share\a",
-        ] {
-            assert_eq!(plain_windows_path(verbatim), None, "{verbatim}");
-        }
-        // MAX_PATH: 259 units are plain, more stay verbatim.
-        let name = |units: usize| format!(r"\\?\C:\{}", "a".repeat(units - 3));
-        assert!(plain_windows_path(&name(259)).is_some());
-        assert_eq!(plain_windows_path(&name(260)), None);
-    }
-
-    #[cfg(windows)]
     #[test]
     fn canonical_paths_on_windows_are_plain_when_that_is_lossless() -> std::io::Result<()> {
-        use std::path::{Path, PathBuf};
-
-        let plain = |path: &str| super::plain(PathBuf::from(path));
-        assert_eq!(plain(r"\\?\C:\media\a.y4m"), Path::new(r"C:\media\a.y4m"));
-        assert_eq!(
-            plain(r"\\?\UNC\server\share\a"),
-            Path::new(r"\\server\share\a")
-        );
-        assert_eq!(plain(r"\\?\C:\media\a."), Path::new(r"\\?\C:\media\a."));
-        assert_eq!(plain(r"C:\media\a.y4m"), Path::new(r"C:\media\a.y4m"));
         let dir = tempfile::tempdir()?;
         let file = dir.path().join("source.y4m");
         std::fs::write(&file, b"x")?;
         let mut wire = studio_domain::job::WirePath::from_path(&file);
         let resolved = super::resolve(&mut wire).and_then(|path| path.to_path_buf().ok());
-        let expected = std::fs::canonicalize(&file)?;
-        assert_eq!(resolved, Some(super::plain(expected)));
+        let expected = super::file_key(&file, std::fs::canonicalize(&file), || true)?;
+        assert_eq!(resolved.as_ref(), Some(&expected));
         assert!(resolved.is_some_and(|path| !path.to_string_lossy().starts_with(r"\\?\")));
         Ok(())
     }

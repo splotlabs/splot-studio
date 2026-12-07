@@ -299,11 +299,12 @@ impl ChangedFiles {
         );
     }
 
-    /// A read that started at tick `started` found that `asked` names no
-    /// file.
-    pub(crate) fn missing(&mut self, asked: &WirePath, started: u64) {
+    /// A read that started at tick `started` and ends now found that
+    /// `asked` names the file at the canonical path `file`, or no file
+    /// (`None`).
+    pub(crate) fn resolved(&mut self, asked: &WirePath, file: Option<&WirePath>, started: u64) {
         let ended = self.start();
-        self.resolve(asked, None, started, ended);
+        self.resolve(asked, file, started, ended);
     }
 
     /// A read that started at tick `since` and ends now verified the file
@@ -992,7 +993,7 @@ mod tests {
         assert!(!files.changed(&old, &old_files, 0));
         // A path that names no file.
         let check = files.start();
-        files.missing(old.a.input.path(), check);
+        files.resolved(old.a.input.path(), None, check);
         assert!(files.changed(&old, &old_files, 0));
         assert!(files.path_reported(old.a.input.path()));
         // Evidence without a canonical path cannot be checked.
