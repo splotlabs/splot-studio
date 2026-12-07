@@ -105,6 +105,10 @@ export component GalleryWindow inherits Window {
         default-field.focus-input();
     }
 
+    public function select-default-field-range(anchor: int, focus: int) {
+        default-field.set-selection-offsets(anchor, focus);
+    }
+
     public function focus-readonly-field() {
         readonly-field.focus-input();
     }

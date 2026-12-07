@@ -1054,6 +1054,7 @@ export component TextField inherits Rectangle {
     property <bool> show-on-focus: false;
     property <bool> pointer-focused: false;
     property <bool> key-navigating: false;
+    property <bool> programmatic-selection: false;
     callback accepted(string);
     callback edited(string);
 
@@ -1065,7 +1066,15 @@ export component TextField inherits Rectangle {
     }
 
     public function select-all() {
+        root.programmatic-selection = true;
         input.select-all();
+        root.programmatic-selection = false;
+    }
+
+    public function set-selection-offsets(anchor: int, focus: int) {
+        root.programmatic-selection = true;
+        input.set-selection-offsets(anchor, focus);
+        root.programmatic-selection = false;
     }
 
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
@@ -1091,7 +1100,7 @@ export component TextField inherits Rectangle {
         }
     }
     accessible-action-set-selection-offsets(anchor, focus) => {
-        input.set-selection-offsets(anchor, focus);
+        root.set-selection-offsets(anchor, focus);
     }
 
     FocusRing {
@@ -1161,17 +1170,29 @@ export component TextField inherits Rectangle {
                         Menu {
                             if !root.read-only: MenuItem {
                                 title: "Undo";
-                                activated => { input.undo(); }
+                                activated => {
+                                    root.programmatic-selection = true;
+                                    input.undo();
+                                    root.programmatic-selection = false;
+                                }
                             }
                             if !root.read-only: MenuItem {
                                 title: "Redo";
-                                activated => { input.redo(); }
+                                activated => {
+                                    root.programmatic-selection = true;
+                                    input.redo();
+                                    root.programmatic-selection = false;
+                                }
                             }
                             if !root.read-only: MenuSeparator { }
                             if !root.read-only: MenuItem {
                                 title: "Cut";
                                 enabled: input.has-selection && root.input-type != InputType.password;
-                                activated => { input.cut(); }
+                                activated => {
+                                    root.programmatic-selection = true;
+                                    input.cut();
+                                    root.programmatic-selection = false;
+                                }
                             }
                             MenuItem {
                                 title: "Copy";
@@ -1180,12 +1201,16 @@ export component TextField inherits Rectangle {
                             }
                             if !root.read-only: MenuItem {
                                 title: "Paste";
-                                activated => { input.paste(); }
+                                activated => {
+                                    root.programmatic-selection = true;
+                                    input.paste();
+                                    root.programmatic-selection = false;
+                                }
                             }
                             MenuItem {
                                 title: "Select All";
                                 enabled: root.text != "";
-                                activated => { input.select-all(); }
+                                activated => { root.select-all(); }
                             }
                         }
 
@@ -1231,10 +1256,11 @@ export component TextField inherits Rectangle {
                             }
                             cursor-position-changed(cursor-position) => {
                                 // A pointer click inside `TextInput` fires `cursor-position-changed`
-                                // synchronously while hovered with no key press and no selection
-                                // (both on initial pointer focus and when clicking an already
-                                // keyboard-focused field to place the caret).
-                                if pointer-probe.has-hover && !root.key-navigating && (root.from-keyboard || !self.has-selection) {
+                                // synchronously while hovered with no key press and no programmatic
+                                // or accessibility selection action in flight (both on initial
+                                // pointer focus and when clicking an already keyboard-focused field
+                                // to place the caret).
+                                if pointer-probe.has-hover && !root.key-navigating && !root.programmatic-selection && self.preedit-text == "" && (root.from-keyboard || !self.has-selection) {
                                     root.pointer-focused = true;
                                     root.from-keyboard = false;
                                 }

@@ -237,6 +237,12 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         count_color(&hover_tab_frame, LIGHT_RING) > 0,
         "Tabbing into a hovered TextField must show FocusRing"
     );
+    window.invoke_select_default_field_range(0, 4);
+    let selection_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&selection_frame, LIGHT_RING) > 0,
+        "Accessibility/programmatic selection change on hovered TextField must preserve FocusRing"
+    );
     native.dispatch_event(WindowEvent::PointerPressed {
         position: field_start,
         button: PointerEventButton::Left,
