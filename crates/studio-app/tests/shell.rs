@@ -897,59 +897,120 @@ fn live_progress_keeps_focus_and_dark_contrast(
         "live progress updates must not steal keyboard focus"
     );
 
-    // Dark appearance focus ring renders cleanly with >= 3.0:1 contrast against
-    // actual rendered Dark chrome pixels adjacent to the focused control.
-    // Scope to the focused button's bounding box (Dark Wordmark's gradient also starts at #5EE7FF on the left).
-    window
-        .global::<studio_app::Palette>()
-        .set_color_scheme(slint::language::ColorScheme::Dark);
-    let dark_frame = pixels(platform, window);
-    let dark_ring_spots: Vec<(usize, usize)> = (focused_before.1..=focused_before.3)
-        .flat_map(|y| (focused_before.0..=focused_before.2).map(move |x| (x, y)))
-        .filter(|&(x, y)| dark_frame[y * SIZE.0 as usize + x] == DARK_RING)
-        .collect();
-    assert!(
-        dark_ring_spots.len() >= 100,
-        "Dark focus ring should render around the exact same focused control, found {} pixels",
-        dark_ring_spots.len()
-    );
-    let (dl, dt, dr, db) = (
-        dark_ring_spots.iter().map(|s| s.0).min().unwrap_or(0),
-        dark_ring_spots.iter().map(|s| s.1).min().unwrap_or(0),
-        dark_ring_spots.iter().map(|s| s.0).max().unwrap_or(0),
-        dark_ring_spots.iter().map(|s| s.1).max().unwrap_or(0),
-    );
-    let w = SIZE.0 as usize;
-    let h = SIZE.1 as usize;
-    let sample_coords = [
-        (dl.saturating_sub(2), usize::midpoint(dt, db)),
-        ((dr + 2).min(w - 1), usize::midpoint(dt, db)),
-        (usize::midpoint(dl, dr), dt.saturating_sub(2)),
-        (usize::midpoint(dl, dr), (db + 2).min(h - 1)),
-    ];
-    let mut rendered_chrome_samples = 0_usize;
-    for (sx, sy) in sample_coords {
-        let bg = dark_frame[sy * w + sx];
-        if bg != DARK_RING {
-            rendered_chrome_samples += 1;
-            assert!(
-                srgb_luminance(bg) < 0.1,
-                "expected dark rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
-            );
-            let ratio = contrast_ratio(DARK_RING, bg);
-            assert!(
-                ratio >= 3.0,
-                "Dark focus ring contrast against rendered chrome pixel {bg:?} at ({sx}, {sy}) must be >= 3.0:1, got {ratio:.2}"
-            );
-        }
-    }
-    assert!(
-        rendered_chrome_samples >= 3,
-        "expected at least 3 rendered Dark chrome samples adjacent to focus ring, got {rendered_chrome_samples}"
-    );
+    assert_rendered_appearance_contrasts(platform, window, focused_before);
     window
         .global::<studio_app::Palette>()
         .set_color_scheme(slint::language::ColorScheme::Light);
+}
+
+fn assert_rendered_appearance_contrasts(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    focused_before: (usize, usize, usize, usize),
+) {
+    let w = SIZE.0 as usize;
+    let h = SIZE.1 as usize;
+    let schemes = [
+        (
+            slint::language::ColorScheme::Light,
+            RING,
+            Rgb8Pixel::new(0x63, 0x42, 0xD6),
+            true,
+        ),
+        (
+            slint::language::ColorScheme::Dark,
+            DARK_RING,
+            Rgb8Pixel::new(0xA7, 0x8B, 0xFA),
+            false,
+        ),
+    ];
+
+    for (scheme, ring_color, accent_color, is_light) in schemes {
+        window
+            .global::<studio_app::Palette>()
+            .set_color_scheme(scheme);
+        // Settle theme-transition background animations (`ActionButton`, `WorkspaceSwitch`).
+        let frame = animate(platform, window);
+        let ring_spots: Vec<(usize, usize)> = (focused_before.1..=focused_before.3)
+            .flat_map(|y| (focused_before.0..=focused_before.2).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame[y * w + x] == ring_color)
+            .collect();
+        assert!(
+            ring_spots.len() >= 100,
+            "{scheme:?} focus ring should render around the exact same focused control, found {} pixels",
+            ring_spots.len()
+        );
+        let (rl, rt, rr, rb) = (
+            ring_spots.iter().map(|s| s.0).min().unwrap_or(0),
+            ring_spots.iter().map(|s| s.1).min().unwrap_or(0),
+            ring_spots.iter().map(|s| s.0).max().unwrap_or(0),
+            ring_spots.iter().map(|s| s.1).max().unwrap_or(0),
+        );
+
+        // 1. Rendered focus-ring contrast (>= 3.0:1) against adjacent chrome pixels.
+        let sample_coords = [
+            (rl.saturating_sub(2), usize::midpoint(rt, rb)),
+            ((rr + 2).min(w - 1), usize::midpoint(rt, rb)),
+            (usize::midpoint(rl, rr), rt.saturating_sub(2)),
+            (usize::midpoint(rl, rr), (rb + 2).min(h - 1)),
+        ];
+        let mut rendered_chrome_samples = 0_usize;
+        for (sx, sy) in sample_coords {
+            let bg = frame[sy * w + sx];
+            if bg != ring_color {
+                rendered_chrome_samples += 1;
+                if is_light {
+                    assert!(
+                        srgb_luminance(bg) > 0.75,
+                        "expected light rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
+                    );
+                } else {
+                    assert!(
+                        srgb_luminance(bg) < 0.1,
+                        "expected dark rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
+                    );
+                }
+                let ratio = contrast_ratio(ring_color, bg);
+                assert!(
+                    ratio >= 3.0,
+                    "{scheme:?} focus ring contrast against rendered chrome pixel {bg:?} at ({sx}, {sy}) must be >= 3.0:1, got {ratio:.2}"
+                );
+            }
+        }
+        assert!(
+            rendered_chrome_samples >= 3,
+            "expected at least 3 rendered {scheme:?} chrome samples adjacent to focus ring, got {rendered_chrome_samples}"
+        );
+
+        // 2. Rendered control label text contrast (>= 4.5:1) against its button fill.
+        let fill_bg = frame[(rt + 7) * w + (rl + 7)];
+        let high_contrast_label_pixels = ((rt + 6)..(rb.saturating_sub(5)))
+            .flat_map(|y| ((rl + 6)..(rr.saturating_sub(5))).map(move |x| (x, y)))
+            .filter(|&(x, y)| contrast_ratio(frame[y * w + x], fill_bg) >= 4.5)
+            .count();
+        assert!(
+            high_contrast_label_pixels >= 15,
+            "expected readable >= 4.5:1 label text inside focused {scheme:?} toolbar control against fill {fill_bg:?}, found {high_contrast_label_pixels} pixels"
+        );
+
+        // 3. Rendered active accent control / indicator contrast (>= 3.0:1) against adjacent surface.
+        let accent_px = frame
+            .iter()
+            .enumerate()
+            .find_map(|(idx, &px)| {
+                let y = idx / w;
+                (px == accent_color && (10..120).contains(&y)).then_some((idx % w, y))
+            })
+            .unwrap_or_else(|| {
+                unreachable!("expected rendered {scheme:?} accent indicator in top chrome")
+            });
+        let adj_bg = frame[accent_px.1.saturating_sub(3) * w + accent_px.0];
+        let control_ratio = contrast_ratio(accent_color, adj_bg);
+        assert!(
+            control_ratio >= 3.0,
+            "{scheme:?} active accent control contrast against adjacent rendered pixel {adj_bg:?} must be >= 3.0:1, got {control_ratio:.2}"
+        );
+    }
 }
 
 /// Verifies that a rendered `FocusRing` outline is completely unclipped on all
