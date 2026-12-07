@@ -223,12 +223,13 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         "focus-input() must show FocusRing even when TextField already has pointer focus"
     );
     // Tabbing into TextField while the pointer hovers over it must still show
-    // the keyboard focus ring, and then clicking inside the text must clear
-    // the keyboard ring while keeping typing focus.
+    // the keyboard focus ring, and then clicking at the start of the text must
+    // clear the keyboard ring and place the caret at the clicked position.
     window.invoke_focus_segmented();
     let _ = render(platform, window, 1180, 1080);
+    let field_start = LogicalPosition::new(window.get_default_field_left_x() + 9.0, field_pos.y);
     native.dispatch_event(WindowEvent::PointerMoved {
-        position: field_pos,
+        position: field_start,
     });
     press(window, Key::Tab);
     let hover_tab_frame = render(platform, window, 1180, 1080);
@@ -237,11 +238,11 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         "Tabbing into a hovered TextField must show FocusRing"
     );
     native.dispatch_event(WindowEvent::PointerPressed {
-        position: field_pos,
+        position: field_start,
         button: PointerEventButton::Left,
     });
     native.dispatch_event(WindowEvent::PointerReleased {
-        position: field_pos,
+        position: field_start,
         button: PointerEventButton::Left,
     });
     let tab_then_click_frame = render(platform, window, 1180, 1080);
@@ -252,8 +253,9 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
     );
     press(window, "8");
     assert!(
-        window.get_field_default().contains('8'),
-        "TextField did not retain typing focus after Tab-then-click"
+        window.get_field_default().starts_with('8'),
+        "Tab-then-click did not place the caret at the clicked start position: {:?}",
+        window.get_field_default()
     );
     // Move pointer away so hover state does not linger into subsequent checks.
     native.dispatch_event(WindowEvent::PointerExited);
