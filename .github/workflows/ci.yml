@@ -121,11 +121,24 @@ jobs:
 
       - name: Fast PR gate
         if: matrix.task == 'fast'
+        env:
+          SPLOT_STUDIO_VISUAL_ARTIFACTS: ${{ runner.temp }}/visual-regression
         run: cargo xtask ci --fast
 
       - name: Full gate
         if: matrix.task == 'full'
+        env:
+          SPLOT_STUDIO_VISUAL_ARTIFACTS: ${{ runner.temp }}/visual-regression
         run: cargo xtask ci
+
+      # actions/upload-artifact v7.0.2
+      - name: Upload visual regression failure artifacts
+        if: matrix.task != 'example' && failure() && !cancelled()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: visual-regression-${{ matrix.name }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/visual-regression
+          if-no-files-found: ignore
 
       - name: Qualify the CLI investigation example
         if: runner.os == 'Linux' && matrix.task != 'fast'

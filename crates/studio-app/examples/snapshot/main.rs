@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-//! Renders the real window once and writes a renderer snapshot as binary PPM.
+//! Renders the real window once and writes a renderer snapshot as PNG or PPM.
 //!
 //! ```text
-//! cargo run -p studio-app --example snapshot -- OUT.ppm light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- --generate-candidates OUT_DIR
+//! cargo run -p studio-app --example snapshot -- --headless OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -44,6 +46,8 @@
 
 mod analyze;
 mod compare;
+mod headless;
+mod png_codec;
 
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
 mod gallery_ui {
@@ -54,10 +58,16 @@ mod gallery_ui {
     }
 }
 
+use std::ffi::OsStr;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use headless::{
+    CANONICAL_CASES, HeadlessRuntime, ManifestCase, PinnedEnv, ensure_pinned_env_or_reexec,
+    reject_baseline_dir, write_image, write_manifest,
+};
+use png_codec::{RgbImage, sha256_hex, write_png};
 use slint::{ComponentHandle, LogicalSize, Model, Rgba8Pixel, SharedPixelBuffer};
 use studio_app::activity::Input;
 use studio_app::engine::Picture;
@@ -1014,21 +1024,26 @@ fn apply_viewport<T: ComponentHandle>(component: &T, compact: bool, narrow: bool
     }
 }
 
-#[allow(clippy::too_many_lines)]
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [out, scheme, rest @ ..] = args.as_slice() else {
-        return Err(
-            "usage: snapshot OUT.ppm light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]"
-                .into(),
-        );
-    };
-    let scheme = match scheme.as_str() {
-        "light" => slint::language::ColorScheme::Light,
-        "dark" => slint::language::ColorScheme::Dark,
-        other => return Err(format!("unknown scheme {other:?}").into()),
-    };
+fn viewport_dimensions(name: &str, compact: bool, narrow: bool) -> (u32, u32) {
+    if name == "already-open" {
+        return (420, 220);
+    }
+    if compact {
+        return (460, 540);
+    }
+    if narrow {
+        return (760, 600);
+    }
+    if matches!(name, "gallery" | "gallery-dialog") {
+        (1180, 1080)
+    } else {
+        (1320, 840)
+    }
+}
 
+fn parse_scenario_flags(
+    rest: &[String],
+) -> Result<(bool, bool, bool, &str), Box<dyn std::error::Error>> {
     let long = rest.iter().any(|a| a == "long");
     let compact = rest.iter().any(|a| a == "compact");
     let narrow = rest.iter().any(|a| a == "narrow");
@@ -1055,6 +1070,232 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             name = arg;
         }
     }
+    Ok((long, compact, narrow, name))
+}
+
+fn apply_overlays(window: &studio_app::AppWindow, rest: &[String], long: bool) {
+    let jobs = rest.iter().any(|a| a == "jobs");
+    if rest.iter().any(|a| a == "updates") {
+        populate_updates(window, long);
+    } else if rest.iter().any(|a| a == "validation-setup") {
+        populate_validation_setup(window, long);
+    } else if rest.iter().any(|a| a == "investigation-result") {
+        populate_investigation(window, true, long);
+    } else if rest.iter().any(|a| a == "investigation") {
+        populate_investigation(window, false, long);
+    } else if rest.iter().any(|a| a == "experiment") {
+        populate_experiment(window);
+    } else if rest.iter().any(|a| a == "decisions") {
+        populate_decisions(window);
+    } else if jobs {
+        window.invoke_show_jobs();
+    }
+}
+
+#[allow(clippy::too_many_lines)]
+fn render_headless_case(
+    runtime: &HeadlessRuntime,
+    scheme: slint::language::ColorScheme,
+    rest: &[String],
+) -> Result<RgbImage, Box<dyn std::error::Error>> {
+    let (long, compact, narrow, name) = parse_scenario_flags(rest)?;
+    let (width, height) = viewport_dimensions(name, compact, narrow);
+    runtime.begin_case();
+
+    if name == "already-open" {
+        if compact || narrow {
+            return Err(
+                "already-open uses NoticeWindow's fixed size and does not accept compact or narrow"
+                    .into(),
+            );
+        }
+        let window = NoticeWindow::new()?;
+        window.set_heading(studio_app::ALREADY_OPEN.0.into());
+        window.set_message(studio_app::ALREADY_OPEN.1.into());
+        window.global::<Palette>().set_color_scheme(scheme);
+        let adapter = runtime.prepare_window(&window, width, height)?;
+        return Ok(runtime.capture_rgb(&adapter, width, height)?);
+    }
+
+    if matches!(name, "gallery" | "gallery-dialog") {
+        let window = gallery_ui::GalleryWindow::new()?;
+        window
+            .global::<gallery_ui::Palette>()
+            .set_color_scheme(scheme);
+        window.set_freeze_motion(true);
+        let adapter = runtime.prepare_window(&window, width, height)?;
+        if name == "gallery-dialog" {
+            window.invoke_open_dialog();
+        } else {
+            window.invoke_focus_action();
+        }
+        return Ok(runtime.capture_rgb(&adapter, width, height)?);
+    }
+
+    let window = studio_app::new_window()?;
+    window.global::<Palette>().set_color_scheme(scheme);
+    let adapter = runtime.prepare_window(&window, width, height)?;
+    let now = Instant::now();
+    for arg in rest {
+        match arg.as_str() {
+            "about" => window.invoke_show_about(),
+            "advanced" => window.set_advanced_open(true),
+            _ => {}
+        }
+    }
+    let base = match name {
+        "preview-loading" | "preview-native" | "preview-untimed" => "probed",
+        "preview-live" => "running",
+        "preview-compare" | "preview-unavailable" => "completed",
+        other => other,
+    };
+
+    if let Some(compared) = compare::scenario(name, long)? {
+        compared.render(&window);
+        window.set_engine_identity("renderer snapshot, real inspect engine".into());
+        apply_overlays(&window, rest, long);
+        return Ok(runtime.capture_rgb(&adapter, width, height)?);
+    }
+
+    if let Some(mut analyze) = analyze::scenario(name)? {
+        let encode = if name == "analyze-jobs" {
+            scenario("running", long, now)?
+        } else {
+            analyze.session.state().clone()
+        };
+        studio_app::render(&window, analyze.session.state(), now);
+        analyze.render_picture(&window, name)?;
+        studio_app::render_analysis(&window, analyze.session.analysis());
+        studio_app::render_filmstrip(&window, analyze.session.preview());
+        if matches!(name, "analyze-blocks-8bit" | "analyze-blocks-10bit") {
+            let blocks = window.global::<studio_app::Blocks>();
+            if blocks.get_rows().row_count() == 0 {
+                return Err(format!("No decoded block records. {}", blocks.get_status()).into());
+            }
+        }
+        studio_app::render_jobs(
+            &window,
+            &studio_app::jobs::list(&encode, analyze.session.analysis()),
+        );
+        if name == "analyze-export-setup" {
+            window.invoke_show_export_setup();
+        } else {
+            apply_overlays(&window, rest, long);
+        }
+        return Ok(runtime.capture_rgb(&adapter, width, height)?);
+    }
+
+    let state = scenario(base, long, now)?;
+    studio_app::render(&window, &state, now);
+    studio_app::render_jobs(
+        &window,
+        &studio_app::jobs::list(&state, &studio_app::analysis::Analysis::new()),
+    );
+    let preview = picture_area(&window, &state, name);
+    let all = preview::Dirty {
+        picture: true,
+        view: true,
+        thumbs: true,
+    };
+    studio_app::render_preview(&window, &state, &preview, all);
+    window.set_engine_identity("renderer snapshot, no engine ran".into());
+    apply_overlays(&window, rest, long);
+    Ok(runtime.capture_rgb(&adapter, width, height)?)
+}
+
+fn generate_candidates(out_dir: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    reject_baseline_dir(out_dir)?;
+    std::fs::create_dir_all(out_dir)?;
+    let runtime = HeadlessRuntime::install()?;
+    let mut entries = Vec::with_capacity(CANONICAL_CASES.len());
+
+    for case in CANONICAL_CASES {
+        let rest = vec![case.scenario.to_owned()];
+        let image = render_headless_case(&runtime, case.scheme, &rest)?;
+        if image.width != case.width || image.height != case.height {
+            return Err(format!(
+                "case {} rendered as {}x{}, expected {}x{}",
+                case.id, image.width, image.height, case.width, case.height
+            )
+            .into());
+        }
+        let file = format!("{}.png", case.id);
+        let bytes = write_png(&out_dir.join(&file), &image)?;
+        entries.push(ManifestCase {
+            id: case.id,
+            file,
+            scenario: case.scenario,
+            scheme: case.scheme_name,
+            width: image.width,
+            height: image.height,
+            fixture: case.fixture,
+            args: vec![case.scheme_name.to_owned(), case.scenario.to_owned()],
+            sha256: sha256_hex(&bytes),
+        });
+    }
+
+    write_manifest(out_dir, entries)?;
+    Ok(())
+}
+
+#[allow(clippy::too_many_lines)]
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [flag, out_dir] = args.as_slice()
+        && flag == "--generate-candidates"
+    {
+        match ensure_pinned_env_or_reexec()? {
+            PinnedEnv::Active => return generate_candidates(Path::new(out_dir)),
+            PinnedEnv::ReexecExited(status) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("headless candidate generation failed ({status})").into());
+            }
+        }
+    }
+    if let Some((first, tail)) = args.split_first()
+        && first == "--headless"
+    {
+        match ensure_pinned_env_or_reexec()? {
+            PinnedEnv::Active => {
+                let [out, scheme, rest @ ..] = tail else {
+                    return Err(
+                        "usage: snapshot --headless OUT.png light|dark [flags] [SCENARIO]".into(),
+                    );
+                };
+                let scheme = match scheme.as_str() {
+                    "light" => slint::language::ColorScheme::Light,
+                    "dark" => slint::language::ColorScheme::Dark,
+                    other => return Err(format!("unknown scheme {other:?}").into()),
+                };
+                let runtime = HeadlessRuntime::install()?;
+                let image = render_headless_case(&runtime, scheme, rest)?;
+                let _ = write_image(Path::new(out), &image)?;
+                return Ok(());
+            }
+            PinnedEnv::ReexecExited(status) => {
+                if status.success() {
+                    return Ok(());
+                }
+                return Err(format!("headless snapshot failed ({status})").into());
+            }
+        }
+    }
+
+    let [out, scheme, rest @ ..] = args.as_slice() else {
+        return Err(
+            "usage: snapshot [--generate-candidates OUT_DIR | [--headless] OUT.png light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]]"
+                .into(),
+        );
+    };
+    let scheme = match scheme.as_str() {
+        "light" => slint::language::ColorScheme::Light,
+        "dark" => slint::language::ColorScheme::Dark,
+        other => return Err(format!("unknown scheme {other:?}").into()),
+    };
+
+    let (long, compact, narrow, name) = parse_scenario_flags(rest)?;
     if name == "already-open" {
         if compact || narrow {
             return Err(
@@ -1101,29 +1342,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "preview-compare" | "preview-unavailable" => "completed",
         other => other,
     };
-    let jobs = rest.iter().any(|a| a == "jobs");
-    let open_overlay = |window: &studio_app::AppWindow| {
-        if rest.iter().any(|a| a == "updates") {
-            populate_updates(window, long);
-        } else if rest.iter().any(|a| a == "validation-setup") {
-            populate_validation_setup(window, long);
-        } else if rest.iter().any(|a| a == "investigation-result") {
-            populate_investigation(window, true, long);
-        } else if rest.iter().any(|a| a == "investigation") {
-            populate_investigation(window, false, long);
-        } else if rest.iter().any(|a| a == "experiment") {
-            populate_experiment(window);
-        } else if rest.iter().any(|a| a == "decisions") {
-            populate_decisions(window);
-        } else if jobs {
-            window.invoke_show_jobs();
-        }
-    };
     if let Some(compared) = compare::scenario(name, long)? {
         compared.render(&window);
         window.set_engine_identity("renderer snapshot, real inspect engine".into());
         window.show()?;
-        open_overlay(&window);
+        apply_overlays(&window, rest, long);
         return capture(&window, out);
     }
     if let Some(mut analyze) = analyze::scenario(name)? {
@@ -1150,7 +1373,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         if name == "analyze-export-setup" {
             window.invoke_show_export_setup();
         } else {
-            open_overlay(&window);
+            apply_overlays(&window, rest, long);
         }
         return capture(&window, out);
     }
@@ -1169,7 +1392,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     studio_app::render_preview(&window, &state, &preview, all);
     window.set_engine_identity("renderer snapshot, no engine ran".into());
     window.show()?;
-    open_overlay(&window);
+    apply_overlays(&window, rest, long);
     capture(&window, out)
 }
 
@@ -1398,13 +1621,24 @@ fn capture<T: ComponentHandle + 'static>(
             .upgrade()
             .ok_or_else(|| "window closed".to_owned())
             .and_then(|w| w.window().take_snapshot().map_err(|e| e.to_string()))
-            .and_then(|pixels| write_ppm(&out, &pixels).map_err(|e| e.to_string()));
+            .and_then(|pixels| write_snapshot_file(&out, &pixels));
         let _ = tx.send(result);
         let _ = slint::quit_event_loop();
     });
     slint::run_event_loop()?;
     rx.recv()??;
     Ok(())
+}
+
+fn write_snapshot_file(path: &str, pixels: &SharedPixelBuffer<Rgba8Pixel>) -> Result<(), String> {
+    let out_path = Path::new(path);
+    if out_path.extension().and_then(OsStr::to_str) == Some("ppm") {
+        write_ppm(path, pixels).map_err(|e| e.to_string())
+    } else {
+        let image = RgbImage::from_rgba8_buffer(pixels)?;
+        let _ = write_png(out_path, &image)?;
+        Ok(())
+    }
 }
 
 fn write_ppm(path: &str, pixels: &SharedPixelBuffer<Rgba8Pixel>) -> std::io::Result<()> {

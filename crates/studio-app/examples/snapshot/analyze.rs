@@ -25,8 +25,11 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
+
+static FOLDER_SEQ: AtomicU64 = AtomicU64::new(1);
 
 use slint::ComponentHandle;
 use studio_app::analysis::{BlockOverlayInput, EntropyInput, Input, Origin, Phase, Restore, Saved};
@@ -365,7 +368,8 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
         .map(|profile| profile.join(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX)))
         .filter(|path| path.is_file())
         .ok_or("build the engine first: cargo build -p studio-engine")?;
-    let folder = std::env::temp_dir().join(format!("studio-snapshot-{}", std::process::id()));
+    let seq = FOLDER_SEQ.fetch_add(1, Ordering::Relaxed);
+    let folder = std::env::temp_dir().join(format!("studio-snapshot-{}-{seq}", std::process::id()));
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let (tx, rx) = mpsc::channel();
     let post = Arc::new(move |route, delivery| {

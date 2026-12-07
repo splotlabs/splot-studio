@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "target": "linux-x86_64",
+  "renderer": "slint-software-minimal",
+  "style": "native",
+  "scale_factor": 1.0,
+  "locale": "C",
+  "timezone": "UTC",
+  "virtual_clock_ms": 250,
+  "freeze_motion": true,
+  "tolerance": 0,
+  "masks": [],
+  "font": {
+    "crate": "i-slint-common-1.19.1",
+    "filename": "Inter-VariableFont.ttf",
+    "license": "OFL-1.1-RFN",
+    "sha256": "c333e1de6d6241530a473f480cd1f59a2578cd509825828b89a751c09fb9b61c"
+  },
+  "cases": [
+    {
+      "id": "gallery-light",
+      "file": "gallery-light.png",
+      "scenario": "gallery",
+      "scheme": "light",
+      "width": 1180,
+      "height": 1080,
+      "fixture": null,
+      "args": [
+        "light",
+        "gallery"
+      ],
+      "sha256": "2a5162ec0ce2afeffae98a214049db60c492958c77a6af2b52a7a739e442dca3"
+    },
+    {
+      "id": "gallery-dark",
+      "file": "gallery-dark.png",
+      "scenario": "gallery",
+      "scheme": "dark",
+      "width": 1180,
+      "height": 1080,
+      "fixture": null,
+      "args": [
+        "dark",
+        "gallery"
+      ],
+      "sha256": "09d55ece70fcedddca02f036236c5ae59ad14e5772cb42dcc280317f26f1c9dc"
+    },
+    {
+      "id": "unsupported-light",
+      "file": "unsupported-light.png",
+      "scenario": "unsupported",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "unsupported"
+      ],
+      "sha256": "ef4ada013017ca7afc24affdb4e82ef37a3a41b4c08845bcb43ab803a10b8abe"
+    },
+    {
+      "id": "unsupported-dark",
+      "file": "unsupported-dark.png",
+      "scenario": "unsupported",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "unsupported"
+      ],
+      "sha256": "5f629370f54d95a9a524a1419dbc6ac30f4106d9af498651ebe88c8f865d15ad"
+    },
+    {
+      "id": "confirm-light",
+      "file": "confirm-light.png",
+      "scenario": "confirm",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "light",
+        "confirm"
+      ],
+      "sha256": "af76530f551edfa4f94adc160d8626fedd906ecfe565c32d403ff0dbfe05a661"
+    },
+    {
+      "id": "confirm-dark",
+      "file": "confirm-dark.png",
+      "scenario": "confirm",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": null,
+      "args": [
+        "dark",
+        "confirm"
+      ],
+      "sha256": "62a7e7ab7f2b50fd64e480f2a3fbace3c3813d3a35130e7f5a72589dfb5e775f"
+    },
+    {
+      "id": "analyze-blocks-8bit-light",
+      "file": "analyze-blocks-8bit-light.png",
+      "scenario": "analyze-blocks-8bit",
+      "scheme": "light",
+      "width": 1320,
+      "height": 840,
+      "fixture": "crates/studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf",
+      "args": [
+        "light",
+        "analyze-blocks-8bit"
+      ],
+      "sha256": "7fa03a703828e0f86e24ca1acf3130b93acc020862efc769692dfee61137501c"
+    },
+    {
+      "id": "analyze-blocks-8bit-dark",
+      "file": "analyze-blocks-8bit-dark.png",
+      "scenario": "analyze-blocks-8bit",
+      "scheme": "dark",
+      "width": 1320,
+      "height": 840,
+      "fixture": "crates/studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf",
+      "args": [
+        "dark",
+        "analyze-blocks-8bit"
+      ],
+      "sha256": "6c7ea8679536bfba5768d3bd023ddbfddc401a92d4dd76cec0d70818c4d375ab"
+    }
+  ]
+}
