@@ -1053,34 +1053,22 @@ export component TextField inherits Rectangle {
     property <bool> from-keyboard: false;
     property <bool> show-on-focus: false;
     property <bool> pointer-focused: false;
-    property <bool> key-navigating: false;
-    property <bool> programmatic-selection: false;
-    property <string> seen-text;
-    property <bool> had-preedit: false;
     callback accepted(string);
     callback edited(string);
 
-    init => {
-        root.seen-text = input.text;
-    }
-
     public function focus-input() {
-        root.show-on-focus = true;
+        root.show-on-focus = !input.has-focus;
         root.from-keyboard = true;
         root.pointer-focused = false;
         input.focus();
     }
 
     public function select-all() {
-        root.programmatic-selection = true;
         input.select-all();
-        root.programmatic-selection = false;
     }
 
     public function set-selection-offsets(anchor: int, focus: int) {
-        root.programmatic-selection = true;
         input.set-selection-offsets(anchor, focus);
-        root.programmatic-selection = false;
     }
 
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
@@ -1132,92 +1120,76 @@ export component TextField inherits Rectangle {
             : root.read-only ? Tokens.border-subtle
             : Tokens.border;
 
-        pointer-probe := TouchArea {
+        ContextMenuArea {
             width: 100%;
             height: 100%;
             enabled: root.enabled;
-            mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
-            pointer-event(event) => {
-                if event.kind == PointerEventKind.down {
-                    root.from-keyboard = false;
-                    root.pointer-focused = true;
-                    root.show-on-focus = false;
-                    if !input.has-focus {
-                        input.focus();
-                    }
+
+            Menu {
+                if !root.read-only: MenuItem {
+                    title: "Undo";
+                    activated => { input.undo(); }
+                }
+                if !root.read-only: MenuItem {
+                    title: "Redo";
+                    activated => { input.redo(); }
+                }
+                if !root.read-only: MenuSeparator { }
+                if !root.read-only: MenuItem {
+                    title: "Cut";
+                    enabled: input.has-selection && root.input-type != InputType.password;
+                    activated => { input.cut(); }
+                }
+                MenuItem {
+                    title: "Copy";
+                    enabled: input.has-selection && root.input-type != InputType.password;
+                    activated => { input.copy(); }
+                }
+                if !root.read-only: MenuItem {
+                    title: "Paste";
+                    activated => { input.paste(); }
+                }
+                MenuItem {
+                    title: "Select All";
+                    enabled: root.text != "";
+                    activated => { root.select-all(); }
                 }
             }
 
-            HorizontalLayout {
-                padding-left: Tokens.space-2;
-                padding-right: Tokens.space-2;
-
-                viewport := Rectangle {
-                    horizontal-stretch: 1;
-                    clip: true;
-
-                    if root.text == "" && input.preedit-text == "": Text {
-                        width: 100%;
-                        height: 100%;
-                        text: root.placeholder;
-                        color: Tokens.text-secondary;
-                        font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                        horizontal-alignment: root.horizontal-alignment;
-                        vertical-alignment: center;
-                        overflow: elide;
-                        accessible-role: none;
+            padding-touch := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled;
+                mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle) {
+                        root.pointer-focused = !input.has-focus;
+                        root.from-keyboard = false;
+                        root.show-on-focus = false;
+                        if !input.has-focus {
+                            input.focus();
+                        }
                     }
+                }
 
-                    ContextMenuArea {
-                        width: 100%;
-                        height: 100%;
-                        enabled: root.enabled;
+                HorizontalLayout {
+                    padding-left: Tokens.space-2;
+                    padding-right: Tokens.space-2;
 
-                        Menu {
-                            if !root.read-only: MenuItem {
-                                title: "Undo";
-                                activated => {
-                                    root.programmatic-selection = true;
-                                    input.undo();
-                                    root.programmatic-selection = false;
-                                }
-                            }
-                            if !root.read-only: MenuItem {
-                                title: "Redo";
-                                activated => {
-                                    root.programmatic-selection = true;
-                                    input.redo();
-                                    root.programmatic-selection = false;
-                                }
-                            }
-                            if !root.read-only: MenuSeparator { }
-                            if !root.read-only: MenuItem {
-                                title: "Cut";
-                                enabled: input.has-selection && root.input-type != InputType.password;
-                                activated => {
-                                    root.programmatic-selection = true;
-                                    input.cut();
-                                    root.programmatic-selection = false;
-                                }
-                            }
-                            MenuItem {
-                                title: "Copy";
-                                enabled: input.has-selection && root.input-type != InputType.password;
-                                activated => { input.copy(); }
-                            }
-                            if !root.read-only: MenuItem {
-                                title: "Paste";
-                                activated => {
-                                    root.programmatic-selection = true;
-                                    input.paste();
-                                    root.programmatic-selection = false;
-                                }
-                            }
-                            MenuItem {
-                                title: "Select All";
-                                enabled: root.text != "";
-                                activated => { root.select-all(); }
-                            }
+                    viewport := Rectangle {
+                        horizontal-stretch: 1;
+                        clip: true;
+
+                        if root.text == "" && input.preedit-text == "": Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.placeholder;
+                            color: Tokens.text-secondary;
+                            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                            horizontal-alignment: root.horizontal-alignment;
+                            vertical-alignment: center;
+                            overflow: elide;
+                            accessible-role: none;
                         }
 
                         input := TextInput {
@@ -1249,43 +1221,9 @@ export component TextField inherits Rectangle {
                                     root.from-keyboard = false;
                                     root.show-on-focus = false;
                                     root.pointer-focused = false;
-                                    root.key-navigating = false;
-                                    root.had-preedit = false;
                                 }
-                            }
-                            changed text => {
-                                root.seen-text = self.text;
-                                root.had-preedit = self.preedit-text != "";
-                            }
-                            changed preedit-text => {
-                                root.had-preedit = self.preedit-text != "";
-                            }
-                            key-pressed(event) => {
-                                root.key-navigating = true;
-                                reject
-                            }
-                            key-released(event) => {
-                                root.key-navigating = false;
-                                reject
                             }
                             cursor-position-changed(cursor-position) => {
-                                if self.preedit-text != "" {
-                                    root.had-preedit = true;
-                                } else if self.text != root.seen-text {
-                                    // Synchronous non-pointer text edit (IME commit, undo/redo,
-                                    // cut/paste, or external `text` assignment). Leave `seen-text`
-                                    // for deferred `changed text` so multi-callback IME commits
-                                    // (`insert` followed by `set_cursor_position`) preserve
-                                    // `from-keyboard` across both callbacks.
-                                } else if root.had-preedit {
-                                    // Empty IME composition cancellation (`preedit-text` cleared to
-                                    // `""` without mutating `text`); `insert("")` is a no-op so at
-                                    // most one callback fires.
-                                    root.had-preedit = false;
-                                } else if pointer-probe.has-hover && !root.key-navigating && !root.programmatic-selection && (root.from-keyboard || !self.has-selection) {
-                                    root.pointer-focused = true;
-                                    root.from-keyboard = false;
-                                }
                                 if cursor-position.x + self.computed-x < 2px {
                                     self.computed-x = -cursor-position.x + 2px;
                                 } else if cursor-position.x + self.computed-x > parent.width - 2px - self.text-cursor-width {
@@ -1299,6 +1237,26 @@ export component TextField inherits Rectangle {
                                 root.edited(self.text);
                             }
                         }
+                    }
+                }
+            }
+
+            // Frontmost pass-through press observer: enabled only while unfocused
+            // or holding keyboard focus. On left/middle `PointerEventKind.down`,
+            // updating `pointer-focused` and clearing `from-keyboard` disables
+            // `press-observer` synchronously inside `TouchArea::input_event`, so
+            // Slint returns `EventIgnored` and forwards the same press directly
+            // to `TextInput` (or `padding-touch`) behind it.
+            press-observer := TouchArea {
+                width: 100%;
+                height: 100%;
+                enabled: root.enabled && !root.pointer-focused && (!input.has-focus || root.from-keyboard);
+                mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+                pointer-event(event) => {
+                    if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle) {
+                        root.pointer-focused = !input.has-focus;
+                        root.from-keyboard = false;
+                        root.show-on-focus = false;
                     }
                 }
             }

@@ -222,12 +222,23 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         count_color(&refocus_frame, LIGHT_RING) > 0,
         "focus-input() must show FocusRing even when TextField already has pointer focus"
     );
+}
+
+fn verify_hovered_text_field_focus_and_click(
+    platform: &MinimalSoftwareWindow,
+    window: &GalleryWindow,
+) {
     // Tabbing into TextField while the pointer hovers over it must still show
-    // the keyboard focus ring, and then clicking at the start of the text must
-    // clear the keyboard ring and place the caret at the clicked position.
+    // the keyboard focus ring, preserve it across non-pointer text/cursor and
+    // selection updates, and then clear it on a left click while placing the
+    // caret at the clicked position.
     window.invoke_focus_segmented();
     let _ = render(platform, window, 1180, 1080);
-    let field_start = LogicalPosition::new(window.get_default_field_left_x() + 9.0, field_pos.y);
+    let native = window.window();
+    let field_start = LogicalPosition::new(
+        window.get_default_field_left_x() + 9.0,
+        window.get_default_field_center_y(),
+    );
     native.dispatch_event(WindowEvent::PointerMoved {
         position: field_start,
     });
@@ -236,6 +247,15 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
     assert!(
         count_color(&hover_tab_frame, LIGHT_RING) > 0,
         "Tabbing into a hovered TextField must show FocusRing"
+    );
+    let len = i32::try_from(window.get_field_default().len()).unwrap_or(0);
+    window.invoke_select_default_field_range(len, len);
+    let _ = render(platform, window, 1180, 1080);
+    window.set_field_default("clip_1080p.y4m".into());
+    let clamped_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&clamped_frame, LIGHT_RING) > 0,
+        "Non-key text/cursor update on hovered TextField must preserve FocusRing"
     );
     window.invoke_select_default_field_range(0, 4);
     let selection_frame = render(platform, window, 1180, 1080);
@@ -364,6 +384,7 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     verify_themes_and_viewports(&platform, &window);
     verify_keyboard_invariants(&window);
     verify_text_and_check_fields(&platform, &window);
+    verify_hovered_text_field_focus_and_click(&platform, &window);
     verify_readonly_disabled_and_check_fields(&window);
     verify_dialog_containment(&platform, &window);
 }
