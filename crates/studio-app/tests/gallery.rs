@@ -243,6 +243,7 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         count_color(&selection_frame, LIGHT_RING) > 0,
         "Accessibility/programmatic selection change on hovered TextField must preserve FocusRing"
     );
+    let before_click = window.get_field_default().to_string();
     native.dispatch_event(WindowEvent::PointerPressed {
         position: field_start,
         button: PointerEventButton::Left,
@@ -258,10 +259,10 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         "Clicking inside a keyboard-focused TextField must clear FocusRing"
     );
     press(window, "8");
-    assert!(
-        window.get_field_default().starts_with('8'),
-        "Tab-then-click did not place the caret at the clicked start position: {:?}",
-        window.get_field_default()
+    assert_eq!(
+        window.get_field_default().as_str(),
+        format!("8{before_click}"),
+        "Tab-then-click must collapse selection, place caret at start, and insert without replacing"
     );
     // Move pointer away so hover state does not linger into subsequent checks.
     native.dispatch_event(WindowEvent::PointerExited);

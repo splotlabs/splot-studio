@@ -1055,8 +1055,14 @@ export component TextField inherits Rectangle {
     property <bool> pointer-focused: false;
     property <bool> key-navigating: false;
     property <bool> programmatic-selection: false;
+    property <string> seen-text;
+    property <bool> had-preedit: false;
     callback accepted(string);
     callback edited(string);
+
+    init => {
+        root.seen-text = input.text;
+    }
 
     public function focus-input() {
         root.show-on-focus = true;
@@ -1244,7 +1250,15 @@ export component TextField inherits Rectangle {
                                     root.show-on-focus = false;
                                     root.pointer-focused = false;
                                     root.key-navigating = false;
+                                    root.had-preedit = false;
                                 }
+                            }
+                            changed text => {
+                                root.seen-text = self.text;
+                                root.had-preedit = self.preedit-text != "";
+                            }
+                            changed preedit-text => {
+                                root.had-preedit = self.preedit-text != "";
                             }
                             key-pressed(event) => {
                                 root.key-navigating = true;
@@ -1255,12 +1269,20 @@ export component TextField inherits Rectangle {
                                 reject
                             }
                             cursor-position-changed(cursor-position) => {
-                                // A pointer click inside `TextInput` fires `cursor-position-changed`
-                                // synchronously while hovered with no key press and no programmatic
-                                // or accessibility selection action in flight (both on initial
-                                // pointer focus and when clicking an already keyboard-focused field
-                                // to place the caret).
-                                if pointer-probe.has-hover && !root.key-navigating && !root.programmatic-selection && self.preedit-text == "" && (root.from-keyboard || !self.has-selection) {
+                                if self.preedit-text != "" {
+                                    root.had-preedit = true;
+                                } else if self.text != root.seen-text {
+                                    // Synchronous non-pointer text edit (IME commit, undo/redo,
+                                    // cut/paste, or external `text` assignment). Leave `seen-text`
+                                    // for deferred `changed text` so multi-callback IME commits
+                                    // (`insert` followed by `set_cursor_position`) preserve
+                                    // `from-keyboard` across both callbacks.
+                                } else if root.had-preedit {
+                                    // Empty IME composition cancellation (`preedit-text` cleared to
+                                    // `""` without mutating `text`); `insert("")` is a no-op so at
+                                    // most one callback fires.
+                                    root.had-preedit = false;
+                                } else if pointer-probe.has-hover && !root.key-navigating && !root.programmatic-selection && (root.from-keyboard || !self.has-selection) {
                                     root.pointer-focused = true;
                                     root.from-keyboard = false;
                                 }
