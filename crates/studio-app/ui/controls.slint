@@ -1045,6 +1045,7 @@ export component TextField inherits Rectangle {
     in property <bool> read-only: false;
     in property <bool> compact: false;
     in property <bool> invalid: false;
+    in property <string> error-message;
     in property <InputType> input-type: InputType.text;
     in property <TextHorizontalAlignment> horizontal-alignment: left;
     out property <bool> has-focus: input.has-focus;
@@ -1066,7 +1067,11 @@ export component TextField inherits Rectangle {
     forward-focus: input;
     accessible-role: text-input;
     accessible-label: root.label;
-    accessible-description: root.description;
+    accessible-description: root.invalid
+        ? (root.error-message != ""
+            ? (root.description != "" ? root.description + ". Invalid: " + root.error-message : "Invalid: " + root.error-message)
+            : (root.description != "" ? root.description + ". Invalid input." : "Invalid input."))
+        : root.description;
     accessible-enabled: root.enabled;
     accessible-read-only: root.read-only;
     accessible-value <=> root.text;
@@ -1209,6 +1214,7 @@ export component CheckField inherits KeyboardFocus {
     in-out property <bool> mixed: false;
     in property <bool> compact: false;
     in property <bool> invalid: false;
+    in property <string> error-message;
     callback toggled(bool);
 
     function activate() {
@@ -1227,7 +1233,11 @@ export component CheckField inherits KeyboardFocus {
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
     accessible-role: checkbox;
     accessible-label: root.text;
-    accessible-description: root.description;
+    accessible-description: root.invalid
+        ? (root.error-message != ""
+            ? (root.description != "" ? root.description + ". Invalid: " + root.error-message : "Invalid: " + root.error-message)
+            : (root.description != "" ? root.description + ". Invalid selection." : "Invalid selection."))
+        : root.description;
     accessible-checkable: true;
     accessible-checked: root.checked;
     accessible-value: root.mixed ? "mixed" : "";

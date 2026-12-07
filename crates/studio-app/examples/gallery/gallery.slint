@@ -458,6 +458,7 @@ export component GalleryWindow inherits Window {
                                 label: "CRF quantizer";
                                 text <=> root.field-invalid;
                                 invalid: true;
+                                error-message: "Enter a quantizer between 0 and 63.";
                             }
                         }
 
@@ -514,6 +515,7 @@ export component GalleryWindow inherits Window {
                                 text: "Require Annex B context stream";
                                 checked <=> root.check-invalid;
                                 invalid: true;
+                                error-message: "Required for streams with external sequence headers.";
                             }
 
                             CheckField {
