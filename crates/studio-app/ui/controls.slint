@@ -1051,11 +1051,14 @@ export component TextField inherits Rectangle {
     out property <bool> has-focus: input.has-focus;
     property <bool> from-keyboard: false;
     property <bool> show-on-focus: false;
+    property <bool> pointer-focused: false;
     callback accepted(string);
     callback edited(string);
 
     public function focus-input() {
         root.show-on-focus = true;
+        root.from-keyboard = true;
+        root.pointer-focused = false;
         input.focus();
     }
 
@@ -1120,6 +1123,7 @@ export component TextField inherits Rectangle {
             pointer-event(event) => {
                 if event.kind == PointerEventKind.down {
                     root.from-keyboard = false;
+                    root.pointer-focused = true;
                     root.show-on-focus = false;
                     if !input.has-focus {
                         input.focus();
@@ -1205,14 +1209,22 @@ export component TextField inherits Rectangle {
 
                             changed has-focus => {
                                 if self.has-focus {
-                                    root.from-keyboard = root.show-on-focus || !pointer-probe.has-hover;
+                                    root.from-keyboard = root.show-on-focus || !root.pointer-focused;
                                     root.show-on-focus = false;
+                                    root.pointer-focused = false;
                                 } else {
                                     root.from-keyboard = false;
                                     root.show-on-focus = false;
+                                    root.pointer-focused = false;
                                 }
                             }
                             cursor-position-changed(cursor-position) => {
+                                // A pointer press inside `TextInput` fires `cursor-position-changed`
+                                // synchronously before deferred `changed has-focus` runs, while
+                                // `pointer-probe.has-hover` is true and `!self.has-selection`.
+                                if pointer-probe.has-hover && !self.has-selection && !root.from-keyboard {
+                                    root.pointer-focused = true;
+                                }
                                 if cursor-position.x + self.computed-x < 2px {
                                     self.computed-x = -cursor-position.x + 2px;
                                 } else if cursor-position.x + self.computed-x > parent.width - 2px - self.text-cursor-width {

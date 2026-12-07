@@ -132,7 +132,7 @@ fn verify_themes_and_viewports(platform: &MinimalSoftwareWindow, window: &Galler
     let _ = render(platform, window, 1180, 1080);
 }
 
-fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
+fn verify_keyboard_invariants(window: &GalleryWindow) {
     // ActionButton keyboard activation, busy suppression, disabled suppression.
     window.invoke_focus_action();
     press(window, Key::Return);
@@ -165,7 +165,9 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
     assert_eq!(window.get_quality_index(), 2);
     press(window, Key::Home);
     assert_eq!(window.get_quality_index(), 0);
+}
 
+fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
     // TextField: explicit keyboard focus shows FocusRing, typing/accepted works,
     // pointer click focuses for typing WITHOUT showing FocusRing, and
     // read-only/disabled ignore input.
@@ -211,6 +213,27 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
     assert!(
         window.get_field_default().contains('7'),
         "pointer-clicked TextField did not receive typing focus"
+    );
+    // Calling focus-input() while the field already holds pointer focus must
+    // immediately reveal the keyboard focus ring.
+    window.invoke_focus_default_field();
+    let refocus_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&refocus_frame, LIGHT_RING) > 0,
+        "focus-input() must show FocusRing even when TextField already has pointer focus"
+    );
+    // Tabbing into TextField while the pointer hovers over it must still show
+    // the keyboard focus ring.
+    window.invoke_focus_segmented();
+    let _ = render(platform, window, 1180, 1080);
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: field_pos,
+    });
+    press(window, Key::Tab);
+    let hover_tab_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&hover_tab_frame, LIGHT_RING) > 0,
+        "Tabbing into a hovered TextField must show FocusRing"
     );
     // Move pointer away so hover state does not linger into subsequent checks.
     native.dispatch_event(WindowEvent::PointerExited);
@@ -308,6 +331,7 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     window.show().unwrap_or_else(|e| unreachable!("{e}"));
 
     verify_themes_and_viewports(&platform, &window);
-    verify_keyboard_invariants(&platform, &window);
+    verify_keyboard_invariants(&window);
+    verify_text_and_check_fields(&platform, &window);
     verify_dialog_containment(&platform, &window);
 }
