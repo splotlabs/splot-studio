@@ -448,6 +448,13 @@ fn read_until_the_input_closes(
     {
         assert_eq!(envelope.request_id, request_id);
         assert!(!ended, "an event followed the end of the read");
+        // The input closes during the read, so progress must come first.
+        if stdin.is_some() && !matches!(envelope.body, Event::CompareProgress { .. }) {
+            return Err(io::Error::other(format!(
+                "the first event is not progress: {:?}",
+                envelope.body
+            )));
+        }
         match envelope.body {
             Event::CompareProgress { read, total } => {
                 assert_eq!(total, size);

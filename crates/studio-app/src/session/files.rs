@@ -94,7 +94,7 @@ impl Session {
         let Delivery::Fingerprint(found) = delivery else {
             return Outcome::nothing();
         };
-        let size = found.map(|fingerprint| fingerprint.len);
+        let size = found.file().map(|fingerprint| fingerprint.len);
         self.dispatch(Intent::SourceSizeRead { id, size }, now)
     }
 
@@ -252,6 +252,8 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
+    use crate::recovery::FileState;
+
     use studio_domain::job::{SourceFingerprint, WirePath};
 
     use crate::activity::Changed;
@@ -275,12 +277,12 @@ mod tests {
             Kind::Missing
         }
 
-        fn fingerprint(&self, _: &Path) -> Option<SourceFingerprint> {
+        fn fingerprint(&self, _: &Path) -> FileState {
             let _ = self
                 .0
                 .lock()
                 .map(|release| release.recv_timeout(Duration::from_secs(10)));
-            Some(SourceFingerprint {
+            FileState::File(SourceFingerprint {
                 len: 4096,
                 modified: None,
             })
@@ -355,7 +357,7 @@ mod tests {
         assert_eq!(session.state().items()[0].size(), Some(4096));
         // An answer that no longer counts changes nothing.
         let before = session.state().clone();
-        let stale = Delivery::Fingerprint(Some(SourceFingerprint {
+        let stale = Delivery::Fingerprint(FileState::File(SourceFingerprint {
             len: 1,
             modified: None,
         }));

@@ -35,6 +35,8 @@ pub(super) enum Progress {
     Cold,
     Reading,
     Warm(Box<(Index, DocumentSummary)>),
+    /// The stop came during the check. A cold scan stops too.
+    Cancelled,
 }
 
 impl fmt::Debug for CacheSession {
@@ -63,15 +65,12 @@ impl CacheSession {
         &mut self,
         summary: &DocumentSummary,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<Progress, Refusal> {
+    ) -> Progress {
         let result = self.verify(summary, cancelled);
         if cancelled() {
-            return Err(Refusal::new(
-                AnalysisFailure::Cancelled,
-                "The scan was cancelled.",
-            ));
+            return Progress::Cancelled;
         }
-        Ok(result.unwrap_or(Progress::Cold))
+        result.unwrap_or(Progress::Cold)
     }
 
     fn verify(

@@ -288,6 +288,21 @@ fn first_difference_formats_are_reserved_for_saved_evidence() -> TestResult {
         matches!(crate::journal::load(&dir.path(crate::journal::FILE_NAME)),
         crate::journal::Loaded::Found(loaded) if loaded.view == journal.view)
     );
+    // No Studio writes a mismatch bookmark in an earlier journal version.
+    // The queue stays and the view is dropped.
+    let mut earlier = saved.clone();
+    earlier["version"] = 23.into();
+    fs::write(
+        dir.path(crate::journal::FILE_NAME),
+        serde_json::to_vec(&earlier)?,
+    )?;
+    let loaded = crate::journal::load(&dir.path(crate::journal::FILE_NAME));
+    assert!(
+        matches!(&loaded, crate::journal::Loaded::ViewUnreadable { journal, error, .. }
+            if journal.view == JournalView::default()
+                && error.contains("a first-difference bookmark in a format that has none")),
+        "{loaded:?}"
+    );
 
     // Removing the last mismatch bookmark makes both artifacts readable by
     // the versions that predate the external reference and scan features.

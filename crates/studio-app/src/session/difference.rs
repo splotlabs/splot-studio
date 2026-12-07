@@ -29,6 +29,10 @@ pub(super) struct Difference {
     rechecking: Option<Box<ScanResult>>,
     return_from_side: Option<Side>,
     sample: Option<AnalyzeSample>,
+    /// The document and the output of the last jump to a mismatch in
+    /// Analyze, and whether Analyze showed it or the user navigated since.
+    jump: Option<(u64, u64)>,
+    arrived: bool,
     /// The tick of the record of changed files when the scan started.
     since: u64,
     dirty: bool,
@@ -211,16 +215,23 @@ impl Session {
     fn end_difference(&mut self, end: ScanEnd) -> Outcome {
         self.difference_worker = None;
         let rechecking = self.difference.rechecking.take();
+        let applies =
+            matches!(&end, ScanEnd::Verified { result } if self.first_difference_applies(result));
+        let mut outcome = Outcome::nothing();
+        if let (true, ScanEnd::Verified { result }) = (applies, &end) {
+            // The scan verified its files, also when a saved result differs
+            // or the user stopped the scan before its end came.
+            self.changed_files
+                .verify_identity(&result.identity, self.difference.since);
+            outcome = self.sync_evidence();
+        }
         if self.difference.state == Some(State::Cancelling) {
             self.set_difference_state(State::Cancelled, "The scan stopped.".into());
-            return difference_update();
+            outcome.merge(difference_update());
+            return outcome;
         }
         match end {
-            ScanEnd::Verified { result } if self.first_difference_applies(&result) => {
-                // The scan verified its files, also when a saved result differs.
-                self.changed_files
-                    .verify_identity(&result.identity, self.difference.since);
-                let mut outcome = self.sync_evidence();
+            ScanEnd::Verified { result } if applies => {
                 if rechecking.as_ref().is_some_and(|saved| **saved != *result) {
                     self.set_difference_state(
                         State::Stopped,
@@ -294,7 +305,7 @@ impl Session {
         self.difference.result = Some(result);
     }
 
-    fn set_difference_state(&mut self, state: State, message: String) {
+    pub(super) fn set_difference_state(&mut self, state: State, message: String) {
         if !state.is_active() {
             self.difference.rechecking = None;
         }
@@ -319,20 +330,40 @@ impl Session {
             .filter(|identity| !self.changed_files.changed(identity, since));
         let mut outcome = Outcome::nothing();
         if self.difference.identity.is_some() && self.difference.identity != identity {
-            // A changed file keeps the way back from Analyze to the same comparison.
+            // A changed file keeps the way back from Analyze to the same
+            // comparison, and the result: a read that verifies the same
+            // bytes again gives it back.
             let message = if compared.is_some() && self.difference.identity == compared {
                 "A file changed after Studio read it. Read the comparison again."
             } else {
                 self.difference.return_from_side = None;
+                self.difference.result = None;
                 "The comparison changed. Scan again."
             };
             self.difference_worker = None;
             self.difference.identity = None;
-            self.difference.result = None;
             self.difference.rechecking = None;
             self.difference.sample = None;
             self.set_difference_state(State::Stopped, message.into());
             outcome.compare = true;
+        } else if self.difference.identity.is_none()
+            && let Some(result) = self.difference.result.take()
+        {
+            // A kept result that a changed file hid.
+            if identity.as_ref() == Some(&result.identity) {
+                self.accept_difference(result);
+                outcome.compare = true;
+            } else if compared.as_ref() == Some(&result.identity) {
+                self.difference.result = Some(result);
+            } else {
+                // Back to Compare would open another pair.
+                self.difference.return_from_side = None;
+                self.set_difference_state(
+                    State::Stopped,
+                    "The comparison changed. Scan again.".into(),
+                );
+                outcome.compare = true;
+            }
         }
 
         if !matches!(self.compare.status(), Status::Reading(_))
@@ -431,6 +462,7 @@ impl Session {
 
     pub(super) fn leave_mismatch_analysis(&mut self) {
         self.difference.sample = None;
+        self.difference.jump = None;
         self.difference.return_from_side = None;
     }
 
@@ -438,15 +470,46 @@ impl Session {
         std::mem::replace(&mut self.difference.dirty, false)
     }
 
-    pub(super) fn cancel_mismatch_analysis_sample(&mut self) {
-        self.difference.sample = None;
+    /// The user navigated in Analyze. From now on, another output than the
+    /// output of the jump is an output that the user went to.
+    pub(super) const fn mismatch_navigated(&mut self) {
+        self.difference.arrived = true;
+    }
+
+    /// Follows the document and the output that Analyze shows or goes to.
+    /// When Analyze leaves the output of the jump after it showed it or the
+    /// user navigated, the sample and the pick of the mismatch are of an
+    /// output that the user left: the pick must not come back with that
+    /// output. A step that the preview clamps, or a pick of the current
+    /// output, keeps them. Every path that changes the output comes here
+    /// before the overlay sync: inputs, the filmstrip and the answers of
+    /// the engine, a timeline locate answer among them.
+    fn follow_mismatch_output(&mut self) {
+        let Some((document, output)) = self.difference.jump else {
+            return;
+        };
+        let shown = (
+            self.analysis.shown().map(crate::analysis::Document::id),
+            self.preview.active_output_ordinal(),
+        );
+        if shown == (Some(document), Some(output)) {
+            self.difference.arrived = true;
+        } else if self.difference.arrived {
+            self.difference.jump = None;
+            self.difference.sample = None;
+            let effects = self.analysis.forget_held_pick();
+            self.send_inspect(effects);
+        }
     }
 
     pub(super) fn set_mismatch_analysis_sample(&mut self, sample: AnalyzeSample) {
+        self.difference.jump = Some((sample.document, sample.output));
+        self.difference.arrived = false;
         self.difference.sample = Some(sample);
     }
 
     pub(super) fn sync_mismatch_analysis_sample(&mut self) {
+        self.follow_mismatch_output();
         let Some(sample) = self.difference.sample.as_ref() else {
             return;
         };

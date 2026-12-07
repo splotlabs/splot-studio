@@ -273,11 +273,23 @@ impl Session {
         }
     }
 
-    pub(crate) const fn compare_dialog_generation(&self) -> u64 {
+    /// The number of the process that reads for Compare now.
+    #[must_use]
+    pub fn compare_worker(&self) -> Option<u64> {
+        self.compare_worker.as_ref().map(|(spawn, _)| *spawn)
+    }
+
+    /// The number of the last Compare file dialog that the session asked for.
+    #[must_use]
+    pub const fn compare_dialog_generation(&self) -> u64 {
         self.compare_dialog_generation
     }
 
-    pub(crate) fn compare_picked_for(&mut self, generation: u64, path: Option<PathBuf>) -> Outcome {
+    /// The Compare dialog with number `generation` closed; `None` means it
+    /// was cancelled. The answer of an older dialog changes nothing. A file
+    /// that a completed encode of the list published keeps the settings of
+    /// that job.
+    pub fn compare_picked_for(&mut self, generation: u64, path: Option<PathBuf>) -> Outcome {
         if generation == self.compare_dialog_generation {
             self.compare_picked(path)
         } else {
@@ -285,9 +297,7 @@ impl Session {
         }
     }
 
-    /// The Compare dialog closed; `None` means it was cancelled. A file that
-    /// a completed encode of the list published keeps the settings of that job.
-    pub fn compare_picked(&mut self, path: Option<PathBuf>) -> Outcome {
+    fn compare_picked(&mut self, path: Option<PathBuf>) -> Outcome {
         let (Some(dialog), Some(path), false) = (self.compare_dialog.take(), path, self.shut_down)
         else {
             return Outcome::nothing();
@@ -438,6 +448,34 @@ mod tests {
     use crate::state::AppState;
     use crate::testing::Scratch;
 
+    /// Item 8 of #383: only the answer of the newest dialog picks a file.
+    #[test]
+    fn the_answer_of_an_older_dialog_picks_no_file() {
+        let mut session = Session::new(
+            AppState::default(),
+            Err("No engine in this test.".into()),
+            Arc::new(|_, _| {}),
+            None,
+        );
+        let now = Instant::now();
+        session.compare_input(Input::Pick(Side::A), now);
+        let older = session.compare_dialog_generation();
+        session.compare_input(Input::Close, now);
+        session.compare_input(Input::Pick(Side::B), now);
+        let newest = session.compare_dialog_generation();
+        assert_ne!(older, newest);
+        session.compare_picked_for(older, Some(PathBuf::from("/media/late.obu")));
+        assert!(matches!(
+            session.compare.status(),
+            Status::Empty((None, None))
+        ));
+        session.compare_picked_for(newest, Some(PathBuf::from("/media/b.obu")));
+        assert!(matches!(
+            session.compare.status(),
+            Status::Empty((None, Some(input))) if input.path == WirePath::from_path(std::path::Path::new("/media/b.obu"))
+        ));
+    }
+
     #[test]
     fn a_failed_import_during_a_restore_reads_the_restored_pair_again() {
         let mut session = Session::new(
@@ -522,6 +560,7 @@ mod tests {
             OperationKind::Check,
             OperationKind::Import,
             OperationKind::ReplaceB,
+            OperationKind::ReplacePair,
             OperationKind::OperatingPoint(Side::A),
             OperationKind::OperatingPoint(Side::B),
         ] {

@@ -60,9 +60,15 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
                     )
                 }
                 Target::Mismatch { name, result } => {
+                    // The saved locator is evidence only after a new scan
+                    // confirms it, as in the report.
                     let usable = session.first_difference() == Some(result.as_ref());
+                    let mut title = format!("{name} \u{b7} first difference");
+                    if usable {
+                        title = format!("{title} \u{b7} {}", mismatch_location(result));
+                    }
                     (
-                        format!("{name} \u{b7} first difference \u{b7} {}", mismatch_location(result)),
+                        title,
                         usable,
                         if usable {
                             "Verified. The current scan confirms this bookmark."

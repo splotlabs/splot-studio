@@ -300,7 +300,7 @@ impl Analysis {
     pub(super) fn cancel_stages(&mut self, at: usize, out: &mut Vec<Effect>) {
         self.stop_stages(at, out);
         if let Some(id) = self.documents[at].stages.pending {
-            self.pending.remove(&id);
+            self.stop_request(id);
         }
         self.documents[at].stages = Stages::default();
     }

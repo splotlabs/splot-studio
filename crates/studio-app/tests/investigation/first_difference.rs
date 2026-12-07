@@ -18,13 +18,13 @@ use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
 use studio_app::jobs::{State, Work};
-use studio_app::preview::{Dirty, Input as PreviewInput};
+use studio_app::preview::{Dirty, FilmstripInput, Input as PreviewInput};
 use studio_app::session::Route;
 use studio_app::{BlockOverlay, ComparePictures, Comparison, FirstDifference, Palette};
 use studio_domain::compare::metrics::Coverage;
 use studio_domain::compare::scan::{Mismatch, ScanOutcome, ScanResult};
 use studio_domain::compare::{Position, Side};
-use studio_domain::preview::{GrainPolicy, PictureBox, SamplePlane, SamplePoint};
+use studio_domain::preview::{GrainPolicy, PictureBox, PictureSurface, SamplePlane, SamplePoint};
 use studio_domain::protocol::Event;
 
 use super::{
@@ -51,7 +51,19 @@ const COORDINATE: SamplePoint = SamplePoint {
     x: 17,
     y: 9,
 };
+const FRAME_SAMPLES: usize = 4608;
 const COMPARED: u64 = 2 * 4608 + 9 * 64 + 17 + 1;
+/// The later event of the manifest of the fixture: output 3, U (5, 4).
+const LATER_POSITION: Position = Position {
+    a: Some(3),
+    b: Some(3),
+};
+const LATER_COORDINATE: SamplePoint = SamplePoint {
+    plane: SamplePlane::U,
+    x: 5,
+    y: 4,
+};
+const HANDOFF: &str = "First difference · Side B, Output 3 (index 2) · Y (17, 9)";
 
 struct Vector {
     depth: u8,
@@ -59,6 +71,8 @@ struct Vector {
     layout: &'static [u8],
     av2: &'static [u8],
     a: u16,
+    /// The value of side A at the later event.
+    later_a: u16,
 }
 
 const VECTORS: [Vector; 2] = [
@@ -68,6 +82,7 @@ const VECTORS: [Vector; 2] = [
         layout: fixture!("layout-8bit.json"),
         av2: fixture!("c01-reference-layout-changed-8bit.ivf"),
         a: 74,
+        later_a: 128,
     },
     Vector {
         depth: 10,
@@ -75,6 +90,7 @@ const VECTORS: [Vector; 2] = [
         layout: fixture!("layout-10bit.json"),
         av2: fixture!("c01-reference-layout-changed-10bit.ivf"),
         a: 296,
+        later_a: 512,
     },
 ];
 
@@ -141,6 +157,24 @@ fn accessible_button(rig: &Rig, label: &str) -> ItemRc {
         .find_map(|popup| button(&ItemRc::new_root(popup.component.clone()), label))
         .or_else(|| button(&ItemRc::new_root(inner.component()), label))
         .unwrap_or_else(|| unreachable!("No visible control: {label}"))
+}
+
+/// The accessible label of the control that has the keyboard focus.
+fn focused_label(rig: &Rig) -> Option<String> {
+    WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade()?
+        .accessible_string_property(AccessibleStringProperty::Label)
+        .map(Into::into)
+}
+
+/// Whether `pane` is the selected pane of the compact Inspect layout.
+fn compact_pane_selected(rig: &Rig, pane: &str) -> bool {
+    let tabs = accessible_button(rig, "Inspect pane");
+    button(&tabs, pane)
+        .and_then(|tab| tab.accessible_string_property(AccessibleStringProperty::ItemSelected))
+        .is_some_and(|selected| selected == "true")
 }
 
 fn activate(rig: &Rig, label: &str) {
@@ -219,12 +253,12 @@ fn bind_actions(window: &AppWindow) -> Rc<Cell<Option<Action>>> {
     action
 }
 
-fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
+fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector, reference: &[u8]) -> PathBuf {
     use studio_app::session::UiEffect;
 
     let raw = scratch.0.join("reference.yuv");
     let av2 = scratch.0.join("changed.ivf");
-    ok(fs::write(&raw, vector.raw));
+    ok(fs::write(&raw, reference));
     ok(fs::write(&av2, vector.av2));
     rig.dispatch(Intent::WorkspaceRequested(Workspace::Compare));
     let comparison = rig.window.global::<Comparison>();
@@ -238,7 +272,8 @@ fn open_pair(rig: &mut Rig, scratch: &Scratch, vector: &Vector) -> PathBuf {
     let now = Instant::now();
     let effect = rig.session.compare_input(input, now);
     assert!(effect.ui.contains(&UiEffect::ShowReferenceDialog));
-    rig.session.compare_picked(Some(raw.clone()));
+    rig.session
+        .compare_picked_for(rig.session.compare_dialog_generation(), Some(raw.clone()));
     render(rig);
     assert!(rig.window.global::<Comparison>().get_reference_setup());
 
@@ -453,33 +488,82 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     selected_sample(rig, vector);
 }
 
+/// The handoff to Analyze moved the keyboard focus to Back to Compare, and
+/// the control is a stop of the Tab order in the two directions.
+fn handoff_focus(rig: &Rig, inputs: &Cell<Option<Action>>) {
+    render(rig);
+    // The change handler of the handoff runs with the timers.
+    slint::platform::update_timers_and_animations();
+    let back = Some("Back to Compare".to_owned());
+    assert_eq!(focused_label(rig), back);
+    rig.press(Key::Tab);
+    assert_ne!(focused_label(rig), back);
+    rig.press(Key::Backtab);
+    assert_eq!(focused_label(rig), back);
+    rig.press(Key::Backtab);
+    assert_ne!(focused_label(rig), back);
+    rig.press(Key::Tab);
+    assert_eq!(focused_label(rig), back);
+    rig.press(Key::Return);
+    assert_eq!(inputs.take(), Some(Action::Back));
+}
+
 /// Opens side B of the mismatch in Analyze. The owning block and the exact
 /// sample of the mismatch are selected, in the verified file.
 fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    analyze_block_of(rig, inputs, 2, COORDINATE, vector.a + 1, None);
+    render(rig);
+    assert_eq!(
+        rig.window.global::<FirstDifference>().get_details().handoff,
+        HANDOFF
+    );
+}
+
+/// Opens side B in Analyze at the mismatch `point` of `output`, where side B
+/// has the value `b`. With `at_capture`, the user does it while the block
+/// capture of the jump waits for its first evidence.
+fn analyze_block_of(
+    rig: &mut Rig,
+    inputs: &Cell<Option<Action>>,
+    output: u64,
+    point: SamplePoint,
+    b: u16,
+    at_capture: Option<fn(&mut Rig)>,
+) {
     send(rig, inputs, Action::AnalyzeB);
     assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    handoff_focus(rig, inputs);
     rig.session.preview_input(PreviewInput::Resized {
         stage: PictureBox::clamped(256, 128),
         thumb: PictureBox::clamped(64, 36),
     });
-    let b = (vector.a + 1).to_string();
+    if let Some(at_capture) = at_capture {
+        at_block_capture(rig, at_capture);
+    }
+    let b = b.to_string();
     rig.settle(
         "the owning Analyze block and exact sample",
         ANSWER_TIMEOUT,
         |session| {
+            let viewer = session.preview().view().viewer;
             session.analysis().selected_block().is_some()
-                && session.preview().view().viewer.sample_copy == b
+                && viewer.sample_point == Some(point)
+                && viewer.sample_copy == b
         },
     );
-    assert_eq!(rig.output(), Some(2));
-    assert_eq!(rig.session.preview().view().viewer.sample_copy, b);
+    assert_eq!(rig.output(), Some(output));
+    let viewer = rig.session.preview().view().viewer;
+    assert_eq!(viewer.sample_point, Some(point));
+    assert_eq!(viewer.sample_copy, b);
+    // The block is in luma samples. The fixture is 4:2:0.
+    let scale = if point.plane == SamplePlane::Y { 1 } else { 2 };
     let rect = rig
         .session
         .analysis()
         .selected_block_rect()
         .unwrap_or_else(|| unreachable!());
-    assert!((rect.x..rect.x + rect.width).contains(&COORDINATE.x));
-    assert!((rect.y..rect.y + rect.height).contains(&COORDINATE.y));
+    assert!((rect.x..rect.x + rect.width).contains(&(point.x * scale)));
+    assert!((rect.y..rect.y + rect.height).contains(&(point.y * scale)));
     let shown = rig
         .session
         .analysis()
@@ -490,11 +574,6 @@ fn analyze_owning_block(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &V
         .first_difference()
         .unwrap_or_else(|| unreachable!());
     assert_eq!(shown.digest(), expected.identity.b.digest.as_ref());
-    render(rig);
-    assert_eq!(
-        rig.window.global::<FirstDifference>().get_details().handoff,
-        "First difference · Side B, Output 3 (index 2) · Y (17, 9)"
-    );
 }
 
 /// Changes side B while Analyze shows it after a jump. Analyze finds the
@@ -514,8 +593,9 @@ fn changed_in_analyze(
     let last = changed.len() - 1;
     changed[last] ^= 1;
     ok(fs::write(av2, &changed));
-    rig.session
-        .analysis_input(studio_app::analysis::Input::ToggleBytes);
+    // Another map needs block evidence that the overlay does not hold, so
+    // the engine reads the file again.
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(2));
     rig.settle("the change that Analyze finds", ANSWER_TIMEOUT, |session| {
         session
             .analysis()
@@ -526,7 +606,9 @@ fn changed_in_analyze(
         rig.session
             .analysis()
             .shown()
-            .is_some_and(studio_app::analysis::Document::source_changed)
+            .is_some_and(studio_app::analysis::Document::source_changed),
+        "{:?}",
+        rig.phase()
     );
     assert!(rig.session.first_difference().is_none());
     assert_eq!(rig.session.investigation_snapshot().first_difference, None);
@@ -575,6 +657,36 @@ fn jump_again(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     selected_sample(rig, vector);
 }
 
+/// Jumps to Analyze while the compact Inspect layout shows another pane than
+/// the picture. The handoff selects the picture pane, so the sample is on
+/// screen.
+fn compact_handoff(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    let window = rig.window.clone_strong();
+    let native = window.window();
+    let size = native.size().to_logical(native.scale_factor());
+    let compact = slint::LogicalSize::new(460.0, 680.0);
+    analyze_owning_block(rig, inputs, vector);
+    native.set_size(compact);
+    assert!(compact_pane_selected(rig, "Picture"));
+    assert!(accessible_text(rig, "Focus").is_some());
+    let tabs = accessible_button(rig, "Inspect pane");
+    WindowInner::from_pub(native).set_focus_item(&tabs, true, FocusReason::TabNavigation);
+    rig.press(Key::RightArrow);
+    assert!(compact_pane_selected(rig, "Inspector"));
+    assert!(accessible_text(rig, "Focus").is_none());
+    send(rig, inputs, Action::Back);
+    native.set_size(size);
+
+    analyze_owning_block(rig, inputs, vector);
+    native.set_size(compact);
+    assert!(compact_pane_selected(rig, "Picture"));
+    assert!(accessible_text(rig, "Focus").is_some());
+    send(rig, inputs, Action::Back);
+    native.set_size(size);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    selected_sample(rig, vector);
+}
+
 /// Stops the block capture of a jump to Analyze before its evidence arrives.
 /// The sample stays selected, no block is selected, the stop is said in the
 /// visible and accessible status, and Back restores the Compare view.
@@ -587,23 +699,9 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
         stage: PictureBox::clamped(256, 128),
         thumb: PictureBox::clamped(64, 36),
     });
-    // The first block evidence answers the capture of the jump. The capture
-    // is still pending when the user stops it.
-    let deadline = Instant::now() + ANSWER_TIMEOUT;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
-        let evidence = matches!(route, Route::Inspect(_))
-            && matches!(&delivery, Delivery::Event(envelope)
-                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
-        if evidence {
-            rig.session.block_overlay_input(BlockOverlayInput::Stop);
-        }
-        rig.session.deliver(route, delivery, Instant::now());
-        if evidence {
-            break;
-        }
-    }
+    at_block_capture(rig, |rig| {
+        rig.session.block_overlay_input(BlockOverlayInput::Stop);
+    });
     let b = (vector.a + 1).to_string();
     rig.settle(
         "the sample without block evidence",
@@ -635,12 +733,139 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
     assert!(status.geometry().size.width > 0.0 && status.geometry().size.height > 0.0);
     assert_eq!(
         rig.window.global::<FirstDifference>().get_details().handoff,
-        "First difference · Side B, Output 3 (index 2) · Y (17, 9)"
+        HANDOFF
     );
 
     send(rig, inputs, Action::Back);
     assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     assert_eq!(rig.session.compare_pictures().saved_view(), view);
+    selected_sample(rig, vector);
+}
+
+/// Does `act` while the block capture of a jump waits: the first block
+/// evidence answers that capture, and `act` runs before it is delivered.
+fn at_block_capture(rig: &mut Rig, act: impl FnOnce(&mut Rig)) {
+    let mut act = Some(act);
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        let evidence = matches!(route, Route::Inspect(_))
+            && matches!(&delivery, Delivery::Event(envelope)
+                if matches!(envelope.body, Event::AnalysisBlocksReady { .. }));
+        if evidence && let Some(act) = act.take() {
+            act(rig);
+        }
+        rig.session.deliver(route, delivery, Instant::now());
+        if evidence {
+            return;
+        }
+    }
+}
+
+/// Opens side B of the mismatch in Analyze and runs `leave` while the block
+/// capture of the jump waits.
+fn jump_and_leave(rig: &mut Rig, inputs: &Cell<Option<Action>>, leave: fn(&mut Rig)) {
+    send(rig, inputs, Action::AnalyzeB);
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    rig.session.preview_input(PreviewInput::Resized {
+        stage: PictureBox::clamped(256, 128),
+        thumb: PictureBox::clamped(64, 36),
+    });
+    at_block_capture(rig, leave);
+}
+
+/// Waits until `output`, the output of the jump, shows again with nothing
+/// asked, and checks that no block is selected. Then goes back to Compare.
+fn no_block_back(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
+    rig.settle("the output of the jump again", ANSWER_TIMEOUT, |session| {
+        session.preview().view().state == studio_app::preview::StageState::Picture
+            && session.preview().view().position == output
+            && !session.analysis().waiting()
+    });
+    assert_eq!(rig.output(), Some(output));
+    assert_eq!(rig.session.analysis().selected_block(), None);
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+}
+
+/// Review of #383: the user leaves the output of a jump while its block
+/// capture waits. The pick goes, and a return to the output does not
+/// replay it.
+fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    jump_and_leave(rig, inputs, |rig| {
+        rig.session.filmstrip_input(FilmstripInput::Pick(1));
+    });
+    rig.settle("the other output", ANSWER_TIMEOUT, |session| {
+        session.preview().view().state == studio_app::preview::StageState::Picture
+            && !session.analysis().waiting()
+    });
+    assert_eq!(rig.output(), Some(1));
+    rig.session.filmstrip_input(FilmstripInput::Pick(2));
+    no_block_back(rig, inputs, 2);
+    selected_sample(rig, vector);
+}
+
+/// Review of #383: a timeline selection moves the output only when the
+/// answer of its locate request comes. The user leaves the output of a
+/// jump at `output` that way while its block capture waits, and comes back
+/// the same way before the picture of output 2 comes. The pick goes, and
+/// the return does not replay it.
+fn left_by_timeline(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
+    use studio_app::analysis::Input as AnalysisInput;
+    use studio_domain::timeline::TimelineTarget;
+
+    jump_and_leave(rig, inputs, |rig| {
+        rig.session
+            .analysis_input(AnalysisInput::TimelineSelect(TimelineTarget::Output {
+                index: 2,
+            }));
+    });
+    // The preview goes to output 2 before its picture comes.
+    let deadline = Instant::now() + ANSWER_TIMEOUT;
+    while rig.session.preview().view().position != 2 {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        rig.session.deliver(route, delivery, Instant::now());
+    }
+    rig.session
+        .analysis_input(AnalysisInput::TimelineSelect(TimelineTarget::Output {
+            index: output,
+        }));
+    // The picture of output 2 waits until the locate answer of the return
+    // is in, so the return comes before it.
+    let mut held = Vec::new();
+    while rig.session.preview().view().position != output {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        if matches!(route, Route::Inspect(_)) {
+            rig.session.deliver(route, delivery, Instant::now());
+        } else {
+            held.push((route, delivery));
+        }
+    }
+    for (route, delivery) in held {
+        rig.session.deliver(route, delivery, Instant::now());
+    }
+    no_block_back(rig, inputs, output);
+}
+
+/// Review of #383: a pick of the current thumbnail does not change the
+/// output. The pick of the jump stays and
+/// selects its block.
+fn kept_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
+    analyze_block_of(
+        rig,
+        inputs,
+        2,
+        COORDINATE,
+        vector.a + 1,
+        Some(|rig| {
+            rig.session.filmstrip_input(FilmstripInput::Pick(2));
+        }),
+    );
+    send(rig, inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
     selected_sample(rig, vector);
 }
 
@@ -701,6 +926,9 @@ fn save_and_reopen(
     assert!(
         matches!(&bookmark.target, Target::Mismatch { result: saved, .. } if saved.as_ref() == result)
     );
+    let verified_row = "changed.ivf \u{b7} first difference \u{b7} Output 2 \u{b7} Y (17, 9)";
+    let unverified_row = "changed.ivf \u{b7} first difference";
+    assert_eq!(rig.rows()[0].title, verified_row);
 
     assert_eq!(
         accessible_button(rig, "Go to")
@@ -714,6 +942,10 @@ fn save_and_reopen(
     release_reference(rig);
     ok(rig.open_file(&file));
     assert!(rig.session.first_difference().is_none());
+    // No scan confirms the saved locator yet. The row does not show it.
+    rig.render();
+    assert_eq!(rig.rows()[0].title, unverified_row);
+    assert!(!rig.rows()[0].usable);
     rig.settle(
         "the verified mismatch after reopening",
         ANSWER_TIMEOUT,
@@ -721,8 +953,15 @@ fn save_and_reopen(
     );
     render(rig);
     assert_eq!(&scan_result(rig, vector), result);
+    assert_eq!(rig.rows()[0].title, verified_row);
+    assert!(rig.rows()[0].usable);
+    // Go to shows the bookmark in Compare from another workspace.
+    rig.dispatch(Intent::WorkspaceRequested(Workspace::Analyze));
+    assert_eq!(rig.session.state().workspace(), Workspace::Analyze);
+    assert_eq!(rig.session.first_difference(), Some(result));
     rig.global().invoke_go(0);
     selected_sample(rig, vector);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
 
     let report = rig.session.investigation_report();
     for expected in [
@@ -769,11 +1008,115 @@ fn save_and_reopen(
     assert!(rig.session.first_difference().is_none());
     assert!(!rig.window.global::<FirstDifference>().get_can_jump());
     assert!(!rig.rows()[0].usable);
+    assert_eq!(rig.rows()[0].title, unverified_row);
     assert!(
         !rig.session
             .investigation_report()
             .contains("Verified scan compared")
     );
+}
+
+/// Makes the first changed sample of the reference equal to side B. The scan
+/// then finds the later chroma change. Select Sample shows it in Compare, and
+/// Open B in Analyze selects its block and its sample.
+fn later_chroma_event(
+    platform: &Rc<MinimalSoftwareWindow>,
+    window: &AppWindow,
+    scratch: &Scratch,
+    vector: &Vector,
+) {
+    let folder = Scratch(scratch.0.join(format!("later-difference-{}", vector.depth)));
+    ok(fs::create_dir_all(folder.0.join("data")));
+    let mut rig = Rig::open(platform, window, &folder);
+    // The layout is packed. Ten-bit samples are little-endian.
+    let width = usize::from(vector.depth.div_ceil(8));
+    let at = (2 * FRAME_SAMPLES + 9 * 64 + 17) * width;
+    let mut reference = vector.raw.to_vec();
+    assert_eq!(reference[at..at + width], vector.a.to_le_bytes()[..width]);
+    reference[at..at + width].copy_from_slice(&(vector.a + 1).to_le_bytes()[..width]);
+    open_pair(&mut rig, &folder, vector, &reference);
+    let inputs = bind_actions(window);
+    send(&mut rig, &inputs, Action::Start);
+    rig.settle("the later first difference", ANSWER_TIMEOUT, |session| {
+        session.first_difference().is_some()
+    });
+    let (a, b) = (vector.later_a, vector.later_a + 1);
+    assert_eq!(
+        rig.session.first_difference().map(|result| result.outcome),
+        Some(ScanOutcome::FirstMismatch {
+            sample: Mismatch {
+                output_a: 3,
+                output_b: 3,
+                point: LATER_COORDINATE,
+                a,
+                b,
+                delta: 1
+            }
+        })
+    );
+
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Zoom(2));
+    rig.session
+        .compare_pictures_input(ComparePictureInput::Seek(0));
+    assert_ne!(rig.session.compare_position(), Some(LATER_POSITION));
+    send(&mut rig, &inputs, Action::Select);
+    let depth = vector.depth;
+    let lines = format!(
+        "U chroma (5, 4)\nA = {a} ({depth} bits), output 3\nB = {b} ({depth} bits), output 3\nA − B = -1"
+    );
+    rig.settle(
+        "the exact values of the later Compare sample",
+        ANSWER_TIMEOUT,
+        |session| {
+            session.compare_position() == Some(LATER_POSITION)
+                && studio_app::compare::pictures::view(session.compare_pictures()).sample_copy
+                    == lines
+        },
+    );
+    assert_eq!(
+        rig.session.compare_pictures().saved_view().surface,
+        PictureSurface::U
+    );
+    render(&rig);
+    let ui = rig.window.global::<FirstDifference>();
+    assert_eq!(ui.get_details().location, "U (5, 4)");
+    assert_eq!(
+        ui.get_details().outputs,
+        "A output 3, B output 3 (zero-based)"
+    );
+    let pictures = rig.window.global::<ComparePictures>();
+    assert_eq!(pictures.get_row(), 3);
+    assert_eq!(
+        (
+            pictures.get_sample_x().as_str(),
+            pictures.get_sample_y().as_str()
+        ),
+        ("5", "4")
+    );
+    assert_eq!(pictures.get_sample_copy(), lines);
+
+    left_by_timeline(&mut rig, &inputs, 3);
+    // Review of #383: End on the last output does not change the output,
+    // so the pick of the jump stays and selects its block.
+    analyze_block_of(
+        &mut rig,
+        &inputs,
+        3,
+        LATER_COORDINATE,
+        b,
+        Some(|rig| {
+            rig.session.preview_input(PreviewInput::End);
+        }),
+    );
+    render(&rig);
+    assert_eq!(
+        rig.window.global::<FirstDifference>().get_details().handoff,
+        "First difference · Side B, Output 4 (index 3) · U (5, 4)"
+    );
+    send(&mut rig, &inputs, Action::Back);
+    assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+    assert_eq!(rig.session.compare_position(), Some(LATER_POSITION));
 }
 
 pub(super) fn exercise(
@@ -802,7 +1145,7 @@ pub(super) fn exercise(
             if vector.depth == 8 { 960 } else { 1920 }
         );
 
-        let raw = open_pair(&mut rig, &folder, &vector);
+        let raw = open_pair(&mut rig, &folder, &vector, vector.raw);
         let action = bind_actions(window);
         if vector.depth == 8 {
             send(&mut rig, &action, Action::Start);
@@ -826,9 +1169,12 @@ pub(super) fn exercise(
         render(&rig);
         let result = scan_result(&rig, &vector);
         stopped_block_capture(&mut rig, &action, &vector);
+        left_block_capture(&mut rig, &action, &vector);
+        kept_block_capture(&mut rig, &action, &vector);
         // The jump after the stopped capture, then a second jump after Back.
         navigate(&mut rig, &action, &vector);
         jump_again(&mut rig, &action, &vector);
+        compact_handoff(&mut rig, &action, &vector);
         changed_in_analyze(
             &mut rig,
             &action,
@@ -838,5 +1184,7 @@ pub(super) fn exercise(
         );
         save_and_reopen(&mut rig, &folder, &raw, &result, &vector);
         rig.press(Key::Escape);
+        drop(rig);
+        later_chroma_event(platform, window, scratch, &vector);
     }
 }

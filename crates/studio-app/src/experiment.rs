@@ -698,6 +698,8 @@ pub struct Lab {
     pub(crate) source_changed: bool,
     /// The number of the last check of the source identity.
     pub(crate) source_check: u64,
+    /// The tick of the record of changed files at the start of that check.
+    pub(crate) source_started: u64,
     /// The output folder of the preview and the answer of the last check
     /// of its free space. The answer is `None` while the check runs.
     pub(crate) space: Option<(PathBuf, Option<Result<u64, String>>)>,

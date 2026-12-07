@@ -368,6 +368,9 @@ pub struct Analysis {
     next_request: u64,
     /// Requests not answered: request id to engine document id and purpose.
     pending: HashMap<u64, (u64, Asked)>,
+    /// Requests that Studio stopped and the engine did not answer yet:
+    /// request id to engine document id.
+    stopped: HashMap<u64, u64>,
     cache_clear: Option<u64>,
     timeline_picture: Option<(u64, Option<u64>)>,
     layout: Layout,
@@ -541,6 +544,7 @@ impl Analysis {
     /// was asked of it has nobody to answer.
     pub fn engine_released(&mut self) {
         self.pending.clear();
+        self.stopped.clear();
     }
 
     /// Whether the shown document can be read again: its read was cancelled
@@ -1221,6 +1225,34 @@ impl Analysis {
         self.documents.iter().position(|d| d.id == document)
     }
 
+    /// Stops waiting for `request`. Its answer is ignored, except a source
+    /// change: see [`Self::stopped_reply`].
+    fn stop_request(&mut self, request: u64) -> Option<(u64, Asked)> {
+        let stopped = self.pending.remove(&request)?;
+        self.stopped.insert(request, stopped.0);
+        Some(stopped)
+    }
+
+    /// The answer to a request that Studio stopped. The engine closes a
+    /// document when it finds that its source changed, also for a stopped
+    /// request, so that answer still fails the document as changed.
+    fn stopped_reply(&mut self, request_id: u64, event: &Event) {
+        let Some(document) = self.stopped.remove(&request_id) else {
+            return;
+        };
+        if let Event::AnalysisFailed {
+            document: answered,
+            code: code @ AnalysisFailure::SourceChanged,
+            message,
+        } = event
+            && *answered == document
+            && let Some(at) = self.index_of(document)
+        {
+            self.dirty = true;
+            fail_or_notice(&mut self.documents[at], Some(*code), message);
+        }
+    }
+
     /// An answer from the inspect process.
     pub fn event(&mut self, request_id: u64, event: Event) -> Vec<Effect> {
         let mut out = Vec::new();
@@ -1229,6 +1261,7 @@ impl Analysis {
             return out;
         }
         let Some(&(document, asked)) = self.pending.get(&request_id) else {
+            self.stopped_reply(request_id, &event);
             return out;
         };
         if reply_document(&event).is_some_and(|d| d != document) {
@@ -1706,6 +1739,7 @@ impl Analysis {
     /// Every document in the engine fails with `message`.
     fn end_reads(&mut self, message: &str, by: ReadEnd) {
         self.pending.clear();
+        self.stopped.clear();
         self.overlay.end();
         if self.cache_clear.take().is_some() {
             self.notice = Some(format!("Studio could not clear the index cache. {message}"));
@@ -2151,6 +2185,9 @@ fn fail_or_notice(doc: &mut Document, code: Option<AnalysisFailure>, message: &s
                 ReadEnd::SourceChanged,
             );
         }
+        // The engine closed the changed document, so it does not know the
+        // requests that came after. The document already failed as changed.
+        Some(AnalysisFailure::UnknownDocument) if doc.changed_on_disk => {}
         Some(AnalysisFailure::UnknownDocument) => doc.fail(
             "The engine no longer has this document open. Reopen it to read it again.".to_owned(),
             ReadEnd::Failure,
