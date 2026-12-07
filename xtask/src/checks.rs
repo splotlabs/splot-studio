@@ -458,6 +458,12 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
         "row-hover",
         "zebra",
     ];
+    const TINTED_SURFACES: &[&str] = &[
+        "accent-subtle",
+        "warning-subtle",
+        "error-subtle",
+        "success-subtle",
+    ];
     const ACCENT_SURFACES: &[&str] =
         &["background", "chrome", "surface", "raised", "accent-subtle"];
     const STATUS_GROUPS: &[(&str, &str)] = &[
@@ -493,6 +499,9 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
                 check_pair(fg, bg, 4.5);
             }
         }
+        for bg in TINTED_SURFACES {
+            check_pair("text", bg, 4.5);
+        }
         check_pair("on-accent", "accent", 4.5);
         check_pair("on-accent", "accent-hover", 4.5);
         for fg in ["accent", "accent-hover"] {
@@ -509,7 +518,7 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
                 check_pair(status, bg, 4.5);
             }
         }
-        for bg in UI_SURFACES {
+        for bg in UI_SURFACES.iter().chain(TINTED_SURFACES.iter()) {
             check_pair("focus-ring", bg, 3.0);
         }
         check_derived_contrast(mode, &color, errors);

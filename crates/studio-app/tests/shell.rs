@@ -26,14 +26,19 @@ use slint::{
     ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedString,
 };
+use studio_app::activity::Input as JobInput;
 use studio_app::analysis::Analysis;
 use studio_app::recovery::{Disk, Kind};
+use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, WorkspaceView};
 use studio_domain::job::{
-    ChromaLayout, Omissions, Rational, SourceColor, SourceFacts, SourceFingerprint, SourceReader,
+    ChromaLayout, FailureCode, Omissions, Progress, Rational, SourceColor, SourceFacts,
+    SourceFingerprint, SourceReader, Stage,
 };
+use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
+use studio_domain::settings::OutputKind;
 
 struct Headless(Rc<MinimalSoftwareWindow>, Arc<AtomicUsize>);
 
@@ -126,18 +131,55 @@ fn eight_files() -> AppState {
 }
 
 const SIZE: (u32, u32) = (900, 680);
-// Light colours: the focus ring and the selected row.
+// Light and Dark focus rings, and Light selected row.
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const DARK_RING: Rgb8Pixel = Rgb8Pixel::new(0x5E, 0xE7, 0xFF);
 const SELECTED_ROW: Rgb8Pixel = Rgb8Pixel::new(0xE9, 0xE4, 0xFB);
+
+/// Renders the window into a fresh buffer of `(width, height)`.
+fn pixels_sized(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    width: u32,
+    height: u32,
+) -> Vec<Rgb8Pixel> {
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (width * height) as usize];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    buffer
+}
 
 /// Renders the window into a fresh buffer.
 fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
-    window.window().request_redraw();
-    let mut buffer = vec![Rgb8Pixel::default(); (SIZE.0 * SIZE.1) as usize];
-    platform.draw_if_needed(|renderer| {
-        renderer.render(&mut buffer, SIZE.0 as usize);
-    });
-    buffer
+    pixels_sized(platform, window, SIZE.0, SIZE.1)
+}
+
+/// The box (left, top, right, bottom) of the pixels of `color` in a frame of `width`,
+/// or `None` when no pixel has `color`.
+fn try_spot_in(
+    frame: &[Rgb8Pixel],
+    width: usize,
+    color: Rgb8Pixel,
+) -> Option<(usize, usize, usize, usize)> {
+    let spots: Vec<(usize, usize)> = frame
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == color)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    let left = spots.iter().map(|s| s.0).min()?;
+    let top = spots.iter().map(|s| s.1).min()?;
+    let right = spots.iter().map(|s| s.0).max()?;
+    let bottom = spots.iter().map(|s| s.1).max()?;
+    Some((left, top, right, bottom))
+}
+
+/// The box (left, top, right, bottom) of the pixels of `color` in a frame of `width`.
+fn spot_in(frame: &[Rgb8Pixel], width: usize, color: Rgb8Pixel) -> (usize, usize, usize, usize) {
+    try_spot_in(frame, width, color)
+        .unwrap_or_else(|| unreachable!("no pixel has the colour {color:?}"))
 }
 
 /// The box (left, top, right, bottom) of the pixels of `color`.
@@ -146,21 +188,8 @@ fn spot(
     window: &AppWindow,
     color: Rgb8Pixel,
 ) -> (usize, usize, usize, usize) {
-    let width = SIZE.0 as usize;
-    let spots: Vec<(usize, usize)> = pixels(platform, window)
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| **p == color)
-        .map(|(at, _)| (at % width, at / width))
-        .collect();
-    let left = spots.iter().map(|s| s.0).min();
-    let top = spots.iter().map(|s| s.1).min();
-    let right = spots.iter().map(|s| s.0).max();
-    let bottom = spots.iter().map(|s| s.1).max();
-    match (left, top, right, bottom) {
-        (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
-        _ => unreachable!("no pixel has the colour {color:?}"),
-    }
+    let frame = pixels(platform, window);
+    spot_in(&frame, SIZE.0 as usize, color)
 }
 
 /// Runs the animations of the window, a smooth scroll among them, to their
@@ -308,14 +337,417 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
 
     update_controls_use_the_keyboard(&window);
+    transients_dismiss_on_escape_and_restore_invoker(&platform, &window);
+    disabled_convert_cannot_invoke(&window);
+    live_progress_keeps_focus_and_dark_contrast(&platform, &window);
+    compact_long_path_and_nondefault_dpi(&platform, &window);
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
-    assert!(
-        studio_app::NoticeWindow::new().is_ok(),
-        "NoticeWindow with embedded icon did not build"
-    );
+    notice_window_accepts_escape_return_and_space();
     closing_studio_requests_event_loop_exit(&exit_requests);
+}
+
+fn notice_window_accepts_escape_return_and_space() {
+    let notice = studio_app::NoticeWindow::new()
+        .unwrap_or_else(|e| unreachable!("NoticeWindow with embedded icon did not build: {e}"));
+    notice.set_heading(studio_app::ALREADY_OPEN.0.into());
+    notice.set_message(studio_app::ALREADY_OPEN.1.into());
+    let quits = Rc::new(Cell::new(0_usize));
+    notice.on_quit_requested({
+        let quits = quits.clone();
+        move || quits.set(quits.get() + 1)
+    });
+    notice.show().unwrap_or_else(|e| unreachable!("{e}"));
+    for key in [
+        Key::Escape.into(),
+        Key::Return.into(),
+        SharedString::from(" "),
+    ] {
+        notice
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        notice
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    }
+    assert_eq!(
+        quits.get(),
+        3,
+        "NoticeWindow must dismiss on Escape, Return, and Space"
+    );
+}
+
+fn transients_dismiss_on_escape_and_restore_invoker(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let mut state = AppState::default();
+    let now = Instant::now();
+    state.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: Some(MediaTool {
+                version: "8.0".into(),
+                origin: MediaToolOrigin::System,
+            }),
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    studio_app::render(window, &state, now);
+    // Move keyboard focus onto the chrome bar: Investigation toolbar button.
+    let mut inv_box = None;
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        let frame = pixels(platform, window);
+        if let Some(box_pos) = try_spot_in(&frame, SIZE.0 as usize, RING)
+            && box_pos.1 < 46
+            && box_pos.0 > 450
+        {
+            inv_box = Some(box_pos);
+            break;
+        }
+    }
+    let inv_box = inv_box
+        .unwrap_or_else(|| unreachable!("expected keyboard focus on Investigation toolbar button"));
+    let before_inv = pixels(platform, window);
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) != before_inv,
+        "Return on Investigation did not open the popup"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_inv,
+        "Escape on Investigation did not dismiss popup and restore focus ring"
+    );
+    assert_eq!(
+        spot(platform, window, RING),
+        inv_box,
+        "Escape did not restore focus to Investigation invoker"
+    );
+
+    // Tab advances directly from Investigation to Jobs; Space opens Jobs and Escape restores Jobs.
+    press(window, Key::Tab);
+    let jobs_box = spot(platform, window, RING);
+    assert!(
+        jobs_box.0 > inv_box.0 && jobs_box.1 < 46,
+        "Tab after Investigation should land on Jobs: inv={inv_box:?} jobs={jobs_box:?}"
+    );
+    let before_jobs = pixels(platform, window);
+    press(window, " ");
+    assert!(
+        pixels(platform, window) != before_jobs,
+        "Space on Jobs did not open the Jobs popup"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_jobs,
+        "Escape on Jobs did not dismiss popup and restore focus ring"
+    );
+    assert_eq!(
+        spot(platform, window, RING),
+        jobs_box,
+        "Escape did not restore focus to Jobs invoker"
+    );
+
+    // About popup opens with Close focused and dismisses cleanly on Escape and Return.
+    let before_about = pixels(platform, window);
+    window.invoke_show_about();
+    assert!(
+        pixels(platform, window) != before_about,
+        "About popup did not open"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_about,
+        "Escape did not dismiss About popup"
+    );
+    window.invoke_show_about();
+    assert!(
+        pixels(platform, window) != before_about,
+        "About popup did not re-open"
+    );
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) == before_about,
+        "Return on About's initial Close focus did not dismiss About popup"
+    );
+}
+
+fn srgb_luminance(px: Rgb8Pixel) -> f64 {
+    let lin = |c: u8| {
+        let v = f64::from(c) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(px.r) + 0.7152 * lin(px.g) + 0.0722 * lin(px.b)
+}
+
+fn contrast_ratio(a: Rgb8Pixel, b: Rgb8Pixel) -> f64 {
+    let l1 = srgb_luminance(a);
+    let l2 = srgb_luminance(b);
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+fn disabled_convert_cannot_invoke(window: &AppWindow) {
+    let now = Instant::now();
+    let mut refused = AppState::default();
+    refused.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: None,
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    let effects = refused.apply(
+        Intent::FilesOpened(vec![PathBuf::from("/media/hdr.mov")]),
+        now,
+    );
+    if let Some(Effect::Probe { request }) = effects
+        .effects
+        .into_iter()
+        .find(|e| matches!(e, Effect::Probe { .. }))
+    {
+        refused.apply(
+            Intent::ProbeAnswered {
+                id: request.id,
+                result: Err(ProbeFailure {
+                    code: Some(FailureCode::UnsupportedSource),
+                    message: "The video is HDR (PQ transfer). Only SDR video is encoded.".into(),
+                }),
+            },
+            now,
+        );
+    }
+    let encode_clicks = Rc::new(Cell::new(0_usize));
+    window.on_encode_requested({
+        let encode_clicks = encode_clicks.clone();
+        move || encode_clicks.set(encode_clicks.get() + 1)
+    });
+    studio_app::render(window, &refused, now);
+    assert!(
+        !window.get_can_encode(),
+        "unsupported HDR source must keep Convert disabled"
+    );
+    for _ in 0..10 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        press(window, " ");
+        press(window, Key::Escape);
+    }
+    assert_eq!(
+        encode_clicks.get(),
+        0,
+        "disabled Convert button must never invoke encode_requested"
+    );
+}
+
+fn start_first_encode_job(now: Instant) -> (AppState, u64) {
+    let mut running = eight_files();
+    running.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: None,
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    let mut start_effects = running.apply(Intent::ConvertRequested, now).effects;
+    while let Some(idx) = start_effects
+        .iter()
+        .position(|e| matches!(e, Effect::CheckDestinations { .. }))
+    {
+        if let Effect::CheckDestinations { id, check } = start_effects.remove(idx) {
+            start_effects.extend(
+                running
+                    .apply(
+                        Intent::DestinationsChecked {
+                            id,
+                            result: Ok(check.run(&NoFiles)),
+                        },
+                        now,
+                    )
+                    .effects,
+            );
+        }
+    }
+    let job_id = start_effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Start { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("convert did not start a job"));
+    running.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Stage {
+                stage: Stage::Encoding,
+            }),
+        },
+        now,
+    );
+    (running, job_id)
+}
+
+fn live_progress_keeps_focus_and_dark_contrast(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    // Live progress updates must never steal focus from another interactive control.
+    let (mut running, job_id) = start_first_encode_job(now);
+    studio_app::render(window, &running, now);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&running, &Analysis::new()));
+
+    // Focus a toolbar ActionButton while an encode is running, then stream live progress updates.
+    let mut focused_before = None;
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        let frame = pixels(platform, window);
+        if let Some(ring) = try_spot_in(&frame, SIZE.0 as usize, RING)
+            && ring.1 < 46
+            && ring.0 > 450
+        {
+            focused_before = Some(ring);
+            break;
+        }
+    }
+    let focused_before = focused_before
+        .unwrap_or_else(|| unreachable!("expected keyboard focus on a chrome toolbar control"));
+    for encoded in [2_u64, 4, 6, 8] {
+        running.apply(
+            Intent::Job {
+                id: job_id,
+                input: JobInput::Event(Event::Progress {
+                    progress: Progress {
+                        frames_read: encoded + 1,
+                        frames_encoded: encoded,
+                        bytes_written: encoded * 120_000,
+                        frames_coded_milli: encoded * 1000,
+                    },
+                }),
+            },
+            now,
+        );
+        studio_app::render(window, &running, now);
+        studio_app::render_jobs(window, &studio_app::jobs::list(&running, &Analysis::new()));
+    }
+    assert_eq!(
+        spot(platform, window, RING),
+        focused_before,
+        "live progress updates must not steal keyboard focus"
+    );
+
+    // Dark appearance focus ring renders cleanly with >= 3.0:1 contrast against Dark chrome.
+    // Check pixels in the focused button's bounding box (Dark Wordmark's gradient also starts at #5EE7FF on the left).
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Dark);
+    let dark_frame = pixels(platform, window);
+    let dark_ring_in_box = (focused_before.1..=focused_before.3)
+        .flat_map(|y| (focused_before.0..=focused_before.2).map(move |x| (x, y)))
+        .filter(|&(x, y)| dark_frame[y * SIZE.0 as usize + x] == DARK_RING)
+        .count();
+    assert!(
+        dark_ring_in_box >= 100,
+        "Dark focus ring should render around the exact same focused control, found {dark_ring_in_box} pixels"
+    );
+    let dark_chrome = Rgb8Pixel::new(0x13, 0x15, 0x1C);
+    assert!(
+        contrast_ratio(DARK_RING, dark_chrome) >= 3.0,
+        "Dark focus ring contrast must be >= 3.0:1"
+    );
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+}
+
+fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    let now = Instant::now();
+    let long_path = PathBuf::from(
+        "/home/user/Videos/2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m",
+    );
+    let mut state = AppState::default();
+    let mut effects = state
+        .apply(Intent::FilesOpened(vec![long_path]), now)
+        .effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(facts()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
+    }
+    studio_app::render(window, &state, now);
+
+    // Compact minimum logical dimensions (460x540) at non-default 1.5x DPI -> 690x810 physical.
+    let (phys_w, phys_h) = (690_u32, 810_u32);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    window.window().set_size(PhysicalSize::new(phys_w, phys_h));
+
+    for (scheme, ring_color) in [
+        (slint::language::ColorScheme::Light, RING),
+        (slint::language::ColorScheme::Dark, DARK_RING),
+    ] {
+        window
+            .global::<studio_app::Palette>()
+            .set_color_scheme(scheme);
+        let mut visible_rings = 0_usize;
+        for _ in 0..12 {
+            press(window, Key::Tab);
+            let frame = pixels_sized(platform, window, phys_w, phys_h);
+            if let Some((left, top, right, bottom)) =
+                try_spot_in(&frame, phys_w as usize, ring_color)
+            {
+                assert!(
+                    right < phys_w as usize
+                        && bottom < phys_h as usize
+                        && left < right
+                        && top < bottom,
+                    "focus ring clipped outside compact 1.5x viewport: ({left}, {top})..=({right}, {bottom})"
+                );
+                visible_rings += 1;
+            }
+        }
+        assert!(
+            visible_rings >= 4,
+            "expected at least 4 reachable FocusRing controls at compact 460x540 1.5x DPI ({scheme:?}), saw {visible_rings}"
+        );
+    }
+
+    // Restore default scale, size, and Light appearance.
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }
 
 fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {

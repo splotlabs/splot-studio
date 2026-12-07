@@ -810,6 +810,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     stages::inspect(&mut rig, &scratch, &clipboard);
     workbench::inspect(&mut rig, &scratch);
     press_focus_keeps_analyze_scrolls(&mut rig);
+    compact_hidpi_and_focus_viewer_escape(&mut rig);
 
     let stable_size = rig.window.window().size();
     for tab in 0..8 {
@@ -1679,4 +1680,72 @@ fn click_cut_evidence_list(rig: &mut Rig) {
             && sent.contains(&Input::EvidenceMove(studio_app::analysis::Step::Down)),
         "expected EvidencePick(3) and EvidenceMove::Down, got {sent:?}"
     );
+}
+
+/// Focus Viewer exits cleanly on Escape without closing the inspected stream,
+/// and compact 460x540 dimensions at 1.25x DPI keep keyboard focus visible.
+fn compact_hidpi_and_focus_viewer_escape(rig: &mut Rig) {
+    rig.session.analysis_input(Input::ChooseTask(0));
+    rig.idle("return to Inspect task");
+    rig.session.analysis_input(Input::SetFocusViewer(true));
+    rig.idle("enter Focus Viewer");
+    assert!(
+        rig.global().get_focus_viewer(),
+        "Focus Viewer did not activate"
+    );
+    // Focus a control inside ViewerPane and confirm Escape exits Focus Viewer.
+    for _ in 0..20 {
+        rig.press(Key::Tab);
+        rig.press(Key::Escape);
+        rig.idle("try Escape inside ViewerPane");
+        if !rig.global().get_focus_viewer() {
+            break;
+        }
+    }
+    assert!(
+        !rig.global().get_focus_viewer(),
+        "Escape did not exit Focus Viewer"
+    );
+    assert_eq!(
+        rig.global().get_state(),
+        AnalysisState::Open,
+        "Escape from Focus Viewer must keep the inspected document open"
+    );
+
+    let (phys_w, phys_h) = (575_u32, 675_u32);
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.25 });
+    rig.window
+        .window()
+        .set_size(PhysicalSize::new(phys_w, phys_h));
+    rig.press(Key::Tab);
+    rig.window.window().request_redraw();
+    let mut buf = vec![Rgb8Pixel::default(); (phys_w * phys_h) as usize];
+    rig.platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buf, phys_w as usize);
+    });
+    let ring_pixels: Vec<(usize, usize)> = buf
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| (p.r, p.g, p.b) == RING)
+        .map(|(i, _)| (i % phys_w as usize, i / phys_w as usize))
+        .collect();
+    assert!(
+        !ring_pixels.is_empty(),
+        "expected visible focus ring at compact 460x540 1.25x DPI in Analyze"
+    );
+    assert!(
+        ring_pixels
+            .iter()
+            .all(|&(x, y)| x < phys_w as usize && y < phys_h as usize),
+        "Analyze focus ring clipped outside compact 1.25x DPI viewport"
+    );
+
+    rig.window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    rig.window
+        .window()
+        .set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }
