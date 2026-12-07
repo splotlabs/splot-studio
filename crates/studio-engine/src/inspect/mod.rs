@@ -46,7 +46,7 @@ use studio_domain::analysis::{
 use studio_domain::blocks::{BlockEvidence, BlockQuery};
 use studio_domain::compare::DescribeInput;
 use studio_domain::identity::IdentityKind;
-use studio_domain::job::WirePath;
+use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
@@ -62,9 +62,9 @@ use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, Validatio
 
 use self::document::{Document, OpeningDocument, Refusal};
 use crate::job::{JOB_STACK_BYTES, Stop};
-use crate::output;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
+use crate::{output, source};
 
 /// Documents open at once; another open is refused until one is closed.
 pub const MAX_DOCUMENTS: usize = 4;
@@ -639,15 +639,40 @@ impl<W: Write> Shared<W> {
     }
 }
 
-fn failed(document: u64, refusal: Refusal) -> Event {
+/// The failure of a request on `document`. `file` is the canonical path
+/// of the file that an open read, as [`source::resolve`] gives it, and
+/// `None` for every other request. Another file than the expected file is
+/// also at that path.
+fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     match refusal.found {
-        Some(found) => Event::AnalysisChanged { document, found },
+        Some(found) => Event::AnalysisChanged {
+            document,
+            found,
+            file,
+        },
         None => Event::AnalysisFailed {
             document,
             code: refusal.code,
             message: refusal.message,
+            file,
         },
     }
+}
+
+/// The refusal of an open whose path names another file at its end. `now`
+/// is the key of the file at the path then. That file is not the file that
+/// the open read, so the answer is [`Event::AnalysisChanged`] with it: it is
+/// no change of the bytes of a file. The fingerprint is read through `now`,
+/// not through the path, so both describe one file even if the path moves
+/// again. A path that names no file is a change.
+fn retargeted(now: Option<&WirePath>) -> Refusal {
+    let mut refusal = Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED);
+    refusal.found = now
+        .and_then(|key| key.to_path_buf().ok())
+        .and_then(|path| std::fs::metadata(path).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| SourceFingerprint::of(&metadata));
+    refusal
 }
 
 fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
@@ -1016,6 +1041,7 @@ fn queue_open<W: Write>(
             failed(
                 document,
                 Refusal::new(AnalysisFailure::InvalidRequest, message),
+                None,
             ),
         );
         return;
@@ -1058,6 +1084,7 @@ fn queue_evidence<W: Write>(
                     AnalysisFailure::InvalidRequest,
                     "This request ID is already pending.",
                 ),
+                None,
             ),
         );
     } else if requests
@@ -1079,6 +1106,7 @@ fn busy<W: Write>(shared: &Shared<W>, id: u64, document: u64) {
         failed(
             document,
             Refusal::new(AnalysisFailure::LimitReached, message),
+            None,
         ),
     );
 }
@@ -1091,6 +1119,10 @@ struct Scan {
     request: u64,
     document: u64,
     reported: Instant,
+    /// The path that the app asked to open.
+    asked: WirePath,
+    /// The canonical path of the file that the open reads.
+    file: Option<WirePath>,
 }
 
 fn work<'scope, W: Write + Send>(
@@ -1236,7 +1268,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     );
                     Event::AnalysisClosed { document }
                 } else {
-                    failed(document, unknown_document(document))
+                    failed(document, unknown_document(document), None)
                 }
             }
             Request::Inspect(query) => {
@@ -1261,6 +1293,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
     ) {
         let shared = self.shared;
         let cancelled = move || shared.cancelled(Pending::Open(document));
+        let asked = source.clone();
+        let mut source = source.clone();
+        let file = source::resolve(&mut source);
+        let source = &source;
         let opened = if cancelled() {
             Err(cancelled_open())
         } else if self.documents.len() >= MAX_DOCUMENTS {
@@ -1270,23 +1306,46 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         } else {
             Document::open_complete(source, expected, cancelled)
         };
+        let (opened, file) = match opened {
+            // A progressive open checks the path at the end of its scan.
+            Ok(doc) if doc.summary().outcome == ScanOutcome::Scanning => (Ok(doc), file),
+            Err(error) if error.code == AnalysisFailure::Cancelled => (Err(error), file),
+            // A whole read or a failure ends here: the path must still name
+            // its file.
+            opened => match source::still_names(&asked, file.as_ref()) {
+                Ok(()) => (opened, file),
+                Err(now) => (Err(retargeted(now.as_ref())), now),
+            },
+        };
         let answer = match opened {
             Ok(doc) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
                 self.documents.push((document, doc));
                 if summary.outcome == ScanOutcome::Scanning {
-                    self.shared
-                        .send(id, Event::AnalysisOpenProgress { document, summary });
+                    self.shared.send(
+                        id,
+                        Event::AnalysisOpenProgress {
+                            document,
+                            summary,
+                            file: file.clone(),
+                        },
+                    );
                     self.scans.push_back(Scan {
                         request: id,
                         document,
                         reported: Instant::now(),
+                        asked,
+                        file,
                     });
                     return;
                 }
-                Event::AnalysisOpened { document, summary }
+                Event::AnalysisOpened {
+                    document,
+                    summary,
+                    file,
+                }
             }
-            Err(error) => failed(document, error),
+            Err(error) => failed(document, error, file),
         };
         settle_open(self.shared, id, document, answer);
     }
@@ -1295,12 +1354,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let Scan {
             request, document, ..
         } = scan;
+        let file = scan.file.clone();
         let Some(at) = self.document_index(document) else {
             settle_open(
                 self.shared,
                 request,
                 document,
-                failed(document, unknown_document(document)),
+                failed(document, unknown_document(document), file),
             );
             return;
         };
@@ -1308,12 +1368,23 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let doc = &mut self.documents[at].1;
         match doc.advance() {
             Ok(true) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
+                // The read ends here: the path must still name its file.
+                if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
+                    let refusal = retargeted(now.as_ref());
+                    self.remove_document(at, document, &refusal);
+                    settle_open(shared, request, document, failed(document, refusal, now));
+                    return;
+                }
                 settle_open(
                     shared,
                     request,
                     document,
-                    Event::AnalysisOpened { document, summary },
+                    Event::AnalysisOpened {
+                        document,
+                        summary,
+                        file,
+                    },
                 );
             }
             Ok(false) => {
@@ -1322,7 +1393,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                         request,
                         Event::AnalysisOpenProgress {
                             document,
-                            summary: doc.summary().clone(),
+                            summary: Box::new(doc.summary().clone()),
+                            file,
                         },
                     );
                     scan.reported = Instant::now();
@@ -1330,8 +1402,15 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.scans.push_back(scan);
             }
             Err(error) => {
+                // A failure can be about a file that the path no longer names.
+                let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
+                    Err(now) if error.code != AnalysisFailure::Cancelled => {
+                        (retargeted(now.as_ref()), now)
+                    }
+                    _ => (error, file),
+                };
                 self.remove_document(at, document, &error);
-                settle_open(shared, request, document, failed(document, error));
+                settle_open(shared, request, document, failed(document, error, file));
             }
         }
     }
@@ -1421,7 +1500,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         {
             self.remove_document(at, document, &error);
         }
-        failed(document, error)
+        failed(document, error, None)
     }
 
     fn remove_document(&mut self, at: usize, document: u64, reason: &Refusal) {
@@ -1621,7 +1700,7 @@ fn abandon_scan<W: Write>(
             shared,
             scan.request,
             document,
-            failed(document, Refusal::new(code, message)),
+            failed(document, Refusal::new(code, message), scan.file),
         );
     }
 }
@@ -1633,6 +1712,46 @@ mod cancellation_tests;
 mod tests {
     use super::{Command, Ledger, Pending, Request, Shared, route};
     use std::sync::mpsc;
+
+    /// #387: an open whose path names another file at its end answers that
+    /// the file at the path is not the file that it read, and names that
+    /// file. That is no change of the bytes of a file. A path that names no
+    /// file is a change.
+    #[test]
+    fn an_open_of_a_moved_path_names_the_file_at_the_path() -> std::io::Result<()> {
+        use studio_domain::analysis::AnalysisFailure;
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::protocol::Event;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("b.ivf");
+        std::fs::write(&path, b"bytes")?;
+        // The fingerprint is read through the key, not through the path.
+        let now = Some(WirePath::from_path(&path));
+        let answer = super::failed(1, super::retargeted(now.as_ref()), now.clone());
+        assert_eq!(
+            answer,
+            Event::AnalysisChanged {
+                document: 1,
+                found: SourceFingerprint::of(&std::fs::metadata(&path)?),
+                file: now,
+            }
+        );
+        std::fs::remove_file(&path)?;
+        let answer = super::failed(1, super::retargeted(None), None);
+        assert!(
+            matches!(
+                answer,
+                Event::AnalysisFailed {
+                    code: AnalysisFailure::SourceChanged,
+                    file: None,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        Ok(())
+    }
 
     /// Queues `document` as the reader does when the queue takes it.
     fn queued(ledger: &mut Ledger, document: u64) -> bool {

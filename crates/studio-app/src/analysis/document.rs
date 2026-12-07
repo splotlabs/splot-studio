@@ -11,7 +11,7 @@ pub use studio_domain::analysis::same_file;
 use studio_domain::analysis::{
     DocumentSummary, Element, ExpectedFile, Row, RowFilter, SourceDigest, Span,
 };
-use studio_domain::job::{PublishedFile, SourceFingerprint};
+use studio_domain::job::{PublishedFile, SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, PictureSurface};
 use studio_domain::timeline::TimelineSelection;
@@ -324,6 +324,9 @@ pub struct Document {
     pub(super) found: Option<SourceDigest>,
     /// The engine found that the file changed during or after its last read.
     pub(super) changed_on_disk: bool,
+    /// The canonical path of the file that the last open of the engine
+    /// read. Every fact of the read is about this file.
+    pub(super) file: Option<WirePath>,
 }
 
 impl Document {
@@ -374,6 +377,7 @@ impl Document {
             shown_picture: None,
             found: None,
             changed_on_disk: false,
+            file: None,
         }
     }
 
@@ -563,6 +567,13 @@ impl Document {
     #[must_use]
     pub const fn found_digest(&self) -> Option<&SourceDigest> {
         self.found.as_ref()
+    }
+
+    /// The canonical path of the file that the last open of the engine
+    /// read.
+    #[must_use]
+    pub const fn file(&self) -> Option<&WirePath> {
+        self.file.as_ref()
     }
 
     /// Whether the engine found that the file changed during or after its

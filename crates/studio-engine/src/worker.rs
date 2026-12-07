@@ -330,13 +330,31 @@ struct Resolution {
     count: u32,
 }
 
+/// Probes the file that `source` names now. The facts name that file.
 fn probe(source: &studio_domain::job::WirePath, video_stream: Option<u32>) -> Event {
-    match source.to_path_buf() {
-        Ok(path) => match source::probe(&path, video_stream) {
-            Ok(facts) => Event::Probed { facts },
-            Err(stop) => failed(stop),
+    let asked = source;
+    let mut source = source.clone();
+    let file = source::resolve(&mut source);
+    let probed = source
+        .to_path_buf()
+        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))
+        .and_then(|path| source::probe(&path, video_stream));
+    // The end of the probe: a result or a failure of another file than the
+    // file that the path names now names that file. A failure names the file
+    // that the probe resolved, or none when it resolved nothing.
+    match (probed, source::still_names(asked, file.as_ref())) {
+        (_, Err(now)) => Event::Failed {
+            failure: Failure {
+                code: FailureCode::SourceChanged,
+                message: source::RETARGETED.into(),
+            },
+            file: now,
         },
-        Err(e) => failed(Stop::failed(FailureCode::InvalidSource, e.to_string())),
+        (Ok(facts), Ok(())) => Event::Probed {
+            facts: Box::new(SourceFacts { file, ..facts }),
+        },
+        (Err(Stop::Failed(failure)), Ok(())) => Event::Failed { failure, file },
+        (Err(stop), Ok(())) => failed(stop),
     }
 }
 
@@ -495,6 +513,8 @@ fn start_live<'scope>(
                 generation: 0,
                 code,
                 message,
+                file: None,
+                side: None,
             },
         );
     };
@@ -541,13 +561,17 @@ fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
 
 fn failed(stop: Stop) -> Event {
     match stop {
-        Stop::Failed(failure) => Event::Failed { failure },
+        Stop::Failed(failure) => Event::Failed {
+            failure,
+            file: None,
+        },
         // Probes and thread starts are not cancellable.
         Stop::Cancelled => Event::Failed {
             failure: Failure {
                 code: FailureCode::Encoder,
                 message: "cancelled".to_owned(),
             },
+            file: None,
         },
     }
 }
@@ -719,6 +743,8 @@ impl Outbox {
                     generation: request.generation,
                     code: PictureFailure::InvalidRequest,
                     message,
+                    file: None,
+                    side: None,
                 },
             );
             return;
@@ -1091,6 +1117,32 @@ mod tests {
 
     use super::*;
 
+    /// #387: a probe that resolved the file and then fails names that file.
+    /// A path that names no file names none.
+    #[test]
+    fn a_failed_probe_names_the_file_that_it_resolved() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let empty = dir.path().join("empty.y4m");
+        fs::write(&empty, b"")?;
+        // On Windows the key is the plain form of the canonical path.
+        let key = WirePath::from_path(&studio_domain::file_key::file_key(
+            &empty,
+            fs::canonicalize(&empty),
+            || true,
+        )?);
+        let answer = probe(&WirePath::from_path(&empty), None);
+        assert!(
+            matches!(&answer, Event::Failed { file: Some(file), .. } if *file == key),
+            "{answer:?}"
+        );
+        let missing = probe(&WirePath::from_path(&dir.path().join("gone.y4m")), None);
+        assert!(
+            matches!(missing, Event::Failed { file: None, .. }),
+            "{missing:?}"
+        );
+        Ok(())
+    }
+
     fn hello(id: u64) -> Envelope<Command> {
         let client = BuildIdentity {
             name: "t".into(),
@@ -1307,6 +1359,7 @@ mod tests {
                     code: FailureCode::Encoder,
                     message: "late".into(),
                 },
+                file: None,
             },
         );
         let bodies: Vec<Event> = outbox.lock().queue.drain(..).map(|e| e.body).collect();

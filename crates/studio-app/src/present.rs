@@ -733,6 +733,7 @@ mod tests {
     #[test]
     fn facts_list_unknowns_and_optional_aspect() {
         let mut f = SourceFacts {
+            file: None,
             reader: SourceReader::Y4m,
             fingerprint: SourceFingerprint {
                 len: 1,
@@ -770,6 +771,7 @@ mod tests {
         assert_eq!(source_line(None, None), "");
         assert_eq!(source_line(None, Some(12_400_000)), "12.4 MB");
         let f = SourceFacts {
+            file: None,
             reader: SourceReader::Y4m,
             fingerprint: SourceFingerprint {
                 len: 1,
@@ -929,6 +931,7 @@ mod tests {
             attached_picture: false,
         };
         let f = SourceFacts {
+            file: None,
             reader: SourceReader::Ffmpeg,
             fingerprint: SourceFingerprint {
                 len: 1,

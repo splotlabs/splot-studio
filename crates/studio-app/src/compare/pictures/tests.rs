@@ -42,6 +42,7 @@ fn domain(width: u32, height: u32, bit_depth: u8) -> SampleDomain {
 
 fn facts(len: u64, outputs: u64, domain: SampleDomain) -> SideFacts {
     SideFacts {
+        file: None,
         y4m_header_proof: None,
         fingerprint: SourceFingerprint {
             len,
@@ -58,13 +59,30 @@ fn facts(len: u64, outputs: u64, domain: SampleDomain) -> SideFacts {
     }
 }
 
+/// The session of `setup`, read as the engine reads it: the facts name
+/// the file that each read opened. Here each path is that canonical path.
+fn read(setup: ComparisonSetup, codec: String, a: SideFacts, b: SideFacts) -> ComparisonSession {
+    let file = |side| setup.describe(side).ok().map(|input| input.path().clone());
+    let (a, b) = (
+        SideFacts {
+            file: file(Side::A),
+            ..a
+        },
+        SideFacts {
+            file: file(Side::B),
+            ..b
+        },
+    );
+    ComparisonSession::resolve(setup, codec, a, b)
+        .unwrap_or_else(|refusal| unreachable!("{refusal}"))
+}
+
 /// Side A has 4 outputs and side B has 5. Output `n` of side A matches
 /// output `n + offset` of side B.
 fn session(offset: i64, a: SampleDomain, b: SampleDomain) -> ComparisonSession {
     let mut setup = ComparisonSetup::new(Reference::Stream(stream("a.ivf")), stream("b.ivf"));
     setup.basis = AlignmentBasis::AssumedOffset { offset };
-    ComparisonSession::resolve(setup, "rev".into(), facts(700, 4, a), facts(900, 5, b))
-        .unwrap_or_else(|refusal| unreachable!("{refusal}"))
+    read(setup, "rev".into(), facts(700, 4, a), facts(900, 5, b))
 }
 
 fn alike(offset: i64) -> ComparisonSession {
@@ -556,13 +574,12 @@ fn a_difference_of_chroma_goes_to_luma_on_a_pair_without_chroma() {
     };
     let mut setup = ComparisonSetup::new(Reference::Stream(stream("c.ivf")), stream("d.ivf"));
     setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
-    let other = ComparisonSession::resolve(
+    let other = read(
         setup,
         "rev".into(),
         facts(700, 4, monochrome),
         facts(900, 5, monochrome),
-    )
-    .unwrap_or_else(|refusal| unreachable!("{refusal}"));
+    );
     let request = asked(&pictures.sync(Some(&other), true, &ChangedFiles::default()));
     assert!(matches!(request.content, PairContent::Difference { .. }));
     assert_eq!(request.surface, PictureSurface::Y);
@@ -751,7 +768,12 @@ fn a_row_without_pictures_reads_no_sample() {
     let generation = asked(&pictures.input(Input::Step(1))).generation;
     assert_eq!(view(&pictures).sample_lines[1], "Studio reads the values.");
     // The pictures of the row fail: the values are never asked for.
-    let effects = pictures.unavailable(generation, PictureFailure::Unreadable, "Bad frame.");
+    let effects = pictures.unavailable(
+        generation,
+        PictureFailure::Unreadable,
+        "Bad frame.",
+        (None, None),
+    );
     assert!(sends_nothing(&effects), "{effects:?}");
     let lines = view(&pictures).sample_lines;
     assert_eq!(lines[1], "No values: the row has no picture in this view.");
@@ -766,14 +788,22 @@ fn a_changed_file_removes_every_picture() {
     let generation = asked(&effects).generation;
     // The failure of a replaced request changes nothing.
     assert_eq!(
-        pictures.unavailable(generation - 1, PictureFailure::SourceChanged, "old"),
+        pictures.unavailable(
+            generation - 1,
+            PictureFailure::SourceChanged,
+            "old",
+            (None, None)
+        ),
         []
     );
     assert_eq!(view(&pictures).stage, Stage::Picture);
+    let identity = session.identity().unwrap_or_else(|| unreachable!());
+    let b = identity.b.input.path().clone();
     let effects = pictures.unavailable(
         generation,
         PictureFailure::SourceChanged,
         "Side B: The document changed.",
+        (Some(b.clone()), Some(Side::B)),
     );
     assert!(sends_nothing(&effects), "{effects:?}");
     let changed = view(&pictures);
@@ -790,21 +820,22 @@ fn a_changed_file_removes_every_picture() {
         assert!(sends_nothing(&pictures.input(input)), "{input:?}");
     }
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
-    // The area reports the change once, for the record of changed files.
-    let identity = session.identity().unwrap_or_else(|| unreachable!());
-    let both = vec![
-        identity.a.input.path().clone(),
-        identity.b.input.path().clone(),
-    ];
-    assert_eq!(pictures.take_change_report(), Some(both));
+    // The area reports the change once, for the record of changed files:
+    // the engine named the file of side B.
+    let side_b = Found {
+        asked: b.clone(),
+        file: Some(b.clone()),
+        expected: Some(b.clone()),
+    };
+    assert_eq!(pictures.take_change_report(), Some(vec![side_b]));
     assert_eq!(pictures.take_change_report(), None);
     let mut files = ChangedFiles::default();
-    files.observe(identity.b.input.path());
+    files.observe(&b, Some(&b), None, 0);
     assert!(sends_nothing(&pictures.sync(Some(&session), true, &files)));
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
     // A read that started after the report makes the pictures valid again.
     let read = files.start();
-    files.verify_identity(&identity, read);
+    files.verify_identity(&identity, &session.files(), read);
     let effects = pictures.sync(Some(&session), true, &files);
     assert!(asked(&effects).generation > generation);
 
@@ -815,6 +846,7 @@ fn a_changed_file_removes_every_picture() {
         generation,
         PictureFailure::OutOfRange,
         "Side B: there is no frame 0",
+        (None, None),
     );
     let failed = view(&pictures);
     assert_eq!(failed.stage, Stage::Unavailable);
@@ -834,7 +866,12 @@ fn a_report_in_the_record_removes_the_settled_picture() {
     assert!(pictures.picture_bytes() > 0);
     let identity = session.identity().unwrap_or_else(|| unreachable!());
     let mut files = ChangedFiles::default();
-    files.observe(identity.a.input.path());
+    files.observe(
+        identity.a.input.path(),
+        Some(identity.a.input.path()),
+        None,
+        0,
+    );
     assert!(sends_nothing(&pictures.sync(Some(&session), true, &files)));
     assert_eq!(view(&pictures).stage, Stage::Unavailable);
     assert_eq!(pictures.picture_bytes(), 0);
@@ -1196,13 +1233,12 @@ fn a_reference_picture_reports_its_imported_grain_variant() {
     );
     setup.basis = AlignmentBasis::AssumedOffset { offset: 0 };
     assert_eq!(setup.grain, GrainPolicy::Apply);
-    let session = ComparisonSession::resolve(
+    let session = read(
         setup,
         "rev".into(),
         facts(700, 4, domain(64, 48, 8)),
         facts(900, 4, domain(64, 48, 8)),
-    )
-    .unwrap_or_else(|refusal| unreachable!("{refusal}"));
+    );
     let (mut pictures, effects) = shown(&session);
     let Some(Effect::Send(
         _,
@@ -1340,7 +1376,12 @@ fn a_refused_side_keeps_the_other_side_in_every_mode() {
     assert!(wrong.panes.iter().all(|pane| pane.pixels.is_none()));
     let effects = pictures.input(Input::Step(1));
     let request = asked(&effects);
-    pictures.unavailable(request.generation, PictureFailure::Unsupported, REASON);
+    pictures.unavailable(
+        request.generation,
+        PictureFailure::Unsupported,
+        REASON,
+        (None, None),
+    );
     let difference = view(&pictures);
     assert_eq!(difference.stage, Stage::Unavailable);
     assert!(
@@ -1496,6 +1537,7 @@ fn a_partial_row_reads_the_sample_of_the_side_with_a_picture() {
         generation,
         PictureFailure::Unreadable,
         "Side A: the read failed.",
+        (None, None),
     );
     let (visible, sides, again, difference) = sample_asked(&effects);
     assert_eq!((sides, again, difference), ([None, Some(0)], point, false));
@@ -1505,7 +1547,12 @@ fn a_partial_row_reads_the_sample_of_the_side_with_a_picture() {
     assert!(view(&pictures).sample_problem);
 
     let (visible, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
-    let effects = pictures.unavailable(visible, PictureFailure::Unreadable, "Side A: again.");
+    let effects = pictures.unavailable(
+        visible,
+        PictureFailure::Unreadable,
+        "Side A: again.",
+        (None, None),
+    );
     let (visible, sides, ..) = sample_asked(&effects);
     assert_eq!(sides, [None, Some(0)]);
     pictures.sample_answer(visible, point, None, Some(77), None);
@@ -1527,8 +1574,14 @@ fn a_partial_row_reads_the_sample_of_the_side_with_a_picture() {
         generation,
         PictureFailure::Unreadable,
         "Side A: the read failed.",
+        (None, None),
     ));
-    let effects = pictures.unavailable(visible, PictureFailure::Unreadable, "Side B: bad.");
+    let effects = pictures.unavailable(
+        visible,
+        PictureFailure::Unreadable,
+        "Side B: bad.",
+        (None, None),
+    );
     assert!(sends_nothing(&effects), "{effects:?}");
     let failed = view(&pictures);
     assert!(failed.sample_problem);
@@ -1558,16 +1611,34 @@ fn a_changed_file_report_names_the_sides_of_the_failed_request() {
         request.generation,
         PictureFailure::SourceChanged,
         "Changed.",
+        (Some(b.clone()), Some(Side::B)),
     );
-    assert_eq!(pictures.take_change_report(), Some(vec![b.clone()]));
+    let found = |asked: &WirePath, file: Option<&WirePath>| Found {
+        asked: asked.clone(),
+        file: file.cloned(),
+        expected: Some(asked.clone()),
+    };
+    assert_eq!(
+        pictures.take_change_report(),
+        Some(vec![found(&b, Some(&b))])
+    );
     assert!(pictures.changed());
 
     // A sample request of a matched row names both sides.
     let (mut pictures, effects) = shown(&session);
     show(&mut pictures, &effects);
     let (generation, ..) = sample_asked(&pictures.input(Input::Sample(Some(3), Some(2))));
-    pictures.unavailable(generation, PictureFailure::SourceChanged, "Changed.");
-    assert_eq!(pictures.take_change_report(), Some(vec![a, b.clone()]));
+    // The engine did not say which side changed: no report names a file.
+    pictures.unavailable(
+        generation,
+        PictureFailure::SourceChanged,
+        "Changed.",
+        (None, None),
+    );
+    assert_eq!(
+        pictures.take_change_report(),
+        Some(vec![found(&a, None), found(&b, None)])
+    );
 
     // A sample request for the side with a picture names that side.
     let (mut pictures, effects) = shown(&session);
@@ -1577,9 +1648,15 @@ fn a_changed_file_report_names_the_sides_of_the_failed_request() {
         generation,
         PictureFailure::Unreadable,
         "Side A: the read failed.",
+        (None, None),
     ));
-    pictures.unavailable(visible, PictureFailure::SourceChanged, "Changed.");
-    assert_eq!(pictures.take_change_report(), Some(vec![b]));
+    // The only named side gets the file of the answer.
+    let answer = (Some(b.clone()), None);
+    pictures.unavailable(visible, PictureFailure::SourceChanged, "Changed.", answer);
+    assert_eq!(
+        pictures.take_change_report(),
+        Some(vec![found(&b, Some(&b))])
+    );
 }
 
 /// Review of #383: a wipe of a row with side B only, when the engine

@@ -153,7 +153,9 @@ impl Session {
             .ok_or_else(|| "The submitted source has no probe result.".to_owned())
             .and_then(|source| {
                 if source.fingerprint != job.fingerprint {
-                    self.changed_files.observe(&job.source);
+                    // The probe read the file at its canonical path.
+                    self.changed_files
+                        .observe(&job.source, source.file.as_ref(), None, 0);
                 }
                 if source.fingerprint != job.fingerprint || source.video_stream != job.video_stream
                 {
@@ -268,7 +270,13 @@ impl Session {
         while let Some(request) = self.preflight_queue.pop_front() {
             let preflight = Preflight::new(id, request);
             if preflight.request.source_changed() {
-                self.changed_files.observe(&preflight.request.job.source);
+                let request = &preflight.request;
+                self.changed_files.observe(
+                    &request.job.source,
+                    request.source.file.as_ref(),
+                    None,
+                    0,
+                );
             }
             let next = if self
                 .prepared
@@ -403,7 +411,10 @@ impl Session {
         self.dispatch(
             Intent::Job {
                 id,
-                input: activity::Input::Event(Event::Failed { failure }),
+                input: activity::Input::Event(Event::Failed {
+                    failure,
+                    file: None,
+                }),
             },
             now,
         )
@@ -486,7 +497,9 @@ mod tests {
         let job = crate::experiment::tests::sample(&scratch.0).trials[0]
             .job
             .clone();
+        // The probe read the source at its path: here the canonical path.
         let facts = |fingerprint| SourceFacts {
+            file: Some(job.source.clone()),
             reader: SourceReader::Y4m,
             fingerprint,
             video_stream: job.video_stream,

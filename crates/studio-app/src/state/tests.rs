@@ -54,6 +54,7 @@ fn track(stream: u32, attached_picture: bool) -> VideoTrack {
 
 fn facts(frame_count: Option<u64>) -> SourceFacts {
     SourceFacts {
+        file: None,
         reader: SourceReader::Y4m,
         fingerprint: PRINT,
         video_stream: 0,
@@ -211,6 +212,7 @@ impl App {
         self.event(
             id,
             Event::Failed {
+                file: None,
                 failure: Failure {
                     code,
                     message: "it went wrong".into(),

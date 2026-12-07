@@ -588,7 +588,7 @@ fn assert_describe_refused(
     assert!(
         matches!(
             event,
-            Event::CompareFailed { code: AnalysisFailure::Unsupported, ref message }
+            Event::CompareFailed { code: AnalysisFailure::Unsupported, ref message, .. }
                 if message.contains(expected)
         ),
         "{event:?}"

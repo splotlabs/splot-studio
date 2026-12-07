@@ -80,6 +80,7 @@ impl Disk for NoFiles {
 
 fn facts() -> SourceFacts {
     SourceFacts {
+        file: None,
         reader: SourceReader::Y4m,
         fingerprint: SourceFingerprint {
             len: 1000,

@@ -119,8 +119,9 @@ fn a_changed_file_waits_until_it_is_read_as_new() {
     let after_open = analysis.event(
         effects[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: changed,
+            summary: Box::new(changed),
         },
     );
     // Nothing of the new read is asked for or shown: the engine gives it
@@ -367,6 +368,7 @@ fn a_missing_file_waits_for_its_new_place_and_is_checked_there() {
     let next = analysis.event(
         effects[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::Missing,
             message: "nothing is at the path".into(),
@@ -430,8 +432,9 @@ fn a_cancelled_read_keeps_the_document_and_what_it_read() {
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: cancelled_after(40, 20),
+            summary: Box::new(cancelled_after(40, 20)),
         },
     );
     engine.settle(&mut analysis, next);
@@ -469,6 +472,7 @@ fn a_cancel_before_anything_is_read_keeps_the_document_to_reopen() {
     analysis.event(
         open[0].request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::Cancelled,
             message: "the open was cancelled".into(),
@@ -499,6 +503,7 @@ fn only_a_changed_file_ends_a_read_as_a_source_change() {
         analysis.event(
             open[0].request_id,
             Event::AnalysisFailed {
+                file: None,
                 document: 1,
                 code,
                 message: "the engine refused the file".into(),
@@ -672,15 +677,17 @@ fn jobs_list_each_read_with_its_own_state() {
     analysis.event(
         first[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: stopped(ProblemKind::Io),
+            summary: Box::new(stopped(ProblemKind::Io)),
         },
     );
     analysis.event(
         third[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 3,
-            summary: stopped(ProblemKind::Cancelled),
+            summary: Box::new(stopped(ProblemKind::Cancelled)),
         },
     );
     assert_eq!(
@@ -703,8 +710,9 @@ fn jobs_list_each_read_with_its_own_state() {
         analysis.event(
             open[0].request_id,
             Event::AnalysisOpened {
+                file: None,
                 document: 1,
-                summary: stopped(kind),
+                summary: Box::new(stopped(kind)),
             },
         );
         assert_eq!(states(&analysis), [State::Stopped]);
@@ -729,8 +737,9 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: cancelled_after(200, 20),
+            summary: Box::new(cancelled_after(200, 20)),
         },
     );
     engine.settle(&mut analysis, next);
@@ -747,8 +756,9 @@ fn a_read_that_stops_early_keeps_the_restored_view() {
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: cancelled_after(200, 20),
+            summary: Box::new(cancelled_after(200, 20)),
         },
     );
     engine.settle(&mut analysis, next);
@@ -774,8 +784,9 @@ fn only_a_real_choice_replaces_the_kept_view() {
     let next = analysis.event(
         open[0].request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: cancelled_after(200, 20),
+            summary: Box::new(cancelled_after(200, 20)),
         },
     );
     engine.settle(&mut analysis, next);

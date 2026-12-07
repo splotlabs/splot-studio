@@ -292,7 +292,7 @@ fn cancel_and_failure_are_unchanged_by_live_pictures() -> TestResult {
     fs::write(&dst, b"taken")?;
     let events = Worker::spawn()?.run(spec(&src, &dst, OutputKind::Ivf), Some(BOX))?;
     assert!(
-        matches!(events.last(), Some((Event::Failed { failure }, _)) if failure.code == FailureCode::DestinationExists),
+        matches!(events.last(), Some((Event::Failed { failure, .. }, _)) if failure.code == FailureCode::DestinationExists),
         "{:?}",
         events.last()
     );

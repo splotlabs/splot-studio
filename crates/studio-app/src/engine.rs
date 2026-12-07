@@ -262,8 +262,12 @@ pub enum Delivery {
     Advanced(AdvancedReply),
     /// A related job source and settings preflight finished.
     Related(crate::state::RelatedResolution),
-    /// What a check of a file found.
-    Fingerprint(crate::recovery::FileState),
+    /// What a check of a file found, and the canonical path of the file
+    /// that it checked when the check resolved the path first.
+    Fingerprint(
+        crate::recovery::FileState,
+        Option<studio_domain::job::WirePath>,
+    ),
     /// The bytes that the user can write in a folder, or why Studio could
     /// not read them.
     FreeSpace(Result<u64, String>),
@@ -710,7 +714,7 @@ impl EngineStatus {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }

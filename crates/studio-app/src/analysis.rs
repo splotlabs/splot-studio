@@ -1244,6 +1244,7 @@ impl Analysis {
             document: answered,
             code: code @ AnalysisFailure::SourceChanged,
             message,
+            ..
         } = event
             && *answered == document
             && let Some(at) = self.index_of(document)
@@ -1294,6 +1295,7 @@ impl Analysis {
         event: Event,
         out: &mut Vec<Effect>,
     ) {
+        keep_opened_file(&mut self.documents[at], asked, &event);
         match (asked, event) {
             (Asked::Open, Event::AnalysisOpenProgress { summary, .. }) => {
                 let doc = &mut self.documents[at];
@@ -1303,13 +1305,13 @@ impl Analysis {
                         .as_ref()
                         .is_none_or(|view| same_file(view.fingerprint, summary.fingerprint))
                 {
-                    doc.update_partial(summary);
+                    doc.update_partial(*summary);
                     self.fill(at, out);
                     self.fetch_bytes(at, out);
                 }
             }
             (Asked::Open, Event::AnalysisOpened { summary, .. }) => {
-                self.opened(at, summary, out);
+                self.opened(at, *summary, out);
             }
             (Asked::Open, Event::AnalysisChanged { found, .. }) => self.changed(at, found),
             (
@@ -2172,6 +2174,21 @@ fn not_the_result(path: &Path, sizes: Option<(SourceFingerprint, SourceFingerpri
          file.",
         crate::present::file_name(path)
     )
+}
+
+/// Keeps the canonical path of the file that the open of `doc` read, from
+/// an answer of the open.
+fn keep_opened_file(doc: &mut Document, asked: Asked, event: &Event) {
+    if let (
+        Asked::Open,
+        Event::AnalysisOpenProgress { file, .. }
+        | Event::AnalysisOpened { file, .. }
+        | Event::AnalysisFailed { file, .. }
+        | Event::AnalysisChanged { file, .. },
+    ) = (asked, event)
+    {
+        doc.file.clone_from(file);
+    }
 }
 
 /// A failure of a request on an open document.

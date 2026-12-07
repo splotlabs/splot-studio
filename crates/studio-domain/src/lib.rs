@@ -17,6 +17,7 @@ pub mod analysis;
 pub mod blocks;
 pub mod compare;
 pub mod export;
+pub mod file_key;
 pub mod identity;
 pub mod job;
 pub mod layers;
