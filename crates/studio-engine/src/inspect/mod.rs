@@ -659,15 +659,16 @@ fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     }
 }
 
-/// The refusal of an open whose path `asked` names another file at its
-/// end. The file at the path is not the file that the open read, so the
-/// answer is [`Event::AnalysisChanged`] with that file: it is no change of
-/// the bytes of a file. A path that names no file is a change.
-fn retargeted(asked: &WirePath) -> Refusal {
+/// The refusal of an open whose path names another file at its end. `now`
+/// is the key of the file at the path then. That file is not the file that
+/// the open read, so the answer is [`Event::AnalysisChanged`] with it: it is
+/// no change of the bytes of a file. The fingerprint is read through `now`,
+/// not through the path, so both describe one file even if the path moves
+/// again. A path that names no file is a change.
+fn retargeted(now: Option<&WirePath>) -> Refusal {
     let mut refusal = Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED);
-    refusal.found = asked
-        .to_path_buf()
-        .ok()
+    refusal.found = now
+        .and_then(|key| key.to_path_buf().ok())
         .and_then(|path| std::fs::metadata(path).ok())
         .filter(std::fs::Metadata::is_file)
         .map(|metadata| SourceFingerprint::of(&metadata));
@@ -1313,7 +1314,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             // its file.
             opened => match source::still_names(&asked, file.as_ref()) {
                 Ok(()) => (opened, file),
-                Err(now) => (Err(retargeted(&asked)), now),
+                Err(now) => (Err(retargeted(now.as_ref())), now),
             },
         };
         let answer = match opened {
@@ -1370,7 +1371,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 let summary = Box::new(doc.summary().clone());
                 // The read ends here: the path must still name its file.
                 if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
-                    let refusal = retargeted(&scan.asked);
+                    let refusal = retargeted(now.as_ref());
                     self.remove_document(at, document, &refusal);
                     settle_open(shared, request, document, failed(document, refusal, now));
                     return;
@@ -1404,7 +1405,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 // A failure can be about a file that the path no longer names.
                 let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
                     Err(now) if error.code != AnalysisFailure::Cancelled => {
-                        (retargeted(&scan.asked), now)
+                        (retargeted(now.as_ref()), now)
                     }
                     _ => (error, file),
                 };
@@ -1725,9 +1726,9 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("b.ivf");
         std::fs::write(&path, b"bytes")?;
-        let asked = WirePath::from_path(&path);
-        let now = Some(WirePath::Utf8("/media/b.ivf".into()));
-        let answer = super::failed(1, super::retargeted(&asked), now.clone());
+        // The fingerprint is read through the key, not through the path.
+        let now = Some(WirePath::from_path(&path));
+        let answer = super::failed(1, super::retargeted(now.as_ref()), now.clone());
         assert_eq!(
             answer,
             Event::AnalysisChanged {
@@ -1737,7 +1738,7 @@ mod tests {
             }
         );
         std::fs::remove_file(&path)?;
-        let answer = super::failed(1, super::retargeted(&asked), None);
+        let answer = super::failed(1, super::retargeted(None), None);
         assert!(
             matches!(
                 answer,

@@ -1124,7 +1124,12 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let empty = dir.path().join("empty.y4m");
         fs::write(&empty, b"")?;
-        let key = WirePath::from_path(&fs::canonicalize(&empty)?);
+        // On Windows the key is the plain form of the canonical path.
+        let key = WirePath::from_path(&studio_domain::file_key::file_key(
+            &empty,
+            fs::canonicalize(&empty),
+            || true,
+        )?);
         let answer = probe(&WirePath::from_path(&empty), None);
         assert!(
             matches!(&answer, Event::Failed { file: Some(file), .. } if *file == key),
