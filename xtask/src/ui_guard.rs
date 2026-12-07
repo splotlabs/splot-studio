@@ -48,9 +48,33 @@ const COLOR_PROPERTIES: &[&str] = &[
     "stroke",
 ];
 
+/// Complete sorted W3C CSS Color Module Level 4 named-color keywords accepted
+/// by Slint 1.19.1, intentionally excluding `transparent` (permitted for
+/// hit-targets and transparent wrappers under `DESIGN.md`).
+#[rustfmt::skip]
 const NAMED_COLORS: &[&str] = &[
-    "white", "black", "red", "green", "blue", "yellow", "cyan", "magenta", "gray", "grey",
-    "orange", "purple", "pink",
+    "aliceblue", "antiquewhite", "aqua", "aquamarine", "azure", "beige", "bisque", "black",
+    "blanchedalmond", "blue", "blueviolet", "brown", "burlywood", "cadetblue", "chartreuse",
+    "chocolate", "coral", "cornflowerblue", "cornsilk", "crimson", "cyan", "darkblue", "darkcyan",
+    "darkgoldenrod", "darkgray", "darkgreen", "darkgrey", "darkkhaki", "darkmagenta",
+    "darkolivegreen", "darkorange", "darkorchid", "darkred", "darksalmon", "darkseagreen",
+    "darkslateblue", "darkslategray", "darkslategrey", "darkturquoise", "darkviolet", "deeppink",
+    "deepskyblue", "dimgray", "dimgrey", "dodgerblue", "firebrick", "floralwhite", "forestgreen",
+    "fuchsia", "gainsboro", "ghostwhite", "gold", "goldenrod", "gray", "green", "greenyellow",
+    "grey", "honeydew", "hotpink", "indianred", "indigo", "ivory", "khaki", "lavender",
+    "lavenderblush", "lawngreen", "lemonchiffon", "lightblue", "lightcoral", "lightcyan",
+    "lightgoldenrodyellow", "lightgray", "lightgreen", "lightgrey", "lightpink", "lightsalmon",
+    "lightseagreen", "lightskyblue", "lightslategray", "lightslategrey", "lightsteelblue",
+    "lightyellow", "lime", "limegreen", "linen", "magenta", "maroon", "mediumaquamarine",
+    "mediumblue", "mediumorchid", "mediumpurple", "mediumseagreen", "mediumslateblue",
+    "mediumspringgreen", "mediumturquoise", "mediumvioletred", "midnightblue", "mintcream",
+    "mistyrose", "moccasin", "navajowhite", "navy", "oldlace", "olive", "olivedrab", "orange",
+    "orangered", "orchid", "palegoldenrod", "palegreen", "paleturquoise", "palevioletred",
+    "papayawhip", "peachpuff", "peru", "pink", "plum", "powderblue", "purple", "rebeccapurple",
+    "red", "rosybrown", "royalblue", "saddlebrown", "salmon", "sandybrown", "seagreen",
+    "seashell", "sienna", "silver", "skyblue", "slateblue", "slategray", "slategrey", "snow",
+    "springgreen", "steelblue", "tan", "teal", "thistle", "tomato", "turquoise", "violet",
+    "wheat", "white", "whitesmoke", "yellow", "yellowgreen",
 ];
 
 const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
@@ -134,7 +158,8 @@ struct ParsedScope {
     is_repeater: bool,
 }
 
-type ExportedPropTypes = BTreeMap<(String, String), String>;
+type ExportedPropTypes = BTreeMap<(String, String, String), String>;
+type ImportedComponents = BTreeMap<String, (String, String)>;
 
 /// Runs the DS05 off-system styling and accessibility-semantics guard across
 /// all tracked/unignored `.slint` files in `studio-app`.
@@ -202,7 +227,11 @@ fn check_sources(files: &[(String, String)]) -> Vec<String> {
                 && let Some(ty) = binding.declared_type.as_deref()
             {
                 exported_props.insert(
-                    (binding.element_name.clone(), binding.lhs.clone()),
+                    (
+                        normalize_repo_rel_path(rel),
+                        binding.element_name.clone(),
+                        binding.lhs.clone(),
+                    ),
                     ty.to_owned(),
                 );
             }
@@ -251,7 +280,7 @@ fn check_file(
     let is_tokens = rel == TOKENS_FILE;
     let is_data_overlay = DATA_OVERLAY_FILES.contains(&rel);
     let is_controls = rel == CONTROLS_FILE;
-    let import_aliases = collect_import_aliases(raw_src);
+    let imported_components = collect_imported_components(rel, raw_src);
 
     if !is_tokens {
         check_brand_and_gradients(rel, stripped, is_controls, violations);
@@ -263,7 +292,7 @@ fn check_file(
             stripped,
             bindings,
             exported_props,
-            &import_aliases,
+            &imported_components,
             violations,
         );
     }
@@ -278,11 +307,14 @@ fn check_file(
 }
 
 /// Skips a Slint nested `/* ... */` block comment starting at `open_idx`
-/// (`/*`), preserving every embedded `\n` so diagnostic line numbers stay exact.
+/// (`/*`), preserving every embedded `\n` so diagnostic line numbers stay exact
+/// and emitting a space separator when no newline was present so adjacent tokens
+/// never concatenate.
 fn skip_block_comment(src: &str, open_idx: usize, out: &mut String) -> usize {
     let bytes = src.as_bytes();
     let mut i = open_idx + 2;
     let mut depth = 1_usize;
+    let mut saw_newline = false;
     while i < bytes.len() && depth > 0 {
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
             depth += 1;
@@ -293,9 +325,13 @@ fn skip_block_comment(src: &str, open_idx: usize, out: &mut String) -> usize {
         } else {
             if bytes[i] == b'\n' {
                 out.push('\n');
+                saw_newline = true;
             }
             i += 1;
         }
+    }
+    if !saw_newline {
+        out.push(' ');
     }
     i
 }
@@ -365,15 +401,21 @@ fn strip_comments_and_strings(src: &str) -> String {
     out
 }
 
-/// Extracts a balanced `{ ... }` expression starting at `open_brace_idx` inside
-/// a raw Slint source string, skipping nested comments and strings.
-fn extract_interpolation_expr(src: &str, open_brace_idx: usize) -> Option<(&str, usize)> {
+/// Sanitizes a balanced `{ ... }` Slint string-interpolation expression in a
+/// single pass, writing the sanitized inner expression (without outer braces)
+/// into `expr_out` and returning the byte offset immediately after the closing
+/// `}`. Nested strings and interpolations are visited at most once (`O(N)`).
+fn sanitize_braced_interpolation(
+    src: &str,
+    open_brace_idx: usize,
+    expr_out: &mut String,
+) -> Option<usize> {
     let bytes = src.as_bytes();
     if bytes.get(open_brace_idx) != Some(&b'{') {
         return None;
     }
-    let mut i = open_brace_idx;
-    let mut depth = 0_usize;
+    let mut i = open_brace_idx + 1;
+    let mut depth = 1_usize;
     while i < bytes.len() {
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
             i += 2;
@@ -383,25 +425,31 @@ fn extract_interpolation_expr(src: &str, open_brace_idx: usize) -> Option<(&str,
             continue;
         }
         if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-            let mut sink = String::new();
-            i = skip_block_comment(src, i, &mut sink);
+            i = skip_block_comment(src, i, expr_out);
             continue;
         }
         if bytes[i] == b'"' {
-            let mut sink = String::new();
-            i = sanitize_string_literal(src, i, &mut sink);
+            i = sanitize_string_literal(src, i, expr_out);
             continue;
         }
         if bytes[i] == b'{' {
             depth += 1;
-        } else if bytes[i] == b'}' {
+            expr_out.push('{');
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'}' {
             depth -= 1;
             if depth == 0 {
-                let end = i + 1;
-                return Some((&src[open_brace_idx..end], end));
+                return Some(i + 1);
             }
+            expr_out.push('}');
+            i += 1;
+            continue;
         }
-        i += 1;
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        expr_out.push(ch);
+        i += ch.len_utf8();
     }
     None
 }
@@ -421,20 +469,23 @@ fn sanitize_string_literal(src: &str, open_quote: usize, out: &mut String) -> us
             let esc = src[i..].chars().next().unwrap_or(' ');
             match esc {
                 '{' => {
-                    if let Some((block, end_idx)) = extract_interpolation_expr(src, i) {
+                    let mut expr_out = String::new();
+                    if let Some(end_idx) = sanitize_braced_interpolation(src, i, &mut expr_out) {
                         if has_non_ws {
                             out.push('_');
                         }
                         out.push('"');
                         out.push_str(" + (");
-                        let inner = &block[1..block.len() - 1];
-                        out.push_str(&strip_comments_and_strings(inner));
+                        out.push_str(&expr_out);
                         out.push_str(") + \"");
                         has_non_ws = false;
                         i = end_idx;
                     } else {
+                        for _ in expr_out.bytes().filter(|&b| b == b'\n') {
+                            out.push('\n');
+                        }
                         has_non_ws = true;
-                        i += 1;
+                        i = bytes.len();
                     }
                 }
                 '\n' => {
@@ -648,7 +699,7 @@ fn extract_scope_header(header: &str) -> (String, bool, bool, bool) {
     let is_repeater = header
         .strip_prefix("for")
         .and_then(|rest| rest.chars().next())
-        .is_some_and(|c| c.is_whitespace() || c == '(');
+        .is_some_and(|c| c.is_whitespace() || c == '(' || c == '[');
     let tokens: Vec<&str> = header
         .split(|c: char| c.is_whitespace() || c == ':' || c == '=')
         .filter(|t| !t.is_empty())
@@ -752,17 +803,16 @@ fn split_binding(stmt: &str) -> Option<(Option<String>, String, String)> {
 }
 
 fn is_control_flow_header(stmt: &str) -> bool {
-    for kw in ["if", "for"] {
-        if let Some(rest) = stmt.strip_prefix(kw)
-            && rest
-                .chars()
-                .next()
-                .is_some_and(|c| c.is_whitespace() || c == '(')
-        {
-            return true;
-        }
+    if stmt
+        .strip_prefix("if")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_whitespace() || c == '(')
+    {
+        return true;
     }
-    false
+    stmt.strip_prefix("for")
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(|c| c.is_whitespace() || c == '(' || c == '[')
 }
 
 fn parse_binding_lhs(lhs: &str) -> Option<(Option<String>, String)> {
@@ -885,7 +935,7 @@ fn check_chrome_colors(
     stripped: &str,
     bindings: &[Binding],
     exported_props: &ExportedPropTypes,
-    import_aliases: &BTreeMap<String, String>,
+    imported_components: &ImportedComponents,
     violations: &mut Vec<String>,
 ) {
     for (idx, line) in stripped.lines().enumerate() {
@@ -902,7 +952,7 @@ fn check_chrome_colors(
         }
     }
     // Track declared property types scoped to their owning element, local
-    // component, and imported exported component.
+    // component, and imported defining module + exported component.
     let mut element_prop_types: BTreeMap<(usize, &str), &str> = BTreeMap::new();
     let mut component_prop_types: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     for binding in bindings {
@@ -918,9 +968,6 @@ fn check_chrome_colors(
         if binding.rhs.is_empty() {
             continue;
         }
-        let resolved_name = import_aliases
-            .get(&binding.element_name)
-            .map_or(binding.element_name.as_str(), String::as_str);
         let is_color_binding = match binding.declared_type.as_deref() {
             Some("color" | "brush") => true,
             Some(_) => false,
@@ -933,9 +980,17 @@ fn check_chrome_colors(
                         .copied()
                 })
                 .or_else(|| {
-                    exported_props
-                        .get(&(resolved_name.to_owned(), binding.lhs.clone()))
-                        .map(String::as_str)
+                    imported_components.get(&binding.element_name).and_then(
+                        |(target_mod, exported_name)| {
+                            exported_props
+                                .get(&(
+                                    target_mod.clone(),
+                                    exported_name.clone(),
+                                    binding.lhs.clone(),
+                                ))
+                                .map(String::as_str)
+                        },
+                    )
                 })
                 .map_or_else(
                     || COLOR_PROPERTIES.contains(&binding.lhs.as_str()),
@@ -943,13 +998,11 @@ fn check_chrome_colors(
                 ),
         };
         if is_color_binding {
-            for &color in NAMED_COLORS {
-                if contains_named_color(&binding.rhs, color) {
-                    violations.push(format!(
-                        "{rel}:{}: [chrome-color-literal] raw named color `{color}` in `{}:`. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`.",
-                        binding.line, binding.lhs
-                    ));
-                }
+            for color in find_named_colors_in_expr(&binding.rhs) {
+                violations.push(format!(
+                    "{rel}:{}: [chrome-color-literal] raw named color `{color}` in `{}:`. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`.",
+                    binding.line, binding.lhs
+                ));
             }
         }
     }
@@ -1172,12 +1225,53 @@ fn is_wordmark_size_ref(expr: &str) -> bool {
     after_dot.trim() == "size"
 }
 
+fn find_matching_delim(s: &str, open_idx: usize, open: u8, close: u8) -> Option<usize> {
+    let bytes = s.as_bytes();
+    if bytes.get(open_idx) != Some(&open) {
+        return None;
+    }
+    let mut depth = 0_usize;
+    for (offset, &b) in bytes[open_idx..].iter().enumerate() {
+        if b == open {
+            depth += 1;
+        } else if b == close {
+            depth -= 1;
+            if depth == 0 {
+                return Some(open_idx + offset);
+            }
+        }
+    }
+    None
+}
+
+fn contains_conditional_syntax(s: &str) -> bool {
+    if s.contains('?') {
+        return true;
+    }
+    let mut scan = 0_usize;
+    while let Some(pos) = s[scan..].find("if") {
+        let abs = scan + pos;
+        let before_ok = abs == 0
+            || s[..abs]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_slint_ident_char(c));
+        let after = abs + 2;
+        let after_ok = s[after..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_whitespace() || c == '(');
+        if before_ok && after_ok {
+            return true;
+        }
+        scan = after;
+    }
+    false
+}
+
 fn expr_all_branches_use_token(expr: &str, token_prefix: &str, allow_wordmark_size: bool) -> bool {
     let s = unwrap_single_literal(expr);
     if s.is_empty() {
-        return false;
-    }
-    if token_prefix == "type-" && has_raw_font_dimension_literal(s) {
         return false;
     }
     if let Some((then_branch, else_branch)) = split_top_level_ternary(s) {
@@ -1188,28 +1282,49 @@ fn expr_all_branches_use_token(expr: &str, token_prefix: &str, allow_wordmark_si
         return expr_all_branches_use_token(then_branch, token_prefix, allow_wordmark_size)
             && expr_all_branches_use_token(else_branch, token_prefix, allow_wordmark_size);
     }
-    // Check parenthesized conditionals inside products like `(cond ? a : b) * 1rem`.
-    if let Some(open) = s.find('(') {
-        let mut depth = 0_usize;
-        for (offset, b) in s.as_bytes()[open..].iter().enumerate() {
-            if *b == b'(' {
-                depth += 1;
-            } else if *b == b')' {
-                depth -= 1;
-                if depth == 0 {
-                    let inner = &s[open + 1..open + offset];
-                    if (split_top_level_ternary(inner).is_some()
-                        || split_top_level_if_else(inner).is_some())
-                        && !expr_all_branches_use_token(inner, token_prefix, allow_wordmark_size)
-                    {
-                        return false;
-                    }
-                    break;
+    // Check EVERY top-level `( ... )` and `{ ... }` group in `s` (e.g.
+    // `(0) + (root.compact ? 700 : Tokens.weight-bold)` or
+    // `(root.width < 400px ? Tokens.type-caption : Tokens.type-body) * 1rem`).
+    // Validated conditional groups are masked out of `non_cond_surface` so
+    // breakpoint dimensions in their conditions are not rejected as results.
+    let mut non_cond_surface = String::with_capacity(s.len());
+    let mut has_validated_cond_group = false;
+    let bytes = s.as_bytes();
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        let delim = match bytes[i] {
+            b'(' => Some((b'(', b')')),
+            b'{' => Some((b'{', b'}')),
+            _ => None,
+        };
+        if let Some((open, close)) = delim
+            && let Some(close_idx) = find_matching_delim(s, i, open, close)
+        {
+            let inner = unwrap_single_literal(&s[i + 1..close_idx]);
+            let is_cond = split_top_level_ternary(inner).is_some()
+                || split_top_level_if_else(inner).is_some()
+                || contains_conditional_syntax(inner);
+            if is_cond {
+                if !expr_all_branches_use_token(inner, token_prefix, allow_wordmark_size) {
+                    return false;
                 }
+                has_validated_cond_group = true;
+                non_cond_surface.push(' ');
+            } else {
+                non_cond_surface.push_str(&s[i..=close_idx]);
             }
+            i = close_idx + 1;
+            continue;
         }
+        let ch = s[i..].chars().next().unwrap_or(' ');
+        non_cond_surface.push(ch);
+        i += ch.len_utf8();
     }
-    !find_tokens_member_offsets(s, token_prefix, false).is_empty()
+    if token_prefix == "type-" && has_raw_font_dimension_literal(&non_cond_surface) {
+        return false;
+    }
+    has_validated_cond_group
+        || !find_tokens_member_offsets(&non_cond_surface, token_prefix, false).is_empty()
         || (allow_wordmark_size && is_wordmark_size_ref(s))
 }
 
@@ -1247,9 +1362,41 @@ fn check_typography(
     }
 }
 
-/// Collects `import { Orig as Alias }` local-to-exported component name mappings.
-fn collect_import_aliases(raw_src: &str) -> BTreeMap<String, String> {
-    let mut aliases = BTreeMap::new();
+fn normalize_repo_rel_path(path: &str) -> String {
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in path.split(['/', '\\']) {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            other => parts.push(other),
+        }
+    }
+    parts.join("/")
+}
+
+fn resolve_relative_slint_import(importer_rel: &str, specifier: &str) -> Option<String> {
+    if specifier == "std-widgets.slint"
+        || specifier.starts_with('@')
+        || !Path::new(specifier)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("slint"))
+    {
+        return None;
+    }
+    let norm_importer = normalize_repo_rel_path(importer_rel);
+    let combined = match norm_importer.rsplit_once('/') {
+        Some((parent, _)) => format!("{parent}/{specifier}"),
+        None => specifier.to_owned(),
+    };
+    Some(normalize_repo_rel_path(&combined))
+}
+
+/// Collects `import { Orig [as Alias] } from "<module.slint>";` local component
+/// bindings mapped to `(resolved_defining_module_path, exported_component_name)`.
+fn collect_imported_components(rel: &str, raw_src: &str) -> ImportedComponents {
+    let mut imports = ImportedComponents::new();
     for (_, stmt) in collect_import_statements(&strip_comments_only(raw_src)) {
         let Some(open) = stmt.find('{') else {
             continue;
@@ -1257,19 +1404,86 @@ fn collect_import_aliases(raw_src: &str) -> BTreeMap<String, String> {
         let Some(close_rel) = stmt[open..].find('}') else {
             continue;
         };
+        let after_brace = &stmt[open + close_rel + 1..];
+        let Some(q1) = after_brace.find('"') else {
+            continue;
+        };
+        let Some(q2_rel) = after_brace[q1 + 1..].find('"') else {
+            continue;
+        };
+        let specifier = &after_brace[q1 + 1..q1 + 1 + q2_rel];
+        let Some(target_module) = resolve_relative_slint_import(rel, specifier) else {
+            continue;
+        };
         for item in stmt[open + 1..open + close_rel].split(',') {
             let parts: Vec<&str> = item.split_whitespace().collect();
-            if parts.len() == 3 && parts[1] == "as" {
-                aliases.insert(parts[2].to_owned(), parts[0].to_owned());
+            if parts.len() == 1 {
+                imports.insert(
+                    parts[0].to_owned(),
+                    (target_module.clone(), parts[0].to_owned()),
+                );
+            } else if parts.len() == 3 && parts[1] == "as" {
+                imports.insert(
+                    parts[2].to_owned(),
+                    (target_module.clone(), parts[0].to_owned()),
+                );
             }
         }
     }
-    aliases
+    imports
+}
+
+fn consume_string_literal(
+    src: &str,
+    open_quote: usize,
+    line: &mut usize,
+    mut out: Option<&mut String>,
+) -> usize {
+    let bytes = src.as_bytes();
+    if let Some(buf) = out.as_deref_mut() {
+        buf.push('"');
+    }
+    let mut i = open_quote + 1;
+    while i < bytes.len() {
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        i += ch.len_utf8();
+        if ch == '\n' {
+            *line += 1;
+            if let Some(buf) = out.as_deref_mut() {
+                buf.push(' ');
+            }
+        } else if ch == '\\' {
+            if let Some(buf) = out.as_deref_mut() {
+                buf.push('\\');
+            }
+            if i < bytes.len() {
+                let next = src[i..].chars().next().unwrap_or(' ');
+                i += next.len_utf8();
+                if next == '\n' {
+                    *line += 1;
+                    if let Some(buf) = out.as_deref_mut() {
+                        buf.push(' ');
+                    }
+                } else if let Some(buf) = out.as_deref_mut() {
+                    buf.push(next);
+                }
+            }
+        } else {
+            if let Some(buf) = out.as_deref_mut() {
+                buf.push(ch);
+            }
+            if ch == '"' {
+                break;
+            }
+        }
+    }
+    i
 }
 
 fn collect_import_statements(no_comments: &str) -> Vec<(usize, String)> {
     let mut out = Vec::new();
     let mut line = 1_usize;
+    let mut brace_depth = 0_usize;
     let mut stmt = String::new();
     let mut start_line = 1_usize;
     let mut in_import = false;
@@ -1286,26 +1500,43 @@ fn collect_import_statements(no_comments: &str) -> Vec<(usize, String)> {
             i += 1;
             continue;
         }
+        if ch == '"' {
+            let sink = in_import.then_some(&mut stmt);
+            i = consume_string_literal(no_comments, i, &mut line, sink);
+            continue;
+        }
         if !in_import {
-            let rest = &no_comments[i..];
-            let prev_ok = i == 0
-                || no_comments[..i]
-                    .chars()
-                    .next_back()
-                    .is_none_or(|c| !is_slint_ident_char(c));
-            if prev_ok
-                && rest.starts_with("import")
-                && rest
-                    .get("import".len()..)
-                    .and_then(|s| s.chars().next())
-                    .is_some_and(|c| !is_slint_ident_char(c))
-            {
-                in_import = true;
-                start_line = line;
-                stmt.clear();
-                stmt.push_str("import");
-                i += "import".len();
+            if ch == '{' {
+                brace_depth += 1;
+                i += 1;
                 continue;
+            }
+            if ch == '}' {
+                brace_depth = brace_depth.saturating_sub(1);
+                i += 1;
+                continue;
+            }
+            if brace_depth == 0 {
+                let rest = &no_comments[i..];
+                let prev_ok = i == 0
+                    || no_comments[..i]
+                        .chars()
+                        .next_back()
+                        .is_none_or(|c| !is_slint_ident_char(c));
+                if prev_ok
+                    && rest.starts_with("import")
+                    && rest
+                        .get("import".len()..)
+                        .and_then(|s| s.chars().next())
+                        .is_some_and(|c| !is_slint_ident_char(c))
+                {
+                    in_import = true;
+                    start_line = line;
+                    stmt.clear();
+                    stmt.push_str("import");
+                    i += "import".len();
+                    continue;
+                }
             }
             i += ch.len_utf8();
             continue;
@@ -1576,7 +1807,10 @@ fn check_controls_semantics(rel: &str, stripped: &str, violations: &mut Vec<Stri
     check_dialog_and_status_semantics(rel, stripped, violations);
 }
 
-fn renders_unhidden_root_text(bindings: &[Binding], scopes: &[ParsedScope]) -> bool {
+fn build_visibility_index(
+    bindings: &[Binding],
+    scopes: &[ParsedScope],
+) -> (BTreeMap<usize, Option<usize>>, BTreeSet<usize>) {
     let parent_of: BTreeMap<usize, Option<usize>> =
         scopes.iter().map(|s| (s.id, s.parent_id)).collect();
     let hidden_ids: BTreeSet<usize> = bindings
@@ -1584,22 +1818,138 @@ fn renders_unhidden_root_text(bindings: &[Binding], scopes: &[ParsedScope]) -> b
         .filter(|b| b.lhs == "visible" && unwrap_single_literal(&b.rhs) == "false")
         .map(|b| b.element_id)
         .collect();
-    let is_hidden = |mut id: usize| -> bool {
-        loop {
-            if hidden_ids.contains(&id) {
-                return true;
-            }
-            match parent_of.get(&id).copied().flatten() {
-                Some(p) => id = p,
-                None => return false,
-            }
+    (parent_of, hidden_ids)
+}
+
+fn is_element_hidden(
+    mut id: usize,
+    parent_of: &BTreeMap<usize, Option<usize>>,
+    hidden_ids: &BTreeSet<usize>,
+) -> bool {
+    loop {
+        if hidden_ids.contains(&id) {
+            return true;
         }
+        match parent_of.get(&id).copied().flatten() {
+            Some(p) => id = p,
+            None => return false,
+        }
+    }
+}
+
+fn is_root_text_member(expr: &str) -> bool {
+    let s = unwrap_single_literal(expr);
+    let Some(after_root) = s.strip_prefix("root") else {
+        return false;
     };
+    if after_root.chars().next().is_some_and(is_slint_ident_char) {
+        return false;
+    }
+    let Some(after_dot) = after_root.trim_start().strip_prefix('.') else {
+        return false;
+    };
+    after_dot.trim() == "text"
+}
+
+fn split_top_level_plus(expr: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = expr.as_bytes();
+    let mut paren = 0_usize;
+    let mut brace = 0_usize;
+    let mut bracket = 0_usize;
+    let mut start = 0_usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        match b {
+            b'(' => paren += 1,
+            b')' => paren = paren.saturating_sub(1),
+            b'{' => brace += 1,
+            b'}' => brace = brace.saturating_sub(1),
+            b'[' => bracket += 1,
+            b']' => bracket = bracket.saturating_sub(1),
+            b'+' if paren == 0 && brace == 0 && bracket == 0 => {
+                parts.push(expr[start..idx].trim());
+                start = idx + 1;
+            }
+            _ => {}
+        }
+    }
+    parts.push(expr[start..].trim());
+    parts
+}
+
+fn expr_displays_root_text(expr: &str) -> bool {
+    let s = unwrap_single_literal(expr);
+    if s.is_empty() {
+        return false;
+    }
+    if let Some((then_branch, else_branch)) = split_top_level_ternary(s) {
+        return expr_displays_root_text(then_branch) && expr_displays_root_text(else_branch);
+    }
+    if let Some((then_branch, else_branch)) = split_top_level_if_else(s) {
+        return expr_displays_root_text(then_branch) && expr_displays_root_text(else_branch);
+    }
+    let plus_parts = split_top_level_plus(s);
+    if plus_parts.len() > 1 {
+        return plus_parts.iter().any(|part| expr_displays_root_text(part));
+    }
+    is_root_text_member(s)
+}
+
+fn renders_unhidden_root_text(bindings: &[Binding], scopes: &[ParsedScope]) -> bool {
+    let (parent_of, hidden_ids) = build_visibility_index(bindings, scopes);
     bindings.iter().any(|b| {
         b.element_name == "Text"
             && b.lhs == "text"
-            && b.rhs.contains("root.text")
-            && !is_hidden(b.element_id)
+            && expr_displays_root_text(&b.rhs)
+            && !is_element_hidden(b.element_id, &parent_of, &hidden_ids)
+    })
+}
+
+fn is_zero_length_literal(expr: &str) -> bool {
+    let s = unwrap_single_literal(expr);
+    let num = s
+        .strip_suffix("px")
+        .or_else(|| s.strip_suffix("rem"))
+        .or_else(|| s.strip_suffix("pt"))
+        .unwrap_or(s)
+        .trim();
+    !num.is_empty()
+        && num.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+        && num.parse::<f64>().is_ok_and(|v| v == 0.0)
+}
+
+fn renders_unhidden_badge_indicator(bindings: &[Binding], scopes: &[ParsedScope]) -> bool {
+    let (parent_of, hidden_ids) = build_visibility_index(bindings, scopes);
+    let mut by_element: BTreeMap<usize, Vec<&Binding>> = BTreeMap::new();
+    for b in bindings {
+        by_element.entry(b.element_id).or_default().push(b);
+    }
+    scopes.iter().any(|s| {
+        if s.parent_id.is_none() || is_element_hidden(s.id, &parent_of, &hidden_ids) {
+            return false;
+        }
+        if matches!(s.name.as_str(), "StatusDot" | "Path") {
+            return true;
+        }
+        if s.name != "Rectangle" {
+            return false;
+        }
+        let Some(eb) = by_element.get(&s.id) else {
+            return false;
+        };
+        let has_width = eb
+            .iter()
+            .any(|b| b.lhs == "width" && !b.rhs.is_empty() && !is_zero_length_literal(&b.rhs));
+        let has_height = eb
+            .iter()
+            .any(|b| b.lhs == "height" && !b.rhs.is_empty() && !is_zero_length_literal(&b.rhs));
+        let has_background = eb.iter().any(|b| {
+            b.lhs == "background" && {
+                let lit = unwrap_single_literal(&b.rhs);
+                !lit.is_empty() && lit != "transparent"
+            }
+        });
+        has_width && has_height && has_background
     })
 }
 
@@ -1653,9 +2003,11 @@ fn check_dialog_and_status_semantics(rel: &str, stripped: &str, violations: &mut
     }
     if let Some((start, _, _, _, body)) = find_component_block(stripped, "StatusBadge") {
         let (bindings, scopes) = collect_bindings_and_scopes(body);
-        if !renders_unhidden_root_text(&bindings, &scopes) {
+        if !renders_unhidden_root_text(&bindings, &scopes)
+            || !renders_unhidden_badge_indicator(&bindings, &scopes)
+        {
             violations.push(format!(
-                "{rel}:{start}: [accessible-control-semantics] `StatusBadge` must render an unhidden `Text` element whose `text:` binds `root.text` alongside its dot. Recommended fix: never communicate status by color alone."
+                "{rel}:{start}: [accessible-control-semantics] `StatusBadge` must render an unhidden indicator alongside an unhidden `Text` element displaying `root.text`. Recommended fix: preserve both the status indicator and visible label text."
             ));
         }
     }
@@ -1673,38 +2025,65 @@ fn check_compound_item_semantics(
         return;
     };
     let (bindings, scopes) = collect_bindings_and_scopes(body);
-    let repeater_ids: Vec<usize> = scopes
-        .iter()
-        .filter(|s| s.is_repeater)
-        .map(|s| s.id)
-        .collect();
+    let parent_of: BTreeMap<usize, Option<usize>> =
+        scopes.iter().map(|s| (s.id, s.parent_id)).collect();
     let mut by_element: BTreeMap<usize, Vec<&Binding>> = BTreeMap::new();
     for b in &bindings {
         by_element.entry(b.element_id).or_default().push(b);
     }
-    let all_repeaters_complete = !repeater_ids.is_empty()
-        && repeater_ids.iter().all(|id| {
-            let Some(eb) = by_element.get(id) else {
-                return false;
-            };
-            let has_role = eb.iter().any(|b| {
-                b.lhs == "accessible-role" && normalize_role(&b.rhs) == expected_item_role
-            });
-            let has_label = eb
-                .iter()
-                .any(|b| b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
-            let has_all_props = required_props.iter().all(|&(prop, expected_val)| {
-                eb.iter().any(|b| {
-                    b.lhs == prop
-                        && match expected_val {
-                            Some(v) => unwrap_single_literal(&b.rhs) == v,
-                            None => !unwrap_single_literal(&b.rhs).is_empty(),
-                        }
-                })
-            });
-            has_role && has_label && has_all_props
+    let is_complete_item = |id: usize| -> bool {
+        let Some(eb) = by_element.get(&id) else {
+            return false;
+        };
+        let has_role = eb
+            .iter()
+            .any(|b| b.lhs == "accessible-role" && normalize_role(&b.rhs) == expected_item_role);
+        let has_label = eb
+            .iter()
+            .any(|b| b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
+        let has_all_props = required_props.iter().all(|&(prop, expected_val)| {
+            eb.iter().any(|b| {
+                b.lhs == prop
+                    && match expected_val {
+                        Some(v) => unwrap_single_literal(&b.rhs) == v,
+                        None => !unwrap_single_literal(&b.rhs).is_empty(),
+                    }
+            })
         });
-    if !all_repeaters_complete {
+        has_role && has_label && has_all_props
+    };
+    let complete_repeater_ids: BTreeSet<usize> = scopes
+        .iter()
+        .filter(|s| s.is_repeater && is_complete_item(s.id))
+        .map(|s| s.id)
+        .collect();
+    let has_complete_repeater_ancestor = |mut id: usize| -> bool {
+        while let Some(parent) = parent_of.get(&id).copied().flatten() {
+            if complete_repeater_ids.contains(&parent) {
+                return true;
+            }
+            id = parent;
+        }
+        false
+    };
+    let has_non_none_role = |id: usize| -> bool {
+        by_element.get(&id).is_some_and(|eb| {
+            eb.iter()
+                .any(|b| b.lhs == "accessible-role" && normalize_role(&b.rhs) != "none")
+        })
+    };
+    let item_repeater_ids: Vec<usize> = scopes
+        .iter()
+        .filter(|s| {
+            s.is_repeater && (has_non_none_role(s.id) || !has_complete_repeater_ancestor(s.id))
+        })
+        .map(|s| s.id)
+        .collect();
+    let all_item_repeaters_complete = !complete_repeater_ids.is_empty()
+        && item_repeater_ids
+            .iter()
+            .all(|id| complete_repeater_ids.contains(id));
+    if !all_item_repeaters_complete {
         let prop_names: Vec<&str> = required_props.iter().map(|&(p, _)| p).collect();
         violations.push(format!(
             "{rel}:{start}: [accessible-control-semantics] every `{component}` repeated item template must declare `accessible-role: {expected_item_role}`, non-empty `accessible-label:`, and {} on the item element itself. Recommended fix: preserve item role, label, and state bindings on every repeated item in `{CONTROLS_FILE}`.",
@@ -1804,25 +2183,40 @@ fn find_component_byte_span(stripped: &str, name: &str) -> Option<(usize, usize)
     Some((start, end))
 }
 
-fn contains_named_color(haystack: &str, word: &str) -> bool {
-    let mut offset = 0_usize;
-    while let Some(pos) = haystack[offset..].find(word) {
-        let abs = offset + pos;
-        let prev_char = haystack[..abs].chars().next_back();
-        let prev_non_ws = haystack[..abs].trim_end().chars().next_back();
-        let before_ok =
-            prev_char.is_none_or(|c| !is_slint_ident_char(c)) && prev_non_ws != Some('.');
-        let after = abs + word.len();
-        let after_ok = haystack[after..]
-            .chars()
-            .next()
-            .is_none_or(|c| !is_slint_ident_char(c));
-        if before_ok && after_ok {
-            return true;
+fn find_named_colors_in_expr(rhs: &str) -> Vec<&'static str> {
+    let mut found = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut i = 0_usize;
+    let bytes = rhs.as_bytes();
+    while i < bytes.len() {
+        let ch = rhs[i..].chars().next().unwrap_or(' ');
+        if is_slint_ident_char(ch) {
+            let start = i;
+            i += ch.len_utf8();
+            while i < bytes.len() {
+                let next = rhs[i..].chars().next().unwrap_or(' ');
+                if !is_slint_ident_char(next) {
+                    break;
+                }
+                i += next.len_utf8();
+            }
+            let ident = &rhs[start..i];
+            let prev_non_ws = rhs[..start].trim_end().chars().next_back();
+            let next_non_ws = rhs[i..].trim_start().chars().next();
+            if prev_non_ws != Some('.')
+                && next_non_ws != Some('(')
+                && let Ok(idx) = NAMED_COLORS.binary_search(&ident)
+            {
+                let color = NAMED_COLORS[idx];
+                if seen.insert(color) {
+                    found.push(color);
+                }
+            }
+        } else {
+            i += ch.len_utf8();
         }
-        offset = after;
     }
-    false
+    found
 }
 
 fn is_ident_char(b: u8) -> bool {
@@ -1834,532 +2228,4 @@ fn is_slint_ident_char(c: char) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn repository_slint_tree_passes_ui_guard() {
-        check().unwrap_or_else(|e| unreachable!("repository UI guard failed: {e}"));
-    }
-
-    #[test]
-    fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() {
-        let files = vec![
-            (
-                "crates/studio-app/ui/example-panel.slint".to_owned(),
-                r#"
-                // Raw hex inside comment #ff00aa and red should be ignored.
-                /* Outer /* nested comment */ #123456 and Tokens.brand and font-size: 9px; */
-                export component ExamplePanel inherits Rectangle {
-                    background: Tokens.surface;
-                    border-width: 1px;
-                    Rectangle { background: transparent; height: 1px; }
-                    Text {
-                        text: "hash #deadbeef rgb(1, 2, 3) red";
-                        color: Tokens.text;
-                        font-size:
-                            Tokens.type-body * 1rem;
-                        font-weight:
-                            Tokens.weight-semibold;
-                    }
-                    Text {
-                        text: "block";
-                        color: Tokens.text;
-                        font-size: { Tokens.type-caption * 1rem }
-                        font-weight: { Tokens.weight-regular };
-                    }
-                    property <string> café: "Ready";
-                    IconButton { label: "Previous"; icon: "M 0 0"; } IconButton { label: { "Next" } icon: "M 1 1"; }
-                    IconButton { label: "Say \"Go\""; icon: "M 2 2"; }
-                }
-                import { Button } from "./local-controls.slint";
-                component ColorOwner inherits Rectangle {
-                    in property <color> tint: Tokens.surface;
-                    in property <brush> red: Tokens.surface;
-                    background: root . red;
-                }
-                component StringOwner inherits Rectangle {
-                    in property <string> red: "ok";
-                    property <string> tint: root.red;
-                }
-                "#
-                .to_owned(),
-            ),
-            (
-                "crates/studio-app/ui/block-overlay.slint".to_owned(),
-                r"
-                export component BlockOverlayFixture inherits Rectangle {
-                    background: #10101578;
-                    border-color: white;
-                    Text {
-                        color: #f5b94a;
-                        font-size: Tokens.type-micro * 1rem;
-                        font-weight: Tokens.weight-semibold;
-                    }
-                }
-                "
-                .to_owned(),
-            ),
-        ];
-        let violations = check_sources(&files);
-        assert!(
-            violations.is_empty(),
-            "expected passing fixtures to have zero violations, got: {violations:#?}"
-        );
-    }
-
-    #[test]
-    fn wordmark_byte_span_allows_multiline_header_and_blocks_same_line_sibling() {
-        // Controlled fixture breaking across `export`, `component`, `Wordmark`, and `{`.
-        let allowed_fixture = r#"
-export
-    component
-    Wordmark
-    inherits HorizontalLayout
-{
-    in property <length> size: Tokens.type-subtitle * 1rem;
-    Text {
-        text: "splot";
-        color: Tokens.brand;
-        font-size: root.size;
-        font-weight: Tokens.weight-bold;
-    }
-}
-"#;
-        let stripped = strip_comments_and_strings(allowed_fixture);
-        let bindings = collect_bindings(&stripped);
-        let mut violations = Vec::new();
-        check_brand_and_gradients(CONTROLS_FILE, &stripped, true, &mut violations);
-        check_typography(CONTROLS_FILE, &stripped, &bindings, true, &mut violations);
-        assert!(
-            violations.is_empty(),
-            "multiline Wordmark header must remain inside permitted brand/font-size span, got: {violations:#?}"
-        );
-
-        // Sibling component starting on the same line as Wordmark's closing brace is NOT exempt.
-        let sibling_same_line = format!(
-            "{} export component Sibling inherits Rectangle {{ background: Tokens.brand; }}\n",
-            allowed_fixture.trim_end()
-        );
-        let stripped_sib = strip_comments_and_strings(&sibling_same_line);
-        let mut sib_violations = Vec::new();
-        check_brand_and_gradients(CONTROLS_FILE, &stripped_sib, true, &mut sib_violations);
-        assert!(
-            sib_violations
-                .iter()
-                .any(|v| v.contains("brand-wordmark-only")),
-            "Tokens.brand on the same line after Wordmark's closing brace must fail, got: {sib_violations:#?}"
-        );
-    }
-
-    #[test]
-    fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
-        let cases = [
-            (
-                "crates/studio-app/ui/bad-hex.slint",
-                "export component Bad inherits Rectangle { background: #ff0055; }",
-                "chrome-color-literal",
-            ),
-            (
-                "crates/studio-app/ui/bad-named.slint",
-                "export component Bad inherits Rectangle { color: red; }",
-                "chrome-color-literal",
-            ),
-            (
-                "crates/studio-app/ui/bad-multiline-named.slint",
-                "export component Bad inherits Rectangle {\n    background:\n        red;\n}",
-                "chrome-color-literal",
-            ),
-            (
-                "crates/studio-app/ui/bad-custom-color-prop.slint",
-                "export component Bad inherits Rectangle { property <color> bad-tint: red; background: root.bad-tint; }",
-                "chrome-color-literal",
-            ),
-            (
-                "crates/studio-app/ui/bad-uninit-brush-input.slint",
-                "component Chip inherits Rectangle { in property <brush> tint; background: root.tint; }\nexport component Bad inherits Rectangle { Chip { tint: yellow; } }",
-                "chrome-color-literal",
-            ),
-            (
-                "crates/studio-app/ui/bad-brand.slint",
-                "export component Bad inherits Rectangle { background: Tokens.brand; }",
-                "brand-wordmark-only",
-            ),
-            (
-                "crates/studio-app/ui/bad-spaced-brand.slint",
-                "export component Bad inherits Rectangle { background: Tokens . brand; }",
-                "brand-wordmark-only",
-            ),
-            (
-                "crates/studio-app/ui/bad-interpolated-brand.slint",
-                "export component Bad inherits Text { text: \"\\{root.describe(Tokens.brand)}\"; }",
-                "brand-wordmark-only",
-            ),
-            (
-                "crates/studio-app/ui/bad-inline-font-size.slint",
-                "export component Bad inherits Text { font-size: 14px; }",
-                "typography-token",
-            ),
-            (
-                "crates/studio-app/ui/bad-block-font-size.slint",
-                "export component Bad inherits Text { font-size: { 14px } }",
-                "typography-token",
-            ),
-            (
-                "crates/studio-app/ui/bad-conditional-font-size.slint",
-                "export component Bad inherits Text { font-size: root.compact ? 14px : Tokens.type-body * 1rem; }",
-                "typography-token",
-            ),
-            (
-                "crates/studio-app/ui/bad-font-weight.slint",
-                "export component Bad inherits Text { font-weight: 700; }",
-                "typography-token",
-            ),
-            (
-                "crates/studio-app/ui/bad-widget.slint",
-                "import { Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
-                "raw-std-widget-import",
-            ),
-            (
-                "crates/studio-app/ui/bad-compact-import.slint",
-                "import{ Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
-                "raw-std-widget-import",
-            ),
-            (
-                "crates/studio-app/ui/bad-multiline-widget.slint",
-                "import {\n    ScrollView,\n    Button,\n} from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
-                "raw-std-widget-import",
-            ),
-        ];
-
-        for (file, src, expected_rule) in cases {
-            let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
-            assert!(
-                violations.iter().any(|v| v.contains(file)
-                    && v.contains(expected_rule)
-                    && v.contains("Recommended fix:")),
-                "fixture {file} should fail rule {expected_rule} with file + fix, got: {violations:#?}"
-            );
-        }
-    }
-
-    #[test]
-    fn cross_file_imported_brush_input_catches_raw_named_color() {
-        let files = vec![
-            (
-                "crates/studio-app/ui/chip.slint".to_owned(),
-                "export component Chip inherits Rectangle { in property <brush> tint; background: root.tint; }".to_owned(),
-            ),
-            (
-                "crates/studio-app/ui/consumer.slint".to_owned(),
-                "import { Chip } from \"chip.slint\";\nexport component Consumer inherits Rectangle { Chip { tint: yellow; } }".to_owned(),
-            ),
-        ];
-        let violations = check_sources(&files);
-        assert!(
-            violations
-                .iter()
-                .any(|v| v.contains("consumer.slint") && v.contains("chrome-color-literal")),
-            "cross-file imported Chip.tint: yellow must fail chrome-color-literal, got: {violations:#?}"
-        );
-    }
-
-    #[test]
-    fn failing_icon_button_fixtures_catch_missing_blank_escaped_unicode_and_nested_labels() {
-        let cases = [
-            (
-                "crates/studio-app/ui/bad-icon.slint",
-                "export component Bad inherits Rectangle { IconButton { icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-empty-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"\"; icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-paren-empty-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: (\"\"); icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-escaped-ws-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"\\n\\t\"; icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-unicode-ws-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"\u{00A0}\"; icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-whitespace-block-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: { \"   \" } icon: \"M 0 0\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-second-icon-same-line.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"Ok\"; icon: \"M 0 0\"; } IconButton { icon: \"M 1 1\"; } }",
-            ),
-            (
-                "crates/studio-app/ui/bad-nested-icon.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"Outer\"; IconButton { icon: \"M 1 1\"; } } }",
-            ),
-        ];
-
-        for (file, src) in cases {
-            let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
-            assert!(
-                violations.iter().any(|v| v.contains(file)
-                    && v.contains("accessible-control-semantics")
-                    && v.contains("Recommended fix:")),
-                "fixture {file} should fail accessible-control-semantics, got: {violations:#?}"
-            );
-        }
-    }
-
-    /// Replaces the first occurrence of `needle` strictly inside the body of the
-    /// named exported component, locating the component by tokens rather than exact header whitespace.
-    fn replace_in_component(src: &str, component: &str, needle: &str, replacement: &str) -> String {
-        let (_, _, open, end, _) = find_component_block(src, component)
-            .unwrap_or_else(|| unreachable!("component missing: {component}"));
-        let body = &src[open..end];
-        let rel = body
-            .find(needle)
-            .unwrap_or_else(|| unreachable!("needle missing in {component}: {needle}"));
-        let mut out = String::with_capacity(src.len() + replacement.len());
-        out.push_str(&src[..open + rel]);
-        out.push_str(replacement);
-        out.push_str(&src[open + rel + needle.len()..]);
-        assert_ne!(out, src, "mutation in {component} must modify source");
-        out
-    }
-
-    #[test]
-    fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_regressions() {
-        let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
-            .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-
-        // Removing IconButton root role fails even when child Path declares `accessible-role: none;`.
-        let missing_role = replace_in_component(
-            &real_controls,
-            "IconButton",
-            "    accessible-role: button;\n",
-            "",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), missing_role)])
-                .iter()
-                .any(|v| v.contains("`IconButton` root must declare non-`none`")),
-            "removing IconButton root accessible-role must fail"
-        );
-
-        // Code-block `{ none }` role is rejected, while root `{ true }` checkable on CheckField passes.
-        let braced_none_role = replace_in_component(
-            &real_controls,
-            "ActionButton",
-            "    accessible-role: button;",
-            "    accessible-role: { none };",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), braced_none_role)])
-                .iter()
-                .any(|v| v.contains("`ActionButton` root must declare non-`none`")),
-            "code-block accessible-role: {{ none }} must fail"
-        );
-        let braced_checkable = replace_in_component(
-            &real_controls,
-            "CheckField",
-            "    accessible-checkable: true;",
-            "    accessible-checkable: { true };",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), braced_checkable)]).is_empty(),
-            "root code-block accessible-checkable: {{ true }} on CheckField must pass"
-        );
-
-        // Blank accessible-label on a shared primitive fails.
-        let blank_label = replace_in_component(
-            &real_controls,
-            "WorkspaceSwitch",
-            "    accessible-label: \"Workspace\";",
-            "    accessible-label: \"\";",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), blank_label)])
-                .iter()
-                .any(|v| v.contains("`WorkspaceSwitch` root must declare")),
-            "blank accessible-label on WorkspaceSwitch must fail"
-        );
-
-        // Removing CheckField state binding (`accessible-checked`) fails.
-        let missing_checked = replace_in_component(
-            &real_controls,
-            "CheckField",
-            "    accessible-checked: root.checked;\n",
-            "",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), missing_checked)])
-                .iter()
-                .any(|v| v.contains(
-                    "`CheckField` root is missing state/value binding `accessible-checked:`"
-                )),
-            "removing CheckField accessible-checked must fail"
-        );
-
-        // Removing TextField value binding (`accessible-value <=> root.text;`) fails.
-        let missing_value = replace_in_component(
-            &real_controls,
-            "TextField",
-            "    accessible-value <=> root.text;\n",
-            "",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), missing_value)])
-                .iter()
-                .any(|v| v.contains(
-                    "`TextField` root is missing state/value binding `accessible-value:`"
-                )),
-            "removing TextField accessible-value must fail"
-        );
-    }
-
-    #[test]
-    fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() {
-        let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
-            .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-
-        // StatusBadge changing visible Text to `""` OR hiding Text with `visible: false` fails.
-        let empty_badge_text = replace_in_component(
-            &real_controls,
-            "StatusBadge",
-            "        Text {\n            text: root.text;",
-            "        Text {\n            text: \"\";",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), empty_badge_text)])
-                .iter()
-                .any(|v| v.contains("`StatusBadge` must render an unhidden `Text`")),
-            "StatusBadge with empty visible Text must fail"
-        );
-        let hidden_badge_text = replace_in_component(
-            &real_controls,
-            "StatusBadge",
-            "        Text {\n            text: root.text;",
-            "        Text {\n            visible: false;\n            text: root.text;",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), hidden_badge_text)])
-                .iter()
-                .any(|v| v.contains("`StatusBadge` must render an unhidden `Text`")),
-            "StatusBadge with visible: false Text must fail"
-        );
-
-        // InlineNotice blanking its Text message fails even with StatusDot + polite live region.
-        let empty_notice_text = replace_in_component(
-            &real_controls,
-            "InlineNotice",
-            "text: root.text;",
-            "text: \"\";",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), empty_notice_text)])
-                .iter()
-                .any(|v| v.contains("`InlineNotice` must pair")),
-            "InlineNotice with blank Text must fail"
-        );
-
-        // DialogCard moving both role and label to the outer wrapper (leaving inner card unlabeled) fails.
-        let wrapper_only_dialog = replace_in_component(
-            &replace_in_component(
-                &replace_in_component(
-                    &real_controls,
-                    "DialogCard",
-                    "    background: transparent;\n",
-                    "    background: transparent;\n    accessible-role: groupbox;\n    accessible-label: root.title;\n",
-                ),
-                "DialogCard",
-                "        accessible-role: groupbox;\n",
-                "",
-            ),
-            "DialogCard",
-            "        accessible-label: root.title;\n",
-            "",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), wrapper_only_dialog)])
-                .iter()
-                .any(|v| v.contains("`DialogCard` inner card must declare")),
-            "DialogCard with role/label only on outer wrapper must fail"
-        );
-    }
-
-    #[test]
-    fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
-        let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
-            .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-
-        // Segmented moving accessible-label from repeated item onto nested Text fails.
-        let split_segmented = replace_in_component(
-            &replace_in_component(
-                &real_controls,
-                "Segmented",
-                "                accessible-label: option;\n",
-                "",
-            ),
-            "Segmented",
-            "                Text {\n                    text: option;",
-            "                Text {\n                    text: option;\n                    accessible-label: option;",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), split_segmented)])
-                .iter()
-                .any(|v| v.contains("every `Segmented` repeated item template must declare")),
-            "Segmented label on child Text instead of radio-button item must fail"
-        );
-
-        // Adding a second unlabeled repeater to Segmented fails (all repeaters must be complete).
-        let second_unlabeled_repeater = replace_in_component(
-            &real_controls,
-            "Segmented",
-            "        HorizontalLayout {",
-            "        HorizontalLayout {\n            for extra in root.options: Rectangle { accessible-role: radio-button; }",
-        );
-        assert!(
-            check_sources(&[(CONTROLS_FILE.to_owned(), second_unlabeled_repeater)])
-                .iter()
-                .any(|v| v.contains("every `Segmented` repeated item template must declare")),
-            "adding an unlabeled second repeater in Segmented must fail"
-        );
-
-        // Scrubber accepts qualified `AccessibleRole.slider` and underscore `accessible_value_step`,
-        // while rejecting missing `accessible-value`.
-        let real_stage = fs::read_to_string(root().join(STAGE_FILE))
-            .unwrap_or_else(|e| unreachable!("cannot read stage.slint: {e}"));
-        let alt_scrubber = replace_in_component(
-            &replace_in_component(
-                &real_stage,
-                "Scrubber",
-                "    accessible-role: slider;",
-                "    accessible-role: AccessibleRole.slider;",
-            ),
-            "Scrubber",
-            "    accessible-value-step: root.step;",
-            "    accessible_value_step: root.step;",
-        );
-        assert!(
-            check_sources(&[(STAGE_FILE.to_owned(), alt_scrubber)]).is_empty(),
-            "Scrubber with AccessibleRole.slider and accessible_value_step must pass"
-        );
-
-        let missing_scrubber_val = replace_in_component(
-            &real_stage,
-            "Scrubber",
-            "    accessible-value: root.value-text;\n",
-            "",
-        );
-        assert!(
-            check_sources(&[(STAGE_FILE.to_owned(), missing_scrubber_val)])
-                .iter()
-                .any(|v| v.contains(
-                    "`Scrubber` root is missing state/value binding `accessible-value:`"
-                )),
-            "removing Scrubber accessible-value must fail"
-        );
-    }
-}
+mod tests;
