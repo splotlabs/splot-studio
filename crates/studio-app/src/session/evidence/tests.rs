@@ -702,7 +702,10 @@ fn an_analyze_document_of_another_file_records_which_file_the_path_names() {
     let (session, _) = answer("/media/other.obu");
     unavailable(&session, "another file at the path of side B");
     let other = WirePath::Utf8("/media/other.obu".into());
-    assert!(!session.changed_files.reported(&other), "no change of its bytes");
+    assert!(
+        !session.changed_files.reported(&other),
+        "no change of its bytes"
+    );
 }
 
 /// An Analyze read of the whole file found another digest than the read of
@@ -865,6 +868,31 @@ fn a_first_difference_checks_the_files_that_its_scan_read() {
     let _ = session.perform_compare(effects);
     assert!(
         session.difference_message().starts_with("A file changed"),
+        "{}",
+        session.difference_message()
+    );
+}
+
+/// #387: a scan that read another file than the comparison, because a
+/// path moved before the scan read it, ends as a failure that says so. Its
+/// result is not shown.
+#[test]
+fn a_scan_of_another_file_than_the_comparison_fails() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = session.find_first_difference();
+    let result = verified_scan(&session);
+    let [a, _] = read_files(&session);
+    let _ = session.finish_difference(
+        ScanEnd::Verified {
+            result: Box::new(result),
+        },
+        &[a, Some(WirePath::Utf8("/media/copy.obu".into()))],
+    );
+    assert_eq!(session.first_difference(), None);
+    assert!(
+        session
+            .difference_message()
+            .starts_with("A file of the comparison is not the file that the scan read."),
         "{}",
         session.difference_message()
     );

@@ -231,6 +231,9 @@ impl Session {
         let rechecking = self.difference.rechecking.take();
         let applies =
             matches!(&end, ScanEnd::Verified { result } if self.first_difference_applies(result));
+        // A path named another file when the scan read it than when the
+        // scan started. The result is of that file, not of the comparison.
+        let moved = *read != self.difference.files;
         let mut outcome = Outcome::nothing();
         if let (true, ScanEnd::Verified { result }) = (applies, &end) {
             // The scan verified its files, also when a saved result differs
@@ -245,6 +248,14 @@ impl Session {
             return outcome;
         }
         match end {
+            ScanEnd::Verified { .. } if moved => {
+                self.set_difference_state(
+                    State::Failed,
+                    "A file of the comparison is not the file that the scan read. Read the comparison again, then scan again.".into(),
+                );
+                outcome.merge(difference_update());
+                outcome
+            }
             ScanEnd::Verified { result } if applies => {
                 if rechecking.as_ref().is_some_and(|saved| **saved != *result) {
                     self.set_difference_state(
