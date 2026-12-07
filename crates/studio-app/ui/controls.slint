@@ -190,13 +190,14 @@ export component LinkButton inherits KeyboardFocus {
     }
 }
 
-// A tactile bordered desktop button for toolbars and secondary actions.
+// A tactile bordered desktop button for toolbars, dialog footers and secondary actions.
 export component ActionButton inherits KeyboardFocus {
     in property <string> text;
     in property <string> description;
     in property <bool> compact: false;
     in property <bool> active: false;
     in property <bool> primary: false;
+    in property <bool> destructive: false;
     // Optional 16x16 SVG path.
     in property <string> icon;
     callback clicked();
@@ -234,6 +235,7 @@ export component ActionButton inherits KeyboardFocus {
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
             : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+            : root.destructive ? (touch.pressed ? Tokens.error.transparentize(0.78) : touch.has-hover ? Tokens.error.transparentize(0.85) : Tokens.error-subtle)
             : root.active ? Tokens.accent-subtle
             : touch.pressed ? Tokens.control-pressed
             : touch.has-hover ? Tokens.control-hover
@@ -241,6 +243,7 @@ export component ActionButton inherits KeyboardFocus {
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
             : root.primary ? Tokens.accent
+            : root.destructive ? (touch.has-hover ? Tokens.error : Tokens.error.transparentize(0.45))
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
@@ -261,6 +264,7 @@ export component ActionButton inherits KeyboardFocus {
                 commands: root.icon;
                 fill: !root.enabled ? Tokens.text-disabled
                     : root.primary ? Tokens.on-accent
+                    : root.destructive ? Tokens.error
                     : root.active ? Tokens.accent
                     : Tokens.text;
                 accessible-role: none;
@@ -270,6 +274,7 @@ export component ActionButton inherits KeyboardFocus {
                 text: root.text;
                 color: !root.enabled ? Tokens.text-disabled
                     : root.primary ? Tokens.on-accent
+                    : root.destructive ? Tokens.error
                     : root.active ? Tokens.accent
                     : Tokens.text;
                 font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
@@ -421,7 +426,7 @@ export component Segmented inherits PressFocus {
                 background: self.on ? Tokens.selected : touch.has-hover && root.enabled ? Tokens.control-hover.transparentize(0.35) : transparent;
                 drop-shadow-blur: self.on ? 3px : 0px;
                 drop-shadow-offset-y: self.on ? 1px : 0px;
-                drop-shadow-color: #00000026;
+                drop-shadow-color: Tokens.shadow-control;
                 accessible-role: radio-button;
                 accessible-label: option;
                 accessible-checkable: true;
@@ -584,7 +589,7 @@ export component WorkspaceSwitch inherits KeyboardFocus {
                 background: self.on ? Tokens.selected : touch.has-hover ? Tokens.control-hover.transparentize(0.45) : transparent;
                 drop-shadow-blur: self.on ? 3px : 0px;
                 drop-shadow-offset-y: self.on ? 1px : 0px;
-                drop-shadow-color: #00000026;
+                drop-shadow-color: Tokens.shadow-control;
                 accessible-role: tab;
                 accessible-label: option;
                 accessible-item-selectable: true;
@@ -736,4 +741,107 @@ export component PanelCard inherits Rectangle {
     clip: true;
 
     @children
+}
+
+// Structured inline status, caution or refusal notice inside a pane or card.
+// Announces updates politely without stealing keyboard focus.
+export component InlineNotice inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+
+    border-radius: Tokens.radius-medium;
+    background: Tones.subtle(root.tone);
+    border-width: 1px;
+    border-color: root.tone == Tone.neutral ? Tokens.border : Tones.color(root.tone).transparentize(0.55);
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        padding-top: Tokens.space-2;
+        padding-bottom: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        Rectangle {
+            width: 8px;
+
+            StatusDot {
+                y: 4px;
+                tone: root.tone;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);
+            font-size: Tokens.type-caption * 1rem;
+            font-weight: root.tone == Tone.neutral ? Tokens.weight-regular : Tokens.weight-semibold;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+// Full-window modal backdrop that dims the workspace, blocks background clicks,
+// and maps Escape to a safe dismissal callback.
+export component ModalScrim inherits Rectangle {
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    background: Tokens.scrim;
+
+    // Blocks pointer events from reaching the workspace behind the modal.
+    TouchArea { }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+
+        @children
+    }
+}
+
+// Elevated card container for app-owned modal dialogs placed inside ModalScrim.
+export component DialogCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <length> max-card-width: 420px;
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        width: min(root.max-card-width, max(240px, parent.width - 2 * Tokens.space-6));
+        height: body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
+        background: Tokens.raised;
+        border-color: Tokens.border-strong;
+        border-width: 1px;
+        border-radius: Tokens.radius-large;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Tokens.shadow-overlay;
+        drop-shadow-offset-y: 8px;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        accessible-description: root.description;
+
+        body := VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+
+            @children
+        }
+    }
 }

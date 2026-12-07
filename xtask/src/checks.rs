@@ -145,6 +145,318 @@ pub fn dependency_direction(metadata: &Value) -> Result<(), String> {
     }
 }
 
+/// Verifies that `DESIGN.md` and `crates/studio-app/ui/tokens.slint` stay in
+/// exact 1:1 token-name parity and meet WCAG 2.1 AA contrast in Light and Dark.
+pub fn design_contract() -> Result<(), String> {
+    println!("\n==> check: design contract");
+    let tokens_path = root().join("crates/studio-app/ui/tokens.slint");
+    let design_path = root().join("DESIGN.md");
+    let tokens_src = fs::read_to_string(&tokens_path)
+        .map_err(|e| format!("cannot read {}: {e}", tokens_path.display()))?;
+    let design_md = fs::read_to_string(&design_path)
+        .map_err(|e| format!("cannot read {}: {e}", design_path.display()))?;
+    let count = check_design_contract(&tokens_src, &design_md)?;
+    println!("ok: {count} design tokens match DESIGN.md and pass WCAG 2.1 AA contrast");
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Rgba {
+    r: f64,
+    g: f64,
+    b: f64,
+    a: f64,
+}
+
+impl Rgba {
+    fn parse_hex(raw: &str) -> Result<Self, String> {
+        let hex = raw
+            .strip_prefix('#')
+            .ok_or_else(|| format!("expected hex colour, found {raw:?}"))?;
+        if hex.len() != 6 && hex.len() != 8 {
+            return Err(format!("invalid hex colour length: {raw:?}"));
+        }
+        let byte = |range: std::ops::Range<usize>| -> Result<f64, String> {
+            u8::from_str_radix(&hex[range], 16)
+                .map(|v| f64::from(v) / 255.0)
+                .map_err(|e| format!("invalid hex colour {raw:?}: {e}"))
+        };
+        let a = if hex.len() == 8 { byte(6..8)? } else { 1.0 };
+        Ok(Self {
+            r: byte(0..2)?,
+            g: byte(2..4)?,
+            b: byte(4..6)?,
+            a,
+        })
+    }
+
+    fn over(self, bg: Self) -> Self {
+        let inv = 1.0 - self.a;
+        Self {
+            r: self.r * self.a + bg.r * inv,
+            g: self.g * self.a + bg.g * inv,
+            b: self.b * self.a + bg.b * inv,
+            a: 1.0,
+        }
+    }
+
+    fn luminance(self) -> f64 {
+        let lin = |c: f64| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * lin(self.r) + 0.7152 * lin(self.g) + 0.0722 * lin(self.b)
+    }
+
+    fn contrast(self, bg: Self) -> f64 {
+        let fg = self.over(bg);
+        let l1 = fg.luminance();
+        let l2 = bg.luminance();
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+}
+
+struct ParsedTokens {
+    names: BTreeSet<String>,
+    /// Token name -> (light, dark) colours.
+    colors: HashMap<String, (Rgba, Rgba)>,
+}
+
+fn parse_tokens_slint(src: &str) -> Result<ParsedTokens, String> {
+    let mut in_tokens = false;
+    let mut depth = 0_usize;
+    let mut stmt = String::new();
+    let mut names = BTreeSet::new();
+    let mut colors = HashMap::new();
+
+    for raw_line in src.lines() {
+        let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if !in_tokens {
+            if let Some(after) = line.strip_prefix("export global Tokens")
+                && after.contains('{')
+            {
+                in_tokens = true;
+                depth = 1;
+            }
+            continue;
+        }
+        for ch in line.chars() {
+            match ch {
+                '{' => depth += 1,
+                '}' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+        if depth == 0 {
+            break;
+        }
+        if stmt.is_empty() && !line.starts_with("out property") {
+            continue;
+        }
+        if !stmt.is_empty() {
+            stmt.push(' ');
+        }
+        stmt.push_str(line);
+        if let Some(done) = stmt.strip_suffix(';') {
+            record_token_decl(done.trim(), &mut names, &mut colors)?;
+            stmt.clear();
+        }
+    }
+    if !stmt.is_empty() {
+        return Err(format!("unterminated token declaration: {stmt}"));
+    }
+    if names.is_empty() {
+        return Err("no properties found inside `export global Tokens`".into());
+    }
+    Ok(ParsedTokens { names, colors })
+}
+
+fn record_token_decl(
+    decl: &str,
+    names: &mut BTreeSet<String>,
+    colors: &mut HashMap<String, (Rgba, Rgba)>,
+) -> Result<(), String> {
+    let rest = decl
+        .strip_prefix("out property")
+        .ok_or_else(|| format!("unexpected declaration in Tokens: {decl}"))?
+        .trim_start();
+    let rest = rest
+        .strip_prefix('<')
+        .ok_or_else(|| format!("missing type angle bracket in {decl}"))?;
+    let (ty, rest) = rest
+        .split_once('>')
+        .ok_or_else(|| format!("unclosed type angle bracket in {decl}"))?;
+    let (name, expr) = rest
+        .split_once(':')
+        .ok_or_else(|| format!("missing `:` in {decl}"))?;
+    let name = name.trim();
+    let expr = expr.trim();
+    if !names.insert(name.to_owned()) {
+        return Err(format!("duplicate token property `Tokens.{name}`"));
+    }
+    if ty.trim() == "color" {
+        let pair = parse_color_expr(name, expr)?;
+        colors.insert(name.to_owned(), pair);
+    }
+    Ok(())
+}
+
+fn parse_color_expr(name: &str, expr: &str) -> Result<(Rgba, Rgba), String> {
+    if let Some(after_cond) = expr.strip_prefix("dark") {
+        let after_cond = after_cond.trim_start();
+        let rest = after_cond
+            .strip_prefix('?')
+            .ok_or_else(|| format!("cannot parse conditional colour for Tokens.{name}: {expr}"))?;
+        let (dark_raw, light_raw) = rest
+            .split_once(':')
+            .ok_or_else(|| format!("missing `:` in colour for Tokens.{name}: {expr}"))?;
+        let dark = Rgba::parse_hex(dark_raw.trim())?;
+        let light = Rgba::parse_hex(light_raw.trim())?;
+        Ok((light, dark))
+    } else {
+        let color = Rgba::parse_hex(expr)?;
+        Ok((color, color))
+    }
+}
+
+fn parse_design_md_tokens(design_md: &str) -> BTreeSet<String> {
+    let mut referenced = BTreeSet::new();
+    let mut segments = design_md.split('`');
+    // Odd segments are inline backtick spans.
+    while let (Some(_prose), Some(code)) = (segments.next(), segments.next()) {
+        if let Some(name) = code.strip_prefix("Tokens.")
+            && !name.is_empty()
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        {
+            referenced.insert(name.to_owned());
+        }
+    }
+    referenced
+}
+
+fn check_design_contract(tokens_src: &str, design_md: &str) -> Result<usize, String> {
+    let parsed = parse_tokens_slint(tokens_src)?;
+    let documented = parse_design_md_tokens(design_md);
+
+    let missing: Vec<&str> = parsed
+        .names
+        .difference(&documented)
+        .map(String::as_str)
+        .collect();
+    let stale: Vec<&str> = documented
+        .difference(&parsed.names)
+        .map(String::as_str)
+        .collect();
+    let mut errors = Vec::new();
+    if !missing.is_empty() {
+        errors.push(format!(
+            "tokens in tokens.slint missing from DESIGN.md: {}",
+            missing.join(", ")
+        ));
+    }
+    if !stale.is_empty() {
+        errors.push(format!(
+            "stale Tokens.* references in DESIGN.md not in tokens.slint: {}",
+            stale.join(", ")
+        ));
+    }
+    check_contrast_matrix(&parsed.colors, &mut errors);
+    if errors.is_empty() {
+        Ok(parsed.names.len())
+    } else {
+        Err(errors.join("; "))
+    }
+}
+
+fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Vec<String>) {
+    const UI_SURFACES: &[&str] = &[
+        "background",
+        "chrome",
+        "surface",
+        "raised",
+        "track",
+        "control-bg",
+        "selected",
+        "row-selected",
+        "row-hover",
+        "zebra",
+    ];
+    const FOCUS_SURFACES: &[&str] = &[
+        "background",
+        "chrome",
+        "surface",
+        "raised",
+        "control-bg",
+        "row-selected",
+    ];
+    const STATUS_GROUPS: &[(&str, &str)] = &[
+        ("warning", "warning-subtle"),
+        ("error", "error-subtle"),
+        ("success", "success-subtle"),
+    ];
+
+    for (mode, dark) in [("light", false), ("dark", true)] {
+        let color = |name: &str| -> Option<Rgba> {
+            colors.get(name).map(|(l, d)| if dark { *d } else { *l })
+        };
+        let mut check_pair = |fg_name: &str, bg_name: &str, min_ratio: f64| {
+            let (Some(fg), Some(bg)) = (color(fg_name), color(bg_name)) else {
+                errors.push(format!(
+                    "missing required colour token for contrast check: {fg_name} on {bg_name}"
+                ));
+                return;
+            };
+            let ratio = fg.contrast(bg);
+            if ratio < min_ratio {
+                errors.push(format!(
+                    "{mode} contrast failure: Tokens.{fg_name} on Tokens.{bg_name} is {ratio:.2}:1 (minimum {min_ratio:.1}:1)"
+                ));
+            }
+        };
+
+        for fg in ["text", "text-secondary"] {
+            for bg in UI_SURFACES {
+                check_pair(fg, bg, 4.5);
+            }
+        }
+        check_pair("on-accent", "accent", 4.5);
+        for fg in ["on-stage", "on-stage-secondary", "keyframe"] {
+            check_pair(fg, "stage", 4.5);
+        }
+        for (status, subtle) in STATUS_GROUPS {
+            for bg in ["surface", "raised", *subtle, "track", "row-selected"] {
+                check_pair(status, bg, 4.5);
+            }
+        }
+        for bg in FOCUS_SURFACES {
+            check_pair("focus-ring", bg, 3.0);
+        }
+        if let (Some(stage), Some(badge)) = (color("stage"), color("badge")) {
+            let badge_on_stage = badge.over(stage);
+            for fg_name in ["on-stage", "keyframe"] {
+                if let Some(fg) = color(fg_name) {
+                    let ratio = fg.contrast(badge_on_stage);
+                    if ratio < 4.5 {
+                        errors.push(format!(
+                            "{mode} contrast failure: Tokens.{fg_name} on Tokens.badge/stage is {ratio:.2}:1 (minimum 4.5:1)"
+                        ));
+                    }
+                }
+            }
+        } else {
+            errors.push("missing stage/badge colour tokens for stage contrast check".into());
+        }
+    }
+}
+
 fn violations(graph: &Graph) -> Result<Vec<String>, String> {
     let mut violations = Vec::new();
     for lib in ["studio-domain", "studio-engine"] {
@@ -228,5 +540,54 @@ mod tests {
     #[test]
     fn a_missing_package_is_an_error_not_a_pass() {
         assert!(violations(&graph(&[("studio-domain", &[])])).is_err());
+    }
+
+    #[test]
+    fn design_contract_holds_for_repository_files() {
+        let tokens_src = fs::read_to_string(root().join("crates/studio-app/ui/tokens.slint"))
+            .unwrap_or_else(|e| unreachable!("tokens.slint missing: {e}"));
+        let design_md = fs::read_to_string(root().join("DESIGN.md"))
+            .unwrap_or_else(|e| unreachable!("DESIGN.md missing: {e}"));
+        let count = check_design_contract(&tokens_src, &design_md)
+            .unwrap_or_else(|e| unreachable!("design contract failed: {e}"));
+        assert!(count >= 60, "expected full token inventory, found {count}");
+    }
+
+    #[test]
+    fn design_contract_rejects_undocumented_or_stale_tokens() {
+        let tokens_src = fs::read_to_string(root().join("crates/studio-app/ui/tokens.slint"))
+            .unwrap_or_else(|e| unreachable!("tokens.slint missing: {e}"));
+        let design_md = fs::read_to_string(root().join("DESIGN.md"))
+            .unwrap_or_else(|e| unreachable!("DESIGN.md missing: {e}"));
+
+        let with_stale = format!("{design_md}\n`Tokens.does-not-exist`\n");
+        let stale_err = check_design_contract(&tokens_src, &with_stale)
+            .err()
+            .unwrap_or_default();
+        assert!(stale_err.contains("does-not-exist"), "{stale_err}");
+
+        let without_scrim = design_md.replace("`Tokens.scrim`", "scrim");
+        let missing_err = check_design_contract(&tokens_src, &without_scrim)
+            .err()
+            .unwrap_or_default();
+        assert!(missing_err.contains("scrim"), "{missing_err}");
+    }
+
+    #[test]
+    fn design_contract_rejects_low_contrast_pair() {
+        let tokens_src = fs::read_to_string(root().join("crates/studio-app/ui/tokens.slint"))
+            .unwrap_or_else(|e| unreachable!("tokens.slint missing: {e}"));
+        let design_md = fs::read_to_string(root().join("DESIGN.md"))
+            .unwrap_or_else(|e| unreachable!("DESIGN.md missing: {e}"));
+
+        // Regression test for the DS01 Light warning (#9a5b00) on row-selected (#e9e4fb) = 4.38:1.
+        let low_contrast = tokens_src.replace("#945700", "#9a5b00");
+        let err = check_design_contract(&low_contrast, &design_md)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains("light contrast failure: Tokens.warning on Tokens.row-selected"),
+            "{err}"
+        );
     }
 }

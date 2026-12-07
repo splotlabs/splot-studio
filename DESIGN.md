@@ -1,0 +1,273 @@
+# Splot Studio Design System (`DESIGN.md`)
+
+This document is the canonical design contract for Splot Studio's native desktop interface (Rust + Slint, targeting Windows, macOS, and Linux).
+
+**Source-of-truth boundary:**
+- `DESIGN.md` owns design intent, layout rules, component selection, accessibility invariants, platform exceptions, and governance.
+- `crates/studio-app/ui/tokens.slint` owns every executable color, length, type scale, weight, radius, and duration value.
+- Do **not** hand-maintain duplicate JSON or YAML palette files. `cargo xtask ci` (and `cargo xtask ci --fast`) parses `tokens.slint` and `DESIGN.md` directly to verify exact 1:1 token coverage and WCAG 2.1 AA contrast in both Light and Dark appearances.
+
+---
+
+## 1. Visual Stance & Brand Restraint
+
+Splot Studio is an **Operate-register engineering instrument** for AV2 encoding, bitstream analysis, and objective video comparison. Its aesthetic follows the restraint of Apple Pro desktop applications, Zed, and Linear: crisp layered neutrals, disciplined hierarchy, tactile focus states, and zero decorative noise.
+
+- **Apple-like means restraint and behavior, never imitation.** Do not copy macOS traffic-light chrome, vibrancy glass hacks, or bundle proprietary Apple fonts. Respect each OS's window frame, font rendering, menus, and native file dialogs.
+- **Brand stays in the wordmark.** `Tokens.brand` (Splot's cyan → violet → pink gradient) belongs exclusively on `Wordmark` (`crates/studio-app/ui/controls.slint`). Never apply gradients to buttons, progress bars, borders, tabs, or charts.
+- **Media samples are sacred.** Decoded video frames and bitstream charts live on a neutral near-black stage (`Tokens.stage`) in both Light and Dark modes. Never tint, wash, or recolor decoded pictures to match UI appearance.
+- **Honest instrument data.** Never fabricate numbers, collapse unknowns to `0`, hide stream omissions, or rank encoder wall-clock timings as quality scores.
+
+---
+
+## 2. Three-Workspace Hierarchy & Progressive Disclosure
+
+One application shell hosts three task workspaces (`WorkspaceSwitch` in the top chrome bar) plus shared `Jobs` and `Investigation` popovers:
+
+| Workspace | First-Class Focal Point | Secondary / Disclosed Surfaces | Rule |
+| --- | --- | --- | --- |
+| **Encode** | Source queue or drop zone + concise conversion setup (preset, container, destination) + one full-width `PrimaryButton` CTA (`Convert to AV2`). | `Advanced` codec editor drawer and `Experiment` parameter-sweep sheet. | Easy conversion first; full codec depth stays one click away without cluttering the default path. |
+| **Analyze** | Picture stage (`Tokens.stage`), transport controls, filmstrip, and timeline. | Read-only dense inspector tabs (envelope, headers, OBU syntax, blocks, entropy, references, validation findings) and `Decisions` trace sheet. | Picture-first; keep the decoded stage visible even at compact viewports and never mutate the inspected bitstream. |
+| **Compare** | Sample-domain compatibility verdict, `Side A` / `Side B` provenance & alignment, and comparable native-plane measurements (exact sample diff, SSE/MSE, PSNR, SSIM, MS-SSIM). | Full-screen focus viewer (`ComparePictures`), reference import setup, and CSV/JSON metric report export. | Provenance and compatibility verdict stay immediately answerable above the fold; incompatible domains refuse measurement explicitly. |
+
+---
+
+## 3. Color, Surface Architecture & Token Reference
+
+### Five-Way Semantic Color Separation
+
+Agents and contributors must keep these five visual roles strictly separated:
+
+1. **Brand (`Tokens.brand`)**: Wordmark only.
+2. **Interactive Accent & Selection (`Tokens.accent`, `Tokens.accent-hover`, `Tokens.accent-subtle`, `Tokens.on-accent`, `Tokens.selected`, `Tokens.row-selected`, `Tokens.row-hover`)**: Primary action fill, active indicators, and selected list/table rows.
+3. **Keyboard Focus (`Tokens.focus-ring`)**: Dedicated cyan/blue focus outline drawn `2px` wide, `3px` outside the control via `FocusRing` (`focus.slint`). Distinct from violet selection so keyboard location is unmistakable even on selected rows or primary buttons.
+4. **Semantic Status & Destructive Actions (`Tokens.success`, `Tokens.success-subtle`, `Tokens.warning`, `Tokens.warning-subtle`, `Tokens.error`, `Tokens.error-subtle`)**: Communicates verified completion, cautions/omissions, refusals/errors, and destructive actions (`ActionButton { destructive: true }`). Never use `Tokens.error` for decorative badges or non-destructive emphasis.
+5. **Stage & Data-Overlay Boundary (`Tokens.stage`, `Tokens.on-stage`, `Tokens.on-stage-secondary`, `Tokens.badge`, `Tokens.keyframe`, `Tokens.shadow-stage`)**: Appearance-invariant dark viewing canvas and media markers. Literal color values inside `block-overlay.slint` (coding-unit partition grids, prediction mode fills, motion vectors) and `compare-pictures.slint` (amplified sample-difference overlays and contrast outlines) encode bitstream/pixel math rather than decorative chrome and are the **only** permitted non-token colors in the UI.
+
+### Complete `Tokens` Reference
+
+Every property in `export global Tokens` (`crates/studio-app/ui/tokens.slint`) is defined by role below. `cargo xtask ci` rejects any undocumented token or stale reference.
+
+#### Appearance & Layered Surfaces
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.dark` | Boolean derived from `Palette.color-scheme == ColorScheme.dark`; drives Light/Dark token resolution only (avoid ad-hoc per-widget color branches). |
+| `Tokens.background` | Root application canvas behind cards and panes. |
+| `Tokens.chrome` | Top toolbar / window chrome bar surface. |
+| `Tokens.surface` | Standard workbench card and pane surface (`PanelCard`). |
+| `Tokens.raised` | Elevated overlays: modal `DialogCard`, popovers, and floating sheets. |
+| `Tokens.track` | Recessed troughs: segmented control tracks, progress tracks, inset summary boxes, disabled button backgrounds, neutral notice fill. |
+| `Tokens.control-bg` | Secondary tactile button resting fill (`ActionButton`). |
+| `Tokens.control-hover` | Secondary tactile button hover fill. |
+| `Tokens.control-pressed` | Secondary tactile button pressed fill. |
+| `Tokens.selected` | Active pill fill inside `WorkspaceSwitch` and `Segmented`. |
+| `Tokens.border` | Default `1px` structural hairline between panes, cards, and resting controls. |
+| `Tokens.border-subtle` | Low-emphasis internal dividers and disabled control borders. |
+| `Tokens.border-strong` | High-emphasis borders on hovered controls, modals (`DialogCard`), and popovers. |
+
+#### Elevation & Scrims
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.scrim` | Full-window modal backdrop inside `ModalScrim`; dims and blocks the workspace behind blocking dialogs. |
+| `Tokens.shadow-overlay` | Drop shadow color for modal dialogs (`DialogCard`) and floating popovers. |
+| `Tokens.shadow-control` | Subtle elevation shadow under active segmented pills (`Segmented`, `WorkspaceSwitch`). |
+| `Tokens.shadow-stage` | Frame drop shadow around decoded media pictures inside `Tokens.stage`. |
+
+#### Row Selection & Table Rhythm
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.row-selected` | Selected row background in queues, OBU lists, metrics tables, and decision lists. |
+| `Tokens.row-hover` | Pointer hover highlight for unselected rows and tabs. |
+| `Tokens.zebra` | Subtle alternating row tint for dense multi-column tables. |
+
+#### Text Hierarchy
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.text` | Primary copy, headings, active labels, and primary table values (`>= 4.5:1` on all UI surfaces). |
+| `Tokens.text-secondary` | Captions, metadata labels, units, inactive tabs, and secondary table columns (`>= 4.5:1` on all UI surfaces). |
+| `Tokens.text-disabled` | Disabled control labels and unavailable placeholders (paired with `accessible-enabled: false`). |
+
+#### Accent, Focus & Semantic Status
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.accent` | Primary action fill, active selection underlines, determinate progress fill, and link actions. |
+| `Tokens.accent-hover` | Hover fill for `PrimaryButton`, `ActionButton { primary: true }`, and `LinkButton`. |
+| `Tokens.accent-subtle` | Tinted surface for active toggle buttons (`ActionButton { active: true }`) and active inspector tabs. |
+| `Tokens.on-accent` | Text and icon color on top of `Tokens.accent` (`>= 4.5:1`). |
+| `Tokens.focus-ring` | Keyboard focus outline drawn by `FocusRing` (`>= 3.0:1` non-text contrast on all UI surfaces). |
+| `Tokens.warning` | Warning text, dots, and borders for cautions, skipped tracks, or partial results (`>= 4.5:1` on `surface`, `raised`, `warning-subtle`, `track`, and `row-selected`). |
+| `Tokens.warning-subtle` | Background tint for `Tone.warning` badges and `InlineNotice`. |
+| `Tokens.error` | Error/refusal text, dots, borders, and destructive `ActionButton` text/border (`>= 4.5:1` on `surface`, `raised`, `error-subtle`, `track`, and `row-selected`). |
+| `Tokens.error-subtle` | Background tint for `Tone.error` badges, `InlineNotice`, and resting destructive `ActionButton`. |
+| `Tokens.success` | Verified/complete status text, dots, and borders (`>= 4.5:1` on `surface`, `raised`, `success-subtle`, `track`, and `row-selected`). |
+| `Tokens.success-subtle` | Background tint for `Tone.success` badges and `InlineNotice`. |
+
+#### Picture Stage, Media Overlays & Brand
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.stage` | Appearance-invariant near-black media and timeline chart canvas. |
+| `Tokens.on-stage` | Primary text, icons, and grid overlays rendered over `Tokens.stage` or `Tokens.badge`. |
+| `Tokens.on-stage-secondary` | Secondary timestamps, coordinates, and hints over `Tokens.stage`. |
+| `Tokens.badge` | Semi-opaque dark pill behind HUD overlays on top of decoded pictures. |
+| `Tokens.keyframe` | Appearance-invariant random-access keyframe (`◆`) bar and badge marker on `Tokens.stage` / `Tokens.badge`. |
+| `Tokens.brand` | Splot wordmark gradient brush — strictly for `Wordmark`. |
+
+#### Spacing, Typography, Radii, Metrics & Motion
+
+| Token | Role & Usage |
+| --- | --- |
+| `Tokens.space-1` | `4px` micro gap (badge icon gap, tight stacked captions). |
+| `Tokens.space-2` | `8px` related-control gap (button rows, label-to-input spacing). |
+| `Tokens.space-3` | `12px` card internal spacing, section padding, standard gutter. |
+| `Tokens.space-4` | `16px` major pane padding and workspace split gutter. |
+| `Tokens.space-6` | `24px` modal dialog padding (`DialogCard`) and section separation. |
+| `Tokens.space-8` | `32px` empty-state drop-zone breathing room. |
+| `Tokens.type-micro` | `0.86rem` section kickers (`SectionTitle`), badges, micro HUD markers, dense table metadata. |
+| `Tokens.type-caption` | `0.94rem` captions, inline notices, compact buttons, table cells, secondary metadata. |
+| `Tokens.type-body` | `1.04rem` default UI copy, form labels, dialog body text, primary buttons. |
+| `Tokens.type-subtitle` | `1.16rem` workspace wordmark and pane subheadings. |
+| `Tokens.type-title` | `1.32rem` modal dialog headings and empty-state titles. |
+| `Tokens.type-display` | `1.65rem` About dialog wordmark only. |
+| `Tokens.weight-regular` | `400` body copy, inactive tabs, table values. |
+| `Tokens.weight-semibold` | `600` headings, button labels, active tabs, semantic notice text, table headers. |
+| `Tokens.weight-bold` | `700` `"splot"` wordmark glyph only. |
+| `Tokens.radius-small` | `5px` compact badges, focus rings on small controls, inspector tabs (`+ 1px` for `ActionButton`). |
+| `Tokens.radius-medium` | `8px` `PanelCard`, `PrimaryButton`, `Segmented`, `WorkspaceSwitch`, `InlineNotice`, inset boxes. |
+| `Tokens.radius-large` | `12px` elevated modal `DialogCard` and floating popovers. |
+| `Tokens.toolbar-height` | `46px` top shell chrome bar height. |
+| `Tokens.pane-header-height` | `36px` inspector pane header height. |
+| `Tokens.control-height` | `32px` standard desktop button, dialog footer button, and input height. |
+| `Tokens.compact-control-height` | `28px` dense toolbar/inline action button height (`ActionButton { compact: true }`, `LinkButton`). |
+| `Tokens.primary-height` | `38px` full-width workspace hero CTA (`PrimaryButton`). |
+| `Tokens.row-height` | `28px` standard file queue and item list row height. |
+| `Tokens.dense-row-height` | `24px` high-density technical tables (OBU syntax, block facts, encoder decisions, per-frame metrics). |
+| `Tokens.motion-short` | `120ms` hover, border, and selection state transitions. |
+| `Tokens.motion-medium` | `200ms` determinate progress bar fill and layout transitions. |
+
+---
+
+## 4. Layout, Density & Viewport Breakpoints
+
+### Compact Controls vs Dense Technical Inspectors
+
+- **Form and toolbar chrome** stays calm and legible: `Tokens.control-height` (`32px`) for dialog footers and primary inputs, `Tokens.compact-control-height` (`28px`) for dense toolbar strips inside panes, and `Tokens.row-height` (`28px`) for Encode source lists.
+- **Technical inspectors** maximize scannable facts per screen: `Tokens.dense-row-height` (`24px`) with `Tokens.zebra` striping and `1px` `Tokens.border-subtle` dividers for bitstream trees, block facts, encoder decisions, and per-frame metrics.
+- **No oversized SaaS stat cards.** Never wrap a single number (e.g. PSNR or frame count) in a tall padded dashboard tile when a concise key-value strip or dense inspector table lets the user scan 6–12 facts at once.
+
+### Responsive Viewport Tiers
+
+Every workspace and transient must remain usable across all three tested desktop viewport tiers:
+
+| Tier | Reference Size | Layout Contract |
+| --- | --- | --- |
+| **Standard workbench** | `>= 1100×720` (default `1320×840`) | Multi-pane split (queue/stage + inspector), full chrome bar, no clipped labels. |
+| **Narrow desktop** | `760×600` | Secondary sidebars narrow or stack cleanly; headers wrap or elide without hiding primary actions. |
+| **Compact minimum** | `460×540` | Single-column flow or scroll container; `DialogCard` clamps to `parent.width - 2 * Tokens.space-6`; `Analyze` preserves a minimum visible picture stage height (`>= 180px`); `Compare` removes rigid `min-width` traps so controls and verdicts never clip off the right edge; close and primary actions remain reachable by pointer and keyboard. |
+
+---
+
+## 5. Typography, Numeric Columns, Copy & Units
+
+- **OS-native fonts in `rem`.** All text sizes multiply `1rem` by `Tokens.type-*` so OS text-size accessibility settings scale the interface naturally.
+- **Readable numeric columns:**
+  - Right-align comparable numeric columns (frame number, byte offset, size, QP/CRF, RD cost, SSE, MSE, PSNR, SSIM, MS-SSIM) or align label/value pairs in fixed-width columns so decimals and digits line up vertically.
+  - Always attach explicit units: `px`, `bit`, `B` / `KiB` / `MiB`, `fps`, `kbps` / `Mbps`, `dB`, `ms` / `s`.
+  - Use `—` or an explicit domain reason (e.g. `"Incompatible bit depth (8-bit vs 10-bit)"`) when a metric is unavailable — never `0`, `NaN`, or `"inf"` without domain explanation (`∞ dB (exact match)` is acceptable only when SSE is genuinely `0`).
+- **Actionable copy & safe honesty:**
+  - Refusals and errors state **(1) what was refused or failed, (2) the concrete technical cause, and (3) what the user can do next** (or confirm that source files were untouched).
+  - Never promise audio/subtitle retention for video-only IVF/OBU outputs; list omitted streams explicitly before conversion.
+
+---
+
+## 6. Controls, Icons, States & Keyboard Accessibility
+
+### Canonical Controls (`crates/studio-app/ui/controls.slint`)
+
+| Primitive | When to Use | Do Not Use For |
+| --- | --- | --- |
+| `PrimaryButton` | Single full-width workspace hero CTA (`Convert to AV2`, empty-state `Choose Files…`). | Side-by-side dialog footer buttons (use matched `ActionButton` pairs instead). |
+| `ActionButton` | Default tactile desktop button. Variants: resting secondary, `compact: true` (pane toolbars), `active: true` (toggle pressed on), `primary: true` (affirmative button in dialog/panel footers), `destructive: true` (irreversible discard/remove/stop-loss actions). | Raw `std-widgets` `Button` inside Splot-styled cards or modals. |
+| `LinkButton` | Quiet inline navigation jumps (`Change…`, `Show Bytes`, breadcrumb returns). | Primary form submission or destructive commands. |
+| `WorkspaceSwitch` | Top-level Encode / Analyze / Compare switcher (1 Tab stop; Left/Right/Home/End). | In-pane filter toggles (use `Segmented` or `InspectorTabs`). |
+| `Segmented` | Mutually exclusive 2–5 option radio choices (quality preset, container, view mode). | Navigation tabs or >5 choices. |
+| `InspectorTabs` | Horizontal sub-inspector view strip (e.g. Analyze tabs; 1 Tab stop; Left/Right/Home/End). | Top-level app workspaces. |
+| `StatusBadge` / `StatusDot` | Short 1–3 word semantic state pills (`Ready`, `8-bit`, `Failed`, `PASS`). Never put multi-sentence notices inside `StatusBadge` (it does not wrap). | Full-sentence errors or multi-line notices (use `InlineNotice`). |
+| `Bar` | Determinate (`known: true`) or indeterminate (`known: false`) conversion/measurement progress. | Static decorative dividers. |
+| `PanelCard` | Standard bordered `Tokens.surface` container (`Tokens.radius-medium`). | Elevated modal dialogs (use `DialogCard`). |
+| `InlineNotice` | Contextual inline status, warning, or refusal surface inside a pane/card (`accessible-live-region: polite`). | Blocking confirmations that require explicit acknowledgement. |
+| `ModalScrim` + `DialogCard` | App-owned blocking modal dialogs (`no-auto-close`, full-window `Tokens.scrim`, `Escape` cancels, trapped Tab order, safe initial focus). | Non-blocking toolbar popovers (`Jobs`, `Investigation`) or OS file pickers. |
+
+### Iconography
+
+- Use `16×16` viewbox crisp SVG path commands (`14px` rendered size inside `ActionButton`).
+- Pair icons with visible labels in primary workflows. Icon-only buttons must set an explicit `accessible-label` and `accessible-description`, and maintain at least `Tokens.compact-control-height` (`28px`) hit area.
+
+### Interactive State Matrix & Focus Contract
+
+Every interactive control implements six deterministic states:
+
+1. **Rest**: Neutral border/surface (`Tokens.control-bg` / `Tokens.border`) or semantic fill (`Tokens.accent`, `Tokens.error-subtle`).
+2. **Hover**: Clear surface/border shift (`Tokens.control-hover` + `Tokens.border-strong`, `Tokens.accent-hover`, or `Tokens.row-hover`) with `pointer` cursor.
+3. **Pressed**: Tactile darkening (`Tokens.control-pressed` or `darker(0.1)`).
+4. **Keyboard-Focused**: `FocusRing` (`2px` `Tokens.focus-ring`, `3px` outside) shown on Tab navigation, arrow-key use (`keyboard-used()`), and modal safe initial focus (`focus-visible()`), never on pointer clicks (`KeyboardFocus` / `PressFocus`).
+5. **Selected / Active**: `Tokens.selected` + `Tokens.accent` indicator bar on pills, `Tokens.accent-subtle` on toggles, `Tokens.row-selected` on table/list rows.
+6. **Disabled**: `Tokens.track` background, `Tokens.border-subtle`, `Tokens.text-disabled` text, `default` cursor, `accessible-enabled: false`, and an adjacent `InlineNotice` or caption explaining why when a primary CTA is blocked.
+
+### Shortcuts, Live Announcements & Platform Exceptions
+
+- **Shortcuts**: Use `Cmd` (`event.modifiers.meta`) on macOS and `Ctrl` (`event.modifiers.control`) on Windows/Linux for copy/open/save/workspace actions. `Escape` always closes the active transient safely without mutating files.
+- **Single Tab stop per composite widget**: `WorkspaceSwitch`, `Segmented`, `InspectorTabs`, and virtualized tables expose one Tab stop with Arrow/Home/End navigation inside.
+- **Focus restoration**: Closing any popover or modal restores focus to the trigger control that opened it. Background model updates (e.g. job count changes) must **never** steal focus.
+- **Accessible live announcements**: Status changes, progress completions, and `InlineNotice` refusals use `accessible-live-region: polite` so screen readers announce updates without interrupting active navigation.
+- **Platform exceptions**:
+  - **Dialog button order**: `confirm-first` is `true` on Windows (`[Confirm] [Cancel]`) and `false` on macOS and Linux (`[Cancel] [Confirm]`), controlled by `cfg!(windows)` in `studio-app`. Regardless of order, initial focus always lands on `Cancel` via `focus-visible()`.
+  - **Native menus**: Standard menus use Slint `MenuBar` and `MenuItemRole` (`About`, `Quit`, etc.). `AboutSlint` remains visibly accessible via Help → About.
+
+---
+
+## 7. Transient Surface Selection Matrix & Unambiguous Agent Examples
+
+When choosing a surface for feedback, confirmation, or an error, follow this matrix:
+
+| Situation | Required Surface | Focus & Dismissal Rule |
+| --- | --- | --- |
+| Recoverable validation error, unsupported input refusal (e.g. HDR/HLG), export result, or caution inside a workspace | `InlineNotice` (`Tone.error`, `Tone.warning`, `Tone.success`, or `Tone.neutral`) | Never steals focus; announces via `accessible-live-region: polite`; stays visible until resolved. |
+| Non-blocking auxiliary inspector (`Jobs`, `Investigation`) | Anchored `PopupWindow` (`close-on-click-outside`) | `Escape` or outside click closes; restores focus to toolbar trigger; background updates do not steal focus. |
+| Blocking acknowledgement before proceeding (e.g. omitting audio/subtitle tracks, discarding unsaved changes, batch validation/export setup) | `PopupWindow` (`no-auto-close`) + `ModalScrim` + `DialogCard` + matched `ActionButton` footer | Full-window `Tokens.scrim` blocks background clicks; Tab wraps inside card; `Escape` cancels; `Cancel` receives `focus-visible()` on open. |
+| Pre-main-window fatal startup notice (e.g. `already-open` single-instance guard) | Standalone `NoticeWindow` | Focused `OK` button; `Enter`/`Space`/`Escape` exits cleanly. |
+| Picking files or save destinations | Native OS dialog (`rfd`) | Never build a custom Slint filesystem browser. |
+
+### Concrete Agent Recipes
+
+- **Need an error surface inside a workspace card?** Render `InlineNotice { text: root.error-message; tone: Tone.error; }`. Do not use a raw pink `Text` block or a non-wrapping `StatusBadge`.
+- **Need a selected row color?** Use `Tokens.row-selected` (`Tokens.row-hover` on hover, `Tokens.zebra` on alternating unselected dense rows), and pair keyboard focus with `FocusRing` (`Tokens.focus-ring`) so focus remains visible over `Tokens.row-selected`.
+- **Need a destructive action?** Use `ActionButton { text: "Remove"; destructive: true; ... }` for the action and, if confirmation is required, place it inside `ModalScrim` + `DialogCard` with `Cancel` as the non-destructive `ActionButton` holding initial `focus-visible()`.
+
+---
+
+## 8. Appearance, Scaling & Motion
+
+- **Light & Dark parity**: Every surface, control, and status token resolves through `Tokens.*` from `Palette.color-scheme` and passes WCAG 2.1 AA (`>= 4.5:1` text/status, `>= 3.0:1` `focus-ring`) in both modes.
+- **HiDPI scaling**: Use logical `px` for `1px` borders, radii, and spacing (which map cleanly to `1phx`/`2phx` without fractional blur) and `rem` multipliers (`Tokens.type-*`) for text.
+- **Motion & reduced motion**: Use `Tokens.motion-short` (`120ms`) for hover/press/selection transitions and `Tokens.motion-medium` (`200ms`) for determinate progress bars. Slint automatically skips `animate` transitions when the OS requests reduced motion; never build timer-driven decorative animations that bypass Slint's reduced-motion handling.
+
+---
+
+## 9. Governance: Routine Reuse vs Maintainer Approval
+
+### Routine Reuse (No Design Sign-Off Needed)
+- Composing views, repairing workflows, and fixing responsive/keyboard/accessibility defects using existing `Tokens.*` and `controls.slint` primitives.
+- Choosing error surfaces (`InlineNotice`), selection states (`Tokens.row-selected`), destructive buttons (`ActionButton { destructive: true }`), or confirmation modals (`ModalScrim` + `DialogCard`) according to Sections 6–7.
+- Adjusting copy, units, numeric alignment, and progressive disclosure inside existing workspace hierarchies.
+
+### Explicit Maintainer Approval Required
+- Adding, removing, renaming, or changing color/metric values in `crates/studio-app/ui/tokens.slint`.
+- Introducing a new shared UI primitive in `controls.slint`, altering the three-workspace navigation model, or changing visual direction.
+- Updating `DESIGN.md` governance rules or the stage/data-overlay literal-color boundary.
+- Updating visual regression goldens (DS04) or adding any off-system styling exception (DS05).
