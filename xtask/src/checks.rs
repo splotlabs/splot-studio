@@ -200,6 +200,17 @@ impl Rgba {
         }
     }
 
+    /// Matches Slint's `Color::darker(factor)` (scales HSV value by `1 / (1 + factor)`).
+    fn darker(self, factor: f64) -> Self {
+        let scale = 1.0 / (1.0 + factor);
+        Self {
+            r: (self.r * scale).clamp(0.0, 1.0),
+            g: (self.g * scale).clamp(0.0, 1.0),
+            b: (self.b * scale).clamp(0.0, 1.0),
+            a: self.a,
+        }
+    }
+
     fn luminance(self) -> f64 {
         let lin = |c: f64| {
             if c <= 0.04045 {
@@ -325,40 +336,81 @@ fn parse_color_expr(name: &str, expr: &str) -> Result<(Rgba, Rgba), String> {
     }
 }
 
-fn parse_design_md_tokens(design_md: &str) -> BTreeSet<String> {
-    let mut referenced = BTreeSet::new();
-    let mut segments = design_md.split('`');
-    // Odd segments are inline backtick spans.
-    while let (Some(_prose), Some(code)) = (segments.next(), segments.next()) {
-        if let Some(name) = code.strip_prefix("Tokens.")
-            && !name.is_empty()
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+struct DesignDocTokens {
+    /// Tokens documented with an inventory table row (`| Tokens.<name> | ...`).
+    table: BTreeSet<String>,
+    /// All concrete `Tokens.<name>` references in inline code spans (including recipes).
+    referenced: BTreeSet<String>,
+}
+
+fn parse_design_md_tokens(design_md: &str) -> DesignDocTokens {
+    let mut table = BTreeSet::new();
+    for line in design_md.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("| `Tokens.")
+            && let Some((name, after)) = rest.split_once("` |")
+            && !after.trim().is_empty()
+            && is_token_ident(name)
         {
-            referenced.insert(name.to_owned());
+            table.insert(name.to_owned());
         }
     }
-    referenced
+
+    let mut referenced = BTreeSet::new();
+    let mut segments = design_md.split('`');
+    // Odd segments are inline backtick spans; scan every `Tokens.<ident>` inside them.
+    while let (Some(_prose), Some(code)) = (segments.next(), segments.next()) {
+        extract_code_span_tokens(code, &mut referenced);
+    }
+    DesignDocTokens { table, referenced }
+}
+
+fn is_token_ident(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+fn extract_code_span_tokens(code: &str, out: &mut BTreeSet<String>) {
+    let bytes = code.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = code[i..].find("Tokens.") {
+        let start = i + pos + "Tokens.".len();
+        let mut end = start;
+        while end < bytes.len()
+            && (bytes[end].is_ascii_lowercase()
+                || bytes[end].is_ascii_digit()
+                || bytes[end] == b'-')
+        {
+            end += 1;
+        }
+        // Skip wildcard patterns such as `Tokens.*` or `Tokens.type-*`.
+        let is_wildcard = end < bytes.len() && bytes[end] == b'*';
+        if !is_wildcard && end > start {
+            out.insert(code[start..end].to_owned());
+        }
+        i = end.max(start);
+    }
 }
 
 fn check_design_contract(tokens_src: &str, design_md: &str) -> Result<usize, String> {
     let parsed = parse_tokens_slint(tokens_src)?;
-    let documented = parse_design_md_tokens(design_md);
+    let doc = parse_design_md_tokens(design_md);
 
     let missing: Vec<&str> = parsed
         .names
-        .difference(&documented)
+        .difference(&doc.table)
         .map(String::as_str)
         .collect();
-    let stale: Vec<&str> = documented
+    let stale: Vec<&str> = doc
+        .referenced
         .difference(&parsed.names)
         .map(String::as_str)
         .collect();
     let mut errors = Vec::new();
     if !missing.is_empty() {
         errors.push(format!(
-            "tokens in tokens.slint missing from DESIGN.md: {}",
+            "tokens in tokens.slint missing from DESIGN.md inventory tables: {}",
             missing.join(", ")
         ));
     }
@@ -376,6 +428,23 @@ fn check_design_contract(tokens_src: &str, design_md: &str) -> Result<usize, Str
     }
 }
 
+fn check_contrast(
+    mode: &str,
+    fg_label: &str,
+    fg: Rgba,
+    bg_label: &str,
+    bg: Rgba,
+    min: f64,
+    errors: &mut Vec<String>,
+) {
+    let ratio = fg.contrast(bg);
+    if ratio < min {
+        errors.push(format!(
+            "{mode} contrast failure: {fg_label} on {bg_label} is {ratio:.2}:1 (minimum {min:.1}:1)"
+        ));
+    }
+}
+
 fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Vec<String>) {
     const UI_SURFACES: &[&str] = &[
         "background",
@@ -389,14 +458,8 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
         "row-hover",
         "zebra",
     ];
-    const FOCUS_SURFACES: &[&str] = &[
-        "background",
-        "chrome",
-        "surface",
-        "raised",
-        "control-bg",
-        "row-selected",
-    ];
+    const ACCENT_SURFACES: &[&str] =
+        &["background", "chrome", "surface", "raised", "accent-subtle"];
     const STATUS_GROUPS: &[(&str, &str)] = &[
         ("warning", "warning-subtle"),
         ("error", "error-subtle"),
@@ -414,12 +477,15 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
                 ));
                 return;
             };
-            let ratio = fg.contrast(bg);
-            if ratio < min_ratio {
-                errors.push(format!(
-                    "{mode} contrast failure: Tokens.{fg_name} on Tokens.{bg_name} is {ratio:.2}:1 (minimum {min_ratio:.1}:1)"
-                ));
-            }
+            check_contrast(
+                mode,
+                &format!("Tokens.{fg_name}"),
+                fg,
+                &format!("Tokens.{bg_name}"),
+                bg,
+                min_ratio,
+                errors,
+            );
         };
 
         for fg in ["text", "text-secondary"] {
@@ -428,6 +494,13 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
             }
         }
         check_pair("on-accent", "accent", 4.5);
+        check_pair("on-accent", "accent-hover", 4.5);
+        for fg in ["accent", "accent-hover"] {
+            for bg in ACCENT_SURFACES {
+                check_pair(fg, bg, 4.5);
+            }
+        }
+        check_pair("on-accent", "error", 4.5);
         for fg in ["on-stage", "on-stage-secondary", "keyframe"] {
             check_pair(fg, "stage", 4.5);
         }
@@ -436,24 +509,58 @@ fn check_contrast_matrix(colors: &HashMap<String, (Rgba, Rgba)>, errors: &mut Ve
                 check_pair(status, bg, 4.5);
             }
         }
-        for bg in FOCUS_SURFACES {
+        for bg in UI_SURFACES {
             check_pair("focus-ring", bg, 3.0);
         }
-        if let (Some(stage), Some(badge)) = (color("stage"), color("badge")) {
-            let badge_on_stage = badge.over(stage);
-            for fg_name in ["on-stage", "keyframe"] {
-                if let Some(fg) = color(fg_name) {
-                    let ratio = fg.contrast(badge_on_stage);
-                    if ratio < 4.5 {
-                        errors.push(format!(
-                            "{mode} contrast failure: Tokens.{fg_name} on Tokens.badge/stage is {ratio:.2}:1 (minimum 4.5:1)"
-                        ));
-                    }
-                }
+        check_derived_contrast(mode, &color, errors);
+    }
+}
+
+/// Checks pressed-button (`darker(0.1)`) and composited stage-badge surfaces.
+fn check_derived_contrast(
+    mode: &str,
+    color: &impl Fn(&str) -> Option<Rgba>,
+    errors: &mut Vec<String>,
+) {
+    if let (Some(on_accent), Some(accent)) = (color("on-accent"), color("accent")) {
+        check_contrast(
+            mode,
+            "Tokens.on-accent",
+            on_accent,
+            "Tokens.accent.darker(0.1)",
+            accent.darker(0.1),
+            4.5,
+            errors,
+        );
+    }
+    if let (Some(on_accent), Some(error)) = (color("on-accent"), color("error")) {
+        check_contrast(
+            mode,
+            "Tokens.on-accent",
+            on_accent,
+            "Tokens.error.darker(0.1)",
+            error.darker(0.1),
+            4.5,
+            errors,
+        );
+    }
+    if let (Some(stage), Some(badge)) = (color("stage"), color("badge")) {
+        let badge_on_stage = badge.over(stage);
+        for fg_name in ["on-stage", "keyframe"] {
+            if let Some(fg) = color(fg_name) {
+                check_contrast(
+                    mode,
+                    &format!("Tokens.{fg_name}"),
+                    fg,
+                    "Tokens.badge/stage",
+                    badge_on_stage,
+                    4.5,
+                    errors,
+                );
             }
-        } else {
-            errors.push("missing stage/badge colour tokens for stage contrast check".into());
         }
+    } else {
+        errors.push("missing stage/badge colour tokens for stage contrast check".into());
     }
 }
 
@@ -560,14 +667,21 @@ mod tests {
         let design_md = fs::read_to_string(root().join("DESIGN.md"))
             .unwrap_or_else(|e| unreachable!("DESIGN.md missing: {e}"));
 
-        let with_stale = format!("{design_md}\n`Tokens.does-not-exist`\n");
-        let stale_err = check_design_contract(&tokens_src, &with_stale)
+        let with_stale_recipe =
+            format!("{design_md}\n`InlineNotice {{ background: Tokens.does-not-exist; }}`\n");
+        let stale_err = check_design_contract(&tokens_src, &with_stale_recipe)
             .err()
             .unwrap_or_default();
         assert!(stale_err.contains("does-not-exist"), "{stale_err}");
 
-        let without_scrim = design_md.replace("`Tokens.scrim`", "scrim");
-        let missing_err = check_design_contract(&tokens_src, &without_scrim)
+        // Removing the inventory table row must fail even when prose mentions `Tokens.scrim`.
+        let without_scrim_row: String = design_md
+            .lines()
+            .filter(|line| !line.trim_start().starts_with("| `Tokens.scrim` |"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(without_scrim_row.contains("`Tokens.scrim`"));
+        let missing_err = check_design_contract(&tokens_src, &without_scrim_row)
             .err()
             .unwrap_or_default();
         assert!(missing_err.contains("scrim"), "{missing_err}");

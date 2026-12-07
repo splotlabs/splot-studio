@@ -42,7 +42,7 @@ Agents and contributors must keep these five visual roles strictly separated:
 2. **Interactive Accent & Selection (`Tokens.accent`, `Tokens.accent-hover`, `Tokens.accent-subtle`, `Tokens.on-accent`, `Tokens.selected`, `Tokens.row-selected`, `Tokens.row-hover`)**: Primary action fill, active indicators, and selected list/table rows.
 3. **Keyboard Focus (`Tokens.focus-ring`)**: Dedicated cyan/blue focus outline drawn `2px` wide, `3px` outside the control via `FocusRing` (`focus.slint`). Distinct from violet selection so keyboard location is unmistakable even on selected rows or primary buttons.
 4. **Semantic Status & Destructive Actions (`Tokens.success`, `Tokens.success-subtle`, `Tokens.warning`, `Tokens.warning-subtle`, `Tokens.error`, `Tokens.error-subtle`)**: Communicates verified completion, cautions/omissions, refusals/errors, and destructive actions (`ActionButton { destructive: true }`). Never use `Tokens.error` for decorative badges or non-destructive emphasis.
-5. **Stage & Data-Overlay Boundary (`Tokens.stage`, `Tokens.on-stage`, `Tokens.on-stage-secondary`, `Tokens.badge`, `Tokens.keyframe`, `Tokens.shadow-stage`)**: Appearance-invariant dark viewing canvas and media markers. Literal color values inside `block-overlay.slint` (coding-unit partition grids, prediction mode fills, motion vectors) and `compare-pictures.slint` (amplified sample-difference overlays and contrast outlines) encode bitstream/pixel math rather than decorative chrome and are the **only** permitted non-token colors in the UI.
+5. **Stage & Data-Overlay Boundary (`Tokens.stage`, `Tokens.on-stage`, `Tokens.on-stage-secondary`, `Tokens.badge`, `Tokens.keyframe`, `Tokens.shadow-stage`)**: Appearance-invariant dark viewing canvas and media markers. Literal color values inside `block-overlay.slint` (coding-unit partition grids, prediction mode fills, motion vectors) and `compare-pictures.slint` (amplified sample-difference overlays and contrast outlines) encode bitstream/pixel math rather than decorative chrome and are the **only** permitted non-token colors in the target UI. Existing legacy chrome literals outside DS02's reference exemplars migrate onto `Tokens.*` in DS03/DS07–DS10 (`#372`, `#376`–`#379`), and the CI off-system styling guard enforces zero non-exempt UI literals across all `.slint` files in DS05 (`#374`).
 
 ### Complete `Tokens` Reference
 
@@ -212,9 +212,9 @@ Every workspace and transient must remain usable across all three tested desktop
 
 Every interactive control implements six deterministic states:
 
-1. **Rest**: Neutral border/surface (`Tokens.control-bg` / `Tokens.border`) or semantic fill (`Tokens.accent`, `Tokens.error-subtle`).
-2. **Hover**: Clear surface/border shift (`Tokens.control-hover` + `Tokens.border-strong`, `Tokens.accent-hover`, or `Tokens.row-hover`) with `pointer` cursor.
-3. **Pressed**: Tactile darkening (`Tokens.control-pressed` or `darker(0.1)`).
+1. **Rest**: Neutral border/surface (`Tokens.control-bg` / `Tokens.border`), primary fill (`Tokens.accent` with `Tokens.on-accent`), or destructive fill (`Tokens.error-subtle` with `Tokens.error` text/border; `destructive: true` always takes precedence over `primary: true`).
+2. **Hover**: Clear surface/border shift (`Tokens.control-hover` + `Tokens.border-strong`, `Tokens.accent-hover`, `Tokens.row-hover`, or `Tokens.error` fill with `Tokens.on-accent` text for destructive buttons) with `pointer` cursor.
+3. **Pressed**: Tactile darkening (`Tokens.control-pressed`, `Tokens.accent.darker(0.1)`, or `Tokens.error.darker(0.1)` with `Tokens.on-accent` text for destructive buttons).
 4. **Keyboard-Focused**: `FocusRing` (`2px` `Tokens.focus-ring`, `3px` outside) shown on Tab navigation, arrow-key use (`keyboard-used()`), and modal safe initial focus (`focus-visible()`), never on pointer clicks (`KeyboardFocus` / `PressFocus`).
 5. **Selected / Active**: `Tokens.selected` + `Tokens.accent` indicator bar on pills, `Tokens.accent-subtle` on toggles, `Tokens.row-selected` on table/list rows.
 6. **Disabled**: `Tokens.track` background, `Tokens.border-subtle`, `Tokens.text-disabled` text, `default` cursor, `accessible-enabled: false`, and an adjacent `InlineNotice` or caption explaining why when a primary CTA is blocked.

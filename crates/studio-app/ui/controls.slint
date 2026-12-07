@@ -234,16 +234,16 @@ export component ActionButton inherits KeyboardFocus {
     Rectangle {
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
+            : root.destructive ? (touch.pressed ? Tokens.error.darker(0.1) : touch.has-hover ? Tokens.error : Tokens.error-subtle)
             : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
-            : root.destructive ? (touch.pressed ? Tokens.error.transparentize(0.78) : touch.has-hover ? Tokens.error.transparentize(0.85) : Tokens.error-subtle)
             : root.active ? Tokens.accent-subtle
             : touch.pressed ? Tokens.control-pressed
             : touch.has-hover ? Tokens.control-hover
             : Tokens.control-bg;
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
+            : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.error : Tokens.error.transparentize(0.45))
             : root.primary ? Tokens.accent
-            : root.destructive ? (touch.has-hover ? Tokens.error : Tokens.error.transparentize(0.45))
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
@@ -263,8 +263,8 @@ export component ActionButton inherits KeyboardFocus {
                 viewbox-height: 16;
                 commands: root.icon;
                 fill: !root.enabled ? Tokens.text-disabled
+                    : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
                     : root.primary ? Tokens.on-accent
-                    : root.destructive ? Tokens.error
                     : root.active ? Tokens.accent
                     : Tokens.text;
                 accessible-role: none;
@@ -273,8 +273,8 @@ export component ActionButton inherits KeyboardFocus {
             Text {
                 text: root.text;
                 color: !root.enabled ? Tokens.text-disabled
+                    : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
                     : root.primary ? Tokens.on-accent
-                    : root.destructive ? Tokens.error
                     : root.active ? Tokens.accent
                     : Tokens.text;
                 font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
