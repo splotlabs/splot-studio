@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(test)* import the job values that every platform uses ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#388](https://github.com/splotlabs/splot-studio/pull/388))
 - close the deferred evidence and handoff items ([#386](https://github.com/splotlabs/splot-studio/pull/386))
 - *(compare)* keep one record of changed files for all evidence ([#385](https://github.com/splotlabs/splot-studio/pull/385))
 
