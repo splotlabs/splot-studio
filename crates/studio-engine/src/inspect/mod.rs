@@ -46,7 +46,7 @@ use studio_domain::analysis::{
 use studio_domain::blocks::{BlockEvidence, BlockQuery};
 use studio_domain::compare::DescribeInput;
 use studio_domain::identity::IdentityKind;
-use studio_domain::job::WirePath;
+use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::GrainPolicy;
 use studio_domain::protocol::{
@@ -659,9 +659,19 @@ fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     }
 }
 
-/// The refusal of an open whose path names another file at its end.
-fn retargeted() -> Refusal {
-    Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED)
+/// The refusal of an open whose path `asked` names another file at its
+/// end. The file at the path is not the file that the open read, so the
+/// answer is [`Event::AnalysisChanged`] with that file: it is no change of
+/// the bytes of a file. A path that names no file is a change.
+fn retargeted(asked: &WirePath) -> Refusal {
+    let mut refusal = Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED);
+    refusal.found = asked
+        .to_path_buf()
+        .ok()
+        .and_then(|path| std::fs::metadata(path).ok())
+        .filter(std::fs::Metadata::is_file)
+        .map(|metadata| SourceFingerprint::of(&metadata));
+    refusal
 }
 
 fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
@@ -1303,7 +1313,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             // its file.
             opened => match source::still_names(&asked, file.as_ref()) {
                 Ok(()) => (opened, file),
-                Err(now) => (Err(retargeted()), now),
+                Err(now) => (Err(retargeted(&asked)), now),
             },
         };
         let answer = match opened {
@@ -1360,7 +1370,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 let summary = Box::new(doc.summary().clone());
                 // The read ends here: the path must still name its file.
                 if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
-                    let refusal = retargeted();
+                    let refusal = retargeted(&scan.asked);
                     self.remove_document(at, document, &refusal);
                     settle_open(shared, request, document, failed(document, refusal, now));
                     return;
@@ -1393,7 +1403,9 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Err(error) => {
                 // A failure can be about a file that the path no longer names.
                 let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
-                    Err(now) if error.code != AnalysisFailure::Cancelled => (retargeted(), now),
+                    Err(now) if error.code != AnalysisFailure::Cancelled => {
+                        (retargeted(&scan.asked), now)
+                    }
                     _ => (error, file),
                 };
                 self.remove_document(at, document, &error);
@@ -1699,6 +1711,46 @@ mod cancellation_tests;
 mod tests {
     use super::{Command, Ledger, Pending, Request, Shared, route};
     use std::sync::mpsc;
+
+    /// #387: an open whose path names another file at its end answers that
+    /// the file at the path is not the file that it read, and names that
+    /// file. That is no change of the bytes of a file. A path that names no
+    /// file is a change.
+    #[test]
+    fn an_open_of_a_moved_path_names_the_file_at_the_path() -> std::io::Result<()> {
+        use studio_domain::analysis::AnalysisFailure;
+        use studio_domain::job::{SourceFingerprint, WirePath};
+        use studio_domain::protocol::Event;
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("b.ivf");
+        std::fs::write(&path, b"bytes")?;
+        let asked = WirePath::from_path(&path);
+        let now = Some(WirePath::Utf8("/media/b.ivf".into()));
+        let answer = super::failed(1, super::retargeted(&asked), now.clone());
+        assert_eq!(
+            answer,
+            Event::AnalysisChanged {
+                document: 1,
+                found: SourceFingerprint::of(&std::fs::metadata(&path)?),
+                file: now,
+            }
+        );
+        std::fs::remove_file(&path)?;
+        let answer = super::failed(1, super::retargeted(&asked), None);
+        assert!(
+            matches!(
+                answer,
+                Event::AnalysisFailed {
+                    code: AnalysisFailure::SourceChanged,
+                    file: None,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        Ok(())
+    }
 
     /// Queues `document` as the reader does when the queue takes it.
     fn queued(ledger: &mut Ledger, document: u64) -> bool {

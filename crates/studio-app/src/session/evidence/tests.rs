@@ -701,6 +701,8 @@ fn an_analyze_document_of_another_file_records_which_file_the_path_names() {
     assert_eq!(session.metrics.saved().cloned(), kept, "the same file");
     let (session, _) = answer("/media/other.obu");
     unavailable(&session, "another file at the path of side B");
+    let other = WirePath::Utf8("/media/other.obu".into());
+    assert!(!session.changed_files.reported(&other), "no change of its bytes");
 }
 
 /// An Analyze read of the whole file found another digest than the read of
