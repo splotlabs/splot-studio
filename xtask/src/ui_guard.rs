@@ -22,7 +22,7 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
 
@@ -112,7 +112,11 @@ const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
 /// line breaks and expression blocks within brace-delimited Slint scopes.
 struct Binding {
     line: usize,
+    byte_offset: usize,
     depth: usize,
+    element_id: usize,
+    element_name: String,
+    is_component_root: bool,
     declared_type: Option<String>,
     lhs: String,
     rhs: String,
@@ -172,7 +176,7 @@ fn check_sources(files: &[(String, String)]) -> Vec<String> {
 
     for (rel, src) in files {
         let stripped = strip_comments_and_strings(src);
-        check_file(rel, &stripped, &mut seen_std_widgets, &mut violations);
+        check_file(rel, src, &stripped, &mut seen_std_widgets, &mut violations);
     }
 
     // Reject stale entries in PRE_MIGRATION_STD_WIDGETS once a file migrates,
@@ -193,6 +197,7 @@ fn check_sources(files: &[(String, String)]) -> Vec<String> {
 
 fn check_file(
     rel: &str,
+    raw_src: &str,
     stripped: &str,
     seen_std_widgets: &mut BTreeSet<(String, String)>,
     violations: &mut Vec<String>,
@@ -209,7 +214,7 @@ fn check_file(
     if !is_tokens && !is_data_overlay {
         check_chrome_colors(rel, stripped, &bindings, violations);
     }
-    check_std_widget_imports(rel, stripped, seen_std_widgets, violations);
+    check_std_widget_imports(rel, raw_src, seen_std_widgets, violations);
     check_icon_button_labels(rel, stripped, violations);
     if is_controls {
         check_controls_semantics(rel, stripped, violations);
@@ -219,12 +224,9 @@ fn check_file(
     }
 }
 
-/// Replaces `//` comments, `/* ... */` comments, and `"..."` string contents
-/// while preserving `\n` so line numbers stay exact. Non-empty string literals
-/// collapse to `"_"` (preserving any internal newlines) and empty or
-/// whitespace-only string literals collapse to `""` so label checks still
-/// reject blank labels without matching color/token text inside strings.
-fn strip_comments_and_strings(src: &str) -> String {
+/// Strips `//` and `/* ... */` comments while preserving string literals and
+/// `\n` line counts (used to inspect `import ... from "std-widgets.slint";`).
+fn strip_comments_only(src: &str) -> String {
     let bytes = src.as_bytes();
     let mut out = String::with_capacity(src.len());
     let mut i = 0_usize;
@@ -249,32 +251,17 @@ fn strip_comments_and_strings(src: &str) -> String {
         } else if bytes[i] == b'"' {
             out.push('"');
             i += 1;
-            let mut has_non_ws = false;
             while i < bytes.len() {
-                let b = bytes[i];
-                if b == b'\\' && i + 1 < bytes.len() {
-                    if bytes[i + 1] == b'\n' {
-                        out.push('\n');
-                    } else {
-                        has_non_ws = true;
-                    }
-                    i += 2;
-                    continue;
-                }
-                if b == b'"' {
-                    if has_non_ws {
-                        out.push('_');
-                    }
-                    out.push('"');
-                    i += 1;
+                let ch = src[i..].chars().next().unwrap_or(' ');
+                out.push(ch);
+                i += ch.len_utf8();
+                if ch == '\\' && i < bytes.len() {
+                    let next = src[i..].chars().next().unwrap_or(' ');
+                    out.push(next);
+                    i += next.len_utf8();
+                } else if ch == '"' {
                     break;
                 }
-                if b == b'\n' {
-                    out.push('\n');
-                } else if !b.is_ascii_whitespace() {
-                    has_non_ws = true;
-                }
-                i += 1;
             }
         } else {
             let ch = src[i..].chars().next().unwrap_or(' ');
@@ -285,15 +272,126 @@ fn strip_comments_and_strings(src: &str) -> String {
     out
 }
 
+/// Replaces `//` comments, `/* ... */` comments, and `"..."` string contents
+/// while preserving `\n` so line numbers stay exact. String literals whose
+/// decoded text contains at least one non-whitespace Unicode character collapse
+/// to `"_"` (preserving any source newlines); empty or whitespace-only literals
+/// (including `\n`, `\t`, `\r`, `\u{00A0}`, and literal Unicode whitespace)
+/// collapse to `""`.
+fn strip_comments_and_strings(src: &str) -> String {
+    let bytes = src.as_bytes();
+    let mut out = String::with_capacity(src.len());
+    let mut i = 0_usize;
+    while i < bytes.len() {
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+        } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i < bytes.len() {
+                if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                    i += 2;
+                    break;
+                }
+                if bytes[i] == b'\n' {
+                    out.push('\n');
+                }
+                i += 1;
+            }
+        } else if bytes[i] == b'"' {
+            i = sanitize_string_literal(src, i, &mut out);
+        } else {
+            let ch = src[i..].chars().next().unwrap_or(' ');
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn sanitize_string_literal(src: &str, open_quote: usize, out: &mut String) -> usize {
+    let bytes = src.as_bytes();
+    out.push('"');
+    let mut i = open_quote + 1;
+    let mut has_non_ws = false;
+    while i < bytes.len() {
+        let ch = src[i..].chars().next().unwrap_or(' ');
+        if ch == '\\' {
+            i += 1;
+            if i >= bytes.len() {
+                break;
+            }
+            let esc = src[i..].chars().next().unwrap_or(' ');
+            match esc {
+                '\n' => {
+                    out.push('\n');
+                    i += 1;
+                }
+                'n' | 'r' | 't' => {
+                    i += 1;
+                }
+                'u' if bytes.get(i + 1) == Some(&b'{') => {
+                    i += 2;
+                    let hex_start = i;
+                    while i < bytes.len() && bytes[i] != b'}' && bytes[i] != b'"' {
+                        if bytes[i] == b'\n' {
+                            out.push('\n');
+                        }
+                        i += 1;
+                    }
+                    let hex = &src[hex_start..i];
+                    if bytes.get(i) == Some(&b'}') {
+                        i += 1;
+                    }
+                    let decoded = u32::from_str_radix(hex, 16).ok().and_then(char::from_u32);
+                    if decoded.is_some_and(|c| !c.is_whitespace()) {
+                        has_non_ws = true;
+                    }
+                }
+                _ => {
+                    if !esc.is_whitespace() {
+                        has_non_ws = true;
+                    }
+                    i += esc.len_utf8();
+                }
+            }
+            continue;
+        }
+        if ch == '"' {
+            if has_non_ws {
+                out.push('_');
+            }
+            out.push('"');
+            return i + 1;
+        }
+        if ch == '\n' {
+            out.push('\n');
+        } else if !ch.is_whitespace() {
+            has_non_ws = true;
+        }
+        i += ch.len_utf8();
+    }
+    if has_non_ws {
+        out.push('_');
+    }
+    out.push('"');
+    i
+}
+
 /// Parses complete property bindings (`prop: expr;`, `prop <=> expr;`,
-/// `prop: { expr }`, and `property <Type> name: expr;`) across line breaks and
-/// code-block values while keeping brace depth aligned to element scopes.
+/// `prop: { expr }`) and typed property declarations (with or without
+/// initializers) across line breaks and code-block values while tracking each
+/// owning element's scope ID and type name.
 fn collect_bindings(stripped: &str) -> Vec<Binding> {
     let mut bindings = Vec::new();
-    let mut depth = 0_usize;
+    let mut scope_stack: Vec<(usize, String, bool)> = Vec::new();
+    let mut next_element_id = 1_usize;
     let mut line = 1_usize;
     let mut current = String::new();
     let mut start_line = 1_usize;
+    let mut start_offset = 0_usize;
     let bytes = stripped.as_bytes();
     let mut i = 0_usize;
 
@@ -313,6 +411,7 @@ fn collect_bindings(stripped: &str) -> Vec<Binding> {
                 {
                     if current.is_empty() {
                         start_line = line;
+                        start_offset = i;
                     }
                     for bch in block.chars() {
                         if bch == '\n' {
@@ -323,51 +422,44 @@ fn collect_bindings(stripped: &str) -> Vec<Binding> {
                         }
                     }
                     i = end_idx;
-                    let rest_after = stripped[i..].trim_start();
-                    let continues_with_else = rest_after.starts_with("else")
-                        && rest_after
-                            .as_bytes()
-                            .get(4)
-                            .is_none_or(|b| !is_ident_char(*b));
-                    let continues_with_op = matches!(
-                        rest_after.as_bytes().first(),
-                        Some(
-                            b';' | b'?'
-                                | b':'
-                                | b'+'
-                                | b'-'
-                                | b'*'
-                                | b'/'
-                                | b'&'
-                                | b'|'
-                                | b'='
-                                | b'!'
-                                | b'<'
-                                | b'>'
-                                | b'.'
-                                | b'('
-                                | b'['
-                                | b','
-                        )
-                    );
-                    if !continues_with_else && !continues_with_op {
-                        push_binding(&mut bindings, start_line, depth, &current);
+                    if !block_binding_continues(&stripped[i..]) {
+                        push_binding(
+                            &mut bindings,
+                            &scope_stack,
+                            start_line,
+                            start_offset,
+                            &current,
+                        );
                         current.clear();
                     }
                     continue;
                 }
+                let (name, is_component) = extract_scope_header(current.trim());
+                scope_stack.push((next_element_id, name, is_component));
+                next_element_id += 1;
                 current.clear();
-                depth += 1;
                 i += 1;
             }
             '}' => {
-                push_binding(&mut bindings, start_line, depth, &current);
+                push_binding(
+                    &mut bindings,
+                    &scope_stack,
+                    start_line,
+                    start_offset,
+                    &current,
+                );
                 current.clear();
-                depth = depth.saturating_sub(1);
+                scope_stack.pop();
                 i += 1;
             }
             ';' => {
-                push_binding(&mut bindings, start_line, depth, &current);
+                push_binding(
+                    &mut bindings,
+                    &scope_stack,
+                    start_line,
+                    start_offset,
+                    &current,
+                );
                 current.clear();
                 i += 1;
             }
@@ -378,6 +470,7 @@ fn collect_bindings(stripped: &str) -> Vec<Binding> {
                         continue;
                     }
                     start_line = line;
+                    start_offset = i;
                 }
                 current.push(ch);
                 i += ch.len_utf8();
@@ -387,13 +480,84 @@ fn collect_bindings(stripped: &str) -> Vec<Binding> {
     bindings
 }
 
-fn push_binding(bindings: &mut Vec<Binding>, line: usize, depth: usize, raw: &str) {
-    if let Some((declared_type, lhs, rhs)) = split_binding(raw.trim()) {
+fn block_binding_continues(rest: &str) -> bool {
+    let rest_after = rest.trim_start();
+    let continues_with_else = rest_after.starts_with("else")
+        && rest_after
+            .get(4..)
+            .and_then(|s| s.chars().next())
+            .is_none_or(|c| !is_slint_ident_char(c));
+    let continues_with_op = matches!(
+        rest_after.as_bytes().first(),
+        Some(
+            b';' | b'?'
+                | b':'
+                | b'+'
+                | b'-'
+                | b'*'
+                | b'/'
+                | b'&'
+                | b'|'
+                | b'='
+                | b'!'
+                | b'<'
+                | b'>'
+                | b'.'
+                | b'('
+                | b'['
+                | b','
+        )
+    );
+    continues_with_else || continues_with_op
+}
+
+fn extract_scope_header(header: &str) -> (String, bool) {
+    if header.is_empty() || header.contains("=>") {
+        return (String::new(), false);
+    }
+    let tokens: Vec<&str> = header
+        .split(|c: char| c.is_whitespace() || c == ':' || c == '=')
+        .filter(|t| !t.is_empty())
+        .collect();
+    if let Some(pos) = tokens.iter().position(|&t| t == "component")
+        && let Some(&name) = tokens.get(pos + 1)
+    {
+        return (name.to_owned(), true);
+    }
+    let name = tokens.last().copied().unwrap_or_default();
+    if !name.is_empty() && name.chars().all(is_slint_ident_char) {
+        (name.to_owned(), false)
+    } else {
+        (String::new(), false)
+    }
+}
+
+fn push_binding(
+    bindings: &mut Vec<Binding>,
+    scope_stack: &[(usize, String, bool)],
+    line: usize,
+    byte_offset: usize,
+    raw: &str,
+) {
+    let trimmed = raw.trim();
+    let parsed = split_binding(trimmed).or_else(|| {
+        // Also record uninitialized typed declarations (`in property <brush> tint;`).
+        parse_property_decl(trimmed).map(|(ty, lhs)| (Some(ty), lhs, String::new()))
+    });
+    if let Some((declared_type, lhs, rhs)) = parsed {
+        let (element_id, element_name, is_component_root) = scope_stack
+            .last()
+            .cloned()
+            .unwrap_or((0, String::new(), false));
         bindings.push(Binding {
             line,
-            depth,
+            byte_offset,
+            depth: scope_stack.len(),
+            element_id,
+            element_name,
+            is_component_root,
             declared_type,
-            lhs,
+            lhs: normalize_ident(&lhs),
             rhs,
         });
     }
@@ -414,7 +578,7 @@ fn split_binding(stmt: &str) -> Option<(Option<String>, String, String)> {
     while idx < bytes.len() {
         let b = bytes[idx];
         if b == b'<' {
-            if angle_depth == 0 && trimmed[idx..].starts_with("<=>") {
+            if angle_depth == 0 && bytes[idx..].starts_with(b"<=>") {
                 let (ty, lhs) = parse_binding_lhs(trimmed[..idx].trim())?;
                 return Some((ty, lhs, trimmed[idx + 3..].trim().to_owned()));
             }
@@ -428,7 +592,7 @@ fn split_binding(stmt: &str) -> Option<(Option<String>, String, String)> {
             continue;
         }
         if angle_depth == 0 {
-            if trimmed[idx..].starts_with("=>") {
+            if bytes[idx..].starts_with(b"=>") {
                 return None;
             }
             if b == b':' {
@@ -449,9 +613,9 @@ fn is_control_flow_header(stmt: &str) -> bool {
     for kw in ["if", "for"] {
         if let Some(rest) = stmt.strip_prefix(kw)
             && rest
-                .as_bytes()
-                .first()
-                .is_some_and(|b| b.is_ascii_whitespace() || *b == b'(')
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_whitespace() || c == '(')
         {
             return true;
         }
@@ -460,17 +624,18 @@ fn is_control_flow_header(stmt: &str) -> bool {
 }
 
 fn parse_binding_lhs(lhs: &str) -> Option<(Option<String>, String)> {
-    if !lhs.is_empty() && lhs.bytes().all(is_ident_char) {
+    if !lhs.is_empty() && lhs.chars().all(is_slint_ident_char) {
         return Some((None, lhs.to_owned()));
     }
-    // Match `[in|out|in-out|private|public] property <Type> <ident>`.
-    let mut rest = lhs;
+    parse_property_decl(lhs).map(|(ty, name)| (Some(ty), name))
+}
+
+/// Parses `[in|out|in-out|private|public] property <Type> <ident>`.
+fn parse_property_decl(stmt: &str) -> Option<(String, String)> {
+    let mut rest = stmt;
     for qual in ["in-out", "in", "out", "private", "public"] {
         if let Some(after) = rest.strip_prefix(qual)
-            && after
-                .as_bytes()
-                .first()
-                .is_some_and(u8::is_ascii_whitespace)
+            && after.chars().next().is_some_and(char::is_whitespace)
         {
             rest = after.trim_start();
             break;
@@ -478,9 +643,9 @@ fn parse_binding_lhs(lhs: &str) -> Option<(Option<String>, String)> {
     }
     let after_prop = rest.strip_prefix("property")?;
     if !after_prop
-        .as_bytes()
-        .first()
-        .is_some_and(|b| b.is_ascii_whitespace() || *b == b'<')
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_whitespace() || c == '<')
     {
         return None;
     }
@@ -504,19 +669,39 @@ fn parse_binding_lhs(lhs: &str) -> Option<(Option<String>, String)> {
     let close_idx = close_idx?;
     let ty = after_prop[1..close_idx].trim();
     let name = after_prop[close_idx + 1..].trim();
-    if !ty.is_empty() && !name.is_empty() && name.bytes().all(is_ident_char) {
-        Some((Some(ty.to_owned()), name.to_owned()))
+    if !ty.is_empty() && !name.is_empty() && name.chars().all(is_slint_ident_char) {
+        Some((ty.to_owned(), name.to_owned()))
     } else {
         None
     }
 }
 
-fn is_non_empty_label_expr(rhs: &str) -> bool {
+fn normalize_ident(ident: &str) -> String {
+    ident.replace('_', "-")
+}
+
+/// Strips matching outer `{ ... }` code-block wrappers and a single trailing
+/// semicolon when the block wraps a single simple literal/identifier expression.
+fn unwrap_single_literal(rhs: &str) -> &str {
     let mut s = rhs.trim();
     while let Some(inner) = s.strip_prefix('{').and_then(|t| t.strip_suffix('}')) {
-        s = inner.trim();
+        let candidate = inner.trim().trim_end_matches(';').trim();
+        if candidate.contains(';') {
+            break;
+        }
+        s = candidate;
     }
-    let s = s.trim_end_matches(';').trim();
+    s.trim_end_matches(';').trim()
+}
+
+fn normalize_role(rhs: &str) -> String {
+    let inner = unwrap_single_literal(rhs);
+    let stripped = inner.strip_prefix("AccessibleRole.").unwrap_or(inner);
+    normalize_ident(stripped)
+}
+
+fn is_non_empty_label_expr(rhs: &str) -> bool {
+    let s = unwrap_single_literal(rhs);
     if s.is_empty() {
         return false;
     }
@@ -545,18 +730,40 @@ fn check_chrome_colors(
             ));
         }
     }
-    let custom_color_props: BTreeSet<&str> = bindings
-        .iter()
-        .filter(|b| matches!(b.declared_type.as_deref(), Some("color" | "brush")))
-        .map(|b| b.lhs.as_str())
-        .collect();
+    // Track declared property types scoped to their owning element and component
+    // so color/brush inputs catch raw color literals without misclassifying a
+    // same-named non-color property on another component.
+    let mut element_prop_types: BTreeMap<(usize, &str), &str> = BTreeMap::new();
+    let mut component_prop_types: BTreeMap<(&str, &str), &str> = BTreeMap::new();
     for binding in bindings {
-        let is_color_binding = COLOR_PROPERTIES.contains(&binding.lhs.as_str())
-            || matches!(binding.declared_type.as_deref(), Some("color" | "brush"))
-            || custom_color_props.contains(binding.lhs.as_str());
+        if let Some(ty) = binding.declared_type.as_deref() {
+            element_prop_types.insert((binding.element_id, binding.lhs.as_str()), ty);
+            if binding.is_component_root && !binding.element_name.is_empty() {
+                component_prop_types
+                    .insert((binding.element_name.as_str(), binding.lhs.as_str()), ty);
+            }
+        }
+    }
+    for binding in bindings {
+        if binding.rhs.is_empty() {
+            continue;
+        }
+        let is_color_binding = match binding.declared_type.as_deref() {
+            Some("color" | "brush") => true,
+            Some(_) => false,
+            None => element_prop_types
+                .get(&(binding.element_id, binding.lhs.as_str()))
+                .or_else(|| {
+                    component_prop_types.get(&(binding.element_name.as_str(), binding.lhs.as_str()))
+                })
+                .map_or_else(
+                    || COLOR_PROPERTIES.contains(&binding.lhs.as_str()),
+                    |&ty| matches!(ty, "color" | "brush"),
+                ),
+        };
         if is_color_binding {
             for &color in NAMED_COLORS {
-                if contains_word(&binding.rhs, color) {
+                if contains_named_color(&binding.rhs, color) {
                     violations.push(format!(
                         "{rel}:{}: [chrome-color-literal] raw named color `{color}` in `{}:`. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`.",
                         binding.line, binding.lhs
@@ -611,8 +818,8 @@ fn check_brand_and_gradients(
     is_controls: bool,
     violations: &mut Vec<String>,
 ) {
-    let wordmark_range = if is_controls {
-        find_component_line_range(stripped, "Wordmark")
+    let wordmark_span = if is_controls {
+        find_component_byte_span(stripped, "Wordmark")
     } else {
         None
     };
@@ -624,15 +831,32 @@ fn check_brand_and_gradients(
                 "{rel}:{line_no}: [brand-wordmark-only] raw gradient outside `{TOKENS_FILE}`. Recommended fix: remove decorative gradients; only `Wordmark` uses `Tokens.brand`."
             ));
         }
-        if contains_word(line, "Tokens.brand") {
-            let in_wordmark =
-                wordmark_range.is_some_and(|(start, end)| line_no >= start && line_no <= end);
+    }
+
+    let mut offset = 0_usize;
+    while let Some(pos) = stripped[offset..].find("Tokens.brand") {
+        let abs = offset + pos;
+        let before_ok = abs == 0
+            || stripped[..abs]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_slint_ident_char(c));
+        let after = abs + "Tokens.brand".len();
+        let after_ok = after == stripped.len()
+            || stripped[after..]
+                .chars()
+                .next()
+                .is_none_or(|c| !is_slint_ident_char(c));
+        if before_ok && after_ok {
+            let in_wordmark = wordmark_span.is_some_and(|(start, end)| abs >= start && abs < end);
             if !in_wordmark {
+                let line_no = 1 + stripped[..abs].bytes().filter(|&b| b == b'\n').count();
                 violations.push(format!(
                     "{rel}:{line_no}: [brand-wordmark-only] `Tokens.brand` used outside `Wordmark` in `{CONTROLS_FILE}`. Recommended fix: use `Tokens.accent` for interactive highlights or `Tokens.surface` for chrome."
                 ));
             }
         }
+        offset = after;
     }
 }
 
@@ -643,17 +867,18 @@ fn check_typography(
     is_controls: bool,
     violations: &mut Vec<String>,
 ) {
-    let wordmark_range = if is_controls {
-        find_component_line_range(stripped, "Wordmark")
+    let wordmark_span = if is_controls {
+        find_component_byte_span(stripped, "Wordmark")
     } else {
         None
     };
     for binding in bindings {
         if binding.lhs == "font-size" {
-            let in_wordmark = wordmark_range
-                .is_some_and(|(start, end)| binding.line >= start && binding.line <= end);
-            let ok =
-                binding.rhs.contains("Tokens.type-") || (in_wordmark && binding.rhs == "root.size");
+            let in_wordmark = wordmark_span.is_some_and(|(start, end)| {
+                binding.byte_offset >= start && binding.byte_offset < end
+            });
+            let ok = binding.rhs.contains("Tokens.type-")
+                || (in_wordmark && unwrap_single_literal(&binding.rhs) == "root.size");
             if !ok {
                 violations.push(format!(
                     "{rel}:{}: [typography-token] untokenized `font-size: {}`. Recommended fix: bind `Tokens.type-* * 1rem` from `{TOKENS_FILE}`.",
@@ -669,23 +894,25 @@ fn check_typography(
     }
 }
 
-/// Scans complete top-level `import { ... } from ...;` statements across line
-/// breaks so multiline imports cannot bypass the raw-std-widget-import check.
+/// Scans complete top-level `import { ... } from "std-widgets.slint";`
+/// statements across line breaks while checking the actual module specifier so
+/// local modules exporting a `Button` are never misclassified.
 fn check_std_widget_imports(
     rel: &str,
-    stripped: &str,
+    raw_src: &str,
     seen_std_widgets: &mut BTreeSet<(String, String)>,
     violations: &mut Vec<String>,
 ) {
+    let no_comments = strip_comments_only(raw_src);
     let mut line = 1_usize;
     let mut stmt = String::new();
     let mut start_line = 1_usize;
     let mut in_import = false;
 
-    let bytes = stripped.as_bytes();
+    let bytes = no_comments.as_bytes();
     let mut i = 0_usize;
     while i < bytes.len() {
-        let ch = stripped[i..].chars().next().unwrap_or(' ');
+        let ch = no_comments[i..].chars().next().unwrap_or(' ');
         if ch == '\n' {
             line += 1;
             if in_import {
@@ -695,14 +922,18 @@ fn check_std_widget_imports(
             continue;
         }
         if !in_import {
-            let rest = &stripped[i..];
-            let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+            let rest = &no_comments[i..];
+            let prev_ok = i == 0
+                || no_comments[..i]
+                    .chars()
+                    .next_back()
+                    .is_none_or(|c| !is_slint_ident_char(c));
             if prev_ok
                 && rest.starts_with("import")
                 && rest
-                    .as_bytes()
-                    .get("import".len())
-                    .is_some_and(u8::is_ascii_whitespace)
+                    .get("import".len()..)
+                    .and_then(|s| s.chars().next())
+                    .is_some_and(char::is_whitespace)
             {
                 in_import = true;
                 start_line = line;
@@ -735,12 +966,23 @@ fn inspect_import_stmt(
     let Some(open) = stmt.find('{') else {
         return;
     };
-    let Some(close) = stmt[open..].find('}') else {
+    let Some(close_rel) = stmt[open..].find('}') else {
         return;
     };
-    let list = &stmt[open + 1..open + close];
+    let after_brace = &stmt[open + close_rel + 1..];
+    let Some(q1) = after_brace.find('"') else {
+        return;
+    };
+    let Some(q2_rel) = after_brace[q1 + 1..].find('"') else {
+        return;
+    };
+    let module_path = &after_brace[q1 + 1..q1 + 1 + q2_rel];
+    if module_path != "std-widgets.slint" {
+        return;
+    }
+    let list = &stmt[open + 1..open + close_rel];
     for item in list.split(',') {
-        let widget = item.trim();
+        let widget = item.split_whitespace().next().unwrap_or("");
         if !RAW_STD_WIDGETS.contains(&widget) {
             continue;
         }
@@ -762,8 +1004,8 @@ fn inspect_import_stmt(
 }
 
 /// Scans every `IconButton { ... }` instantiation independently across the
-/// character stream (including multiple instances on the same line) and
-/// requires a root-level `label:` binding on each one.
+/// character stream (including same-line and nested instances) and requires a
+/// root-level non-empty `label:` binding on each one.
 fn check_icon_button_labels(rel: &str, stripped: &str, violations: &mut Vec<String>) {
     let bytes = stripped.as_bytes();
     let mut i = 0_usize;
@@ -776,10 +1018,18 @@ fn check_icon_button_labels(rel: &str, stripped: &str, violations: &mut Vec<Stri
             continue;
         }
         let rest = &stripped[i..];
-        let prev_ok = i == 0 || !is_ident_char(bytes[i - 1]);
+        let prev_ok = i == 0
+            || stripped[..i]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !is_slint_ident_char(c));
         if prev_ok && rest.starts_with("IconButton") {
             let after_name = i + "IconButton".len();
-            let after_ok = after_name == bytes.len() || !is_ident_char(bytes[after_name]);
+            let after_ok = after_name == bytes.len()
+                || stripped[after_name..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| !is_slint_ident_char(c));
             let is_definition = stripped[..i].trim_end().ends_with("component");
             if after_ok && !is_definition {
                 let mut scan = after_name;
@@ -788,7 +1038,7 @@ fn check_icon_button_labels(rel: &str, stripped: &str, violations: &mut Vec<Stri
                 }
                 if scan < bytes.len()
                     && bytes[scan] == b'{'
-                    && let Some((body, end_idx)) = extract_braced_block(stripped, scan)
+                    && let Some((body, _)) = extract_braced_block(stripped, scan)
                 {
                     let root_bindings = collect_bindings(body);
                     let has_label = root_bindings.iter().any(|b| {
@@ -799,8 +1049,10 @@ fn check_icon_button_labels(rel: &str, stripped: &str, violations: &mut Vec<Stri
                             "{rel}:{line}: [accessible-control-semantics] `IconButton` instantiation is missing a non-empty `label:`. Recommended fix: set an explicit non-empty `label:` string so `accessible-label` is never empty."
                         ));
                     }
-                    line += stripped[i..end_idx].bytes().filter(|&b| b == b'\n').count();
-                    i = end_idx;
+                    // Continue scanning inside the outer body so nested IconButton
+                    // instantiations are also validated.
+                    line += stripped[i..=scan].bytes().filter(|&b| b == b'\n').count();
+                    i = scan + 1;
                     continue;
                 }
             }
@@ -879,16 +1131,16 @@ const ROOT_SEMANTIC_SPECS: &[(&str, &[&str])] = &[
 
 fn check_controls_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>) {
     for &(component, required_root_props) in ROOT_SEMANTIC_SPECS {
-        let Some((start, _, body)) = find_component_block(stripped, component) else {
+        let Some((start, _, _, body)) = find_component_block(stripped, component) else {
             violations.push(format!(
                 "{rel}:1: [accessible-control-semantics] expected exported component `{component}` in `{CONTROLS_FILE}`. Recommended fix: restore `{component}` with explicit root `accessible-role` and `accessible-label`."
             ));
             continue;
         };
         let bindings = collect_bindings(body);
-        let has_root_role = bindings
-            .iter()
-            .any(|b| b.depth == 1 && b.lhs == "accessible-role" && b.rhs != "none");
+        let has_root_role = bindings.iter().any(|b| {
+            b.depth == 1 && b.lhs == "accessible-role" && normalize_role(&b.rhs) != "none"
+        });
         let has_root_label = bindings.iter().any(|b| {
             b.depth == 1 && b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs)
         });
@@ -902,9 +1154,9 @@ fn check_controls_semantics(rel: &str, stripped: &str, violations: &mut Vec<Stri
                 b.depth == 1
                     && b.lhs == prop
                     && if prop == "accessible-checkable" {
-                        b.rhs == "true"
+                        unwrap_single_literal(&b.rhs) == "true"
                     } else {
-                        !b.rhs.trim().is_empty()
+                        !unwrap_single_literal(&b.rhs).is_empty()
                     }
             });
             if !ok {
@@ -945,18 +1197,25 @@ fn check_controls_semantics(rel: &str, stripped: &str, violations: &mut Vec<Stri
 
 fn check_dialog_and_status_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>) {
     // DialogCard wraps an inner card Rectangle (depth 2) inside a transparent
-    // centering wrapper; require non-`none` role (`groupbox`) and non-empty label on it.
-    if let Some((start, _, body)) = find_component_block(stripped, "DialogCard") {
+    // centering wrapper; require non-`none` role and non-empty label on the SAME element.
+    if let Some((start, _, _, body)) = find_component_block(stripped, "DialogCard") {
         let bindings = collect_bindings(body);
-        let has_role = bindings
-            .iter()
-            .any(|b| b.depth <= 2 && b.lhs == "accessible-role" && b.rhs != "none");
-        let has_label = bindings.iter().any(|b| {
-            b.depth <= 2 && b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs)
+        let mut by_element: BTreeMap<usize, Vec<&Binding>> = BTreeMap::new();
+        for b in bindings.iter().filter(|b| b.depth <= 2) {
+            by_element.entry(b.element_id).or_default().push(b);
+        }
+        let has_labeled_group = by_element.values().any(|eb| {
+            let has_role = eb
+                .iter()
+                .any(|b| b.lhs == "accessible-role" && normalize_role(&b.rhs) != "none");
+            let has_label = eb
+                .iter()
+                .any(|b| b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
+            has_role && has_label
         });
-        if !has_role || !has_label {
+        if !has_labeled_group {
             violations.push(format!(
-                "{rel}:{start}: [accessible-control-semantics] `DialogCard` must declare non-`none` `accessible-role:` and non-empty `accessible-label:`. Recommended fix: preserve `accessible-role: groupbox` and `accessible-label: root.title`."
+                "{rel}:{start}: [accessible-control-semantics] `DialogCard` must declare non-`none` `accessible-role:` and non-empty `accessible-label:` on the same card element. Recommended fix: preserve `accessible-role: groupbox` and `accessible-label: root.title`."
             ));
         }
     } else {
@@ -966,23 +1225,31 @@ fn check_dialog_and_status_semantics(rel: &str, stripped: &str, violations: &mut
     }
 
     // Verify status surfaces convey meaning via text + indicator, never color alone.
-    if let Some((start, _, body)) = find_component_block(stripped, "InlineNotice") {
+    if let Some((start, _, _, body)) = find_component_block(stripped, "InlineNotice") {
         let bindings = collect_bindings(body);
-        let has_live = bindings
-            .iter()
-            .any(|b| b.lhs == "accessible-live-region" && b.rhs == "polite");
+        let has_live = bindings.iter().any(|b| {
+            if b.lhs != "accessible-live-region" {
+                return false;
+            }
+            let lit = unwrap_single_literal(&b.rhs);
+            lit.strip_prefix("AccessibleLiveRegion.").unwrap_or(lit) == "polite"
+        });
         if !body.contains("StatusDot") || !body.contains("Text") || !has_live {
             violations.push(format!(
                 "{rel}:{start}: [accessible-control-semantics] `InlineNotice` must pair `StatusDot` + `Text` and `accessible-live-region: polite`. Recommended fix: preserve non-color indicator, visible text, and polite live announcement."
             ));
         }
     }
-    if let Some((start, _, body)) = find_component_block(stripped, "StatusBadge")
-        && (!body.contains("Text") || !body.contains("root.text"))
-    {
-        violations.push(format!(
-            "{rel}:{start}: [accessible-control-semantics] `StatusBadge` must render visible `Text` bound to `root.text` alongside its dot. Recommended fix: never communicate status by color alone."
-        ));
+    if let Some((start, _, _, body)) = find_component_block(stripped, "StatusBadge") {
+        let bindings = collect_bindings(body);
+        let renders_visible_status_text = bindings
+            .iter()
+            .any(|b| b.element_name == "Text" && b.lhs == "text" && b.rhs.contains("root.text"));
+        if !renders_visible_status_text {
+            violations.push(format!(
+                "{rel}:{start}: [accessible-control-semantics] `StatusBadge` must render a visible `Text` element whose `text:` binds `root.text` alongside its dot. Recommended fix: never communicate status by color alone."
+            ));
+        }
     }
 }
 
@@ -994,40 +1261,43 @@ fn check_compound_item_semantics(
     required_props: &[(&str, Option<&str>)],
     violations: &mut Vec<String>,
 ) {
-    let Some((start, _, body)) = find_component_block(stripped, component) else {
+    let Some((start, _, _, body)) = find_component_block(stripped, component) else {
         return;
     };
     let bindings = collect_bindings(body);
-    let has_role = bindings
-        .iter()
-        .any(|b| b.depth > 1 && b.lhs == "accessible-role" && b.rhs == expected_item_role);
-    let has_label = bindings
-        .iter()
-        .any(|b| b.depth > 1 && b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
-    if !has_role || !has_label {
-        violations.push(format!(
-            "{rel}:{start}: [accessible-control-semantics] `{component}` items must declare `accessible-role: {expected_item_role}` and non-empty `accessible-label:`. Recommended fix: preserve child item role and label in `{CONTROLS_FILE}`."
-        ));
+    let mut by_element: BTreeMap<usize, Vec<&Binding>> = BTreeMap::new();
+    for b in bindings.iter().filter(|b| b.depth > 1) {
+        by_element.entry(b.element_id).or_default().push(b);
     }
-    for &(prop, expected_val) in required_props {
-        let ok = bindings.iter().any(|b| {
-            b.depth > 1
-                && b.lhs == prop
-                && match expected_val {
-                    Some(v) => b.rhs == v,
-                    None => !b.rhs.trim().is_empty(),
-                }
+    let has_complete_item = by_element.values().any(|eb| {
+        let has_role = eb
+            .iter()
+            .any(|b| b.lhs == "accessible-role" && normalize_role(&b.rhs) == expected_item_role);
+        let has_label = eb
+            .iter()
+            .any(|b| b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
+        let has_all_props = required_props.iter().all(|&(prop, expected_val)| {
+            eb.iter().any(|b| {
+                b.lhs == prop
+                    && match expected_val {
+                        Some(v) => unwrap_single_literal(&b.rhs) == v,
+                        None => !unwrap_single_literal(&b.rhs).is_empty(),
+                    }
+            })
         });
-        if !ok {
-            violations.push(format!(
-                "{rel}:{start}: [accessible-control-semantics] `{component}` items are missing state binding `{prop}:`. Recommended fix: preserve `{prop}` on repeated items in `{CONTROLS_FILE}`."
-            ));
-        }
+        has_role && has_label && has_all_props
+    });
+    if !has_complete_item {
+        let prop_names: Vec<&str> = required_props.iter().map(|&(p, _)| p).collect();
+        violations.push(format!(
+            "{rel}:{start}: [accessible-control-semantics] `{component}` repeated item must declare `accessible-role: {expected_item_role}`, non-empty `accessible-label:`, and {} on the same item element. Recommended fix: preserve item role, label, and state bindings on the repeated item in `{CONTROLS_FILE}`.",
+            prop_names.join(", ")
+        ));
     }
 }
 
 fn check_stage_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>) {
-    let Some((start, _, body)) = find_component_block(stripped, "Scrubber") else {
+    let Some((start, _, _, body)) = find_component_block(stripped, "Scrubber") else {
         violations.push(format!(
             "{rel}:1: [accessible-control-semantics] expected exported component `Scrubber` in `{STAGE_FILE}`. Recommended fix: restore `Scrubber` with slider role, label, and value semantics."
         ));
@@ -1036,7 +1306,7 @@ fn check_stage_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>
     let bindings = collect_bindings(body);
     let has_role = bindings
         .iter()
-        .any(|b| b.depth == 1 && b.lhs == "accessible-role" && b.rhs == "slider");
+        .any(|b| b.depth == 1 && b.lhs == "accessible-role" && normalize_role(&b.rhs) == "slider");
     let has_label = bindings
         .iter()
         .any(|b| b.depth == 1 && b.lhs == "accessible-label" && is_non_empty_label_expr(&b.rhs));
@@ -1054,7 +1324,7 @@ fn check_stage_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>
     ] {
         let ok = bindings
             .iter()
-            .any(|b| b.depth == 1 && b.lhs == prop && !b.rhs.trim().is_empty());
+            .any(|b| b.depth == 1 && b.lhs == prop && !unwrap_single_literal(&b.rhs).is_empty());
         if !ok {
             violations.push(format!(
                 "{rel}:{start}: [accessible-control-semantics] `Scrubber` root is missing state/value binding `{prop}:`. Recommended fix: preserve `{prop}` on `Scrubber` in `{STAGE_FILE}`."
@@ -1063,7 +1333,10 @@ fn check_stage_semantics(rel: &str, stripped: &str, violations: &mut Vec<String>
     }
 }
 
-fn find_component_block<'a>(stripped: &'a str, name: &str) -> Option<(usize, usize, &'a str)> {
+fn find_component_block<'a>(
+    stripped: &'a str,
+    name: &str,
+) -> Option<(usize, usize, usize, &'a str)> {
     let header = format!("export component {name}");
     let bytes = stripped.as_bytes();
     let mut offset = 0_usize;
@@ -1078,37 +1351,43 @@ fn find_component_block<'a>(stripped: &'a str, name: &str) -> Option<(usize, usi
             let start_line = 1 + stripped[..abs].bytes().filter(|&b| b == b'\n').count();
             let open = stripped[after..].find('{')? + after;
             let (block, end_idx) = extract_braced_block(stripped, open)?;
-            let end_line = 1 + stripped[..end_idx].bytes().filter(|&b| b == b'\n').count();
-            return Some((start_line, end_line, block));
+            return Some((start_line, abs, end_idx, block));
         }
         offset = after;
     }
     None
 }
 
-fn find_component_line_range(stripped: &str, name: &str) -> Option<(usize, usize)> {
-    let (start, end, _) = find_component_block(stripped, name)?;
+fn find_component_byte_span(stripped: &str, name: &str) -> Option<(usize, usize)> {
+    let (_, start, end, _) = find_component_block(stripped, name)?;
     Some((start, end))
 }
 
-fn contains_word(haystack: &str, word: &str) -> bool {
-    let bytes = haystack.as_bytes();
+fn contains_named_color(haystack: &str, word: &str) -> bool {
     let mut offset = 0_usize;
     while let Some(pos) = haystack[offset..].find(word) {
         let abs = offset + pos;
-        let before_ok = abs == 0 || !is_ident_char(bytes[abs - 1]);
+        let prev_char = haystack[..abs].chars().next_back();
+        let before_ok = prev_char.is_none_or(|c| !is_slint_ident_char(c) && c != '.');
         let after = abs + word.len();
-        let after_ok = after == bytes.len() || !is_ident_char(bytes[after]);
+        let after_ok = haystack[after..]
+            .chars()
+            .next()
+            .is_none_or(|c| !is_slint_ident_char(c));
         if before_ok && after_ok {
             return true;
         }
-        offset = abs + word.len();
+        offset = after;
     }
     false
 }
 
 fn is_ident_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn is_slint_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || c == '-'
 }
 
 #[cfg(test)]
@@ -1146,7 +1425,17 @@ mod tests {
                         font-size: { Tokens.type-caption * 1rem }
                         font-weight: { Tokens.weight-regular };
                     }
+                    property <string> café: "Ready";
                     IconButton { label: "Previous"; icon: "M 0 0"; } IconButton { label: { "Next" } icon: "M 1 1"; }
+                    IconButton { label: "Say \"Go\""; icon: "M 2 2"; }
+                }
+                import { Button } from "./local-controls.slint";
+                component ColorOwner inherits Rectangle {
+                    in property <color> tint: Tokens.surface;
+                }
+                component StringOwner inherits Rectangle {
+                    in property <string> red: "ok";
+                    property <string> tint: root.red;
                 }
                 "#
                 .to_owned(),
@@ -1175,24 +1464,49 @@ mod tests {
     }
 
     #[test]
-    fn multiline_wordmark_header_includes_header_newlines_in_range() {
-        let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
-            .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-        let mutated = real_controls.replacen(
-            "export component Wordmark inherits HorizontalLayout {",
-            "export component Wordmark\n    inherits HorizontalLayout\n{",
-            1,
-        );
-        assert_ne!(mutated, real_controls, "Wordmark header must be replaced");
-        let violations = check_sources(&[(CONTROLS_FILE.to_owned(), mutated)]);
+    fn wordmark_byte_span_allows_multiline_header_and_blocks_same_line_sibling() {
+        // Controlled fixture independent of production whitespace: 3-line header allowed.
+        let allowed_fixture = r#"
+export component Wordmark
+    inherits HorizontalLayout
+{
+    in property <length> size: Tokens.type-subtitle * 1rem;
+    Text {
+        text: "splot";
+        color: Tokens.brand;
+        font-size: root.size;
+        font-weight: Tokens.weight-bold;
+    }
+}
+"#;
+        let stripped = strip_comments_and_strings(allowed_fixture);
+        let bindings = collect_bindings(&stripped);
+        let mut violations = Vec::new();
+        check_brand_and_gradients(CONTROLS_FILE, &stripped, true, &mut violations);
+        check_typography(CONTROLS_FILE, &stripped, &bindings, true, &mut violations);
         assert!(
             violations.is_empty(),
-            "3-line Wordmark header must remain inside permitted brand/font-size range, got: {violations:#?}"
+            "3-line Wordmark header must remain inside permitted brand/font-size span, got: {violations:#?}"
+        );
+
+        // Sibling component starting on the same line as Wordmark's closing brace is NOT exempt.
+        let sibling_same_line = format!(
+            "{} export component Sibling inherits Rectangle {{ background: Tokens.brand; }}\n",
+            allowed_fixture.trim_end()
+        );
+        let stripped_sib = strip_comments_and_strings(&sibling_same_line);
+        let mut sib_violations = Vec::new();
+        check_brand_and_gradients(CONTROLS_FILE, &stripped_sib, true, &mut sib_violations);
+        assert!(
+            sib_violations
+                .iter()
+                .any(|v| v.contains("brand-wordmark-only")),
+            "Tokens.brand on the same line after Wordmark's closing brace must fail, got: {sib_violations:#?}"
         );
     }
 
     #[test]
-    fn failing_fixtures_catch_raw_chrome_colors_brand_typography_a11y_and_std_widgets() {
+    fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
         let cases = [
             (
                 "crates/studio-app/ui/bad-hex.slint",
@@ -1215,8 +1529,8 @@ mod tests {
                 "chrome-color-literal",
             ),
             (
-                "crates/studio-app/ui/bad-custom-color-reassign.slint",
-                "export component Bad inherits Rectangle { property <brush> tint: Tokens.surface; Child { tint: yellow; } }",
+                "crates/studio-app/ui/bad-uninit-brush-input.slint",
+                "component Chip inherits Rectangle { in property <brush> tint; background: root.tint; }\nexport component Bad inherits Rectangle { Chip { tint: yellow; } }",
                 "chrome-color-literal",
             ),
             (
@@ -1238,26 +1552,6 @@ mod tests {
                 "crates/studio-app/ui/bad-font-weight.slint",
                 "export component Bad inherits Text { font-weight: 700; }",
                 "typography-token",
-            ),
-            (
-                "crates/studio-app/ui/bad-icon.slint",
-                "export component Bad inherits Rectangle { IconButton { icon: \"M 0 0\"; } }",
-                "accessible-control-semantics",
-            ),
-            (
-                "crates/studio-app/ui/bad-empty-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"\"; icon: \"M 0 0\"; } }",
-                "accessible-control-semantics",
-            ),
-            (
-                "crates/studio-app/ui/bad-whitespace-block-icon-label.slint",
-                "export component Bad inherits Rectangle { IconButton { label: { \"   \" } icon: \"M 0 0\"; } }",
-                "accessible-control-semantics",
-            ),
-            (
-                "crates/studio-app/ui/bad-second-icon-same-line.slint",
-                "export component Bad inherits Rectangle { IconButton { label: \"Ok\"; icon: \"M 0 0\"; } IconButton { icon: \"M 1 1\"; } }",
-                "accessible-control-semantics",
             ),
             (
                 "crates/studio-app/ui/bad-widget.slint",
@@ -1283,22 +1577,66 @@ mod tests {
     }
 
     #[test]
-    fn controls_and_stage_semantics_reject_missing_roles_blank_labels_and_state_value_regressions()
-    {
+    fn failing_icon_button_fixtures_catch_missing_blank_escaped_unicode_and_nested_labels() {
+        let cases = [
+            (
+                "crates/studio-app/ui/bad-icon.slint",
+                "export component Bad inherits Rectangle { IconButton { icon: \"M 0 0\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-empty-icon-label.slint",
+                "export component Bad inherits Rectangle { IconButton { label: \"\"; icon: \"M 0 0\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-escaped-ws-icon-label.slint",
+                "export component Bad inherits Rectangle { IconButton { label: \"\\n\\t\"; icon: \"M 0 0\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-unicode-ws-icon-label.slint",
+                "export component Bad inherits Rectangle { IconButton { label: \"\u{00A0}\"; icon: \"M 0 0\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-whitespace-block-icon-label.slint",
+                "export component Bad inherits Rectangle { IconButton { label: { \"   \" } icon: \"M 0 0\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-second-icon-same-line.slint",
+                "export component Bad inherits Rectangle { IconButton { label: \"Ok\"; icon: \"M 0 0\"; } IconButton { icon: \"M 1 1\"; } }",
+            ),
+            (
+                "crates/studio-app/ui/bad-nested-icon.slint",
+                "export component Bad inherits Rectangle { IconButton { label: \"Outer\"; IconButton { icon: \"M 1 1\"; } } }",
+            ),
+        ];
+
+        for (file, src) in cases {
+            let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+            assert!(
+                violations.iter().any(|v| v.contains(file)
+                    && v.contains("accessible-control-semantics")
+                    && v.contains("Recommended fix:")),
+                "fixture {file} should fail accessible-control-semantics, got: {violations:#?}"
+            );
+        }
+    }
+
+    fn remove_in_component(src: &str, header: &str, needle: &str) -> String {
+        let idx = src
+            .find(header)
+            .unwrap_or_else(|| unreachable!("header missing: {header}"));
+        let rel = src[idx..]
+            .find(needle)
+            .unwrap_or_else(|| unreachable!("needle missing in {header}: {needle}"));
+        let mut out = String::with_capacity(src.len());
+        out.push_str(&src[..idx + rel]);
+        out.push_str(&src[idx + rel + needle.len()..]);
+        out
+    }
+
+    #[test]
+    fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_regressions() {
         let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
             .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
-        let remove_in_component = |src: &str, header: &str, needle: &str| {
-            let idx = src
-                .find(header)
-                .unwrap_or_else(|| unreachable!("header missing: {header}"));
-            let rel = src[idx..]
-                .find(needle)
-                .unwrap_or_else(|| unreachable!("needle missing in {header}: {needle}"));
-            let mut out = String::with_capacity(src.len());
-            out.push_str(&src[..idx + rel]);
-            out.push_str(&src[idx + rel + needle.len()..]);
-            out
-        };
 
         // Removing IconButton root role fails even when child Path declares `accessible-role: none;`.
         let missing_role = remove_in_component(
@@ -1311,6 +1649,28 @@ mod tests {
                 .iter()
                 .any(|v| v.contains("`IconButton` root must declare non-`none`")),
             "removing IconButton root accessible-role must fail"
+        );
+
+        // Code-block `{ none }` role is rejected, while `{ true }` checkable is accepted.
+        let braced_none_role = real_controls.replacen(
+            "    accessible-role: button;",
+            "    accessible-role: { none };",
+            1,
+        );
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), braced_none_role)])
+                .iter()
+                .any(|v| v.contains("must declare non-`none`")),
+            "code-block accessible-role: {{ none }} must fail"
+        );
+        let braced_checkable = real_controls.replacen(
+            "    accessible-checkable: true;",
+            "    accessible-checkable: { true };",
+            1,
+        );
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), braced_checkable)]).is_empty(),
+            "code-block accessible-checkable: {{ true }} must pass"
         );
 
         // Blank accessible-label on a shared primitive fails.
@@ -1356,10 +1716,81 @@ mod tests {
                 )),
             "removing TextField accessible-value must fail"
         );
+    }
 
-        // Removing Scrubber slider value binding in stage.slint fails.
+    #[test]
+    fn compound_dialog_badge_and_stage_scrubber_semantics_hold_per_element() {
+        let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+            .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+
+        // StatusBadge changing visible Text to `""` fails even when `accessible-label: root.text` remains.
+        let empty_badge_text = real_controls.replacen(
+            "        Text {\n            text: root.text;",
+            "        Text {\n            text: \"\";",
+            1,
+        );
+        assert_ne!(empty_badge_text, real_controls);
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), empty_badge_text)])
+                .iter()
+                .any(|v| v.contains("`StatusBadge` must render a visible `Text`")),
+            "StatusBadge with empty visible Text must fail"
+        );
+
+        // DialogCard moving accessible-label off the inner card onto the wrapper fails.
+        let split_dialog = real_controls
+            .replacen(
+                "    background: transparent;\n\n    Rectangle {",
+                "    background: transparent;\n    accessible-label: root.title;\n\n    Rectangle {",
+                1,
+            )
+            .replacen("        accessible-label: root.title;\n", "", 1);
+        assert_ne!(split_dialog, real_controls);
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), split_dialog)])
+                .iter()
+                .any(|v| v.contains("`DialogCard` must declare")),
+            "DialogCard role and label on different elements must fail"
+        );
+
+        // Segmented moving accessible-label from repeated item onto nested Text fails.
+        let split_segmented = remove_in_component(
+            &real_controls,
+            "export component Segmented inherits PressFocus {",
+            "                accessible-label: option;\n",
+        )
+        .replacen(
+            "                Text {\n                    text: option;",
+            "                Text {\n                    text: option;\n                    accessible-label: option;",
+            1,
+        );
+        assert!(
+            check_sources(&[(CONTROLS_FILE.to_owned(), split_segmented)])
+                .iter()
+                .any(|v| v.contains("`Segmented` repeated item must declare")),
+            "Segmented label on child Text instead of radio-button item must fail"
+        );
+
+        // Scrubber accepts qualified `AccessibleRole.slider` and underscore `accessible_value_step`,
+        // while rejecting missing `accessible-value`.
         let real_stage = fs::read_to_string(root().join(STAGE_FILE))
             .unwrap_or_else(|e| unreachable!("cannot read stage.slint: {e}"));
+        let alt_scrubber = real_stage
+            .replacen(
+                "    accessible-role: slider;",
+                "    accessible-role: AccessibleRole.slider;",
+                1,
+            )
+            .replacen(
+                "    accessible-value-step: root.step;",
+                "    accessible_value_step: root.step;",
+                1,
+            );
+        assert!(
+            check_sources(&[(STAGE_FILE.to_owned(), alt_scrubber)]).is_empty(),
+            "Scrubber with AccessibleRole.slider and accessible_value_step must pass"
+        );
+
         let missing_scrubber_val = remove_in_component(
             &real_stage,
             "export component Scrubber inherits PressFocus {",
