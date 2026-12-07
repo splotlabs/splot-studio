@@ -46,12 +46,24 @@ impl Session {
         self.sync_evidence()
     }
 
-    /// A reader asked for `asked`, opened the file at the canonical path
-    /// `file` and found that it changed after it read it. A report about a
-    /// file that no evidence used hides nothing, and a later read of the
-    /// file clears it.
-    pub(super) fn file_changed(&mut self, asked: &WirePath, file: Option<&WirePath>) -> Outcome {
-        self.changed_files.observe(asked, file, None, 0);
+    /// A picture read of `document` asked for `asked`, opened the file at
+    /// the canonical path `file` and found that it changed after the
+    /// document read it. The report applies only when `file` is the file
+    /// that the document read. A report about a file that no evidence used
+    /// hides nothing, and a later read of the file clears it.
+    pub(super) fn file_changed(
+        &mut self,
+        document: u64,
+        asked: &WirePath,
+        file: Option<&WirePath>,
+    ) -> Outcome {
+        let read = self
+            .analysis
+            .documents()
+            .iter()
+            .find(|doc| doc.id() == document)
+            .and_then(|doc| doc.file().cloned());
+        self.changed_files.observe(asked, file, read.as_ref(), 0);
         self.sync_evidence()
     }
 

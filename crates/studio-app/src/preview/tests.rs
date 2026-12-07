@@ -1914,10 +1914,10 @@ fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflat
 #[test]
 fn a_changed_document_file_names_its_path_once() {
     let subject = document_subject(7);
-    let Subject::Document { path, .. } = &subject else {
+    let Subject::Document { document, path, .. } = &subject else {
         unreachable!("a document subject");
     };
-    let path = path.clone();
+    let (document, path) = (*document, path.clone());
     let (mut preview, opening) = shown(subject);
     let generation = only(&opening).request_id;
     let _ = preview.unavailable(generation + 100, PictureFailure::SourceChanged, "old", None);
@@ -1930,7 +1930,7 @@ fn a_changed_document_file_names_its_path_once() {
     );
     assert_eq!(
         preview.take_changed_file(),
-        Some((path.clone(), Some(path)))
+        Some((document, path.clone(), Some(path)))
     );
     assert_eq!(preview.take_changed_file(), None);
 }

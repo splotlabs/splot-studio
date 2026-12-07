@@ -162,7 +162,7 @@ impl Preview {
     ) -> Vec<Effect> {
         if code == PictureFailure::SourceChanged {
             self.changed_file = self.target_of(generation).and_then(|target| match target {
-                PictureTarget::Document { path, .. } => Some((path, file)),
+                PictureTarget::Document { document, path, .. } => Some((document, path, file)),
                 _ => None,
             });
         }

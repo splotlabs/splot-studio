@@ -543,6 +543,83 @@ fn a_changed_analyze_picture_of_a_file_of_the_pair_hides_its_evidence() {
     unavailable(&session, "the Analyze picture");
 }
 
+/// #387: a picture answer that finds the file of an Analyze document
+/// changed reports that file only when the picture read opened the file
+/// that the document read. A path that names another file now is no
+/// report on that other file.
+#[test]
+fn a_changed_analyze_picture_reports_only_the_file_that_the_document_read() {
+    let read = WirePath::Utf8("/media/a.obu".into());
+    let picture_opens = |opened: &WirePath| {
+        let mut session = session_with(imported_reference_pair());
+        let effects = session
+            .analysis
+            .input(AnalysisInput::Open(vec![PathBuf::from("/media/link.obu")]));
+        let (request, document) = effects
+            .iter()
+            .find_map(|effect| match effect.command {
+                Command::AnalysisOpenProgressive { document, .. } => {
+                    Some((effect.request_id, document))
+                }
+                _ => None,
+            })
+            .unwrap_or_else(|| unreachable!("{effects:?}"));
+        let summary = crate::analysis::tests::summary(4);
+        let fingerprint = summary.fingerprint;
+        analyze_answer(
+            &mut session,
+            request,
+            Event::AnalysisOpened {
+                file: Some(read.clone()),
+                document,
+                summary: Box::new(summary),
+            },
+        );
+        assert_eq!(session.analysis.documents()[0].file(), Some(&read));
+        let size = PictureBox::clamped(640, 360);
+        let mut asked = session.preview.sync(Scene {
+            stage: Some(Subject::Document {
+                document,
+                path: WirePath::Utf8("/media/link.obu".into()),
+                fingerprint,
+                selection: LayerDecodeSelection::Default,
+                digest: Box::new(SourceDigest {
+                    sha256: "aa".repeat(32),
+                    bytes: fingerprint.len,
+                }),
+            }),
+            thumbs: Vec::new(),
+        });
+        asked.extend(session.preview.input(PreviewInput::Resized {
+            stage: size,
+            thumb: size,
+        }));
+        let [open] = asked.as_slice() else {
+            unreachable!("{asked:?}");
+        };
+        let effects = session.preview.unavailable(
+            open.request_id,
+            PictureFailure::SourceChanged,
+            "changed",
+            Some(opened.clone()),
+        );
+        let _ = session.preview_answer(effects);
+        session
+    };
+    let session = picture_opens(&read);
+    assert!(
+        session.changed_files.reported(&read),
+        "the file of the document"
+    );
+    let other = WirePath::Utf8("/media/b.obu".into());
+    let session = picture_opens(&other);
+    assert!(!session.changed_files.reported(&other), "another file");
+    assert!(
+        !session.changed_files.reported(&read),
+        "no read of the file"
+    );
+}
+
 /// Opens `/media/old.obu` in Analyze. Gives the request and the document of
 /// the read.
 fn open_in_analyze(session: &mut Session) -> (u64, u64) {
@@ -890,20 +967,20 @@ fn a_report_under_another_spelling_of_a_file_hides_its_evidence() {
 
     // Another spelling, the same file: the evidence goes.
     let (mut session, _) = fresh();
-    let _ = session.file_changed(&spelled, Some(&b));
+    let _ = session.file_changed(0, &spelled, Some(&b));
     unavailable(&session, "another spelling");
 
     // Another file at a path that the pair does not use: nothing goes.
     let (mut session, kept) = fresh();
     let other = WirePath::Utf8("/media/other.obu".into());
-    let _ = session.file_changed(&other, Some(&other));
+    let _ = session.file_changed(0, &other, Some(&other));
     assert_eq!(session.metrics.saved().cloned(), kept, "another file");
 
     // The path of side B, but another file there: the record reports no
     // file. The path of side B names another file, so its evidence goes.
     let (mut session, _) = fresh();
     let identity = identity(&session);
-    let _ = session.file_changed(identity.b.input.path(), Some(&other));
+    let _ = session.file_changed(0, identity.b.input.path(), Some(&other));
     assert!(!session.changed_files.reported(&b), "no report on side B");
     assert!(
         !session.changed_files.reported(&other),

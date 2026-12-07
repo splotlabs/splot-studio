@@ -1536,8 +1536,8 @@ impl Session {
     fn preview_answer(&mut self, effects: Vec<preview::Effect>) -> Outcome {
         self.send_preview(effects);
         let mut outcome = self.preview_outcome();
-        if let Some((path, file)) = self.preview.take_changed_file() {
-            outcome.merge(self.file_changed(&path, file.as_ref()));
+        if let Some((document, path, file)) = self.preview.take_changed_file() {
+            outcome.merge(self.file_changed(document, &path, file.as_ref()));
         }
         outcome
     }
