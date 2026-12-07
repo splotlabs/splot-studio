@@ -74,8 +74,14 @@ fn engine() -> PathBuf {
     path
 }
 
+/// The value of `result`. An error panics at the line of the caller; a
+/// closure in this body would report its own line.
+#[track_caller]
 fn ok<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|e| unreachable!("{e}"))
+    match result {
+        Ok(value) => value,
+        Err(error) => unreachable!("{error}"),
+    }
 }
 
 /// A fresh directory, removed afterwards.
