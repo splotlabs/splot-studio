@@ -198,24 +198,26 @@ export component ActionButton inherits KeyboardFocus {
     in property <bool> active: false;
     in property <bool> primary: false;
     in property <bool> destructive: false;
+    in property <bool> busy: false;
     // Optional 16x16 SVG path.
     in property <string> icon;
     callback clicked();
 
+    property <bool> interactive: root.enabled && !root.busy;
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
     min-width: content-row.preferred-width;
     horizontal-stretch: 0;
     accessible-role: button;
     accessible-label: root.text;
     accessible-description: root.description;
-    accessible-enabled: root.enabled;
+    accessible-enabled: root.interactive;
     accessible-action-default => {
-        if root.enabled {
+        if root.interactive {
             root.clicked();
         }
     }
     key-pressed(event) => {
-        if root.enabled && (event.text == Key.Return || event.text == " ") {
+        if root.interactive && (event.text == Key.Return || event.text == " ") {
             root.clicked();
             return accept;
         }
@@ -239,7 +241,8 @@ export component ActionButton inherits KeyboardFocus {
         height: 100%;
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
-            : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+            : root.primary ? (root.busy ? Tokens.accent : touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+            : root.busy ? Tokens.track
             : root.active ? Tokens.accent-subtle
             : touch.pressed ? Tokens.control-pressed
             : touch.has-hover ? Tokens.control-hover
@@ -247,6 +250,7 @@ export component ActionButton inherits KeyboardFocus {
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
             : root.primary ? Tokens.accent
+            : root.busy ? Tokens.border
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
@@ -259,12 +263,13 @@ export component ActionButton inherits KeyboardFocus {
         height: 100%;
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
+            : root.busy ? Tokens.error-subtle
             : touch.pressed ? Tokens.error.darker(0.1)
             : touch.has-hover ? Tokens.error
             : Tokens.error-subtle;
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
-            : touch.pressed || touch.has-hover ? Tokens.error
+            : !root.busy && (touch.pressed || touch.has-hover) ? Tokens.error
             : Tokens.error.transparentize(0.45);
     }
 
@@ -273,7 +278,24 @@ export component ActionButton inherits KeyboardFocus {
         padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
         spacing: Tokens.space-1 + 2px;
 
-        if root.icon != "": Path {
+        if root.busy: Rectangle {
+            width: 8px;
+
+            Rectangle {
+                width: 6px;
+                height: 6px;
+                x: 1px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3px;
+                background: !root.enabled ? Tokens.text-disabled
+                    : root.destructive ? Tokens.error
+                    : root.primary ? Tokens.on-accent
+                    : Tokens.accent;
+                accessible-role: none;
+            }
+        }
+
+        if !root.busy && root.icon != "": Path {
             width: 14px;
             height: 14px;
             y: (parent.height - self.height) / 2;
@@ -291,8 +313,9 @@ export component ActionButton inherits KeyboardFocus {
         Text {
             text: root.text;
             color: !root.enabled ? Tokens.text-disabled
-                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.destructive ? (!root.busy && (touch.pressed || touch.has-hover) ? Tokens.on-accent : Tokens.error)
                 : root.primary ? Tokens.on-accent
+                : root.busy ? Tokens.text-secondary
                 : root.active ? Tokens.accent
                 : Tokens.text;
             font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
@@ -304,8 +327,8 @@ export component ActionButton inherits KeyboardFocus {
     }
 
     touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
+        enabled: root.interactive;
+        mouse-cursor: root.interactive ? pointer : default;
         clicked => {
             root.clicked();
         }
@@ -497,6 +520,8 @@ export component Bar inherits Rectangle {
     in property <bool> known;
     in property <float> fraction;
     in property <string> value-text;
+    // Test/snapshot helper: holds the indeterminate segment at a fixed position.
+    in property <bool> freeze-motion: false;
 
     height: 6px;
     border-radius: 3px;
@@ -517,10 +542,10 @@ export component Bar inherits Rectangle {
         height: parent.height;
         border-radius: 3px;
         background: Tokens.accent;
-        animate width { duration: Tokens.motion-medium; }
+        animate width { duration: root.freeze-motion ? 0ms : Tokens.motion-medium; }
     }
 
-    if !root.known: Rectangle {
+    if !root.known && !root.freeze-motion: Rectangle {
         property <bool> started;
         width: parent.width * 0.3;
         height: parent.height;
@@ -536,6 +561,14 @@ export component Bar inherits Rectangle {
             iteration-count: -1;
             direction: alternate;
         }
+    }
+
+    if !root.known && root.freeze-motion: Rectangle {
+        width: parent.width * 0.3;
+        height: parent.height;
+        x: parent.width * 0.35;
+        border-radius: 3px;
+        background: Tokens.accent;
     }
 }
 
@@ -859,6 +892,543 @@ export component DialogCard inherits Rectangle {
             spacing: Tokens.space-3;
 
             @children
+        }
+    }
+}
+
+// A compact drawn icon button for transport and toolbar controls. Enter or
+// Space activates it; `tab-stop` false leaves navigation to a parent widget.
+export component IconButton inherits KeyboardFocus {
+    in property <string> label;
+    in property <string> description;
+    // Path commands in a 16x16 box, filled.
+    in property <string> icon;
+    in property <bool> tab-stop: true;
+    callback clicked();
+
+    width: 30px;
+    height: 30px;
+    focus-on-tab-navigation: root.tab-stop;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.clicked();
+        }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.clicked();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: touch.pressed && root.enabled ? Tokens.control-pressed
+            : touch.has-hover && root.enabled ? Tokens.row-hover
+            : transparent;
+        animate background { duration: Tokens.motion-short; }
+
+        Path {
+            width: 16px;
+            height: 16px;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icon;
+            fill: root.enabled ? Tokens.text : Tokens.text-disabled;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.clicked();
+        }
+    }
+}
+
+// A short toggle chip ("1:1", "Grain"), using accent-subtle when active so
+// toggle activation stays distinct from row selection (`Tokens.row-selected`).
+export component ToggleChip inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> checked;
+    callback toggled();
+
+    height: 30px;
+    min-width: max(36px, chip-text.preferred-width + 2 * Tokens.space-2);
+    horizontal-stretch: 0;
+    accessible-role: checkbox;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        if root.enabled {
+            root.toggled();
+        }
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.toggled();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-medium;
+    }
+
+    Rectangle {
+        border-radius: Tokens.radius-medium;
+        background: !root.enabled ? Tokens.track
+            : root.checked ? Tokens.accent-subtle
+            : touch.has-hover ? Tokens.row-hover
+            : transparent;
+        border-width: 1px;
+        border-color: root.checked && root.enabled ? Tokens.accent : Tokens.border;
+        animate background { duration: Tokens.motion-short; }
+
+        chip-text := Text {
+            text: root.text;
+            color: !root.enabled ? Tokens.text-disabled
+                : root.checked ? Tokens.accent
+                : Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            font-weight: root.checked ? Tokens.weight-bold : Tokens.weight-semibold;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.toggled();
+        }
+    }
+}
+
+// Splot-styled single-line text input with semantic error/read-only/disabled
+// states, native editing/IME/context-menu, and unified `FocusRing`.
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <string> description;
+    in property <bool> enabled: true;
+    in property <bool> read-only: false;
+    in property <bool> compact: false;
+    in property <bool> invalid: false;
+    in property <InputType> input-type: InputType.text;
+    in property <TextHorizontalAlignment> horizontal-alignment: left;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted(string);
+    callback edited(string);
+
+    public function focus-input() {
+        input.focus();
+    }
+
+    public function select-all() {
+        input.select-all();
+    }
+
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    min-width: 48px;
+    horizontal-stretch: 1;
+    background: transparent;
+    forward-focus: input;
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-description: root.description;
+    accessible-enabled: root.enabled;
+    accessible-read-only: root.read-only;
+    accessible-value <=> root.text;
+    accessible-placeholder-text: root.placeholder;
+    accessible-action-set-value(v) => {
+        if root.enabled && !root.read-only {
+            root.text = v;
+            root.edited(v);
+        }
+    }
+    accessible-action-set-selection-offsets(anchor, focus) => {
+        input.set-selection-offsets(anchor, focus);
+    }
+
+    FocusRing {
+        shown: input.has-focus;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small + 1px;
+    }
+
+    Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled || root.read-only ? Tokens.track
+            : root.invalid ? Tokens.error-subtle
+            : Tokens.surface;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : root.invalid ? Tokens.error
+            : input.has-focus ? Tokens.accent
+            : root.read-only ? Tokens.border-subtle
+            : Tokens.border;
+
+        HorizontalLayout {
+            padding-left: Tokens.space-2;
+            padding-right: Tokens.space-2;
+
+            viewport := Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+
+                if root.text == "" && input.preedit-text == "": Text {
+                    width: 100%;
+                    height: 100%;
+                    text: root.placeholder;
+                    color: Tokens.text-secondary;
+                    font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                    horizontal-alignment: root.horizontal-alignment;
+                    vertical-alignment: center;
+                    overflow: elide;
+                    accessible-role: none;
+                }
+
+                ContextMenuArea {
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled;
+
+                    Menu {
+                        if !root.read-only: MenuItem {
+                            title: "Undo";
+                            activated => { input.undo(); }
+                        }
+                        if !root.read-only: MenuItem {
+                            title: "Redo";
+                            activated => { input.redo(); }
+                        }
+                        if !root.read-only: MenuSeparator { }
+                        if !root.read-only: MenuItem {
+                            title: "Cut";
+                            enabled: input.has-selection && root.input-type != InputType.password;
+                            activated => { input.cut(); }
+                        }
+                        MenuItem {
+                            title: "Copy";
+                            enabled: input.has-selection && root.input-type != InputType.password;
+                            activated => { input.copy(); }
+                        }
+                        if !root.read-only: MenuItem {
+                            title: "Paste";
+                            activated => { input.paste(); }
+                        }
+                        MenuItem {
+                            title: "Select All";
+                            enabled: root.text != "";
+                            activated => { input.select-all(); }
+                        }
+                    }
+
+                    input := TextInput {
+                        property <length> computed-x: 0px;
+
+                        x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
+                        width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                        height: 100%;
+                        single-line: true;
+                        enabled: root.enabled;
+                        read-only: root.read-only;
+                        input-type: root.input-type;
+                        horizontal-alignment: root.horizontal-alignment;
+                        vertical-alignment: center;
+                        font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                        color: !root.enabled ? Tokens.text-disabled
+                            : root.read-only ? Tokens.text-secondary
+                            : Tokens.text;
+                        selection-background-color: Tokens.accent;
+                        selection-foreground-color: Tokens.on-accent;
+                        accessible-role: none;
+
+                        cursor-position-changed(cursor-position) => {
+                            if cursor-position.x + self.computed-x < 2px {
+                                self.computed-x = -cursor-position.x + 2px;
+                            } else if cursor-position.x + self.computed-x > parent.width - 2px - self.text-cursor-width {
+                                self.computed-x = parent.width - cursor-position.x - 2px - self.text-cursor-width;
+                            }
+                        }
+                        accepted => {
+                            root.accepted(self.text);
+                        }
+                        edited => {
+                            root.edited(self.text);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// Accessible Splot checkbox supporting unchecked, checked, mixed (indeterminate),
+// invalid, and disabled states with a single focus stop and unified FocusRing.
+export component CheckField inherits KeyboardFocus {
+    in property <string> text;
+    in property <string> description;
+    in-out property <bool> checked: false;
+    in-out property <bool> mixed: false;
+    in property <bool> compact: false;
+    in property <bool> invalid: false;
+    callback toggled(bool);
+
+    function activate() {
+        if !root.enabled {
+            return;
+        }
+        if root.mixed {
+            root.mixed = false;
+            root.checked = true;
+        } else {
+            root.checked = !root.checked;
+        }
+        root.toggled(root.checked);
+    }
+
+    min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-description: root.description;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-value: root.mixed ? "mixed" : "";
+    accessible-enabled: root.enabled;
+    accessible-action-default => {
+        root.activate();
+    }
+    key-pressed(event) => {
+        if root.enabled && (event.text == Key.Return || event.text == " ") {
+            root.activate();
+            return accept;
+        }
+        reject
+    }
+
+    FocusRing {
+        shown: root.ring;
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        radius: Tokens.radius-small;
+    }
+
+    HorizontalLayout {
+        padding-left: 2px;
+        padding-right: 2px;
+        padding-top: Tokens.space-1;
+        padding-bottom: Tokens.space-1;
+        spacing: Tokens.space-2;
+
+        Rectangle {
+            width: 16px;
+
+            Rectangle {
+                width: 16px;
+                height: 16px;
+                y: max(1px, (parent.height - self.height) / 2);
+                border-radius: 4px;
+                background: !root.enabled ? Tokens.track
+                    : root.checked || root.mixed ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+                    : root.invalid ? Tokens.error-subtle
+                    : touch.has-hover ? Tokens.control-hover
+                    : Tokens.surface;
+                border-width: 1.5px;
+                border-color: !root.enabled ? Tokens.border-subtle
+                    : root.invalid ? Tokens.error
+                    : root.checked || root.mixed ? Tokens.accent
+                    : Tokens.border-strong;
+
+                if root.checked && !root.mixed: Path {
+                    width: 12px;
+                    height: 12px;
+                    x: 2px;
+                    y: 2px;
+                    viewbox-width: 16;
+                    viewbox-height: 16;
+                    commands: "M2.5 8.5 L6.2 12.2 L13.5 4.2 L12.0 2.8 L6.2 9.2 L4.0 7.0 Z";
+                    fill: root.enabled ? Tokens.on-accent : Tokens.text-disabled;
+                    accessible-role: none;
+                }
+
+                if root.mixed: Rectangle {
+                    width: 8px;
+                    height: 2px;
+                    x: 4px;
+                    y: 7px;
+                    border-radius: 1px;
+                    background: root.enabled ? Tokens.on-accent : Tokens.text-disabled;
+                    accessible-role: none;
+                }
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: !root.enabled ? Tokens.text-disabled : Tokens.text;
+            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+            vertical-alignment: center;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+    }
+
+    touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            root.activate();
+        }
+    }
+}
+
+// Dense key-value technical inspector row. `exact: true` uses `char-wrap` so
+// unspaced hashes, OBU names and file paths wrap cleanly at compact widths.
+export component FactRow inherits Rectangle {
+    in property <string> label;
+    in property <string> value;
+    in property <string> note;
+    in property <bool> exact: false;
+    in property <bool> zebra: false;
+    in property <bool> divided: false;
+    in property <length> label-width: 100px;
+
+    min-height: content.preferred-height;
+    background: root.zebra ? Tokens.zebra : transparent;
+    accessible-role: text;
+    accessible-label: root.label + ": " + root.value + (root.note != "" ? ". " + root.note : "");
+
+    if root.divided: Rectangle {
+        y: parent.height - 1px;
+        height: 1px;
+        width: parent.width;
+        background: Tokens.border-subtle;
+        accessible-role: none;
+    }
+
+    content := HorizontalLayout {
+        padding-left: root.divided || root.zebra ? Tokens.space-2 : 0px;
+        padding-right: root.divided || root.zebra ? Tokens.space-2 : 0px;
+        padding-top: root.divided || root.zebra ? 5px : 0px;
+        padding-bottom: root.divided || root.zebra ? 5px : 0px;
+        spacing: Tokens.space-2;
+
+        Text {
+            width: root.label-width;
+            text: root.label;
+            color: Tokens.text-secondary;
+            font-size: Tokens.type-caption * 1rem;
+            wrap: word-wrap;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: 2px;
+
+            Text {
+                text: root.value;
+                color: Tokens.text;
+                font-size: Tokens.type-caption * 1rem;
+                wrap: root.exact ? char-wrap : word-wrap;
+                accessible-role: none;
+            }
+
+            if root.note != "": Text {
+                text: root.note;
+                color: Tokens.text-secondary;
+                font-size: Tokens.type-micro * 1rem;
+                wrap: word-wrap;
+                accessible-role: none;
+            }
+        }
+    }
+}
+
+// Compact responsive form row pairing a label with an input/control slot and
+// optional hint or error caption. Stacks cleanly when `stacked` is true.
+export component FormRow inherits VerticalLayout {
+    in property <string> label;
+    in property <string> hint;
+    in property <string> error;
+    in property <bool> stacked: false;
+    in property <length> label-width: 68px;
+    in property <length> label-height: Tokens.control-height;
+
+    spacing: Tokens.space-1;
+
+    if root.stacked: Label {
+        text: root.label;
+        accessible-role: none;
+    }
+
+    HorizontalLayout {
+        spacing: root.stacked ? 0px : Tokens.space-3;
+
+        if !root.stacked: Label {
+            width: root.label-width;
+            height: root.label-height;
+            text: root.label;
+            vertical-alignment: center;
+            accessible-role: none;
+        }
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            spacing: Tokens.space-1;
+
+            @children
+
+            if root.error != "": MicroText {
+                text: root.error;
+                color: Tokens.error;
+                font-weight: Tokens.weight-semibold;
+                accessible-live-region: polite;
+            }
+
+            if root.error == "" && root.hint != "": MicroText {
+                text: root.hint;
+            }
         }
     }
 }

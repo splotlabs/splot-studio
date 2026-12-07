@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Headless integration tests for the developer-only component gallery and all
+//! shared Splot Studio UI primitives (`ui/controls.slint`, `ui/tokens.slint`,
+//! `ui/focus.slint`).
+//!
+//! Runs on Slint's `MinimalSoftwareWindow`, so no display server is required.
+
+use std::rc::Rc;
+
+use slint::language::ColorScheme;
+use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
+use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+
+#[allow(missing_docs, clippy::all, clippy::pedantic)]
+mod gallery_ui {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[style = "native"]
+        export { GalleryWindow, Palette } from "../examples/gallery/gallery.slint";
+    }
+}
+
+use gallery_ui::{GalleryWindow, Palette};
+
+struct Headless(Rc<MinimalSoftwareWindow>);
+
+impl Platform for Headless {
+    fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+        Ok(self.0.clone())
+    }
+}
+
+const LIGHT_RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const DARK_RING: Rgb8Pixel = Rgb8Pixel::new(0x5E, 0xE7, 0xFF);
+
+fn press(window: &GalleryWindow, key: impl Into<SharedString>) {
+    let text = key.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+fn render(
+    platform: &MinimalSoftwareWindow,
+    window: &GalleryWindow,
+    width: u32,
+    height: u32,
+) -> Vec<Rgb8Pixel> {
+    slint::platform::update_timers_and_animations();
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (width * height) as usize];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    buffer
+}
+
+fn count_color(pixels: &[Rgb8Pixel], color: Rgb8Pixel) -> usize {
+    pixels.iter().filter(|&&p| p == color).count()
+}
+
+fn verify_themes_and_viewports(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
+    // 1. Light theme focus ring + deterministic software render.
+    window
+        .global::<Palette>()
+        .set_color_scheme(ColorScheme::Light);
+    window.invoke_focus_action();
+    let light_a = render(platform, window, 1180, 1080);
+    let light_b = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&light_a, LIGHT_RING) > 0,
+        "Light focus ring (#0B72A8) did not render on focused ActionButton"
+    );
+    assert!(
+        light_a == light_b,
+        "Gallery render with freeze-motion=true was not pixel-deterministic"
+    );
+
+    // 2. Dark theme focus ring.
+    window
+        .global::<Palette>()
+        .set_color_scheme(ColorScheme::Dark);
+    window.invoke_focus_action();
+    let dark = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&dark, DARK_RING) > 0,
+        "Dark focus ring (#5EE7FF) did not render on focused ActionButton"
+    );
+
+    // 3. Compact viewport (460x540) in both themes.
+    window.window().set_size(PhysicalSize::new(460, 540));
+    window.invoke_focus_action();
+    let compact_dark = render(platform, window, 460, 540);
+    assert!(
+        count_color(&compact_dark, DARK_RING) > 0,
+        "Dark focus ring did not render at compact 460x540 viewport"
+    );
+    window
+        .global::<Palette>()
+        .set_color_scheme(ColorScheme::Light);
+    let compact_light = render(platform, window, 460, 540);
+    assert!(
+        count_color(&compact_light, LIGHT_RING) > 0,
+        "Light focus ring did not render at compact 460x540 viewport"
+    );
+
+    // 4. Non-default 1.5x DPI scale factor.
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    window.window().set_size(PhysicalSize::new(1770, 1620));
+    window.invoke_focus_action();
+    let hidpi = render(platform, window, 1770, 1620);
+    assert!(
+        count_color(&hidpi, LIGHT_RING) > 0,
+        "Focus ring did not render at 1.5x DPI scale"
+    );
+
+    // Restore 1.0x scale and standard desktop size for interaction checks.
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.window().set_size(PhysicalSize::new(1180, 1080));
+    let _ = render(platform, window, 1180, 1080);
+}
+
+fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
+    // ActionButton keyboard activation, busy suppression, disabled suppression.
+    window.invoke_focus_action();
+    press(window, Key::Return);
+    assert_eq!(window.get_action_clicks(), 1);
+
+    window.invoke_focus_busy_action();
+    press(window, Key::Return);
+    press(window, " ");
+    assert_eq!(
+        window.get_busy_clicks(),
+        0,
+        "busy ActionButton must not invoke clicked"
+    );
+
+    window.invoke_focus_disabled_action();
+    press(window, Key::Return);
+    press(window, " ");
+    assert_eq!(
+        window.get_disabled_clicks(),
+        0,
+        "disabled ActionButton must not invoke clicked"
+    );
+
+    // Segmented keyboard traversal (Left, End, Home).
+    assert_eq!(window.get_quality_index(), 1);
+    window.invoke_focus_segmented();
+    press(window, Key::LeftArrow);
+    assert_eq!(window.get_quality_index(), 0);
+    press(window, Key::End);
+    assert_eq!(window.get_quality_index(), 2);
+    press(window, Key::Home);
+    assert_eq!(window.get_quality_index(), 0);
+
+    // TextField editing/accepted, read-only immutability, disabled immutability.
+    window.invoke_focus_default_field();
+    press(window, "2");
+    press(window, Key::Return);
+    assert_eq!(window.get_last_accepted(), window.get_field_default());
+    assert!(
+        window.get_field_default().contains('2'),
+        "editable TextField did not accept typed character"
+    );
+
+    let readonly_before = window.get_field_readonly();
+    window.invoke_focus_readonly_field();
+    press(window, "x");
+    assert_eq!(
+        window.get_field_readonly(),
+        readonly_before,
+        "read-only TextField must ignore typed input"
+    );
+
+    let disabled_before = window.get_field_disabled();
+    window.invoke_focus_disabled_field();
+    press(window, "x");
+    assert_eq!(
+        window.get_field_disabled(),
+        disabled_before,
+        "disabled TextField must ignore typed input"
+    );
+
+    // CheckField mixed -> checked -> unchecked transitions via Space.
+    assert!(window.get_check_mixed_state());
+    assert!(!window.get_check_mixed());
+    window.invoke_focus_mixed_check();
+    press(window, " ");
+    assert!(!window.get_check_mixed_state());
+    assert!(window.get_check_mixed());
+    press(window, " ");
+    assert!(!window.get_check_mixed_state());
+    assert!(!window.get_check_mixed());
+
+    // Destructive modal dialog: safe Cancel initial focus, Return -> Cancel,
+    // Escape -> Cancel, Tab + Space -> Confirm.
+    window.invoke_open_dialog();
+    let dialog_frame = render(platform, window, 1180, 1080);
+    assert!(window.get_dialog_open());
+    assert!(
+        count_color(&dialog_frame, LIGHT_RING) > 0,
+        "Destructive modal did not render safe initial focus ring on Cancel"
+    );
+    press(window, Key::Return);
+    assert!(!window.get_dialog_open());
+    assert_eq!(window.get_dialog_cancels(), 1);
+    assert_eq!(window.get_dialog_confirms(), 0);
+
+    window.invoke_open_dialog();
+    let _ = render(platform, window, 1180, 1080);
+    press(window, Key::Escape);
+    assert!(!window.get_dialog_open());
+    assert_eq!(window.get_dialog_cancels(), 2);
+    assert_eq!(window.get_dialog_confirms(), 0);
+
+    window.invoke_open_dialog();
+    let _ = render(platform, window, 1180, 1080);
+    press(window, Key::Tab);
+    press(window, " ");
+    assert!(!window.get_dialog_open());
+    assert_eq!(window.get_dialog_cancels(), 2);
+    assert_eq!(window.get_dialog_confirms(), 1);
+}
+
+#[test]
+fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
+    let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(Headless(platform.clone())))
+        .unwrap_or_else(|e| unreachable!("{e}"));
+
+    let window = GalleryWindow::new().unwrap_or_else(|e| unreachable!("{e}"));
+    window.set_freeze_motion(true);
+    window.window().set_size(PhysicalSize::new(1180, 1080));
+    window.show().unwrap_or_else(|e| unreachable!("{e}"));
+
+    verify_themes_and_viewports(&platform, &window);
+    verify_keyboard_invariants(&platform, &window);
+}

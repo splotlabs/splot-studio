@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, TextField } from "controls.slint";
 import { Stage, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
 
@@ -54,8 +54,9 @@ export global StageInspector {
     callback pick(bool, int, int, int, int);
 }
 
-component Coordinate inherits LineEdit {
+component Coordinate inherits TextField {
     in property <string> coordinate;
+    compact: true;
     horizontal-stretch: 1;
     min-width: 0px;
     text: root.coordinate;
@@ -146,16 +147,16 @@ export component StageControls inherits ScrollView {
             Caption { text: "X"; vertical-alignment: center; }
             capture-x := Coordinate {
                 coordinate: StageInspector.origin-x;
-                placeholder-text: "Column";
-                accessible-label: "Capture column";
+                placeholder: "Column";
+                label: "Capture column";
                 enabled: !StageInspector.busy;
                 accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, text, capture-y.text, StageInspector.include-grain); } }
             }
             Caption { text: "Y"; vertical-alignment: center; }
             capture-y := Coordinate {
                 coordinate: StageInspector.origin-y;
-                placeholder-text: "Row";
-                accessible-label: "Capture row";
+                placeholder: "Row";
+                label: "Capture row";
                 enabled: !StageInspector.busy;
                 accepted(text) => { if StageInspector.can-capture { StageInspector.capture(StageInspector.plane, capture-x.text, text, StageInspector.include-grain); } }
             }
@@ -258,15 +259,15 @@ export component StageControls inherits ScrollView {
                 Caption { text: "X"; vertical-alignment: center; }
                 read-x := Coordinate {
                     coordinate: StageInspector.sample-x;
-                    placeholder-text: "Column";
-                    accessible-label: "Sample column";
+                    placeholder: "Column";
+                    label: "Sample column";
                     accepted(text) => { StageInspector.sample(text, read-y.text); }
                 }
                 Caption { text: "Y"; vertical-alignment: center; }
                 read-y := Coordinate {
                     coordinate: StageInspector.sample-y;
-                    placeholder-text: "Row";
-                    accessible-label: "Sample row";
+                    placeholder: "Row";
+                    label: "Sample row";
                     accepted(text) => { StageInspector.sample(read-x.text, text); }
                 }
                 ActionButton {
