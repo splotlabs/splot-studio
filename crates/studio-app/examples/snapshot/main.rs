@@ -26,7 +26,9 @@
 //! `batch-confirm` (the confirmation for seven files), `save-failed` (the
 //! journal cannot be written), `many` (eight rows, the list scrolls) and
 //! `restored` (the list after the app stopped mid-job). `already-open` is the
-//! window a second instance shows. The `analyze-*` scenarios show the Analyze
+//! window a second instance shows. `gallery` and `gallery-dialog` render the
+//! developer-only component gallery (`examples/gallery/gallery.slint`) with
+//! deterministic frozen motion. The `analyze-*` scenarios show the Analyze
 //! workspace with the real inspect engine; see `analyze.rs`. `jobs` opens
 //! the Jobs list over any scenario; `analyze-jobs` lists the reads of
 //! `analyze.rs` with the conversion of `running`.
@@ -42,6 +44,15 @@
 
 mod analyze;
 mod compare;
+
+#[allow(missing_docs, clippy::all, clippy::pedantic)]
+mod gallery_ui {
+    slint::slint! {
+        #[edition = "1.19"]
+        #[style = "native"]
+        export { GalleryWindow, Palette } from "../gallery/gallery.slint";
+    }
+}
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -1056,6 +1067,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_message(studio_app::ALREADY_OPEN.1.into());
         window.global::<Palette>().set_color_scheme(scheme);
         window.show()?;
+        return capture(&window, out);
+    }
+    if matches!(name, "gallery" | "gallery-dialog") {
+        let window = gallery_ui::GalleryWindow::new()?;
+        window
+            .global::<gallery_ui::Palette>()
+            .set_color_scheme(scheme);
+        window.set_freeze_motion(true);
+        apply_viewport(&window, compact, narrow);
+        window.show()?;
+        if name == "gallery-dialog" {
+            window.invoke_open_dialog();
+        } else {
+            window.invoke_focus_action();
+        }
         return capture(&window, out);
     }
     let window = studio_app::new_window()?;

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(ui)* consolidate Slint controls and add dev-only component gallery ([#372](https://github.com/splotlabs/splot-studio/pull/372)) ([#393](https://github.com/splotlabs/splot-studio/pull/393))
 - *(ui)* define DESIGN.md contract and reference exemplars ([#371](https://github.com/splotlabs/splot-studio/pull/371)) ([#392](https://github.com/splotlabs/splot-studio/pull/392))
 - *(compare)* open a first difference in Analyze and save its evidence ([#361](https://github.com/splotlabs/splot-studio/pull/361))
 - *(compare)* find the first differing native sample ([#357](https://github.com/splotlabs/splot-studio/pull/357))

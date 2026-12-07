@@ -49,7 +49,7 @@ export component BlockPane inherits VerticalLayout {
         }
         if Blocks.busy: ActionButton {
             compact: true;
-            enabled: !Blocks.stopping;
+            busy: Blocks.stopping;
             text: "Stop";
             description: "Stop block inspection.";
             clicked => { Blocks.cancel(); }

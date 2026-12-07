@@ -174,7 +174,7 @@ export component EntropyPane inherits ScrollView {
             }
             if EntropyView.busy: ActionButton {
                 compact: true;
-                enabled: !EntropyView.stopping;
+                busy: EntropyView.stopping;
                 text: "Stop";
                 description: "Stop entropy capture.";
                 clicked => { EntropyView.stop(); }

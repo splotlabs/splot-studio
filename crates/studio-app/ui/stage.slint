@@ -4,144 +4,16 @@
 // The picture area and its transport controls. Values come from Rust; every
 // callback is an intent. Nothing here decodes or asks for pictures.
 
-import { Caption } from "controls.slint";
+import { Caption, IconButton, ToggleChip } from "controls.slint";
 import { BlockDrawing, BlockOverlay } from "block-overlay.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, KeyboardFocus, PressFocus } from "focus.slint";
 
+export { IconButton, ToggleChip }
+
 // What the picture area shows: nothing (no file), a quiet placeholder, a
 // picture, or why there is none.
 export enum StageState { none, loading, picture, unavailable }
-
-// A small drawn icon button of the transport row. Enter or Space activates
-// it; `tab-stop` false leaves it to the picture's own keys.
-export component IconButton inherits KeyboardFocus {
-    in property <string> label;
-    in property <string> description;
-    // Path commands in a 16x16 box, filled.
-    in property <string> icon;
-    in property <bool> tab-stop: true;
-    callback clicked();
-
-    width: 30px;
-    height: 30px;
-    focus-on-tab-navigation: root.tab-stop;
-    accessible-role: button;
-    accessible-label: root.label;
-    accessible-description: root.description;
-    accessible-enabled: root.enabled;
-    accessible-action-default => {
-        if root.enabled {
-            root.clicked();
-        }
-    }
-    key-pressed(event) => {
-        if root.enabled && (event.text == Key.Return || event.text == " ") {
-            root.clicked();
-            return accept;
-        }
-        reject
-    }
-
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-medium;
-    }
-
-    Rectangle {
-        border-radius: Tokens.radius-medium;
-        background: touch.pressed && root.enabled ? Tokens.border : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
-        animate background { duration: Tokens.motion-short; }
-
-        Path {
-            width: 16px;
-            height: 16px;
-            viewbox-width: 16;
-            viewbox-height: 16;
-            commands: root.icon;
-            fill: root.enabled ? Tokens.text : Tokens.text-disabled;
-            accessible-role: none;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.clicked();
-        }
-    }
-}
-
-// A short text toggle ("1:1"), drawn pressed in while on.
-export component ToggleChip inherits KeyboardFocus {
-    in property <string> text;
-    in property <string> label;
-    in property <string> description;
-    in property <bool> checked;
-    callback toggled();
-
-    height: 30px;
-    min-width: max(36px, chip-text.preferred-width + 2 * Tokens.space-2);
-    horizontal-stretch: 0;
-    accessible-role: checkbox;
-    accessible-label: root.label;
-    accessible-description: root.description;
-    accessible-checkable: true;
-    accessible-checked: root.checked;
-    accessible-enabled: root.enabled;
-    accessible-action-default => {
-        if root.enabled {
-            root.toggled();
-        }
-    }
-    key-pressed(event) => {
-        if root.enabled && (event.text == Key.Return || event.text == " ") {
-            root.toggled();
-            return accept;
-        }
-        reject
-    }
-
-    FocusRing {
-        shown: root.ring;
-        x: -3px;
-        y: -3px;
-        width: root.width + 6px;
-        height: root.height + 6px;
-        radius: Tokens.radius-medium;
-    }
-
-    Rectangle {
-        border-radius: Tokens.radius-medium;
-        background: root.checked ? Tokens.row-selected : touch.has-hover && root.enabled ? Tokens.row-hover : transparent;
-        border-width: 1px;
-        border-color: root.checked && root.enabled ? Tokens.accent : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
-
-        chip-text := Text {
-            text: root.text;
-            color: !root.enabled ? Tokens.text-disabled : root.checked ? Tokens.accent : Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
-            font-weight: root.checked ? Tokens.weight-bold : Tokens.weight-semibold;
-            horizontal-alignment: center;
-            vertical-alignment: center;
-            accessible-role: none;
-        }
-    }
-
-    touch := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? pointer : default;
-        clicked => {
-            root.toggled();
-        }
-    }
-}
 
 // The frame scrubber: a track, the part played in the accent colour, and a
 // knob. Left and Right step one frame, Page Up and Page Down a tenth, Home

@@ -6,8 +6,8 @@
 // facts of the selection. Rust owns every value and string. Each list shows
 // the rows that Rust gives it, and says how many rows the list has.
 
-import { Button, CheckBox, ScrollView } from "std-widgets.slint";
-import { Caption, Label, LinkButton, SectionTitle } from "controls.slint";
+import { Button, ScrollView } from "std-widgets.slint";
+import { Caption, CheckField, FactRow, Label, LinkButton, SectionTitle } from "controls.slint";
 import { FocusRing, KeyboardFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -235,28 +235,11 @@ component Facts inherits VerticalLayout {
         text: root.title;
     }
 
-    for fact in root.facts: HorizontalLayout {
-        spacing: Tokens.space-2;
-        accessible-role: text;
-        accessible-label: fact.label + ": " + fact.value;
-
-        Text {
-            width: 104px;
-            text: fact.label;
-            color: Tokens.text-secondary;
-            font-size: Tokens.type-caption * 1rem;
-            wrap: word-wrap;
-            accessible-role: none;
-        }
-
-        Text {
-            horizontal-stretch: 1;
-            text: fact.value;
-            color: Tokens.text;
-            font-size: Tokens.type-caption * 1rem;
-            wrap: fact.exact ? char-wrap : word-wrap;
-            accessible-role: none;
-        }
+    for fact in root.facts: FactRow {
+        label: fact.label;
+        value: fact.value;
+        exact: fact.exact;
+        label-width: 104px;
     }
 }
 
@@ -357,41 +340,45 @@ export component DecisionsPanel inherits Rectangle {
                     HorizontalLayout {
                         spacing: Tokens.space-2;
 
-                        CheckBox {
+                        CheckField {
+                            compact: true;
                             text: "Partition trials";
                             checked <=> EncoderDecisions.partition-trials;
                             enabled: EncoderDecisions.attached;
-                            toggled => {
-                                EncoderDecisions.set-kind("partition_trials", self.checked);
+                            toggled(checked) => {
+                                EncoderDecisions.set-kind("partition_trials", checked);
                             }
                         }
 
-                        CheckBox {
+                        CheckField {
+                            compact: true;
                             text: "Mode trials";
                             checked <=> EncoderDecisions.mode-trials;
                             enabled: EncoderDecisions.attached;
-                            toggled => {
-                                EncoderDecisions.set-kind("mode_trials", self.checked);
+                            toggled(checked) => {
+                                EncoderDecisions.set-kind("mode_trials", checked);
                             }
                         }
 
-                        CheckBox {
+                        CheckField {
+                            compact: true;
                             text: "Committed";
                             checked <=> EncoderDecisions.committed;
                             enabled: EncoderDecisions.attached;
-                            toggled => {
-                                EncoderDecisions.set-kind("committed", self.checked);
+                            toggled(checked) => {
+                                EncoderDecisions.set-kind("committed", checked);
                             }
                         }
                     }
 
-                    CheckBox {
+                    CheckField {
+                        compact: true;
                         text: EncoderDecisions.only-node ? "Only " + EncoderDecisions.node : "Only the node of the selected event";
-                        accessible-description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
+                        description: "Show only the events of one node. A filter hides rows. It does not change a row or a total of the trace.";
                         checked <=> EncoderDecisions.only-node;
                         enabled: EncoderDecisions.can-filter-node;
-                        toggled => {
-                            EncoderDecisions.filter-node(self.checked);
+                        toggled(checked) => {
+                            EncoderDecisions.filter-node(checked);
                         }
                     }
 
