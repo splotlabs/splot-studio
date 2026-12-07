@@ -4,21 +4,26 @@
 //! Compare scenarios: the app's real session and the real inspect engine
 //! (`splot-studio-engine`, built in the same profile beside `examples/`)
 //! on the committed redistributable fixtures under
-//! `tests/fixtures/c01-reference-layout/`, written to a temporary folder.
+//! `tests/fixtures/c01-reference-layout/`, written to an exclusively created
+//! temporary folder.
 //!
-//! `compare-empty` shows the unpaired Side A / Side B cards.
+//! `compare-empty` shows the unpaired Side A / Side B cards (no engine needed).
 //! `compare-reference-setup` shows the external reference import setup
-//! (with a raw-layout validation error when `long` is passed).
+//! (with a raw-layout validation error when `long` is passed; no engine needed).
 //! `compare-ready` pairs two compatible 8-bit AV2 streams, renders their
-//! decoded pictures side by side, completes the first-difference scan, and
-//! measures native PSNR/MSE metrics.
-//! `compare-incompatible` pairs an 8-bit stream with a 10-bit stream to show
-//! the truthful incompatibility verdict and refused metric state.
+//! decoded pictures side by side, completes the first-difference scan, settles
+//! the mismatch picture and sample readout, and verifies measured native
+//! PSNR/MSE metrics.
+//! `compare-incompatible` pairs an 8-bit stream with a 10-bit stream, asserts
+//! the bit-depth incompatibility verdict, and settles the decoded picture.
 
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use studio_app::compare::pictures::{self, Stage};
 use studio_app::compare::{self, Status};
@@ -27,7 +32,8 @@ use studio_app::metrics;
 use studio_app::session::{Route, Session};
 use studio_app::state::{AppState, Intent};
 use studio_app::workspace::Workspace;
-use studio_domain::compare::Side;
+use studio_domain::compare::metrics::{MetricEnd, Psnr};
+use studio_domain::compare::{Compatibility, DomainMismatch, DomainProperty, Side};
 use studio_domain::preview::GrainPolicy;
 
 const IVF_8BIT_A: &[u8] =
@@ -41,6 +47,40 @@ const IVF_10BIT_B: &[u8] = include_bytes!(
 const RAW_8BIT_A: &[u8] =
     include_bytes!("../../../../tests/fixtures/c01-reference-layout/layout-8bit-a.yuv");
 
+static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
+
+/// Creates a fresh unique temporary directory exclusively (never reuses an
+/// existing path or follows a planted symlink).
+fn create_unique_dir() -> Result<PathBuf, String> {
+    let base = std::env::temp_dir();
+    let pid = std::process::id();
+    let (secs, nanos) = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or((0, 0), |d| (d.as_secs(), u64::from(d.subsec_nanos())));
+    for _ in 0..64 {
+        let seq = NEXT_DIR.fetch_add(1, Ordering::Relaxed);
+        // Constant-length name avoids wrapping jitter in views that display the file path.
+        let tag =
+            secs.wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (nanos << 32) ^ (u64::from(pid) << 16) ^ seq;
+        let dir = base.join(format!("studio-cmp-{tag:016x}"));
+        match std::fs::create_dir(&dir) {
+            Ok(()) => return Ok(dir),
+            Err(err) if err.kind() == ErrorKind::AlreadyExists => {}
+            Err(err) => return Err(format!("cannot create snapshot temp dir: {err}")),
+        }
+    }
+    Err("cannot allocate a unique temporary directory for compare snapshot".into())
+}
+
+fn find_engine() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    exe.parent()
+        .and_then(|examples| examples.parent())
+        .map(|profile| profile.join(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|path| path.is_file())
+        .ok_or_else(|| "build the engine first: cargo build -p studio-engine".to_owned())
+}
+
 /// A Compare session over the real inspect engine, and the temporary folder of
 /// its copied fixtures.
 pub struct Scenario {
@@ -51,14 +91,29 @@ pub struct Scenario {
 
 impl Drop for Scenario {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
+        // Stop engine workers before deleting fixtures so Windows releases file handles.
+        let _ = self.session.shutdown();
+        if let Err(err) = std::fs::remove_dir_all(&self.folder)
+            && err.kind() != ErrorKind::NotFound
+        {
+            eprintln!(
+                "snapshot: cannot remove temporary folder {}: {err}",
+                self.folder.display()
+            );
+        }
     }
 }
 
 impl Scenario {
     fn file(&self, name: &str, bytes: &[u8]) -> Result<PathBuf, String> {
         let path = self.folder.join(name);
-        std::fs::write(&path, bytes).map_err(|e| e.to_string())?;
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+            .map_err(|e| format!("cannot create {}: {e}", path.display()))?;
+        file.write_all(bytes)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         Ok(path)
     }
 
@@ -131,22 +186,20 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
     if !name.starts_with("compare-") {
         return Ok(None);
     }
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let engine = exe
-        .parent()
-        .and_then(|examples| examples.parent())
-        .map(|profile| profile.join(format!("{ENGINE_NAME}{}", std::env::consts::EXE_SUFFIX)))
-        .filter(|path| path.is_file())
-        .ok_or("build the engine first: cargo build -p studio-engine")?;
-    let folder =
-        std::env::temp_dir().join(format!("studio-compare-snapshot-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let engine = match name {
+        "compare-empty" | "compare-reference-setup" => {
+            Err("No engine is required for this compare snapshot scenario.".to_owned())
+        }
+        "compare-ready" | "compare-incompatible" => Ok(find_engine()?),
+        other => return Err(format!("unknown compare scenario {other:?}")),
+    };
+    let folder = create_unique_dir()?;
     let (tx, rx) = mpsc::channel();
     let post = Arc::new(move |route, delivery| {
         let _ = tx.send((route, delivery));
     });
     let mut scenario = Scenario {
-        session: Session::new(AppState::default(), Ok(engine), post, None),
+        session: Session::new(AppState::default(), engine, post, None),
         rx,
         folder,
     };
@@ -184,26 +237,76 @@ pub fn scenario(name: &str, long: bool) -> Result<Option<Scenario>, String> {
                 );
             }
         }
-        "compare-ready" => {
-            scenario.load_pair(
-                ("baseline-8bit.ivf", IVF_8BIT_A),
-                ("candidate-8bit.ivf", IVF_8BIT_B),
-                Some(1),
-            )?;
-            let _ = scenario.session.find_first_difference();
-            scenario.wait_until(|session| session.first_difference().is_some())?;
-            let _ = scenario.session.metrics_input(metrics::Input::Measure);
-            scenario.wait_until(|session| session.metrics().can_export())?;
-        }
-        "compare-incompatible" => {
-            scenario.load_pair(
-                ("stream-8bit.ivf", IVF_8BIT_A),
-                ("stream-10bit.ivf", IVF_10BIT_B),
-                None,
-            )?;
-        }
+        "compare-ready" => run_ready(&mut scenario)?,
+        "compare-incompatible" => run_incompatible(&mut scenario)?,
         other => return Err(format!("unknown compare scenario {other:?}")),
     }
 
     Ok(Some(scenario))
+}
+
+fn run_ready(scenario: &mut Scenario) -> Result<(), String> {
+    scenario.load_pair(
+        ("baseline-8bit.ivf", IVF_8BIT_A),
+        ("candidate-8bit.ivf", IVF_8BIT_B),
+        Some(1),
+    )?;
+    let _ = scenario.session.find_first_difference();
+    scenario.wait_until(|session| session.first_difference().is_some())?;
+    let _ = scenario.session.metrics_input(metrics::Input::Measure);
+    // Wait for metrics completion AND the mismatch row's decoded picture +
+    // exact sample readout (first mismatch is on output 2, Y(17, 9)).
+    scenario.wait_until(|session| {
+        if !session.metrics().can_export() {
+            return false;
+        }
+        let view = pictures::view(session.compare_pictures());
+        view.stage == Stage::Picture && view.row == 2 && !view.sample_copy.is_empty()
+    })?;
+    let saved = scenario
+        .session
+        .metrics()
+        .saved()
+        .ok_or("compare-ready did not record completed metrics")?;
+    if saved.measured != 4 || saved.end != MetricEnd::Complete {
+        return Err(format!(
+            "compare-ready expected 4 complete measured pairs, got {} ({:?})",
+            saved.measured, saved.end
+        ));
+    }
+    let scores = saved.scores();
+    let peak = (1_u32 << saved.request.format.bit_depth) - 1;
+    let valid_mse = scores.all.mse().is_some_and(|m| m > 0.0 && m.is_finite());
+    let valid_psnr =
+        matches!(scores.all.psnr(peak), Psnr::Decibels(db) if db.is_finite() && db > 0.0);
+    if saved.sse[0] == 0 || !valid_mse || !valid_psnr {
+        return Err(format!(
+            "compare-ready measured unexpected metrics: sse={:?}, mse={:?}, psnr={:?}",
+            saved.sse,
+            scores.all.mse(),
+            scores.all.psnr(peak)
+        ));
+    }
+    Ok(())
+}
+
+fn run_incompatible(scenario: &mut Scenario) -> Result<(), String> {
+    scenario.load_pair(
+        ("stream-8bit.ivf", IVF_8BIT_A),
+        ("stream-10bit.ivf", IVF_10BIT_B),
+        None,
+    )?;
+    let incompatible = matches!(
+        scenario.session.compare().status(),
+        Status::Ready(compared)
+            if matches!(
+                compared.compatibility(),
+                Compatibility::Refused { reasons }
+                    if reasons.contains(&DomainMismatch::Differs(DomainProperty::BitDepth))
+            )
+    );
+    if !incompatible {
+        return Err("compare-incompatible did not report a bit-depth mismatch".into());
+    }
+    Ok(())
 }

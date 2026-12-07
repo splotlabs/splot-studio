@@ -995,6 +995,14 @@ fn populate_decisions(window: &studio_app::AppWindow) {
     dec.set_shown(true);
 }
 
+fn apply_viewport<T: ComponentHandle>(component: &T, compact: bool, narrow: bool) {
+    if compact {
+        component.window().set_size(LogicalSize::new(460.0, 540.0));
+    } else if narrow {
+        component.window().set_size(LogicalSize::new(760.0, 600.0));
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -1038,16 +1046,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.set_heading(studio_app::ALREADY_OPEN.0.into());
         window.set_message(studio_app::ALREADY_OPEN.1.into());
         window.global::<Palette>().set_color_scheme(scheme);
+        apply_viewport(&window, compact, narrow);
         window.show()?;
         return capture(&window, out);
     }
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
-    if compact {
-        window.window().set_size(LogicalSize::new(460.0, 540.0));
-    } else if narrow {
-        window.window().set_size(LogicalSize::new(760.0, 600.0));
-    }
+    apply_viewport(&window, compact, narrow);
     let now = Instant::now();
     for arg in rest {
         match arg.as_str() {
