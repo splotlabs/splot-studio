@@ -458,6 +458,8 @@ fn transients_dismiss_on_escape_and_restore_invoker(
         "Escape did not restore focus to Jobs invoker"
     );
 
+    stale_toolbar_invoker_not_restored_after_outside_click(platform, window, inv_box, jobs_box);
+
     // About popup opens with Close focused and dismisses cleanly on Escape and Return.
     let before_about = pixels(platform, window);
     window.invoke_show_about();
@@ -479,6 +481,43 @@ fn transients_dismiss_on_escape_and_restore_invoker(
     assert!(
         pixels(platform, window) == before_about,
         "Return on About's initial Close focus did not dismiss About popup"
+    );
+}
+
+fn stale_toolbar_invoker_not_restored_after_outside_click(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    inv_box: (usize, usize, usize, usize),
+    jobs_box: (usize, usize, usize, usize),
+) {
+    // If Investigation was opened from the toolbar, dismissed via outside click,
+    // and then later opened via show_investigation() (menu/shortcut) while focus
+    // is on Jobs, Escape must NOT restore the stale Investigation toolbar invoker.
+    press(window, Key::Backtab);
+    assert_eq!(spot(platform, window, RING), inv_box);
+    press(window, Key::Return);
+    let outside = LogicalPosition::new(20.0, 620.0);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: outside,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: outside,
+            button: PointerEventButton::Left,
+        });
+    press(window, Key::Tab);
+    assert_eq!(spot(platform, window, RING), jobs_box);
+    window.invoke_show_investigation();
+    press(window, Key::Escape);
+    assert_eq!(
+        spot(platform, window, RING),
+        jobs_box,
+        "Escape after menu/shortcut Investigation open must not restore stale toolbar invoker"
     );
 }
 
@@ -679,7 +718,71 @@ fn live_progress_keeps_focus_and_dark_contrast(
         .set_color_scheme(slint::language::ColorScheme::Light);
 }
 
+/// Verifies that a rendered `FocusRing` outline is completely unclipped on all
+/// four sides (strict interior margin + continuous top, bottom, left, and right
+/// border spans). Returns `Err` if any side is missing or clipped to an edge.
+fn verify_complete_focus_outline(
+    frame: &[Rgb8Pixel],
+    width: usize,
+    height: usize,
+    ring_color: Rgb8Pixel,
+    min_x_filter: usize,
+) -> Result<(usize, usize, usize, usize), String> {
+    let spots: Vec<(usize, usize)> = frame
+        .iter()
+        .enumerate()
+        .filter(|(idx, p)| **p == ring_color && (*idx % width) >= min_x_filter)
+        .map(|(idx, _)| (idx % width, idx / width))
+        .collect();
+    let (Some(left), Some(top), Some(right), Some(bottom)) = (
+        spots.iter().map(|s| s.0).min(),
+        spots.iter().map(|s| s.1).min(),
+        spots.iter().map(|s| s.0).max(),
+        spots.iter().map(|s| s.1).max(),
+    ) else {
+        return Err("no focus ring pixels found".into());
+    };
+    if left == 0 || top == 0 || right + 1 >= width || bottom + 1 >= height {
+        return Err(format!(
+            "focus ring touches or clips viewport boundary: ({left}, {top})..=({right}, {bottom}) in {width}x{height}"
+        ));
+    }
+    let span_w = right.saturating_sub(left) + 1;
+    let span_h = bottom.saturating_sub(top) + 1;
+    if span_w < 16 || span_h < 16 {
+        return Err(format!("focus ring outline too small: {span_w}x{span_h}"));
+    }
+    let top_edge = spots.iter().filter(|&&(_, y)| y <= top + 1).count();
+    let bottom_edge = spots.iter().filter(|&&(_, y)| y + 1 >= bottom).count();
+    let left_edge = spots.iter().filter(|&&(x, _)| x <= left + 1).count();
+    let right_edge = spots.iter().filter(|&&(x, _)| x + 1 >= right).count();
+    if top_edge * 2 < span_w
+        || bottom_edge * 2 < span_w
+        || left_edge * 2 < span_h
+        || right_edge * 2 < span_h
+    {
+        return Err(format!(
+            "incomplete/clipped focus ring edges (top={top_edge}, bottom={bottom_edge}, left={left_edge}, right={right_edge} for {span_w}x{span_h})"
+        ));
+    }
+    Ok((left, top, right, bottom))
+}
+
 fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    // Negative self-check: a focus outline clipped on its right edge must be rejected.
+    let mut clipped_frame = vec![Rgb8Pixel::new(255, 255, 255); 100 * 60];
+    for x in 60..100 {
+        clipped_frame[10 * 100 + x] = RING;
+        clipped_frame[40 * 100 + x] = RING;
+    }
+    for y in 10..=40 {
+        clipped_frame[y * 100 + 60] = RING;
+    }
+    assert!(
+        verify_complete_focus_outline(&clipped_frame, 100, 60, RING, 0).is_err(),
+        "verify_complete_focus_outline must reject a right-edge-clipped outline"
+    );
+
     let now = Instant::now();
     let long_path = PathBuf::from(
         "/home/user/Videos/2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m",
@@ -722,22 +825,23 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         for _ in 0..12 {
             press(window, Key::Tab);
             let frame = pixels_sized(platform, window, phys_w, phys_h);
-            if let Some((left, top, right, bottom)) =
-                try_spot_in(&frame, phys_w as usize, ring_color)
-            {
-                assert!(
-                    right < phys_w as usize
-                        && bottom < phys_h as usize
-                        && left < right
-                        && top < bottom,
-                    "focus ring clipped outside compact 1.5x viewport: ({left}, {top})..=({right}, {bottom})"
-                );
+            if try_spot_in(&frame, phys_w as usize, ring_color).is_some() {
+                verify_complete_focus_outline(
+                    &frame,
+                    phys_w as usize,
+                    phys_h as usize,
+                    ring_color,
+                    0,
+                )
+                .unwrap_or_else(|e| {
+                    unreachable!("focus ring clipped at compact 460x540 1.5x DPI ({scheme:?}): {e}")
+                });
                 visible_rings += 1;
             }
         }
         assert!(
             visible_rings >= 4,
-            "expected at least 4 reachable FocusRing controls at compact 460x540 1.5x DPI ({scheme:?}), saw {visible_rings}"
+            "expected at least 4 complete unclipped FocusRing controls at compact 460x540 1.5x DPI ({scheme:?}), saw {visible_rings}"
         );
     }
 

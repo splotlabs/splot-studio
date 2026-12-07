@@ -407,10 +407,12 @@ export component AppWindow inherits Window {
     }
 
     public function show-jobs() {
+        root.transient-invoker = TransientInvoker.none;
         jobs-popup.show();
     }
 
     public function show-investigation() {
+        root.transient-invoker = TransientInvoker.none;
         investigation-popup.show();
     }
 
@@ -547,6 +549,7 @@ export component AppWindow inherits Window {
                 shortcut: root.experiment-keys;
                 enabled: !root.sheet-open && !root.validation-open && !root.export-open;
                 activated => {
+                    root.transient-invoker = TransientInvoker.none;
                     root.experiment-requested();
                 }
             }
@@ -694,12 +697,12 @@ export component AppWindow inherits Window {
                         open-investigation(from-keyboard) => {
                             root.transient-from-keyboard = from-keyboard;
                             root.transient-invoker = TransientInvoker.investigation;
-                            root.show-investigation();
+                            investigation-popup.show();
                         }
                         open-jobs(from-keyboard) => {
                             root.transient-from-keyboard = from-keyboard;
                             root.transient-invoker = TransientInvoker.jobs;
-                            root.show-jobs();
+                            jobs-popup.show();
                         }
                         open-experiment(from-keyboard) => {
                             root.transient-from-keyboard = from-keyboard;
@@ -723,12 +726,12 @@ export component AppWindow inherits Window {
                     open-investigation(from-keyboard) => {
                         root.transient-from-keyboard = from-keyboard;
                         root.transient-invoker = TransientInvoker.investigation;
-                        root.show-investigation();
+                        investigation-popup.show();
                     }
                     open-jobs(from-keyboard) => {
                         root.transient-from-keyboard = from-keyboard;
                         root.transient-invoker = TransientInvoker.jobs;
-                        root.show-jobs();
+                        jobs-popup.show();
                     }
                     open-experiment(from-keyboard) => {
                         root.transient-from-keyboard = from-keyboard;

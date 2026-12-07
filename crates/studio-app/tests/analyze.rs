@@ -1731,15 +1731,35 @@ fn compact_hidpi_and_focus_viewer_escape(rig: &mut Rig) {
         .filter(|(_, p)| (p.r, p.g, p.b) == RING)
         .map(|(i, _)| (i % phys_w as usize, i / phys_w as usize))
         .collect();
+    let (Some(left), Some(top), Some(right), Some(bottom)) = (
+        ring_pixels.iter().map(|s| s.0).min(),
+        ring_pixels.iter().map(|s| s.1).min(),
+        ring_pixels.iter().map(|s| s.0).max(),
+        ring_pixels.iter().map(|s| s.1).max(),
+    ) else {
+        unreachable!("expected visible focus ring at compact 460x540 1.25x DPI in Analyze");
+    };
+    let span_w = right.saturating_sub(left) + 1;
+    let span_h = bottom.saturating_sub(top) + 1;
+    let top_edge = ring_pixels.iter().filter(|&&(_, y)| y <= top + 1).count();
+    let bottom_edge = ring_pixels
+        .iter()
+        .filter(|&&(_, y)| y + 1 >= bottom)
+        .count();
+    let left_edge = ring_pixels.iter().filter(|&&(x, _)| x <= left + 1).count();
+    let right_edge = ring_pixels.iter().filter(|&&(x, _)| x + 1 >= right).count();
     assert!(
-        !ring_pixels.is_empty(),
-        "expected visible focus ring at compact 460x540 1.25x DPI in Analyze"
-    );
-    assert!(
-        ring_pixels
-            .iter()
-            .all(|&(x, y)| x < phys_w as usize && y < phys_h as usize),
-        "Analyze focus ring clipped outside compact 1.25x DPI viewport"
+        left > 0
+            && top > 0
+            && right + 1 < phys_w as usize
+            && bottom + 1 < phys_h as usize
+            && span_w >= 16
+            && span_h >= 16
+            && top_edge * 2 >= span_w
+            && bottom_edge * 2 >= span_w
+            && left_edge * 2 >= span_h
+            && right_edge * 2 >= span_h,
+        "Analyze focus ring incomplete or clipped at compact 460x540 1.25x DPI: ({left}, {top})..=({right}, {bottom}), edges=({top_edge},{bottom_edge},{left_edge},{right_edge})"
     );
 
     rig.window
