@@ -273,7 +273,7 @@ fn invalid_options_and_stale_identity_fail_before_output_creation() -> TestResul
         (pass, "pass_artifact"),
     ] {
         let (_, end, working) = run_announced(job, |_, _| {});
-        let Event::Failed { failure } = end else {
+        let Event::Failed { failure, .. } = end else {
             return Err(format!("expected a settings failure: {end:?}").into());
         };
         assert_eq!(failure.code, FailureCode::InvalidSettings);

@@ -28,7 +28,7 @@ type Fallible<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn failure(end: &Event) -> Option<(FailureCode, String)> {
     match end {
-        Event::Failed { failure } => Some((failure.code, failure.message.clone())),
+        Event::Failed { failure, .. } => Some((failure.code, failure.message.clone())),
         _ => None,
     }
 }

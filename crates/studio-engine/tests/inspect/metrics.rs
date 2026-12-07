@@ -91,7 +91,7 @@ pub(super) fn measure_emitted(
                 assert!(page.iter().all(|row| request.accepts_row(row)));
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end } => return Ok((id, rows, measured, end)),
+            Event::CompareMeasured { measured, end, .. } => return Ok((id, rows, measured, end)),
             other => return Err(format!("{other:?}").into()),
         }
     }
@@ -656,6 +656,7 @@ fn a_stop_ends_a_measurement_and_other_processes_do_not_measure() -> TestResult 
                 Event::CompareMeasured {
                     measured,
                     end: ended,
+                    ..
                 },
             ) if id == measurement => {
                 assert!(measured <= rows);

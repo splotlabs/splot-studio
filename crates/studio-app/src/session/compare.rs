@@ -362,7 +362,7 @@ impl Session {
         match self.compare.status() {
             Status::Ready(session) => session
                 .identity()
-                .is_some_and(|identity| self.changed_files.changed(&identity, 0)),
+                .is_some_and(|identity| self.changed_files.changed(&identity, &session.files(), 0)),
             _ => false,
         }
     }
@@ -388,19 +388,15 @@ impl Session {
                     requests
                 }
                 Effect::Stop => continue,
-                Effect::Verified { inputs, since } => {
-                    for input in &inputs {
-                        self.changed_files.verify(input, since);
-                    }
+                effect @ Effect::Verified { .. } => {
+                    self.compare_found(&effect);
                     if self.shown_pair_changed() {
                         self.compare.changed_during_check();
                     }
                     continue;
                 }
-                Effect::Changed(files) => {
-                    for file in &files {
-                        self.changed_files.observe(file);
-                    }
+                effect @ Effect::Changed { .. } => {
+                    self.compare_found(&effect);
                     continue;
                 }
             };
@@ -443,6 +439,7 @@ mod tests {
     use studio_domain::compare::Position;
 
     use super::*;
+    use crate::compare::tests::Reply;
     use crate::journal::{self, Writer};
     use crate::metrics::tests::{compared, facts};
     use crate::state::AppState;
@@ -632,8 +629,8 @@ mod tests {
         let [Effect::Read(sides)] = read.as_slice() else {
             return Err("expected the reference and stream requests".into());
         };
-        session.compare.event(sides[0].0, facts(800, 5, 8));
-        let check = session.compare.event(sides[1].0, facts(700, 5, 8));
+        session.compare.reply(sides[0].0, facts(800, 5, 8));
+        let check = session.compare.reply(sides[1].0, facts(700, 5, 8));
         let [Effect::Read(reference)] = check.as_slice() else {
             return Err("expected the reference confirmation".into());
         };
@@ -643,7 +640,7 @@ mod tests {
             .as_ref()
             .ok_or("expected a writer")?
             .submissions();
-        let effects = session.compare.event(reference[0].0, facts(800, 5, 8));
+        let effects = session.compare.reply(reference[0].0, facts(800, 5, 8));
         session.perform_compare(effects);
         let replacement = session.compare.saved().ok_or("expected a comparison")?;
         assert!(matches!(replacement.setup.a, Reference::External(_)));

@@ -265,7 +265,7 @@ impl Activity {
                 self.phase = Phase::Cancelled;
                 Step::phase(Effect::CloseInput)
             }
-            Event::Failed { failure } => {
+            Event::Failed { failure, .. } => {
                 self.phase = Phase::Failed(failure);
                 Step::phase(Effect::CloseInput)
             }
@@ -479,6 +479,7 @@ mod tests {
 
     fn failed() -> Input {
         Input::Event(Event::Failed {
+            file: None,
             failure: Failure {
                 code: FailureCode::Output,
                 message: "disk full".into(),

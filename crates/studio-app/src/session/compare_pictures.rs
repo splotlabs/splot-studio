@@ -133,9 +133,11 @@ impl Session {
                     generation,
                     code,
                     message,
+                    file,
+                    side,
                 } => self
                     .compare_pictures
-                    .unavailable(generation, code, &message),
+                    .unavailable(generation, code, &message, (file, side)),
                 Event::Error { message, .. } => self.compare_pictures.refused(&message),
                 _ => Vec::new(),
             },
@@ -158,7 +160,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -173,8 +175,13 @@ impl Session {
     pub(super) fn picture_answer(&mut self, effects: Vec<Effect>) -> Outcome {
         let mut outcome = self.run_compare_pictures(effects);
         if let Some(files) = self.compare_pictures.take_change_report() {
-            for file in &files {
-                self.changed_files.observe(file);
+            for found in &files {
+                self.changed_files.observe(
+                    &found.asked,
+                    found.file.as_ref(),
+                    found.expected.as_ref(),
+                    0,
+                );
             }
             outcome.merge(self.sync_evidence());
         }

@@ -1177,7 +1177,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1306,7 +1306,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1321,8 +1321,8 @@ impl Session {
                 return nothing;
             }
             Delivery::Event(e) => match e.body {
-                Event::Probed { facts } => Ok(facts),
-                Event::Failed { failure } => Err(ProbeFailure::from(failure)),
+                Event::Probed { facts } => Ok(*facts),
+                Event::Failed { failure, .. } => Err(ProbeFailure::from(failure)),
                 Event::Error { message, .. } => Err(ProbeFailure::other(format!(
                     "The engine refused: {message}"
                 ))),
@@ -1349,20 +1349,27 @@ impl Session {
     fn deliver_job(&mut self, id: u64, delivery: Delivery, now: Instant) -> Outcome {
         let nothing = Outcome::nothing();
         // A job that found its source changed may be about the experiment source.
-        if matches!(&delivery, Delivery::Event(Envelope {
-            body: Event::Failed { failure }, ..
-        }) if failure.code == FailureCode::SourceChanged)
+        if let Delivery::Event(Envelope {
+            body: Event::Failed { failure, file },
+            ..
+        }) = &delivery
+            && failure.code == FailureCode::SourceChanged
         {
             self.check_experiment_source();
-            // The engine found that the source is not the file of the job.
+            // The engine found that the source is not the file of the job:
+            // the file that the probe of the source read.
             let source = self
                 .state
                 .items()
                 .iter()
                 .find(|item| item.attempt().is_some_and(|attempt| attempt.request == id))
-                .map(|item| WirePath::from_path(item.source()));
-            if let Some(source) = source {
-                self.changed_files.observe(&source);
+                .map(|item| {
+                    let probed = item.facts().and_then(|facts| facts.file.clone());
+                    (WirePath::from_path(item.source()), probed)
+                });
+            if let Some((source, probed)) = source {
+                self.changed_files
+                    .observe(&source, file.as_ref(), probed.as_ref(), 0);
             }
         }
         let reaped = matches!(delivery, Delivery::Ended(_))
@@ -1381,7 +1388,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1454,7 +1461,7 @@ impl Session {
             Delivery::Advanced(_)
             | Delivery::JournalSaved(_)
             | Delivery::Related(_)
-            | Delivery::Fingerprint(_)
+            | Delivery::Fingerprint(..)
             | Delivery::FreeSpace(_)
             | Delivery::Destinations(_)
             | Delivery::PartialCleaned { .. }
@@ -1491,7 +1498,9 @@ impl Session {
                     generation,
                     code,
                     message,
-                } => self.preview.unavailable(generation, code, &message),
+                    file,
+                    ..
+                } => self.preview.unavailable(generation, code, &message, file),
                 Event::PlaybackEnded { generation, frame } => {
                     self.preview.playback_ended(generation, frame)
                 }
@@ -1527,8 +1536,8 @@ impl Session {
     fn preview_answer(&mut self, effects: Vec<preview::Effect>) -> Outcome {
         self.send_preview(effects);
         let mut outcome = self.preview_outcome();
-        if let Some(path) = self.preview.take_changed_file() {
-            outcome.merge(self.file_changed(&path));
+        if let Some((document, path, file)) = self.preview.take_changed_file() {
+            outcome.merge(self.file_changed(document, &path, file.as_ref()));
         }
         outcome
     }

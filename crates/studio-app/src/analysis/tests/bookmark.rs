@@ -70,7 +70,14 @@ fn open_with(analysis: &mut Analysis, summary: DocumentSummary) {
     let Command::AnalysisOpenProgressive { document, .. } = open.command else {
         unreachable!("{open:?}")
     };
-    let effects = analysis.event(open.request_id, Event::AnalysisOpened { document, summary });
+    let effects = analysis.event(
+        open.request_id,
+        Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(summary),
+        },
+    );
     engine.settle(analysis, effects);
 }
 
@@ -160,8 +167,9 @@ fn the_documents_of_an_investigation_replace_the_open_ones() {
     let late = analysis.event(
         1,
         Event::AnalysisOpened {
+            file: None,
             document: 1,
-            summary: read(100, digest("ab", 1800)),
+            summary: Box::new(read(100, digest("ab", 1800))),
         },
     );
     assert_eq!(late, []);
@@ -435,11 +443,12 @@ fn a_document_older_than_the_compared_file_is_read_again_and_used() {
     let effects = analysis.event(
         open.request_id,
         Event::AnalysisOpened {
+            file: None,
             document: 2,
-            summary: DocumentSummary {
+            summary: Box::new(DocumentSummary {
                 fingerprint: now,
                 ..summary(40)
-            },
+            }),
         },
     );
     let engine = Engine { rows: stream(40) };
@@ -505,6 +514,7 @@ fn a_compared_output_waits_for_the_engine_check_of_the_file() {
     let _ = analysis.event(
         locate.request_id,
         Event::AnalysisFailed {
+            file: None,
             document: 1,
             code: AnalysisFailure::SourceChanged,
             message: "the file changed or was replaced since it was opened".into(),
