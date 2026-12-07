@@ -26,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(app)* add missing snapshot scenarios for DS01 baseline ([#370](https://github.com/splotlabs/splot-studio/pull/370)) ([#391](https://github.com/splotlabs/splot-studio/pull/391))
 - *(app)* expect a refused write to a held stream on Windows ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#389](https://github.com/splotlabs/splot-studio/pull/389))
 - *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
 - Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
