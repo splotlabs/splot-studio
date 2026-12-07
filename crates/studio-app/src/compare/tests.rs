@@ -1367,6 +1367,25 @@ pub(crate) fn import_reference_as(
     confirm(compare, &second, facts(500, 5, sha))
 }
 
+/// `import_again`, but the path of side B names the file `file` now: a
+/// copy of the same bytes.
+pub(crate) fn import_again_retargeted(
+    compare: &mut Compare,
+    file: &str,
+    ticket: u64,
+) -> Vec<Effect> {
+    compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
+    let [request_a, request_b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
+    compare.read_started(ticket);
+    compare.reply(request_a, facts(500, 5, "aa"));
+    let mut b = facts(600, 5, "bb");
+    if let Event::CompareDescribed { facts, .. } = &mut b {
+        facts.file = Some(WirePath::Utf8(file.into()));
+    }
+    let second = compare.reply(request_b, b);
+    confirm(compare, &second, facts(500, 5, "aa"))
+}
+
 /// Replaces side B of `imported_reference_pair` with `name` and the digest
 /// `sha`. Side A reads with the digest `a`. `ticket` is as for `import_again`.
 pub(crate) fn replace_b_as(

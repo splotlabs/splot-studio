@@ -22,8 +22,8 @@ use crate::analysis::Input as AnalysisInput;
 use crate::compare::pictures::{self, Effect as PictureEffect, Input as PictureInput};
 use crate::compare::tests::{
     begin_import_again, fail_import_again, finish_encode_read, finish_import_again, import_again,
-    import_reference_as, imported_reference_pair, layered_pair, read_layered_pair_again,
-    replace_b_as, select_b_point, start_encode_read,
+    import_again_retargeted, import_reference_as, imported_reference_pair, layered_pair,
+    read_layered_pair_again, replace_b_as, select_b_point, start_encode_read,
 };
 use crate::compare::{Compare, Input, Status};
 use crate::metrics::tests::{compared, measured, row};
@@ -794,6 +794,43 @@ fn a_first_difference_that_a_changed_file_hid_comes_back_after_a_verifying_read(
     assert_eq!(
         session.difference_message(),
         "The comparison changed. Scan again."
+    );
+}
+
+/// #387: a first-difference result checks the files that its scan read.
+/// A read that finds the path of side B naming a copy of the same bytes
+/// hides the result, also when the copy has no report.
+#[test]
+fn a_first_difference_checks_the_files_that_its_scan_read() {
+    let mut session = session_with(imported_reference_pair());
+    let _ = session.find_first_difference();
+    let result = verified_scan(&session);
+    let _ = session.finish_difference(
+        ScanEnd::Verified {
+            result: Box::new(result.clone()),
+        },
+        &read_files(&session),
+    );
+    assert_eq!(session.first_difference(), Some(&result));
+    let ticket = session.changed_files.start();
+    let effects = import_again_retargeted(&mut session.compare, "/media/copy.obu", ticket);
+    let _ = session.perform_compare(effects);
+    assert_eq!(
+        read_files(&session)[1],
+        Some(WirePath::Utf8("/media/copy.obu".into()))
+    );
+    assert_eq!(session.first_difference(), None);
+
+    // A running scan stops when the path of side B names the copy.
+    let mut session = session_with(imported_reference_pair());
+    let _ = session.find_first_difference();
+    let ticket = session.changed_files.start();
+    let effects = import_again_retargeted(&mut session.compare, "/media/copy.obu", ticket);
+    let _ = session.perform_compare(effects);
+    assert!(
+        session.difference_message().starts_with("A file changed"),
+        "{}",
+        session.difference_message()
     );
 }
 

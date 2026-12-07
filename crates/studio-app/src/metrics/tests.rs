@@ -819,3 +819,29 @@ fn a_changed_file_hides_the_measurement_until_a_later_read_verifies_it() {
     );
     assert!(running.measurement().is_none() && running.earlier().is_empty());
 }
+
+/// #387: a running measurement checks the files that it measures. After the
+/// comparison names another file with the same identity, a report on the
+/// measured file still stops it.
+#[test]
+fn a_report_on_the_measured_file_stops_the_measurement_after_a_retarget() {
+    let compare = compared((4, 8), (4, 8));
+    let identity = session(&compare)
+        .identity()
+        .unwrap_or_else(|| unreachable!());
+    let mut files = ChangedFiles::default();
+    let mut running = Metrics::default();
+    let effects = running.measure(Some(session(&compare)), &mut files);
+    assert!(matches!(effects.as_slice(), [Effect::Start(..)]));
+    let [a, b] = session(&compare).files();
+    let measured = b.unwrap_or_else(|| unreachable!("the read named side B"));
+    let retargeted = [a, Some(WirePath::Utf8("/media/copy.obu".into()))];
+    assert_eq!(running.sync(Some(&identity), &retargeted, &files), []);
+    // A report on the measured file under another spelling.
+    let spelling = WirePath::Utf8("/media/link.obu".into());
+    files.observe(&spelling, Some(&measured), None, 0);
+    assert_eq!(
+        running.sync(Some(&identity), &retargeted, &files),
+        [Effect::Stop]
+    );
+}

@@ -548,7 +548,8 @@ impl Metrics {
     /// one. `None` means that the comparison is not read. A measurement of
     /// a file that `files` records as changed does not apply: its ended
     /// form stays kept and comes back after a read verifies the file.
-    /// `read` are the canonical paths of the files of the comparison.
+    /// `read` are the canonical paths of the files of the comparison. The
+    /// measurement checks the files that it measures.
     pub(crate) fn sync(
         &mut self,
         identity: Option<&EvidenceIdentity>,
@@ -556,7 +557,9 @@ impl Metrics {
         files: &ChangedFiles,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        let changed = |since| identity.is_some_and(|identity| files.changed(identity, read, since));
+        let changed = |read: &SideFiles, since: u64| {
+            identity.is_some_and(|identity| files.changed(identity, read, since))
+        };
         let stale = self
             .measurement
             .as_ref()
@@ -567,7 +570,7 @@ impl Metrics {
             && self
                 .measurement
                 .as_ref()
-                .is_some_and(|m| changed(if m.active() { m.since } else { 0 }));
+                .is_some_and(|m| changed(&m.files, if m.active() { m.since } else { 0 }));
         if stale || hidden {
             self.measurement = None;
             self.selected = None;
@@ -576,7 +579,7 @@ impl Metrics {
             self.dirty = true;
             effects.push(Effect::Stop);
         }
-        let ended_changed = changed(0);
+        let ended_changed = changed(read, 0);
         let mut hid_saved = false;
         if let Some(other) = self
             .saved

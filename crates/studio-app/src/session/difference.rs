@@ -57,10 +57,11 @@ impl Session {
         let Status::Ready(compared) = self.compare.status() else {
             return None;
         };
+        // The result checks the files that its scan read.
         (compared.identity().as_ref() == Some(&result.identity)
             && !self
                 .changed_files
-                .changed(&result.identity, &compared.files(), 0))
+                .changed(&result.identity, &self.difference.files, 0))
         .then_some(result)
     }
 
@@ -327,12 +328,14 @@ impl Session {
     }
 
     pub(super) fn sync_first_difference(&mut self) -> Outcome {
-        let (compared, files) = match self.compare.status() {
-            Status::Ready(compared) => (compared.identity(), compared.files()),
-            _ => (None, SideFiles::default()),
+        let compared = match self.compare.status() {
+            Status::Ready(compared) => compared.identity(),
+            _ => None,
         };
         // A running scan verifies its files at its end. Only a report after
-        // its start stops it.
+        // its start stops it. The scan and its result check the files that
+        // the scan reads.
+        let files = &self.difference.files;
         let since = if self.difference.result.is_some() {
             0
         } else {
@@ -340,7 +343,7 @@ impl Session {
         };
         let identity = compared
             .clone()
-            .filter(|identity| !self.changed_files.changed(identity, &files, since));
+            .filter(|identity| !self.changed_files.changed(identity, files, since));
         let mut outcome = Outcome::nothing();
         if self.difference.identity.is_some() && self.difference.identity != identity {
             // A changed file keeps the way back from Analyze to the same
