@@ -247,7 +247,9 @@ export component ActionButton inherits KeyboardFocus {
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
-        animate background { duration: Tokens.motion-short; }
+        // Switch destructive backgrounds without interpolation so foreground
+        // inversion never flashes low contrast mid-transition.
+        animate background { duration: root.destructive ? 0ms : Tokens.motion-short; }
         animate border-color { duration: Tokens.motion-short; }
 
         content-row := HorizontalLayout {
