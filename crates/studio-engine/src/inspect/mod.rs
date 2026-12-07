@@ -659,6 +659,11 @@ fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     }
 }
 
+/// The refusal of an open whose path names another file at its end.
+fn retargeted() -> Refusal {
+    Refusal::new(AnalysisFailure::SourceChanged, source::RETARGETED)
+}
+
 fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
     Event::Error {
         code,
@@ -1103,6 +1108,8 @@ struct Scan {
     request: u64,
     document: u64,
     reported: Instant,
+    /// The path that the app asked to open.
+    asked: WirePath,
     /// The canonical path of the file that the open reads.
     file: Option<WirePath>,
 }
@@ -1275,6 +1282,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
     ) {
         let shared = self.shared;
         let cancelled = move || shared.cancelled(Pending::Open(document));
+        let asked = source.clone();
         let mut source = source.clone();
         let file = source::resolve(&mut source);
         let source = &source;
@@ -1286,6 +1294,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Document::open_progressive(source, expected, cancelled)
         } else {
             Document::open_complete(source, expected, cancelled)
+        };
+        let (opened, file) = match opened {
+            // A whole read ends here: the path must still name its file.
+            Ok(doc) if doc.summary().outcome != ScanOutcome::Scanning => {
+                match source::still_names(&asked, file.as_ref()) {
+                    Ok(()) => (Ok(doc), file),
+                    Err(now) => (Err(retargeted()), now),
+                }
+            }
+            opened => (opened, file),
         };
         let answer = match opened {
             Ok(doc) => {
@@ -1304,6 +1322,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                         request: id,
                         document,
                         reported: Instant::now(),
+                        asked,
                         file,
                     });
                     return;
@@ -1338,6 +1357,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         match doc.advance() {
             Ok(true) => {
                 let summary = Box::new(doc.summary().clone());
+                // The read ends here: the path must still name its file.
+                if let Err(now) = source::still_names(&scan.asked, file.as_ref()) {
+                    let refusal = retargeted();
+                    self.remove_document(at, document, &refusal);
+                    settle_open(shared, request, document, failed(document, refusal, now));
+                    return;
+                }
                 settle_open(
                     shared,
                     request,

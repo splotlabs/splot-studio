@@ -48,8 +48,19 @@ pub(super) fn describe(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
+    let asked = input.path();
     let (input, file) = resolved(input);
-    match read_facts(&input, DecodeLimits::DEFAULT, cancelled, progress) {
+    let read = read_facts(&input, DecodeLimits::DEFAULT, cancelled, progress);
+    if read.is_ok()
+        && let Err(now) = source::still_names(asked, file.as_ref())
+    {
+        return Event::CompareFailed {
+            code: AnalysisFailure::SourceChanged,
+            message: source::RETARGETED.into(),
+            file: now,
+        };
+    }
+    match read {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             facts: Box::new(SideFacts { file, ..facts }),
@@ -641,6 +652,58 @@ mod tests {
             "{missing:?}"
         );
         assert_eq!(file_of(&missing), None);
+        Ok(())
+    }
+
+    /// #387: a link that moves to another file during a read ends the read
+    /// as a change. The answer names the file that the path names at the
+    /// end, or no file.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_during_a_read_ends_it_as_a_change() -> TestResult {
+        let (directory, first) = fixture(Y4M)?;
+        let second = directory.path().join("second");
+        std::fs::write(&second, Y4M)?;
+        let link = directory.path().join("link");
+        let input = DescribeInput::Source {
+            source: SourceRef {
+                path: WirePath::from_path(&link),
+                fingerprint: SourceFingerprint::of(&std::fs::metadata(&first)?),
+                video_stream: 0,
+            },
+        };
+        for target in [Some(&second), None] {
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&first, &link)?;
+            // The third check is in the read of the file, after the open.
+            let checks = std::cell::Cell::new(0);
+            let cancelled = || {
+                checks.set(checks.get() + 1);
+                if checks.get() == 3 {
+                    assert!(std::fs::remove_file(&link).is_ok());
+                    if let Some(target) = target {
+                        assert!(std::os::unix::fs::symlink(target, &link).is_ok());
+                    }
+                }
+                false
+            };
+            let answer = describe(&input, &cancelled, &mut |_, _| {});
+            assert!(checks.get() >= 3);
+            assert!(
+                matches!(
+                    answer,
+                    Event::CompareFailed {
+                        code: AnalysisFailure::SourceChanged,
+                        ..
+                    }
+                ),
+                "{answer:?}"
+            );
+            let now = target
+                .map(|target| std::fs::canonicalize(target).map(|file| WirePath::from_path(&file)))
+                .transpose()?;
+            assert_eq!(file_of(&answer), now);
+        }
         Ok(())
     }
 

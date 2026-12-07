@@ -17,8 +17,9 @@ use studio_domain::preview::{SamplePlane, SamplePoint};
 use studio_domain::protocol::Event;
 
 use super::super::{PROGRESS_INTERVAL, Pending, Shared, compare::read_facts};
-use super::{Refusal, changed, read_pairs, resolved};
+use super::{Refusal, changed, read_pairs, resolved, retargeted};
 use crate::picture::Frame;
+use crate::source;
 use crate::stream::document_limits;
 
 pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest) {
@@ -41,6 +42,17 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
             );
         },
     );
+    // A result is of files that the paths no longer name.
+    let (result, files) = match (result, retargeted(&request.metrics, &files)) {
+        (Ok(_), Some(now)) => (
+            Err(Refusal::new(
+                AnalysisFailure::SourceChanged,
+                source::RETARGETED,
+            )),
+            now,
+        ),
+        (result, _) => (result, files),
+    };
     let mut ledger = shared.ledger();
     let end = if ledger.is_cancelled(operation) {
         ScanEnd::Cancelled

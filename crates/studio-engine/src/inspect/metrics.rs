@@ -163,11 +163,22 @@ impl Archive {
                         );
                     },
                 );
-                let Some((rows, mut end, inputs_verified)) = measured else {
+                let Some((mut rows, mut end, mut inputs_verified)) = measured else {
                     // The process ends. The inputs were not checked, so no end is sent.
                     shared.ledger().settle(operation);
                     return;
                 };
+                let mut files = files;
+                if let Some(now) = retargeted(&request, &files) {
+                    // The rows are of files that the paths no longer name.
+                    rows.clear();
+                    inputs_verified = false;
+                    end = MetricEnd::Failed {
+                        code: AnalysisFailure::SourceChanged,
+                        message: source::RETARGETED.into(),
+                    };
+                    files = now;
+                }
                 // A cancellation that precedes the terminal answer prevents a complete result.
                 let mut ledger = shared.ledger();
                 if end == MetricEnd::Complete && ledger.is_cancelled(operation) {
@@ -255,6 +266,26 @@ pub(super) fn resolved(request: &MetricRequest) -> (MetricRequest, SideFiles) {
         source::resolve(identity.b.input.path_mut()),
     ];
     (read, files)
+}
+
+/// The keys that the paths of `request` name now, when a path no longer
+/// names its key in `files`, as [`resolved`] gave them at the start of the
+/// read. `None` when every path still names its file.
+pub(super) fn retargeted(request: &MetricRequest, files: &SideFiles) -> Option<SideFiles> {
+    let identity = &request.identity;
+    let now = [&identity.a, &identity.b]
+        .into_iter()
+        .zip(files)
+        .map(|(side, file)| source::still_names(side.input.path(), file.as_ref()));
+    let mut changed = false;
+    let mut keys = files.clone();
+    for (key, now) in keys.iter_mut().zip(now) {
+        if let Err(now) = now {
+            *key = now;
+            changed = true;
+        }
+    }
+    changed.then_some(keys)
 }
 
 /// Measures the pairs of `request` in order. `emit` receives the index of

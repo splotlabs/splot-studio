@@ -332,12 +332,22 @@ struct Resolution {
 
 /// Probes the file that `source` names now. The facts name that file.
 fn probe(source: &studio_domain::job::WirePath, video_stream: Option<u32>) -> Event {
+    let asked = source;
     let mut source = source.clone();
     let file = source::resolve(&mut source);
     match source.to_path_buf() {
         Ok(path) => match source::probe(&path, video_stream) {
-            Ok(facts) => Event::Probed {
-                facts: Box::new(SourceFacts { file, ..facts }),
+            Ok(facts) => match source::still_names(asked, file.as_ref()) {
+                Ok(()) => Event::Probed {
+                    facts: Box::new(SourceFacts { file, ..facts }),
+                },
+                Err(now) => Event::Failed {
+                    failure: Failure {
+                        code: FailureCode::SourceChanged,
+                        message: source::RETARGETED.into(),
+                    },
+                    file: now,
+                },
             },
             Err(stop) => failed(stop),
         },

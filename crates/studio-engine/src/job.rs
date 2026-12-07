@@ -148,7 +148,30 @@ pub fn run(job: &JobSpec, control: &dyn Control, report: &mut (dyn FnMut(Event) 
     match end {
         Ok(report) => Event::Completed { report },
         Err(Stop::Cancelled) => Event::Cancelled,
-        Err(Stop::Failed(failure)) => Event::Failed { failure, file },
+        Err(Stop::Failed(failure)) => {
+            // A change can be another file at the path: name that file.
+            if failure.code == FailureCode::SourceChanged
+                && let Err(now) = source::still_names(&job.source, file.as_ref())
+            {
+                file = now;
+            }
+            Event::Failed { failure, file }
+        }
+    }
+}
+
+/// Claims publication, after a check that the source path still names the
+/// file that the job read.
+///
+/// # Errors
+/// [`FailureCode::SourceChanged`], or [`Stop::Cancelled`] when a cancel
+/// was accepted first.
+fn claim_publication(job: &JobSpec, source: &Source, control: &dyn Control) -> Result<(), Stop> {
+    source.named_by(&job.source)?;
+    if control.claim_publish() {
+        Ok(())
+    } else {
+        Err(Stop::Cancelled)
     }
 }
 
@@ -311,9 +334,7 @@ fn execute_encode(
             })
         })
         .transpose()?;
-    if !control.claim_publish() {
-        return Err(Stop::Cancelled);
-    }
+    claim_publication(job, &source, control)?;
     report(Event::Stage {
         stage: Stage::Publishing,
     });
@@ -1029,6 +1050,62 @@ mod tests {
         assert_eq!(
             failed_file(&changed)?,
             (FailureCode::SourceChanged, Some(WirePath::from_path(&key)))
+        );
+        Ok(())
+    }
+
+    /// Moves a link to another file when the encode starts.
+    #[cfg(unix)]
+    struct MoveLink {
+        flag: AtomicBool,
+        link: std::path::PathBuf,
+        target: std::path::PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Control for MoveLink {
+        fn cancel_flag(&self) -> &AtomicBool {
+            &self.flag
+        }
+
+        fn stream_started(&self, _stream: live::Stream) {
+            assert!(fs::remove_file(&self.link).is_ok());
+            assert!(std::os::unix::fs::symlink(&self.target, &self.link).is_ok());
+        }
+    }
+
+    /// #387: a link that moves to another file during an encode fails the
+    /// job before it publishes. The failure names the file that the path
+    /// names now.
+    #[cfg(unix)]
+    #[test]
+    fn a_link_moved_during_an_encode_fails_the_job() -> TestResult {
+        let (dir, mut spec) = job()?;
+        let first = spec.source.to_path_buf()?;
+        let second = dir.path().join("second.y4m");
+        fs::copy(&first, &second)?;
+        let link = dir.path().join("link.y4m");
+        std::os::unix::fs::symlink(&first, &link)?;
+        spec.source = WirePath::from_path(&link);
+        let control = MoveLink {
+            flag: AtomicBool::new(false),
+            link,
+            target: second.clone(),
+        };
+        let end = run(&spec, &control, &mut |_| {});
+        let Event::Failed { failure, file } = end else {
+            return Err(format!("{end:?}").into());
+        };
+        assert_eq!(
+            failure.code,
+            FailureCode::SourceChanged,
+            "{}",
+            failure.message
+        );
+        assert_eq!(file, Some(WirePath::from_path(&fs::canonicalize(&second)?)));
+        assert!(
+            !dir.path().join("output.ivf").exists(),
+            "nothing is published"
         );
         Ok(())
     }

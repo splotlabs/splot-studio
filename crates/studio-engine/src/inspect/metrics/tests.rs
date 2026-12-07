@@ -1951,3 +1951,81 @@ fn a_stop_in_a_source_scan_still_checks_the_digest_of_side_b() -> TestResult {
     assert_eq!(outcome.err(), Some(changed(Side::B)));
     Ok(())
 }
+
+/// Moves a link to another file at the first answer that the engine writes.
+#[cfg(unix)]
+struct MoveOnWrite {
+    written: Vec<u8>,
+    link: PathBuf,
+    target: PathBuf,
+    moved: bool,
+}
+
+#[cfg(unix)]
+impl std::io::Write for MoveOnWrite {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if !self.moved {
+            self.moved = true;
+            fs::remove_file(&self.link)?;
+            std::os::unix::fs::symlink(&self.target, &self.link)?;
+        }
+        self.written.write(bytes)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// #387: a link that moves to another file during a measurement ends it as
+/// a change, with no row. The end names the file that the path names now.
+#[cfg(unix)]
+#[test]
+fn a_link_moved_during_a_measurement_ends_it_as_a_change() -> TestResult {
+    use studio_domain::compare::metrics::MetricEnd;
+    use studio_domain::protocol::read_event;
+
+    let fixture = "syn-4frame-dct-adst-tools-off-200x104.ivf";
+    let first = copy(fixture)?;
+    let second = copy(fixture)?;
+    let link = first.path.with_file_name("link.ivf");
+    std::os::unix::fs::symlink(&first.path, &link)?;
+    let measured = request(&first.path, &link)?;
+    let shared = Shared::new(MoveOnWrite {
+        written: Vec::new(),
+        link: link.clone(),
+        target: second.path.clone(),
+        moved: false,
+    });
+    Archive::default().work(&shared, 1, Request::Measure(Box::new(measured), None));
+    let out = shared.out();
+    let mut bytes = out.writer.written.as_slice();
+    let mut end = None;
+    while let Some((envelope, _)) = read_event(&mut bytes)? {
+        if let Event::CompareMeasured {
+            measured,
+            end: ended,
+            files,
+        } = envelope.body
+        {
+            end = Some((measured, ended, files));
+        }
+    }
+    let (measured, ended, files) = end.ok_or("no end")?;
+    assert_eq!(measured, 0);
+    assert!(
+        matches!(
+            ended,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
+        "{ended:?}"
+    );
+    assert_eq!(
+        files[1],
+        Some(WirePath::from_path(&fs::canonicalize(&second.path)?))
+    );
+    Ok(())
+}

@@ -182,6 +182,28 @@ pub(crate) fn resolve(path: &mut WirePath) -> Option<WirePath> {
     Some(path.clone())
 }
 
+/// The message of a read whose path names another file at its end.
+pub(crate) const RETARGETED: &str = "The path names another file than the file that Studio read.";
+
+/// Whether `asked` still names `file`, the key that [`resolve`] gave at the
+/// start of a read. A read checks this at its end, because it read the
+/// file at the key, not at the path. `Err` holds the key of the file that
+/// `asked` names now, or `None` when it names no file. A read that did not
+/// resolve its path (`file` is `None`) has nothing to check.
+pub(crate) fn still_names(
+    asked: &WirePath,
+    file: Option<&WirePath>,
+) -> Result<(), Option<WirePath>> {
+    let Some(file) = file else {
+        return Ok(());
+    };
+    let mut now = asked.clone();
+    match resolve(&mut now) {
+        Some(now) if now == *file => Ok(()),
+        now => Err(now),
+    }
+}
+
 /// Opens `path` read-only, routes it, and checks it against the input
 /// contract and `selection`. Nothing is decoded yet.
 ///
@@ -595,6 +617,16 @@ impl Source {
             } => Some(matches!(times, Finder::Time(_))),
             _ => None,
         }
+    }
+
+    /// Whether `asked` still names the file that this source read. A job
+    /// checks it before it publishes.
+    ///
+    /// # Errors
+    /// [`FailureCode::SourceChanged`].
+    pub(crate) fn named_by(&self, asked: &WirePath) -> Result<(), Stop> {
+        still_names(asked, Some(&WirePath::from_path(&self.path)))
+            .map_err(|_| Stop::failed(FailureCode::SourceChanged, RETARGETED))
     }
 
     /// Whether the file is still the one opened.
@@ -1544,6 +1576,37 @@ mod plain_path_tests {
         let expected = super::file_key(&file, std::fs::canonicalize(&file), || true)?;
         assert_eq!(resolved.as_ref(), Some(&expected));
         assert!(resolved.is_some_and(|path| !path.to_string_lossy().starts_with(r"\\?\")));
+        Ok(())
+    }
+}
+
+#[cfg(all(test, unix))]
+mod still_names_tests {
+    use studio_domain::job::WirePath;
+
+    /// #387: a path still names the file of its key, another file, or no
+    /// file. A read that did not resolve its path has nothing to check.
+    #[test]
+    fn a_path_names_the_file_of_its_key_until_it_moves() -> std::io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let (first, second) = (dir.path().join("first"), dir.path().join("second"));
+        std::fs::write(&first, b"x")?;
+        std::fs::write(&second, b"x")?;
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&first, &link)?;
+        let asked = WirePath::from_path(&link);
+        let key = |path| std::fs::canonicalize(path).map(|file| WirePath::from_path(&file));
+        let file = Some(key(&first)?);
+        assert_eq!(super::still_names(&asked, file.as_ref()), Ok(()));
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(&second, &link)?;
+        assert_eq!(
+            super::still_names(&asked, file.as_ref()),
+            Err(Some(key(&second)?))
+        );
+        std::fs::remove_file(&link)?;
+        assert_eq!(super::still_names(&asked, file.as_ref()), Err(None));
+        assert_eq!(super::still_names(&asked, None), Ok(()));
         Ok(())
     }
 }
