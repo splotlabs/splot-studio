@@ -1021,6 +1021,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let long = rest.iter().any(|a| a == "long");
     let compact = rest.iter().any(|a| a == "compact");
     let narrow = rest.iter().any(|a| a == "narrow");
+    if compact && narrow {
+        return Err("choose at most one of compact or narrow".into());
+    }
     let mut name = "empty";
     for arg in rest {
         if !matches!(
@@ -1042,11 +1045,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     }
     if name == "already-open" {
+        if compact || narrow {
+            return Err(
+                "already-open uses NoticeWindow's fixed size and does not accept compact or narrow"
+                    .into(),
+            );
+        }
         let window = NoticeWindow::new()?;
         window.set_heading(studio_app::ALREADY_OPEN.0.into());
         window.set_message(studio_app::ALREADY_OPEN.1.into());
         window.global::<Palette>().set_color_scheme(scheme);
-        apply_viewport(&window, compact, narrow);
         window.show()?;
         return capture(&window, out);
     }
