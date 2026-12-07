@@ -13,6 +13,31 @@ use crate::state::INITIAL_SETTINGS;
 
 const RATE: Rational = Rational { num: 25, den: 1 };
 
+/// Answers a read of Compare as the engine does: the facts name the file
+/// that the read opened. Here the path that the read asked for is that
+/// canonical path.
+pub(crate) trait Reply {
+    fn reply(&mut self, request: u64, event: Event) -> Vec<Effect>;
+}
+
+impl Reply for Compare {
+    fn reply(&mut self, request: u64, mut event: Event) -> Vec<Effect> {
+        if let (Event::CompareDescribed { facts, .. }, Some(running)) = (&mut event, &self.running)
+            && facts.file.is_none()
+            && let Some(at) = running
+                .rounds
+                .current()
+                .requests
+                .iter()
+                .position(|id| *id == request)
+            && let Ok(input) = running.setup.describe([Side::A, Side::B][at])
+        {
+            facts.file = Some(input.path().clone());
+        }
+        self.event(request, event)
+    }
+}
+
 fn fingerprint(len: u64) -> SourceFingerprint {
     SourceFingerprint {
         len,
@@ -48,6 +73,7 @@ fn facts(len: u64, outputs: u64, sha: &str) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace72".into(),
         facts: Box::new(SideFacts {
+            file: None,
             y4m_header_proof: None,
             fingerprint: fingerprint(len),
             digest: Some(SourceDigest {
@@ -148,9 +174,11 @@ pub(crate) fn read_end(effects: &[Effect]) -> (Vec<String>, Vec<String>) {
     for effect in rest {
         match effect {
             Effect::Verified { inputs, .. } => {
-                verified.extend(inputs.iter().map(|input| name(input.input.path())));
+                verified.extend(inputs.iter().map(|(input, _)| name(input.input.path())));
             }
-            Effect::Changed(files) => changed.extend(files.iter().map(name)),
+            Effect::Changed { files, .. } => {
+                changed.extend(files.iter().map(|found| name(&found.asked)));
+            }
             other => unreachable!("{other:?}"),
         }
     }
@@ -173,7 +201,7 @@ fn confirm(compare: &mut Compare, effects: &[Effect], a: Event) -> Vec<Effect> {
         Some(Ok(input.clone())),
         "the request describes side A"
     );
-    compare.event(*request, a)
+    compare.reply(*request, a)
 }
 
 #[test]
@@ -201,12 +229,12 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     );
     assert!(compare.reading());
     for stale in first {
-        assert_eq!(compare.event(stale, facts(1, 1, "00")), []);
+        assert_eq!(compare.reply(stale, facts(1, 1, "00")), []);
     }
-    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(a, facts(9_000, 5, "aa")), []);
     assert!(compare.reading());
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "bb"))),
+        read_end(&compare.reply(b, facts(700, 5, "bb"))),
         (names(&["clip.y4m", "clip.ivf"]), names(&[]))
     );
     assert!(!compare.reading());
@@ -217,7 +245,7 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
     let saved = compare.saved();
     assert!(saved.as_ref().is_some_and(|s| s.identity.is_some()));
     // An answer after the pair is ready changes nothing.
-    assert_eq!(compare.event(b, facts(1, 1, "00")), []);
+    assert_eq!(compare.reply(b, facts(1, 1, "00")), []);
 }
 
 /// Compare with Source on the shown pair reads both files again. The pair
@@ -227,8 +255,8 @@ fn an_encode_pair_reads_the_job_source_and_ignores_stale_answers() {
 fn compare_with_source_again_checks_both_files() {
     let pair = |compare: &mut Compare, a: Event, b: Event| {
         let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-        compare.event(ra, a);
-        compare.event(rb, b)
+        compare.reply(ra, a);
+        compare.reply(rb, b)
     };
     let mut compare = Compare::default();
     pair(&mut compare, facts(9_000, 5, "aa"), facts(700, 5, "bb"));
@@ -246,9 +274,9 @@ fn compare_with_source_again_checks_both_files() {
         compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))),
         []
     );
-    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(a, facts(9_000, 5, "aa")), []);
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "bb"))),
+        read_end(&compare.reply(b, facts(700, 5, "bb"))),
         (names(&["clip.y4m", "clip.ivf"]), names(&[]))
     );
     assert!(!compare.reading());
@@ -262,9 +290,9 @@ fn compare_with_source_again_checks_both_files() {
 
     // Side B has the same size and time but another digest.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    compare.event(a, facts(9_000, 5, "aa"));
+    compare.reply(a, facts(9_000, 5, "aa"));
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "cc"))),
+        read_end(&compare.reply(b, facts(700, 5, "cc"))),
         (names(&[]), names(&["clip.ivf"]))
     );
     assert!(
@@ -281,8 +309,8 @@ fn compare_with_source_again_checks_both_files() {
 
     // A source with another fingerprint fails as a changed source.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    compare.event(b, facts(700, 5, "cc"));
-    compare.event(a, facts(9_001, 5, "aa"));
+    compare.reply(b, facts(700, 5, "cc"));
+    compare.reply(a, facts(9_001, 5, "aa"));
     assert!(
         failure(&compare).starts_with("The file of side A changed after Studio read it."),
         "{}",
@@ -305,9 +333,9 @@ fn compare_with_source_again_checks_both_files() {
     // check verified the files, but it does not say that they did not change.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     assert_eq!(compare.outcome(), None, "the next read clears the outcome");
-    compare.event(a, facts(9_000, 5, "aa"));
+    compare.reply(a, facts(9_000, 5, "aa"));
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "bb"))),
+        read_end(&compare.reply(b, facts(700, 5, "bb"))),
         (names(&["clip.y4m", "clip.ivf"]), names(&[]))
     );
     compare.changed_during_check();
@@ -337,11 +365,11 @@ fn a_stopped_check_keeps_the_session() {
         failure(&compare),
         "You stopped the read of clip.y4m and clip.ivf."
     );
-    assert_eq!(compare.event(stale, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(stale, facts(9_000, 5, "aa")), []);
     let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     assert!(compare.reading() && !compare.checking());
-    compare.event(ra, facts(9_000, 5, "aa"));
-    compare.event(rb, facts(700, 5, "bb"));
+    compare.reply(ra, facts(9_000, 5, "aa"));
+    compare.reply(rb, facts(700, 5, "bb"));
     let session = ready(&compare).clone();
     let saved = compare.saved();
 
@@ -357,8 +385,8 @@ fn a_stopped_check_keeps_the_session() {
     );
     assert!(crate::present::compare::view(&compare).notice_problem);
     // A late answer of the stopped check changes nothing.
-    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
-    assert_eq!(compare.event(b, facts(700, 5, "cc")), []);
+    assert_eq!(compare.reply(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(b, facts(700, 5, "cc")), []);
     assert_eq!(ready(&compare), &session);
     assert_eq!(compare.stop_by_user(), []);
 }
@@ -369,6 +397,7 @@ fn a_failed_check_clears_its_notice() {
     let refusals = [
         (
             Event::CompareFailed {
+                file: None,
                 code: AnalysisFailure::Io,
                 message: "Cannot open the file.".into(),
             },
@@ -385,14 +414,14 @@ fn a_failed_check_clears_its_notice() {
     for (refusal, message) in refusals {
         let mut compare = Compare::default();
         let [ra, rb] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-        compare.event(ra, facts(9_000, 5, "aa"));
-        compare.event(rb, facts(700, 5, "bb"));
+        compare.reply(ra, facts(9_000, 5, "aa"));
+        compare.reply(rb, facts(700, 5, "bb"));
         let [_, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
         assert_eq!(
             crate::present::compare::view(&compare).message,
             "Studio reads clip.y4m and clip.ivf again to check that they did not change."
         );
-        assert_eq!(compare.event(b, refusal), [Effect::Stop]);
+        assert_eq!(compare.reply(b, refusal), [Effect::Stop]);
         assert!(
             failure(&compare).starts_with(message),
             "{}",
@@ -408,11 +437,12 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
     let mut compare = Compare::default();
     let [a, _] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     let changed = Event::CompareFailed {
+        file: None,
         code: AnalysisFailure::SourceChanged,
         message: "the file changed".into(),
     };
     assert_eq!(
-        read_end(&compare.event(a, changed)),
+        read_end(&compare.reply(a, changed)),
         (names(&[]), names(&["clip.y4m"]))
     );
     assert_eq!(
@@ -422,9 +452,9 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
     );
 
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    compare.event(a, facts(9_000, 5, "aa"));
+    compare.reply(a, facts(9_000, 5, "aa"));
     // The file at the destination is not what the job published.
-    compare.event(b, facts(650, 5, "bb"));
+    compare.reply(b, facts(650, 5, "bb"));
     assert_eq!(
         failure(&compare),
         "Studio did not read clip.y4m and clip.ivf. The file of side B is not the file its \
@@ -433,10 +463,11 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
 
     let [_, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     let unreadable = Event::CompareFailed {
+        file: None,
         code: AnalysisFailure::Io,
         message: "Cannot open the file.".into(),
     };
-    compare.event(b, unreadable);
+    compare.reply(b, unreadable);
     assert_eq!(
         failure(&compare),
         "Studio did not read clip.y4m and clip.ivf. The engine cannot read side B. Cannot open \
@@ -447,7 +478,7 @@ fn a_changed_source_or_result_stops_an_encode_pair() {
         code: ErrorCode::Busy,
         message: "The inspection queue is full.".into(),
     };
-    compare.event(a, refused);
+    compare.reply(a, refused);
     assert!(
         failure(&compare).starts_with(
             "Studio did not read clip.y4m and clip.ivf. The engine refused the request."
@@ -472,9 +503,9 @@ fn picked_files_wait_for_both_sides_and_keep_only_verified_jobs() {
         compare.status().setup().map(|setup| setup.basis),
         Some(AlignmentBasis::Provenance)
     );
-    compare.event(a, facts(500, 5, "aa"));
+    compare.reply(a, facts(500, 5, "aa"));
     // Side B was replaced after its job: it keeps no settings.
-    compare.event(b, facts(600, 4, "bb"));
+    compare.reply(b, facts(600, 4, "bb"));
     let session = ready(&compare);
     assert!(session.setup.encode(Side::A).is_some());
     assert_eq!(session.setup.encode(Side::B), None);
@@ -494,8 +525,8 @@ fn picked_files_wait_for_both_sides_and_keep_only_verified_jobs() {
         compare.notice().is_some(),
         "the notice of the accepted pair"
     );
-    compare.event(a, facts(500, 5, "aa"));
-    let second = compare.event(b, facts(900, 7, "cc"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let second = compare.reply(b, facts(900, 7, "cc"));
     assert_eq!(
         read_end(&confirm(&mut compare, &second, facts(500, 5, "aa"))),
         (names(&["one.ivf", "three.obu"]), names(&[]))
@@ -529,8 +560,8 @@ fn a_restored_pair_keeps_its_policy_and_reports_a_changed_identity() -> serde_js
             .filter(|effect| matches!(effect, Effect::Read(_)))
             .collect::<Vec<_>>(),
     );
-    compare.event(a, facts(500, 5, "aa"));
-    compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    compare.reply(b, facts(600, 5, "bb"));
     // Session edits: they change the saved policy and the evidence identity.
     let before = ready(&compare).identity();
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: -1 });
@@ -549,8 +580,8 @@ fn a_restored_pair_keeps_its_policy_and_reports_a_changed_identity() -> serde_js
         assert_eq!(again.saved(), saved, "nothing is lost before the read");
         let [a, b] = requests(&again.read_saved());
         assert_eq!(again.read_saved(), [], "one read");
-        again.event(a, facts(500, 5, "aa"));
-        again.event(b, facts(600, 5, sha));
+        again.reply(a, facts(500, 5, "aa"));
+        again.reply(b, facts(600, 5, sha));
         let session = ready(&again);
         assert_eq!(
             session.setup.basis,
@@ -596,15 +627,15 @@ fn the_progress_is_that_of_the_stream_under_way() {
     let stale = requests(&compare.pair_encode(stream("other.ivf", Some(job(5, 700)))));
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     assert_eq!(compare.progress(), None);
-    assert_eq!(compare.event(stale[1], progress(1, 2)), []);
+    assert_eq!(compare.reply(stale[1], progress(1, 2)), []);
     assert_eq!(compare.progress(), None);
     // The source is probed and sends no progress.
-    assert_eq!(compare.event(a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(a, facts(9_000, 5, "aa")), []);
     assert!(compare.take_dirty());
-    assert_eq!(compare.event(b, progress(100, 700)), []);
+    assert_eq!(compare.reply(b, progress(100, 700)), []);
     assert!(compare.take_dirty(), "the workspace shows each progress");
     assert_eq!(compare.progress(), under_way(Side::B, 100, 700));
-    assert_eq!(compare.event(b, progress(400, 700)), []);
+    assert_eq!(compare.reply(b, progress(400, 700)), []);
     assert_eq!(compare.progress(), under_way(Side::B, 400, 700));
     // Jobs and the workspace say it in words. The Jobs bar has the share.
     let text = "Side B: 400 bytes of 700 bytes read.";
@@ -619,7 +650,7 @@ fn the_progress_is_that_of_the_stream_under_way() {
         ))
     );
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "bb"))),
+        read_end(&compare.reply(b, facts(700, 5, "bb"))),
         (names(&["clip.y4m", "clip.ivf"]), names(&[]))
     );
     assert_eq!(crate::present::compare::view(&compare).progress, "");
@@ -628,8 +659,8 @@ fn the_progress_is_that_of_the_stream_under_way() {
     // The check reads both files again while the pair stays shown.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
     assert!(compare.checking());
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, progress(350, 700));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, progress(350, 700));
     assert_eq!(compare.progress(), under_way(Side::B, 350, 700));
     let line = crate::jobs::comparison(&compare).map(|job| crate::present::jobs::line(&job));
     assert_eq!(
@@ -639,7 +670,7 @@ fn the_progress_is_that_of_the_stream_under_way() {
                 .to_owned()
         )
     );
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(b, facts(700, 5, "bb"));
     assert_eq!(compare.progress(), None);
 }
 
@@ -648,8 +679,8 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
     let mut compare = Compare::default();
     let result = stream("clip.ivf", Some(job(5, 700)));
     let [a, b] = requests(&compare.pair_encode(result.clone()));
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
     compare.set_grain(GrainPolicy::Skip);
     let verified = ready(&compare).clone();
@@ -657,17 +688,17 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
 
     let [stale_a, stale_b] = requests(&compare.pair_encode(result));
     assert!(compare.checking());
-    assert_eq!(compare.event(stale_a, facts(9_000, 5, "aa")), []);
+    assert_eq!(compare.reply(stale_a, facts(9_000, 5, "aa")), []);
 
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [a, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     assert!(compare.importing() && !compare.checking());
     // The superseded recheck would have rejected this changed result.
-    assert_eq!(compare.event(stale_b, facts(700, 5, "cc")), []);
+    assert_eq!(compare.reply(stale_b, facts(700, 5, "cc")), []);
     assert_eq!(ready(&compare), &verified);
     assert_eq!(compare.saved(), saved);
     assert_eq!(
-        compare.event(
+        compare.reply(
             a,
             Event::CompareProgress {
                 read: 100,
@@ -687,9 +718,10 @@ fn a_reference_import_supersedes_a_recheck_and_keeps_the_verified_pair_on_failur
     );
 
     assert_eq!(
-        compare.event(
+        compare.reply(
             a,
             Event::CompareFailed {
+                file: None,
                 code: AnalysisFailure::Unsupported,
                 message: "The reference is truncated.".into(),
             },
@@ -717,8 +749,8 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
     let mut compare = Compare::default();
     let result = stream("clip.ivf", Some(job(5, 700)));
     let [a, b] = requests(&compare.pair_encode(result.clone()));
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
     let accepted = compare.saved();
 
@@ -729,9 +761,9 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
             compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
             let request = compare.import_reference(false, GrainPolicy::Skip, "");
             let [a, b] = requests(&request);
-            assert_eq!(compare.event(a, facts(500, 5, "cc")), []);
+            assert_eq!(compare.reply(a, facts(500, 5, "cc")), []);
             let last_request = if confirm {
-                let confirmation = compare.event(b, facts(700, 5, "bb"));
+                let confirmation = compare.reply(b, facts(700, 5, "bb"));
                 let [Effect::Read(next)] = confirmation.as_slice() else {
                     unreachable!("{confirmation:?}");
                 };
@@ -739,8 +771,8 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
                     unreachable!("{next:?}");
                 };
                 // The old batch cannot change the pending confirmation.
-                assert_eq!(compare.event(a, facts(500, 5, "dd")), []);
-                assert_eq!(compare.event(b, facts(700, 5, "dd")), []);
+                assert_eq!(compare.reply(a, facts(500, 5, "dd")), []);
+                assert_eq!(compare.reply(b, facts(700, 5, "dd")), []);
                 *request
             } else {
                 b
@@ -768,7 +800,7 @@ fn an_interrupted_or_cancelled_import_restores_the_verified_pair_at_each_read() 
                 compare.outcome(),
                 Some("Studio stopped the check of clip.y4m and clip.ivf to start another read.")
             );
-            assert_eq!(compare.event(last_request, facts(500, 5, "cc")), []);
+            assert_eq!(compare.reply(last_request, facts(500, 5, "cc")), []);
             assert_eq!(compare.saved(), accepted);
         }
     }
@@ -782,8 +814,8 @@ fn choosing_b_keeps_an_unsubmitted_draft_and_reads_the_selected_av2_pair() {
     let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
     assert!(compare.reference_draft().is_some());
     assert_eq!(compare.kind(), Some(OperationKind::NewPair));
-    compare.event(a, facts(500, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     assert!(matches!(ready(&compare).setup.a, Reference::Stream(_)));
     assert!(compare.reference_draft().is_some());
     // Cancel with no read running closes only the setup.
@@ -833,7 +865,7 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
     assert!(matches!(compare.status(), Status::Reading(_)));
     assert_eq!(compare.saved(), None);
     assert!(compare.importing());
-    assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
+    assert_eq!(compare.reply(a, facts(500, 5, "aa")), []);
 
     assert_eq!(compare.cancel_reference(), [Effect::Stop]);
     assert!(!compare.importing());
@@ -842,7 +874,7 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
         Status::Empty((None, Some(input))) if *input == result
     ));
     assert_eq!(compare.saved(), None);
-    assert_eq!(compare.event(b, facts(700, 5, "bb")), []);
+    assert_eq!(compare.reply(b, facts(700, 5, "bb")), []);
     // The stop keeps the setup and says that the import stopped.
     assert_eq!(
         compare.reference_draft(),
@@ -855,8 +887,8 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
     for changed in [true, false] {
         let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
         assert!(compare.importing());
-        assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
-        let confirm = compare.event(b, facts(700, 5, "bb"));
+        assert_eq!(compare.reply(a, facts(500, 5, "aa")), []);
+        let confirm = compare.reply(b, facts(700, 5, "bb"));
         let [Effect::Read(next)] = confirm.as_slice() else {
             unreachable!("{confirm:?}");
         };
@@ -872,7 +904,7 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
             (names(&["reference.y4m", "clip.ivf"]), names(&[]))
         };
         assert_eq!(
-            read_end(&compare.event(*request, facts(500, 5, hash))),
+            read_end(&compare.reply(*request, facts(500, 5, hash))),
             ended
         );
         if changed {
@@ -893,9 +925,10 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
             let [a, _] = requests(&restored.read_saved());
             assert_eq!(restored.saved(), saved);
             assert_eq!(
-                restored.event(
+                restored.reply(
                     a,
                     Event::CompareFailed {
+                        file: None,
                         code: AnalysisFailure::Unsupported,
                         message: "The reference is truncated.".into(),
                     },
@@ -912,7 +945,7 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
                 if cancel {
                     restored.cancel_reference();
                 } else {
-                    restored.event(b, facts(700, 5, "dd"));
+                    restored.reply(b, facts(700, 5, "dd"));
                     assert!(!restored.reading());
                 }
                 assert_eq!(failure(&restored), failed);
@@ -920,7 +953,7 @@ fn cancelling_the_first_reference_import_keeps_b_for_retry() {
             }
             let [a, _] = requests(&restored.pick(Side::B, stream("replacement.obu", None)));
             assert_eq!(
-                read_end(&restored.event(a, facts(500, 5, "cc"))),
+                read_end(&restored.reply(a, facts(500, 5, "cc"))),
                 (names(&[]), names(&["reference.y4m"]))
             );
             assert_eq!(failure(&restored), failed);
@@ -964,8 +997,8 @@ fn another_operating_point_reads_its_side_again() {
     let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
     // Nothing is read yet: there is no list to choose from.
     assert_eq!(compare.select(Side::B, declared[1]), []);
-    compare.event(a, layered(500, 12, "aa", &declared));
-    compare.event(b, layered(600, 12, "bb", &declared));
+    compare.reply(a, layered(500, 12, "aa", &declared));
+    compare.reply(b, layered(600, 12, "bb", &declared));
     let before = ready(&compare).clone();
 
     let view = crate::present::compare::view(&compare);
@@ -1010,7 +1043,7 @@ fn another_operating_point_reads_its_side_again() {
     );
     // The answer for side B completes the session.
     assert_eq!(
-        read_end(&compare.event(sent[0].0, layered(600, 6, "bb", &declared))),
+        read_end(&compare.reply(sent[0].0, layered(600, 6, "bb", &declared))),
         (names(&["two.obu"]), names(&[]))
     );
     let after = ready(&compare);
@@ -1037,8 +1070,8 @@ fn another_operating_point_reads_its_side_again() {
     compare.close();
     compare.pick(Side::A, stream("one.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
-    compare.event(a, layered(500, 12, "aa", &declared[..1]));
-    compare.event(b, layered(600, 12, "bb", &[]));
+    compare.reply(a, layered(500, 12, "aa", &declared[..1]));
+    compare.reply(b, layered(600, 12, "bb", &[]));
     let view = crate::present::compare::view(&compare);
     assert_eq!(view.a.points.len(), 2);
     assert!(!view.a.can_choose_point);
@@ -1051,8 +1084,8 @@ fn another_operating_point_reads_its_side_again() {
 
     // The source of an encode has no operating point.
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, layered(700, 5, "bb", &declared));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, layered(700, 5, "bb", &declared));
     assert_eq!(compare.select(Side::A, declared[1]), []);
     assert_eq!(
         crate::present::compare::view(&compare).a.points,
@@ -1072,13 +1105,13 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
         include_str!("../../../../tests/fixtures/c01-reference-layout/layout-8bit.json"),
     ));
     assert_eq!(compare.saved(), None);
-    compare.event(a, facts(18_432, 4, "aa"));
-    let confirm = compare.event(b, layered(600, 4, "bb", &points));
+    compare.reply(a, facts(18_432, 4, "aa"));
+    let confirm = compare.reply(b, layered(600, 4, "bb", &points));
     let [Effect::Read(sent)] = confirm.as_slice() else {
         unreachable!("{confirm:?}");
     };
     assert_eq!(compare.saved(), None);
-    compare.event(sent[0].0, facts(18_432, 4, "aa"));
+    compare.reply(sent[0].0, facts(18_432, 4, "aa"));
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: 1 });
     compare.set_grain(GrainPolicy::Skip);
     let accepted = ready(&compare).clone();
@@ -1102,13 +1135,13 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
         assert_eq!(compare.saved(), saved);
         let mut recovered = Compare::restored(compare.saved());
         let [a, b] = requests(&recovered.read_saved());
-        recovered.event(a, facts(18_432, 4, "aa"));
-        recovered.event(b, layered(600, 4, "bb", &points));
+        recovered.reply(a, facts(18_432, 4, "aa"));
+        recovered.reply(b, layered(600, 4, "bb", &points));
         assert_eq!(ready(&recovered), &accepted);
 
         assert_eq!(stop(&mut compare), [Effect::Stop]);
         assert!(compare.outcome().is_some());
-        assert_eq!(compare.event(sent[0].0, layered(600, 3, "bb", &points)), []);
+        assert_eq!(compare.reply(sent[0].0, layered(600, 3, "bb", &points)), []);
         assert_eq!(ready(&compare), &accepted);
         assert_eq!(compare.saved(), saved);
     }
@@ -1132,7 +1165,7 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
             unreachable!("{sent:?}");
         };
         assert_eq!(*selection, points[1]);
-        let confirm = compare.event(*request, layered(600, 3, b_hash, &points));
+        let confirm = compare.reply(*request, layered(600, 3, b_hash, &points));
         if b_hash == "bb" {
             let [Effect::Read(sent)] = confirm.as_slice() else {
                 unreachable!("{confirm:?}");
@@ -1147,7 +1180,7 @@ fn a_reference_pair_stays_saved_until_an_operating_point_read_succeeds() {
                 (names(&[]), names(&["reference.yuv"]))
             };
             assert_eq!(
-                read_end(&compare.event(*request, facts(18_432, 4, a_hash))),
+                read_end(&compare.reply(*request, facts(18_432, 4, a_hash))),
                 ended
             );
         } else {
@@ -1176,12 +1209,12 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
     compare.pick(Side::B, stream("clip.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "aa"));
-    let confirm = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let confirm = compare.reply(b, facts(600, 5, "bb"));
     let [Effect::Read(sent)] = confirm.as_slice() else {
         unreachable!("{confirm:?}");
     };
-    compare.event(sent[0].0, facts(500, 5, "aa"));
+    compare.reply(sent[0].0, facts(500, 5, "aa"));
     let saved = compare.saved();
     assert!(saved.as_ref().is_some_and(|saved| saved.identity.is_some()));
 
@@ -1199,9 +1232,10 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
         let effects = if stop {
             restored.stop_by_user()
         } else {
-            restored.event(
+            restored.reply(
                 a,
                 Event::CompareFailed {
+                    file: None,
                     code: AnalysisFailure::Unsupported,
                     message: "The file is truncated.".into(),
                 },
@@ -1224,14 +1258,14 @@ fn a_failed_change_during_a_restore_keeps_the_saved_comparison() {
             message.1.as_deref().is_some_and(|e| !e.is_empty())
         });
         // The worker of the interrupted restore has stopped.
-        assert_eq!(restored.event(restore_a, facts(500, 5, "aa")), []);
+        assert_eq!(restored.reply(restore_a, facts(500, 5, "aa")), []);
         // Studio reads the restored pair again. The end message of the
         // change stays until the user acts.
         let [a, b] = requests(&restored.read_saved());
         assert_eq!(ended(&restored), message);
-        restored.event(a, facts(500, 5, "aa"));
+        restored.reply(a, facts(500, 5, "aa"));
         assert_eq!(
-            read_end(&restored.event(b, facts(600, 5, "bb"))),
+            read_end(&restored.reply(b, facts(600, 5, "bb"))),
             (names(&["reference.y4m", "clip.obu"]), names(&[]))
         );
         // The retry made the pair ready. A failed restore would also keep it.
@@ -1250,12 +1284,12 @@ pub(crate) fn imported_reference_pair() -> Compare {
     compare.pick(Side::B, stream("old.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "aa"));
-    let confirmation = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let confirmation = compare.reply(b, facts(600, 5, "bb"));
     let [Effect::Read(sent)] = confirmation.as_slice() else {
         unreachable!("{confirmation:?}");
     };
-    compare.event(sent[0].0, facts(500, 5, "aa"));
+    compare.reply(sent[0].0, facts(500, 5, "aa"));
     compare
 }
 
@@ -1269,8 +1303,8 @@ pub(crate) fn start_encode_read(compare: &mut Compare, ticket: u64) -> [u64; 2] 
 
 /// Answers the requests of `start_encode_read` with the same files.
 pub(crate) fn finish_encode_read(compare: &mut Compare, [a, b]: [u64; 2]) -> Vec<Effect> {
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"))
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"))
 }
 
 /// Imports the reference of `imported_reference_pair` again and reads the
@@ -1286,8 +1320,8 @@ pub(crate) fn begin_import_again(compare: &mut Compare, ticket: u64) -> Vec<Effe
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [request_a, request_b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     compare.read_started(ticket);
-    compare.event(request_a, facts(500, 5, "aa"));
-    compare.event(request_b, facts(600, 5, "bb"))
+    compare.reply(request_a, facts(500, 5, "aa"));
+    compare.reply(request_b, facts(600, 5, "bb"))
 }
 
 /// Starts the import of `import_again`. The engine reads side A and then
@@ -1296,10 +1330,11 @@ pub(crate) fn fail_import_again(compare: &mut Compare, ticket: u64) -> Vec<Effec
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [request_a, request_b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     compare.read_started(ticket);
-    compare.event(request_a, facts(500, 5, "aa"));
-    compare.event(
+    compare.reply(request_a, facts(500, 5, "aa"));
+    compare.reply(
         request_b,
         Event::CompareFailed {
+            file: None,
             code: AnalysisFailure::SourceChanged,
             message: "The file changed.".into(),
         },
@@ -1324,8 +1359,8 @@ pub(crate) fn import_reference_as(
     compare.set_reference_draft(Some(WirePath::Utf8(format!("/media/{name}"))));
     let [request_a, request_b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
     compare.read_started(ticket);
-    compare.event(request_a, facts(500, 5, sha));
-    let second = compare.event(request_b, facts(600, 5, b));
+    compare.reply(request_a, facts(500, 5, sha));
+    let second = compare.reply(request_b, facts(600, 5, b));
     if b != "bb" {
         return second;
     }
@@ -1343,11 +1378,11 @@ pub(crate) fn replace_b_as(
 ) -> Vec<Effect> {
     let [request_a, request_b] = requests(&compare.pick(Side::B, stream(name, None)));
     compare.read_started(ticket);
-    let first = compare.event(request_a, facts(500, 5, a));
+    let first = compare.reply(request_a, facts(500, 5, a));
     if a != "aa" {
         return first;
     }
-    let second = compare.event(request_b, facts(600, 5, sha));
+    let second = compare.reply(request_b, facts(600, 5, sha));
     confirm(compare, &second, facts(500, 5, "aa"))
 }
 
@@ -1367,8 +1402,8 @@ fn a_replacement_with_the_same_files_verifies_them() {
         assert_eq!(compare.saved(), saved);
         assert_eq!(compare.reference_draft(), None);
         let [a, b] = requests(&compare.pick(Side::B, stream("old.obu", None)));
-        compare.event(a, facts(500, 5, "aa"));
-        let second = compare.event(b, facts(600, 5, "bb"));
+        compare.reply(a, facts(500, 5, "aa"));
+        let second = compare.reply(b, facts(600, 5, "bb"));
         assert_eq!(
             read_end(&confirm(&mut compare, &second, facts(500, 5, "aa"))),
             both
@@ -1400,9 +1435,9 @@ fn a_policy_edit_before_a_restore_is_not_a_changed_file() {
                 && identity.basis == saved.setup.basis))
     );
     let [a, b] = requests(&restored.read_saved());
-    restored.event(a, facts(500, 5, "aa"));
+    restored.reply(a, facts(500, 5, "aa"));
     assert_eq!(
-        read_end(&restored.event(b, facts(600, 5, "bb"))),
+        read_end(&restored.reply(b, facts(600, 5, "bb"))),
         (names(&["reference.y4m", "old.obu"]), names(&[]))
     );
     assert_eq!(restored.notice(), None);
@@ -1424,9 +1459,9 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     assert!(saved.is_some());
     compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "cc"));
+    compare.reply(a, facts(500, 5, "cc"));
     assert_eq!(
-        read_end(&compare.event(b, facts(600, 5, "dd"))),
+        read_end(&compare.reply(b, facts(600, 5, "dd"))),
         (names(&[]), names(&["old.obu"]))
     );
     assert!(
@@ -1438,8 +1473,8 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
     assert_eq!(compare.saved(), saved);
     // B matches its accepted digest. The import verifies the files that it read.
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "cc"));
-    let second = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "cc"));
+    let second = compare.reply(b, facts(600, 5, "bb"));
     assert_eq!(
         read_end(&confirm(&mut compare, &second, facts(500, 5, "cc"))),
         (names(&["new.y4m", "old.obu"]), names(&[]))
@@ -1463,8 +1498,8 @@ fn replacing_b_keeps_the_external_pair_until_verification_finishes() {
         let mut compare = imported_reference_pair();
         let original = compare.saved().and_then(|original| original.identity);
         let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
-        compare.event(a, facts(500, 5, "aa"));
-        let second = compare.event(b, facts(600, 5, "dd"));
+        compare.reply(a, facts(500, 5, "aa"));
+        let second = compare.reply(b, facts(600, 5, "dd"));
         assert_eq!(
             read_end(&confirm(&mut compare, &second, facts(500, 5, "aa"))),
             (names(&["reference.y4m", "new.obu"]), names(&[]))
@@ -1504,7 +1539,7 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
             && line.name == "reference.y4m and new.obu"
             && line.state == "Running"));
         assert!(crate::jobs::comparison(&compare).is_some_and(|job| job.can_cancel()));
-        compare.event(a, facts(500, 5, "aa"));
+        compare.reply(a, facts(500, 5, "aa"));
         let notice = match ending {
             "interrupted" => {
                 compare.interrupted("The worker exited.");
@@ -1515,9 +1550,10 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
                 "You stopped the read of new.obu for side B."
             }
             _ => {
-                compare.event(
+                compare.reply(
                     b,
                     Event::CompareFailed {
+                        file: None,
                         code: AnalysisFailure::Unsupported,
                         message: "Invalid stream.".into(),
                     },
@@ -1537,17 +1573,17 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
                 && line.detail.ends_with(&format!(" {notice}"))),
             "{line:?}"
         );
-        assert_eq!(compare.event(b, facts(600, 5, "cc")), []);
+        assert_eq!(compare.reply(b, facts(600, 5, "cc")), []);
     }
     // Side A keeps its digest, but its second read does not match its first.
     let [a, b] = requests(&compare.pick(Side::B, stream("other.obu", None)));
-    compare.event(a, facts(500, 5, "aa"));
-    let confirm = compare.event(b, facts(600, 5, "ee"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let confirm = compare.reply(b, facts(600, 5, "ee"));
     let [Effect::Read(sent)] = confirm.as_slice() else {
         unreachable!("{confirm:?}")
     };
     assert_eq!(
-        read_end(&compare.event(sent[0].0, facts(500, 6, "aa"))),
+        read_end(&compare.reply(sent[0].0, facts(500, 6, "aa"))),
         (names(&[]), names(&["reference.y4m"]))
     );
     assert_eq!(compare.saved(), saved);
@@ -1565,12 +1601,12 @@ fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
     compare.pick(Side::B, stream("old.obu", None));
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "aa"));
-    let confirmation = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let confirmation = compare.reply(b, facts(600, 5, "bb"));
     let [Effect::Read(sent)] = confirmation.as_slice() else {
         unreachable!("{confirmation:?}");
     };
-    compare.event(sent[0].0, facts(500, 5, "aa"));
+    compare.reply(sent[0].0, facts(500, 5, "aa"));
     let accepted_a = compare
         .saved()
         .and_then(|saved| saved.identity)
@@ -1580,9 +1616,9 @@ fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
     let draft = WirePath::Utf8("/media/new.yuv".into());
     compare.set_reference_draft(Some(draft.clone()));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "cc"));
+    compare.reply(a, facts(500, 5, "cc"));
     assert_eq!(
-        read_end(&compare.event(b, facts(600, 5, "dd"))),
+        read_end(&compare.reply(b, facts(600, 5, "dd"))),
         (names(&[]), names(&["old.obu"]))
     );
     assert!(
@@ -1603,13 +1639,13 @@ fn correcting_side_b_keeps_the_reference_draft_without_importing_it() {
         Some("You stopped the read of fixed.obu for side B.")
     );
     let [a, b] = requests(&compare.pick(Side::B, stream("fixed.obu", None)));
-    compare.event(a, facts(500, 5, "aa"));
-    let confirmation = compare.event(b, facts(600, 5, "ee"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let confirmation = compare.reply(b, facts(600, 5, "ee"));
     let [Effect::Read(sent)] = confirmation.as_slice() else {
         unreachable!("{confirmation:?}");
     };
     assert_eq!(
-        read_end(&compare.event(sent[0].0, facts(500, 5, "aa"))),
+        read_end(&compare.reply(sent[0].0, facts(500, 5, "aa"))),
         (names(&["reference.y4m", "fixed.obu"]), names(&[]))
     );
     // Side B is replaced. Side A is still the accepted reference, not the draft.
@@ -1634,14 +1670,14 @@ fn correcting_side_b_of_a_stream_pair_keeps_the_reference_draft() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("left.ivf", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
-    compare.event(a, facts(500, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     let draft = WirePath::Utf8("/media/reference.y4m".into());
     compare.set_reference_draft(Some(draft.clone()));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(600, 5, "cc"));
+    compare.reply(a, facts(600, 5, "cc"));
     assert_eq!(
-        read_end(&compare.event(b, facts(700, 5, "dd"))),
+        read_end(&compare.reply(b, facts(700, 5, "dd"))),
         (names(&[]), names(&["right.ivf"]))
     );
     assert!(
@@ -1653,8 +1689,8 @@ fn correcting_side_b_of_a_stream_pair_keeps_the_reference_draft() {
     let [a, b] = requests(&compare.pick(Side::B, stream("fixed.ivf", None)));
     assert_eq!(compare.kind(), Some(OperationKind::ReplaceB));
     assert_eq!(compare.reference_draft(), Some((&draft, "")));
-    compare.event(a, facts(500, 5, "aa"));
-    let second = compare.event(b, facts(700, 5, "ee"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let second = compare.reply(b, facts(700, 5, "ee"));
     assert_eq!(
         read_end(&confirm(&mut compare, &second, facts(500, 5, "aa"))),
         (names(&["left.ivf", "fixed.ivf"]), names(&[]))
@@ -1707,15 +1743,15 @@ fn another_operating_point_keeps_the_encode_job_of_a_result() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("layers-a.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("clip.obu", Some(fixture_job()))));
-    compare.event(a, layered(600, 12, "aa", &points));
-    compare.event(b, layered(700, 12, "bb", &points));
+    compare.reply(a, layered(600, 12, "aa", &points));
+    compare.reply(b, layered(700, 12, "bb", &points));
     assert!(ready(&compare).setup.b.encode.is_some());
 
     let sent = match compare.select(Side::B, points[1]).as_slice() {
         [Effect::Read(sent)] => sent[0].0,
         other => unreachable!("{other:?}"),
     };
-    compare.event(sent, layered(700, 6, "bb", &points));
+    compare.reply(sent, layered(700, 6, "bb", &points));
     let session = ready(&compare);
     assert_eq!(session.setup.b.selection, points[1]);
     assert_eq!(session.setup.b.encode.as_deref(), Some(&fixture_job()));
@@ -1736,7 +1772,7 @@ fn another_operating_point_keeps_the_encode_job_of_a_result() {
         [Effect::Read(sent)] => sent[0].0,
         other => unreachable!("{other:?}"),
     };
-    compare.event(sent, layered(700, 6, "bb", &points));
+    compare.reply(sent, layered(700, 6, "bb", &points));
     assert_eq!(ready(&compare).setup.b.encode, None);
     assert!(
         compare
@@ -1758,8 +1794,8 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("layers-a.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, older()));
-    compare.event(a, layered(600, 12, "aa", &points));
-    compare.event(b, layered(700, 12, "bb", &points));
+    compare.reply(a, layered(600, 12, "aa", &points));
+    compare.reply(b, layered(700, 12, "bb", &points));
     assert_eq!(
         ready(&compare).setup.b.encode.as_deref(),
         Some(&job(12, 700))
@@ -1780,7 +1816,7 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
         [Effect::Read(sent)] => sent[0].0,
         other => unreachable!("{other:?}"),
     };
-    compare.event(sent, layered(700, 12, "bb", &points));
+    compare.reply(sent, layered(700, 12, "bb", &points));
     let session = ready(&compare);
     assert_eq!(session.setup.b.selection, points[1]);
     assert_eq!(session.setup.b.encode, None);
@@ -1804,14 +1840,14 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
     let refusal = "Side B comes from an older encode job. Studio cannot check the file of an \
                    older encode job at another operating point.";
     let [a, b] = requests(&compare.pair_encode(older()));
-    compare.event(a, facts(9_000, 12, "aa"));
-    compare.event(b, layered(700, 12, "bb", &points));
+    compare.reply(a, facts(9_000, 12, "aa"));
+    compare.reply(b, layered(700, 12, "bb", &points));
     let encoded = ready(&compare).clone();
     let sent = match compare.select(Side::B, points[1]).as_slice() {
         [Effect::Read(sent)] => sent[0].0,
         other => unreachable!("{other:?}"),
     };
-    compare.event(sent, layered(700, 12, "bb", &points));
+    compare.reply(sent, layered(700, 12, "bb", &points));
     // The accepted pair stays at the stream default.
     assert_eq!(
         compare.outcome(),
@@ -1837,8 +1873,8 @@ fn an_older_job_is_kept_only_at_the_stream_default() {
         view: pictures::SavedView::default(),
     }));
     let [a, b] = requests(&restored.read_saved());
-    restored.event(a, facts(9_000, 12, "aa"));
-    restored.event(b, layered(700, 12, "bb", &points));
+    restored.reply(a, facts(9_000, 12, "aa"));
+    restored.reply(b, layered(700, 12, "bb", &points));
     assert_eq!(
         failure(&restored),
         format!("Studio cannot read the saved comparison of clip.y4m and clip.obu. {refusal}")
@@ -1856,13 +1892,13 @@ fn compare_with_source_keeps_the_operating_point_and_a_check_locks_it() {
     let result = || stream("clip.obu", Some(fixture_job()));
     let mut compare = Compare::default();
     let [a, b] = requests(&compare.pair_encode(result()));
-    compare.event(a, facts(9_000, 12, "aa"));
-    compare.event(b, layered(700, 12, "bb", &points));
+    compare.reply(a, facts(9_000, 12, "aa"));
+    compare.reply(b, layered(700, 12, "bb", &points));
     let sent = match compare.select(Side::B, points[1]).as_slice() {
         [Effect::Read(sent)] => sent[0].0,
         other => unreachable!("{other:?}"),
     };
-    compare.event(sent, layered(700, 6, "bb", &points));
+    compare.reply(sent, layered(700, 6, "bb", &points));
     let session = ready(&compare).clone();
     assert_eq!(session.setup.b.selection, points[1]);
     let view = crate::present::compare::view(&compare);
@@ -1894,9 +1930,9 @@ fn compare_with_source_keeps_the_operating_point_and_a_check_locks_it() {
     );
     assert_eq!(view.b.point, 2, "the list shows the point in use");
     assert_eq!(compare.select(Side::B, points[0]), []);
-    assert_eq!(compare.event(a, facts(9_000, 12, "aa")), []);
+    assert_eq!(compare.reply(a, facts(9_000, 12, "aa")), []);
     assert!(matches!(
-        compare.event(b, layered(700, 6, "bb", &points)).as_slice(),
+        compare.reply(b, layered(700, 6, "bb", &points)).as_slice(),
         [Effect::Stop, Effect::Verified { inputs, .. }] if inputs.len() == 2
     ));
     assert_eq!(ready(&compare), &session);
@@ -1920,8 +1956,8 @@ fn a_saved_point_that_the_stream_does_not_declare_can_go_back_to_the_default() {
         let mut compare = Compare::default();
         compare.pick(Side::A, stream("one.obu", None));
         let [a, b] = requests(&compare.pick(Side::B, saved("two.obu")));
-        compare.event(a, layered(500, 12, "aa", &points[..1]));
-        compare.event(b, layered(600, 12, "bb", declared));
+        compare.reply(a, layered(500, 12, "aa", &points[..1]));
+        compare.reply(b, layered(600, 12, "bb", declared));
         let view = crate::present::compare::view(&compare);
         let mut shown = vec!["Stream default".to_owned()];
         shown.extend(
@@ -1952,7 +1988,7 @@ fn a_saved_point_that_the_stream_does_not_declare_can_go_back_to_the_default() {
             [Effect::Read(sent)] => sent[0].0,
             other => unreachable!("{other:?}"),
         };
-        compare.event(sent, layered(600, 12, "bb", declared));
+        compare.reply(sent, layered(600, 12, "bb", declared));
         assert_eq!(
             ready(&compare).setup.b.selection,
             LayerDecodeSelection::Default
@@ -1982,8 +2018,8 @@ pub(crate) fn layered_pair() -> Compare {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("one.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", None)));
-    compare.event(a, layered(500, 12, "aa", &points));
-    compare.event(b, layered(600, 12, "bb", &points));
+    compare.reply(a, layered(500, 12, "aa", &points));
+    compare.reply(b, layered(600, 12, "bb", &points));
     compare
 }
 
@@ -1997,7 +2033,7 @@ pub(crate) fn select_b_point(compare: &mut Compare, index: usize, ticket: u64) -
         unreachable!("{effects:?}");
     };
     compare.read_started(ticket);
-    compare.event(sent[0].0, layered(600, 12, "bb", &points))
+    compare.reply(sent[0].0, layered(600, 12, "bb", &points))
 }
 
 /// Picks side A of `layered_pair` again: Studio reads both files again as a
@@ -2007,8 +2043,8 @@ pub(crate) fn read_layered_pair_again(compare: &mut Compare, ticket: u64) -> Vec
     let points = fixture_points();
     let [a, b] = requests(&compare.pick(Side::A, stream("one.obu", None)));
     compare.read_started(ticket);
-    compare.event(a, layered(500, 12, "aa", &points));
-    compare.event(b, layered(600, 12, "bb", &points))
+    compare.reply(a, layered(500, 12, "aa", &points));
+    compare.reply(b, layered(600, 12, "bb", &points))
 }
 
 /// A model in which a read of `kind` runs, with an open reference setup.
@@ -2030,8 +2066,8 @@ pub(crate) fn running(kind: OperationKind) -> Compare {
             let result = stream("clip.ivf", Some(job(5, 700)));
             let mut compare = Compare::default();
             let [a, b] = requests(&compare.pair_encode(result.clone()));
-            compare.event(a, facts(9_000, 5, "aa"));
-            compare.event(b, facts(700, 5, "bb"));
+            compare.reply(a, facts(9_000, 5, "aa"));
+            compare.reply(b, facts(700, 5, "bb"));
             compare.pair_encode(result);
             compare
         }
@@ -2110,9 +2146,10 @@ fn a_side_b_read_names_the_new_file_in_compare_and_in_jobs() {
     // A restored pair whose side B does not open.
     let mut restored = Compare::restored(imported_reference_pair().saved());
     let [_, b] = requests(&restored.read_saved());
-    restored.event(
+    restored.reply(
         b,
         Event::CompareFailed {
+            file: None,
             code: AnalysisFailure::Io,
             message: "Cannot open the file.".into(),
         },
@@ -2133,8 +2170,8 @@ fn a_codec_change_between_rounds_names_the_read() {
     let mut compare = imported_reference_pair();
     let saved = compare.saved();
     let [a, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
-    compare.event(a, facts(500, 5, "aa"));
-    let second = compare.event(b, facts(600, 5, "dd"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let second = compare.reply(b, facts(600, 5, "dd"));
     assert_eq!(
         confirm(&mut compare, &second, revised(facts(500, 5, "aa"))),
         [Effect::Stop]
@@ -2149,8 +2186,8 @@ fn a_codec_change_between_rounds_names_the_read() {
 
     compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "cc"));
-    let second = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "cc"));
+    let second = compare.reply(b, facts(600, 5, "bb"));
     confirm(&mut compare, &second, revised(facts(500, 5, "cc")));
     assert_eq!(
         compare.reference_draft().map(|(_, error)| error),
@@ -2169,7 +2206,7 @@ fn a_codec_change_between_rounds_names_the_read() {
     };
     let b = sent[0].0;
     assert_eq!(
-        compare.event(b, revised(layered(600, 6, "bb", &fixture_points()))),
+        compare.reply(b, revised(layered(600, 6, "bb", &fixture_points()))),
         [Effect::Stop]
     );
     assert_eq!(
@@ -2190,8 +2227,8 @@ fn compare_with_source_during_an_operating_point_read_says_why_it_ended() {
     let result = stream("clip.obu", Some(job(12, 700)));
     let mut compare = Compare::default();
     let [a, b] = requests(&compare.pair_encode(result.clone()));
-    compare.event(a, facts(9_000, 12, "aa"));
-    compare.event(b, layered(700, 12, "bb", &points));
+    compare.reply(a, facts(9_000, 12, "aa"));
+    compare.reply(b, layered(700, 12, "bb", &points));
     let accepted = ready(&compare).clone();
     assert_eq!(compare.select(Side::B, points[1]).len(), 1);
     assert_eq!(compare.kind(), Some(OperationKind::OperatingPoint(Side::B)));
@@ -2219,8 +2256,8 @@ fn compare_with_source_during_an_import_stops_it_and_checks_the_accepted_pair() 
     let result = stream("clip.ivf", Some(job(5, 700)));
     let mut compare = Compare::default();
     let [a, b] = requests(&compare.pair_encode(result.clone()));
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     compare.set_basis(AlignmentBasis::AssumedOffset { offset: -1 });
     let accepted = ready(&compare).clone();
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
@@ -2237,10 +2274,10 @@ fn compare_with_source_during_an_import_stops_it_and_checks_the_accepted_pair() 
         compare.reference_draft().map(|(_, error)| error),
         Some("Studio stopped the import of the reference reference.y4m to start another read.")
     );
-    assert_eq!(compare.event(stale, facts(500, 5, "cc")), []);
-    compare.event(sent[0].0, facts(9_000, 5, "aa"));
+    assert_eq!(compare.reply(stale, facts(500, 5, "cc")), []);
+    compare.reply(sent[0].0, facts(9_000, 5, "aa"));
     assert!(matches!(
-        compare.event(sent[1].0, facts(700, 5, "bb")).as_slice(),
+        compare.reply(sent[1].0, facts(700, 5, "bb")).as_slice(),
         [Effect::Stop, Effect::Verified { inputs, .. }] if inputs.len() == 2
     ));
     assert_eq!(ready(&compare), &accepted);
@@ -2260,8 +2297,8 @@ fn a_stopped_side_b_read_of_a_stream_pair_keeps_the_pair_and_the_setup() {
         let mut compare = Compare::default();
         compare.pick(Side::A, stream("left.ivf", None));
         let [a, b] = requests(&compare.pick(Side::B, stream("right.ivf", None)));
-        compare.event(a, facts(500, 5, "aa"));
-        compare.event(b, facts(700, 5, "bb"));
+        compare.reply(a, facts(500, 5, "aa"));
+        compare.reply(b, facts(700, 5, "bb"));
         let accepted = ready(&compare).clone();
         let saved = compare.saved();
         let draft = WirePath::Utf8("/media/reference.yuv".into());
@@ -2279,7 +2316,7 @@ fn a_stopped_side_b_read_of_a_stream_pair_keeps_the_pair_and_the_setup() {
                 .outcome()
                 .is_some_and(|outcome| outcome.contains("new.ivf"))
         );
-        assert_eq!(compare.event(a, facts(500, 5, "aa")), []);
+        assert_eq!(compare.reply(a, facts(500, 5, "aa")), []);
     }
 }
 
@@ -2291,8 +2328,8 @@ fn a_stopped_change_keeps_the_notice_of_the_accepted_pair() {
     let mut compare = Compare::default();
     compare.pick(Side::A, stream("one.obu", None));
     let [a, b] = requests(&compare.pick(Side::B, stream("two.obu", Some(job(5, 600)))));
-    compare.event(a, layered(500, 5, "aa", &points));
-    compare.event(b, layered(600, 4, "bb", &points));
+    compare.reply(a, layered(500, 5, "aa", &points));
+    compare.reply(b, layered(600, 4, "bb", &points));
     let notice = compare.notice().map(str::to_owned);
     assert!(
         notice
@@ -2353,8 +2390,8 @@ fn an_import_waits_for_the_read_of_a_new_pair() {
     assert_eq!(compare.import_reference(false, GrainPolicy::Skip, ""), []);
     assert_eq!(compare.kind(), Some(OperationKind::NewPair));
     assert_eq!(compare.reference_draft(), Some((&draft, "")));
-    compare.event(a, facts(500, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     let accepted = ready(&compare).clone();
     // After the read, the import starts. A failed import keeps the new pair.
     let [_, _] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
@@ -2373,8 +2410,8 @@ fn compare_with_source_over_an_import_names_the_import() {
         let mut compare = Compare::default();
         let result = stream("clip.ivf", Some(job(5, 700)));
         let [a, b] = requests(&compare.pair_encode(result.clone()));
-        compare.event(a, facts(9_000, 5, "aa"));
-        compare.event(b, facts(700, 5, "bb"));
+        compare.reply(a, facts(9_000, 5, "aa"));
+        compare.reply(b, facts(700, 5, "bb"));
         let _ = requests(&compare.pair_encode(result.clone()));
         compare.set_reference_draft(Some(WirePath::Utf8("/media/new.y4m".into())));
         let _ = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
@@ -2420,9 +2457,10 @@ fn a_side_a_pick_keeps_the_accepted_pair_until_the_new_pair_is_read() {
         let effects = match end {
             0 => compare.stop_by_user(),
             1 => compare.interrupted("It ended."),
-            _ => compare.event(
+            _ => compare.reply(
                 a,
                 Event::CompareFailed {
+                    file: None,
                     code: AnalysisFailure::Unsupported,
                     message: "Not an AV2 stream.".into(),
                 },
@@ -2443,10 +2481,10 @@ fn a_side_a_pick_keeps_the_accepted_pair_until_the_new_pair_is_read() {
 
     let [a, b] = requests(&compare.pick(Side::A, stream("new.obu", None)));
     assert_eq!(compare.outcome(), None);
-    compare.event(a, facts(800, 12, "cc"));
+    compare.reply(a, facts(800, 12, "cc"));
     assert_eq!(ready(&compare), &before, "side B is not read yet");
     assert_eq!(
-        read_end(&compare.event(b, facts(600, 12, "bb"))),
+        read_end(&compare.reply(b, facts(600, 12, "bb"))),
         (names(&["new.obu", "two.obu"]), names(&[]))
     );
     let session = ready(&compare);
@@ -2463,8 +2501,8 @@ fn a_side_a_pick_refuses_a_changed_side_b_that_the_user_did_not_pick() {
     let before = ready(&compare).clone();
     let saved = compare.saved();
     let [a, b] = requests(&compare.pick(Side::A, stream("new.obu", None)));
-    compare.event(a, facts(800, 12, "cc"));
-    let effects = compare.event(b, facts(600, 12, "zz"));
+    compare.reply(a, facts(800, 12, "cc"));
+    let effects = compare.reply(b, facts(600, 12, "zz"));
     assert_eq!(read_end(&effects), (names(&[]), names(&["two.obu"])));
     assert_eq!(ready(&compare), &before);
     assert_eq!(compare.saved(), saved);
@@ -2479,8 +2517,8 @@ fn a_side_a_pick_refuses_a_changed_side_b_that_the_user_did_not_pick() {
 fn encode_pair() -> Compare {
     let mut compare = Compare::default();
     let [a, b] = requests(&compare.pair_encode(stream("clip.ivf", Some(job(5, 700)))));
-    compare.event(a, facts(9_000, 5, "aa"));
-    compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    compare.reply(b, facts(700, 5, "bb"));
     compare
 }
 
@@ -2493,8 +2531,8 @@ fn a_restore_keeps_a_waiting_side_b_pick() {
     assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
     let [a, b] = requests(&compare.read_saved());
     assert_eq!(compare.kind(), Some(OperationKind::Restore));
-    compare.event(a, facts(9_000, 5, "aa"));
-    let effects = compare.event(b, facts(700, 5, "bb"));
+    compare.reply(a, facts(9_000, 5, "aa"));
+    let effects = compare.reply(b, facts(700, 5, "bb"));
     assert_eq!(
         read_end(&effects),
         (names(&["clip.y4m", "clip.ivf"]), names(&[]))
@@ -2543,9 +2581,9 @@ fn a_side_b_pick_on_an_encode_pair_keeps_it_until_a_new_pair_is_read() {
     assert_eq!(compare.pending_b(), Some(&stream("new-b.obu", None)));
 
     let [a, b] = requests(&compare.pick(Side::A, stream("new-a.obu", None)));
-    compare.event(a, facts(800, 5, "cc"));
+    compare.reply(a, facts(800, 5, "cc"));
     assert_eq!(
-        read_end(&compare.event(b, facts(900, 5, "dd"))),
+        read_end(&compare.reply(b, facts(900, 5, "dd"))),
         (names(&["new-a.obu", "new-b.obu"]), names(&[]))
     );
     assert_eq!(
@@ -2583,8 +2621,8 @@ fn an_import_after_a_side_b_pick_on_an_encode_pair_reads_the_picked_file() {
     assert!(compare.reference_draft().is_some());
 
     let [a, b] = requests(&compare.import_reference(false, GrainPolicy::Skip, ""));
-    compare.event(a, facts(500, 5, "cc"));
-    let confirmation = compare.event(b, facts(900, 5, "dd"));
+    compare.reply(a, facts(500, 5, "cc"));
+    let confirmation = compare.reply(b, facts(900, 5, "dd"));
     assert_eq!(
         read_end(&confirm(&mut compare, &confirmation, facts(500, 5, "cc"))),
         (names(&["reference.y4m", "new-b.obu"]), names(&[]))
@@ -2637,8 +2675,8 @@ fn an_assumed_offset_stays_only_for_the_same_reference_digest_and_layout() {
     let mut compare = offset_pair();
     compare.set_reference_draft(Some(WirePath::Utf8("/media/reference.y4m".into())));
     let [a, b] = requests(&compare.import_reference(true, GrainPolicy::Skip, layout));
-    compare.event(a, facts(500, 5, "aa"));
-    let second = compare.event(b, facts(600, 5, "bb"));
+    compare.reply(a, facts(500, 5, "aa"));
+    let second = compare.reply(b, facts(600, 5, "bb"));
     confirm(&mut compare, &second, facts(500, 5, "aa"));
     assert!(dropped(&compare));
 
@@ -2646,8 +2684,8 @@ fn an_assumed_offset_stays_only_for_the_same_reference_digest_and_layout() {
     for (sha, changed) in [("aa", false), ("cc", true)] {
         let mut restored = Compare::restored(offset_pair().saved());
         let [a, b] = requests(&restored.read_saved());
-        restored.event(a, facts(500, 5, sha));
-        restored.event(b, facts(600, 5, "bb"));
+        restored.reply(a, facts(500, 5, sha));
+        restored.reply(b, facts(600, 5, "bb"));
         assert_eq!(dropped(&restored), changed);
         assert_eq!(
             restored

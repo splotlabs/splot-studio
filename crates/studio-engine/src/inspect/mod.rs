@@ -62,9 +62,9 @@ use studio_domain::validation::{VALIDATION_SCHEMA, ValidationEvidence, Validatio
 
 use self::document::{Document, OpeningDocument, Refusal};
 use crate::job::{JOB_STACK_BYTES, Stop};
-use crate::output;
 use crate::worker::{SessionError, request_id_of};
 use crate::{build_identity, capabilities};
+use crate::{output, source};
 
 /// Documents open at once; another open is refused until one is closed.
 pub const MAX_DOCUMENTS: usize = 4;
@@ -639,13 +639,17 @@ impl<W: Write> Shared<W> {
     }
 }
 
-fn failed(document: u64, refusal: Refusal) -> Event {
+/// The failure of a request on `document`. `file` is the canonical path
+/// of the file that an open read, as [`source::resolve`] gives it, and
+/// `None` for every other request.
+fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     match refusal.found {
         Some(found) => Event::AnalysisChanged { document, found },
         None => Event::AnalysisFailed {
             document,
             code: refusal.code,
             message: refusal.message,
+            file,
         },
     }
 }
@@ -1016,6 +1020,7 @@ fn queue_open<W: Write>(
             failed(
                 document,
                 Refusal::new(AnalysisFailure::InvalidRequest, message),
+                None,
             ),
         );
         return;
@@ -1058,6 +1063,7 @@ fn queue_evidence<W: Write>(
                     AnalysisFailure::InvalidRequest,
                     "This request ID is already pending.",
                 ),
+                None,
             ),
         );
     } else if requests
@@ -1079,6 +1085,7 @@ fn busy<W: Write>(shared: &Shared<W>, id: u64, document: u64) {
         failed(
             document,
             Refusal::new(AnalysisFailure::LimitReached, message),
+            None,
         ),
     );
 }
@@ -1091,6 +1098,8 @@ struct Scan {
     request: u64,
     document: u64,
     reported: Instant,
+    /// The canonical path of the file that the open reads.
+    file: Option<WirePath>,
 }
 
 fn work<'scope, W: Write + Send>(
@@ -1236,7 +1245,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                     );
                     Event::AnalysisClosed { document }
                 } else {
-                    failed(document, unknown_document(document))
+                    failed(document, unknown_document(document), None)
                 }
             }
             Request::Inspect(query) => {
@@ -1261,6 +1270,9 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
     ) {
         let shared = self.shared;
         let cancelled = move || shared.cancelled(Pending::Open(document));
+        let mut source = source.clone();
+        let file = source::resolve(&mut source);
+        let source = &source;
         let opened = if cancelled() {
             Err(cancelled_open())
         } else if self.documents.len() >= MAX_DOCUMENTS {
@@ -1272,21 +1284,32 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         };
         let answer = match opened {
             Ok(doc) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
                 self.documents.push((document, doc));
                 if summary.outcome == ScanOutcome::Scanning {
-                    self.shared
-                        .send(id, Event::AnalysisOpenProgress { document, summary });
+                    self.shared.send(
+                        id,
+                        Event::AnalysisOpenProgress {
+                            document,
+                            summary,
+                            file: file.clone(),
+                        },
+                    );
                     self.scans.push_back(Scan {
                         request: id,
                         document,
                         reported: Instant::now(),
+                        file,
                     });
                     return;
                 }
-                Event::AnalysisOpened { document, summary }
+                Event::AnalysisOpened {
+                    document,
+                    summary,
+                    file,
+                }
             }
-            Err(error) => failed(document, error),
+            Err(error) => failed(document, error, file),
         };
         settle_open(self.shared, id, document, answer);
     }
@@ -1295,12 +1318,13 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let Scan {
             request, document, ..
         } = scan;
+        let file = scan.file.clone();
         let Some(at) = self.document_index(document) else {
             settle_open(
                 self.shared,
                 request,
                 document,
-                failed(document, unknown_document(document)),
+                failed(document, unknown_document(document), file),
             );
             return;
         };
@@ -1308,12 +1332,16 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let doc = &mut self.documents[at].1;
         match doc.advance() {
             Ok(true) => {
-                let summary = doc.summary().clone();
+                let summary = Box::new(doc.summary().clone());
                 settle_open(
                     shared,
                     request,
                     document,
-                    Event::AnalysisOpened { document, summary },
+                    Event::AnalysisOpened {
+                        document,
+                        summary,
+                        file,
+                    },
                 );
             }
             Ok(false) => {
@@ -1322,7 +1350,8 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                         request,
                         Event::AnalysisOpenProgress {
                             document,
-                            summary: doc.summary().clone(),
+                            summary: Box::new(doc.summary().clone()),
+                            file,
                         },
                     );
                     scan.reported = Instant::now();
@@ -1331,7 +1360,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             }
             Err(error) => {
                 self.remove_document(at, document, &error);
-                settle_open(shared, request, document, failed(document, error));
+                settle_open(shared, request, document, failed(document, error, file));
             }
         }
     }
@@ -1421,7 +1450,7 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         {
             self.remove_document(at, document, &error);
         }
-        failed(document, error)
+        failed(document, error, None)
     }
 
     fn remove_document(&mut self, at: usize, document: u64, reason: &Refusal) {
@@ -1621,7 +1650,7 @@ fn abandon_scan<W: Write>(
             shared,
             scan.request,
             document,
-            failed(document, Refusal::new(code, message)),
+            failed(document, Refusal::new(code, message), scan.file),
         );
     }
 }

@@ -109,7 +109,10 @@ fn encode(
         Ok(facts) => facts,
         Err(stop) => {
             let end = match stop {
-                job::Stop::Failed(failure) => Event::Failed { failure },
+                job::Stop::Failed(failure) => Event::Failed {
+                    failure,
+                    file: None,
+                },
                 job::Stop::Cancelled => Event::Cancelled,
             };
             line(&end, started);
@@ -267,7 +270,7 @@ fn line(event: &Event, started: Instant) {
             text
         }
         Event::Cancelled => format!("{at:8.3}s cancelled"),
-        Event::Failed { failure } => {
+        Event::Failed { failure, .. } => {
             format!("{at:8.3}s failed {:?}: {}", failure.code, failure.message)
         }
         other => format!("{at:8.3}s {other:?}"),

@@ -78,16 +78,6 @@ impl Pair {
     }
 }
 
-/// Names the side in a failure, so one answer tells which file it is about.
-fn of_side<T>(side: Side, outcome: Outcome<T>) -> Outcome<T> {
-    outcome.map_err(|stopped| match stopped {
-        Stopped::Unavailable(code, message) => {
-            Stopped::Unavailable(code, format!("Side {side}: {message}"))
-        }
-        Stopped::Superseded => Stopped::Superseded,
-    })
-}
-
 fn unreadable(side: Side, message: &str) -> Stopped {
     Stopped::unavailable(
         PictureFailure::Unreadable,
@@ -216,6 +206,20 @@ fn open_side<'a>(
 }
 
 impl Previews {
+    /// Names the side in a failure, so one answer tells which file it is
+    /// about. A change also names the file of `side` in the answer.
+    fn of_side<T>(&mut self, side: Side, outcome: Outcome<T>) -> Outcome<T> {
+        outcome.map_err(|stopped| match stopped {
+            Stopped::Unavailable(code, message) => {
+                if code == PictureFailure::SourceChanged {
+                    self.changed_side = Some(side);
+                }
+                Stopped::Unavailable(code, format!("Side {side}: {message}"))
+            }
+            Stopped::Superseded => Stopped::Superseded,
+        })
+    }
+
     /// The single end of a comparison request. A request that a newer one
     /// replaced during a read passes with no answer; the next request checks
     /// its files again. Then a change of a file this request opened wins over
@@ -256,7 +260,8 @@ impl Previews {
                 Target::Result(result) => result.check_row(),
                 target => target.check(),
             };
-            match of_side(side, checked) {
+            let result = matches!(entry.target, Target::Result(_));
+            match self.of_side(side, checked) {
                 Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
                     return Err(changed);
                 }
@@ -264,7 +269,7 @@ impl Previews {
                 // An output and a document do not. A document refuses an
                 // unreadable file in each read too: a refused check can come
                 // from the status of its handle, so the bytes are not proven.
-                Err(stopped) if matches!(entry.target, Target::Result(_)) => {
+                Err(stopped) if result => {
                     unverified.get_or_insert(stopped);
                 }
                 _ => {}
@@ -335,7 +340,8 @@ impl Previews {
     ) -> Outcome<()> {
         for (side, output) in SIDES.into_iter().zip(sides) {
             if let Some(output) = output {
-                of_side(side, self.hold(context, side, output, grain, opened))?;
+                let held = self.hold(context, side, output, grain, opened);
+                self.of_side(side, held)?;
             }
         }
         Ok(())
@@ -440,10 +446,8 @@ impl Previews {
                 }
                 for (side, output) in SIDES.into_iter().zip(sides) {
                     let Some(output) = output else { continue };
-                    match of_side(
-                        side,
-                        self.side_picture(context, side, output, display, opened),
-                    ) {
+                    let picture = self.side_picture(context, side, output, display, opened);
+                    match self.of_side(side, picture) {
                         Ok((picture, bytes)) => {
                             pixels.extend_from_slice(&bytes);
                             let picture = Some(Box::new(picture));

@@ -351,7 +351,7 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
             {
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end } if measured <= rows.len() as u64 => {
+            Event::CompareMeasured { measured, end, .. } if measured <= rows.len() as u64 => {
                 rows.truncate(usize::try_from(measured).map_err(|_| MetricDiagnostic::Worker)?);
                 let measurement = Measurement::from_rows(request, &rows, end)
                     .map_err(|_| MetricDiagnostic::Worker)?;

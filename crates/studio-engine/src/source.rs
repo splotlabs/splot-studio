@@ -21,7 +21,7 @@ use splot_encode::y4m::{Y4mColorRange, Y4mError, Y4mHeader, Y4mReader};
 use splot_encode::{ChromaSamplePosition, ContentDescription, MAX_FRAME_DIMENSION, PixelFormat};
 use studio_domain::job::{
     ChromaLayout, ChromaSiting, Disclosure, FailureCode, Omissions, Rational, SourceColor,
-    SourceFacts, SourceFingerprint, SourceReader, VideoTrack,
+    SourceFacts, SourceFingerprint, SourceReader, VideoTrack, WirePath,
 };
 use studio_domain::preview::ColorMatrix;
 
@@ -165,6 +165,16 @@ struct Decoding {
     /// which reads whatever the decoder delivers.
     expected: Option<u64>,
     read: u64,
+}
+
+/// Rewrites `path` to the canonical path of the file that it names now,
+/// and returns that path. The app keys its evidence by this path, so read
+/// the rewritten path: a later resolve can name another file. A path that
+/// names no file stays unchanged, and its read fails as before.
+pub(crate) fn resolve(path: &mut WirePath) -> Option<WirePath> {
+    let file = std::fs::canonicalize(path.to_path_buf().ok()?).ok()?;
+    *path = WirePath::from_path(&file);
+    Some(path.clone())
 }
 
 /// Opens `path` read-only, routes it, and checks it against the input
@@ -333,6 +343,7 @@ fn open_file(
     let facts = SourceFacts {
         reader: SourceReader::Y4m,
         fingerprint,
+        file: None,
         video_stream: 0,
         video_tracks: vec![VideoTrack {
             stream: 0,

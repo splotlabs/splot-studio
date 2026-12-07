@@ -93,6 +93,7 @@ impl Rows {
                 generation,
                 code,
                 message,
+                ..
             } => {
                 assert_eq!(generation, self.generation);
                 assert!(pixels.is_none());
@@ -133,6 +134,7 @@ impl Rows {
                 generation,
                 code,
                 message,
+                ..
             } => {
                 assert_eq!(generation, self.generation);
                 Ok(Err((code, message)))

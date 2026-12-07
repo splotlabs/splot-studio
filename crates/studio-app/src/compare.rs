@@ -25,7 +25,7 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
     ExternalReference, InputIdentity, PairingRefusal, Position, Reference, ReferenceFormat, Side,
-    SideFacts, StreamInput,
+    SideFacts, SideFiles, StreamInput,
 };
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
@@ -137,15 +137,28 @@ pub(crate) enum Effect {
     Read(Vec<(u64, DescribeInput)>),
     /// Let the inspect process go.
     Stop,
-    /// The read verified the files of these inputs. `since` is the tick of
-    /// the record of changed files at its first read, as
-    /// [`Compare::read_started`] gave it.
+    /// The read verified the files of these inputs, at these canonical
+    /// paths. `since` is the tick of the record of changed files at its
+    /// first read, as [`Compare::read_started`] gave it.
     Verified {
-        inputs: Vec<InputIdentity>,
+        inputs: Vec<(InputIdentity, Option<WirePath>)>,
         since: u64,
     },
-    /// The engine found that these files are not the files that Studio read.
-    Changed(Vec<WirePath>),
+    /// The engine found that these files are not the files that Studio
+    /// read. `since` is as for [`Effect::Verified`].
+    Changed { files: Vec<Found>, since: u64 },
+}
+
+/// A file that a read found is not the file that Studio read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Found {
+    /// The path that Studio asked for.
+    pub(crate) asked: WirePath,
+    /// The canonical path of the file that the read opened.
+    pub(crate) file: Option<WirePath>,
+    /// The canonical path of the file of the accepted pair, or of the
+    /// first read of the side.
+    pub(crate) expected: Option<WirePath>,
 }
 
 /// Why a running read ends without its result.
@@ -279,6 +292,14 @@ impl Compare {
     /// The accepted pair: the pair that a running read keeps until it succeeds.
     const fn accepted(&self) -> Option<&Pair> {
         self.pair.as_ref()
+    }
+
+    /// The canonical paths of the files of the accepted pair.
+    fn accepted_files(&self) -> SideFiles {
+        match self.accepted() {
+            Some(Pair::Ready(session)) => session.files(),
+            _ => SideFiles::default(),
+        }
     }
 
     /// The running read, if any.
@@ -823,6 +844,7 @@ impl Compare {
     /// One answer from the inspect process. An answer to a request of an
     /// older read or round changes nothing.
     pub(crate) fn event(&mut self, request: u64, event: Event) -> Vec<Effect> {
+        let accepted_files = self.accepted_files();
         let Some(operation) = &mut self.running else {
             return Vec::new();
         };
@@ -831,6 +853,8 @@ impl Compare {
             return Vec::new();
         };
         let side = [Side::A, Side::B][at];
+        let since = operation.since;
+        let expected = accepted_files[at].clone();
         match event {
             Event::CompareDescribed {
                 codec_revision,
@@ -846,8 +870,16 @@ impl Compare {
                         picked_b,
                     )
                 {
+                    let file = facts.file.clone();
                     let mut effects = self.refuse(reason);
-                    effects.extend(changed.map(|path| Effect::Changed(vec![path])));
+                    effects.extend(changed.map(|asked| Effect::Changed {
+                        files: vec![Found {
+                            asked,
+                            file,
+                            expected,
+                        }],
+                        since,
+                    }));
                     return effects;
                 }
                 let round = operation.rounds.current_mut();
@@ -861,14 +893,25 @@ impl Compare {
                 self.dirty = true;
                 Vec::new()
             }
-            Event::CompareFailed { code, message } => {
+            Event::CompareFailed {
+                code,
+                message,
+                file,
+            } => {
                 let source =
                     matches!(operation.setup.a, Reference::EncodeSource) && side == Side::A;
                 let source_changed = code == AnalysisFailure::SourceChanged;
                 let changed = source_changed
                     .then(|| operation.setup.describe(side).ok())
                     .flatten()
-                    .map(|input| Effect::Changed(vec![input.path().clone()]));
+                    .map(|input| Effect::Changed {
+                        files: vec![Found {
+                            asked: input.path().clone(),
+                            file,
+                            expected,
+                        }],
+                        since,
+                    });
                 let mut effects = self.fail(&if source && source_changed {
                     PairingRefusal::SourceChanged.to_string()
                 } else {
@@ -921,11 +964,17 @@ impl Compare {
             // cannot make an atomic snapshot of two paths.
             let before = first.facts[0].clone().or_else(|| self.retained(Side::A));
             if confirm.facts[0] != before {
-                let changed = operation
-                    .setup
-                    .describe(Side::A)
-                    .ok()
-                    .map(|input| Effect::Changed(vec![input.path().clone()]));
+                let changed = operation.setup.describe(Side::A).ok().map(|input| {
+                    // A second read of another file is no change of the first.
+                    Effect::Changed {
+                        files: vec![Found {
+                            asked: input.path().clone(),
+                            file: confirm.facts[0].as_ref().and_then(|now| now.file.clone()),
+                            expected: before.and_then(|then| then.file),
+                        }],
+                        since: operation.since,
+                    }
+                });
                 let mut effects = self.refuse(running.file_changed());
                 effects.extend(changed);
                 return effects;
@@ -1038,12 +1087,16 @@ impl Compare {
         // stays: the record clears only reports before its first read.
         let reads = Operation::first_reads(operation.kind);
         let read_a = reads[0] || operation.running().confirms();
+        let [file_a, file_b] = session.files();
         let inputs = identity.as_ref().map_or_else(Vec::new, |identity| {
-            [(read_a, &identity.a), (reads[1], &identity.b)]
-                .into_iter()
-                .filter(|(read, _)| *read)
-                .map(|(_, input)| input.clone())
-                .collect()
+            [
+                (read_a, &identity.a, file_a),
+                (reads[1], &identity.b, file_b),
+            ]
+            .into_iter()
+            .filter(|(read, ..)| *read)
+            .map(|(_, input, file)| (input.clone(), file))
+            .collect()
         });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
@@ -1083,9 +1136,10 @@ impl Compare {
             .collect();
         self.dirty = true;
         if changed.is_empty() && round.codec_revision.as_ref() == Some(&session.codec_revision) {
-            let inputs = session
-                .identity()
-                .map_or_else(Vec::new, |identity| vec![identity.a, identity.b]);
+            let [file_a, file_b] = session.files();
+            let inputs = session.identity().map_or_else(Vec::new, |identity| {
+                vec![(identity.a, file_a), (identity.b, file_b)]
+            });
             self.pair = Some(Pair::Ready(session));
             self.notice = Some("Studio read both files again. They did not change.".into());
             self.notice_is_check = true;
@@ -1106,10 +1160,18 @@ impl Compare {
                 sides.join(" and ")
             )
         };
-        let files: Vec<WirePath> = changed
+        // A second read of another file is no change of the first.
+        let files: Vec<Found> = changed
             .iter()
-            .filter_map(|side| session.setup.describe(*side).ok())
-            .map(|input| input.path().clone())
+            .filter_map(|side| {
+                let input = session.setup.describe(*side).ok()?;
+                let at = usize::from(*side == Side::B);
+                Some(Found {
+                    asked: input.path().clone(),
+                    file: round.facts[at].as_ref().and_then(|now| now.file.clone()),
+                    expected: session.facts(*side).file.clone(),
+                })
+            })
             .collect();
         self.notice = None;
         self.notice_is_check = false;
@@ -1123,7 +1185,13 @@ impl Compare {
         if files.is_empty() {
             vec![Effect::Stop]
         } else {
-            vec![Effect::Stop, Effect::Changed(files)]
+            vec![
+                Effect::Stop,
+                Effect::Changed {
+                    files,
+                    since: operation.since,
+                },
+            ]
         }
     }
 

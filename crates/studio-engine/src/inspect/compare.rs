@@ -48,16 +48,26 @@ pub(super) fn describe(
     cancelled: &dyn Fn() -> bool,
     progress: &mut dyn FnMut(u64, u64),
 ) -> Event {
-    match read_facts(input, DecodeLimits::DEFAULT, cancelled, progress) {
+    let (input, file) = resolved(input);
+    match read_facts(&input, DecodeLimits::DEFAULT, cancelled, progress) {
         Ok(facts) => Event::CompareDescribed {
             codec_revision: env!("SPLOT_CODEC_REVISION").into(),
-            facts: Box::new(facts),
+            facts: Box::new(SideFacts { file, ..facts }),
         },
         Err(refusal) => Event::CompareFailed {
             code: refusal.code,
             message: refusal.message,
+            file,
         },
     }
+}
+
+/// A copy of `input` that reads the file its path names now, and the
+/// canonical path of that file. See [`source::resolve`].
+pub(super) fn resolved(input: &DescribeInput) -> (DescribeInput, Option<WirePath>) {
+    let mut input = input.clone();
+    let file = source::resolve(input.path_mut());
+    (input, file)
 }
 
 pub(super) fn read_facts(
@@ -186,6 +196,7 @@ fn source_facts(facts: &SourceFacts) -> SideFacts {
         domain: Some(source_domain(facts)),
         clock: Clock::constant(facts.frame_rate),
         operating_points: Vec::new(),
+        file: None,
     }
 }
 
@@ -275,6 +286,7 @@ fn describe_stream(
         domain: pass.domain.filter(|_| !pass.varies),
         clock: pass.clock.map_or(Clock::Absent, ClockBuilder::finish),
         operating_points: pass.operating_points,
+        file: None,
     })
 }
 
@@ -509,6 +521,114 @@ mod tests {
             refused.err().map(|error| error.code),
             Some(AnalysisFailure::SourceChanged)
         );
+        Ok(())
+    }
+
+    const Y4M: &[u8] = b"YUV4MPEG2 W2 H2 F24:1 Ip Cmono\nFRAME\n\x10\x10\x10\x10";
+
+    /// The answer of a describe of the source at `path`, which must still
+    /// be the file at `file`.
+    fn describe_at(path: &std::path::Path, file: &std::path::Path) -> std::io::Result<Event> {
+        let source = SourceRef {
+            path: WirePath::from_path(path),
+            fingerprint: SourceFingerprint::of(&std::fs::metadata(file)?),
+            video_stream: 0,
+        };
+        Ok(describe(
+            &DescribeInput::Source { source },
+            &|| false,
+            &mut |_, _| {},
+        ))
+    }
+
+    /// The canonical path that the facts of `event` name.
+    fn file_of(event: &Event) -> Option<WirePath> {
+        match event {
+            Event::CompareDescribed { facts, .. } => facts.file.clone(),
+            Event::CompareFailed { file, .. } => file.clone(),
+            _ => None,
+        }
+    }
+
+    /// #387: every spelling of one file names the canonical path of the
+    /// file: a link, a `..` part and, where the file system ignores letter
+    /// case, another case.
+    #[test]
+    fn every_spelling_of_one_file_names_one_file() -> TestResult {
+        let (directory, path) = fixture(Y4M)?;
+        let file = WirePath::from_path(&std::fs::canonicalize(&path)?);
+        let folder = directory.path().join("folder");
+        std::fs::create_dir(&folder)?;
+        let mut spellings = vec![path.clone(), folder.join("..").join("stream")];
+        #[cfg(unix)]
+        {
+            let link = directory.path().join("link");
+            std::os::unix::fs::symlink(&path, &link)?;
+            spellings.push(link);
+        }
+        // Only a probe of this file system says whether case is ignored.
+        let upper = directory.path().join("STREAM");
+        if std::fs::metadata(&upper).is_ok() {
+            spellings.push(upper);
+        }
+        for spelling in &spellings {
+            let described = describe_at(spelling, &path)?;
+            assert!(
+                matches!(described, Event::CompareDescribed { .. }),
+                "{spelling:?}: {described:?}"
+            );
+            assert_eq!(file_of(&described), Some(file.clone()), "{spelling:?}");
+        }
+        Ok(())
+    }
+
+    /// #387: a link that moves to another file between two reads names two
+    /// files. A refusal names the file that the read opened, and a path
+    /// that names no file names none.
+    #[cfg(unix)]
+    #[test]
+    fn a_moved_link_names_the_file_that_each_read_opened() -> TestResult {
+        let (directory, first) = fixture(Y4M)?;
+        let second = directory.path().join("second");
+        std::fs::write(&second, Y4M)?;
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&first, &link)?;
+        let before = file_of(&describe_at(&link, &first)?);
+        std::fs::remove_file(&link)?;
+        std::os::unix::fs::symlink(&second, &link)?;
+        let after = file_of(&describe_at(&link, &second)?);
+        assert_eq!(
+            before,
+            Some(WirePath::from_path(&std::fs::canonicalize(&first)?))
+        );
+        assert_eq!(
+            after,
+            Some(WirePath::from_path(&std::fs::canonicalize(&second)?))
+        );
+        assert_ne!(before, after);
+
+        // The read expected the first file: the second file is refused, and
+        // the refusal names it.
+        let refused = describe_at(&link, &first)?;
+        assert!(
+            matches!(
+                refused,
+                Event::CompareFailed {
+                    code: AnalysisFailure::SourceChanged,
+                    ..
+                }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(file_of(&refused), after);
+
+        std::fs::remove_file(&second)?;
+        let missing = describe_at(&link, &first)?;
+        assert!(
+            matches!(missing, Event::CompareFailed { .. }),
+            "{missing:?}"
+        );
+        assert_eq!(file_of(&missing), None);
         Ok(())
     }
 

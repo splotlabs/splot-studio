@@ -253,7 +253,21 @@ impl DescribeInput {
             Self::Stream { path, .. } => path,
         }
     }
+
+    /// The local file this input names, to change.
+    pub const fn path_mut(&mut self) -> &mut WirePath {
+        match self {
+            Self::Source { source } => &mut source.path,
+            Self::Reference { reference } => &mut reference.path,
+            Self::Stream { path, .. } => path,
+        }
+    }
 }
+
+/// The canonical paths of the files of side A and side B that one read
+/// opened, as [`SideFacts::file`]. `None` for a side that the read did not
+/// resolve.
+pub type SideFiles = [Option<WirePath>; 2];
 
 impl ComparisonSetup {
     /// A setup with the default alignment policy for its inputs: provenance
@@ -377,6 +391,12 @@ pub struct SideFacts {
     /// Used only during measurement preflight.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub y4m_header_proof: Option<[u8; 32]>,
+    /// The canonical path of the file that the engine read. The engine
+    /// resolves the path first and reads the file at the resolved path, so
+    /// every other fact here is about this file. `None` when the engine did
+    /// not resolve the path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<WirePath>,
     /// The file as it was read.
     pub fingerprint: SourceFingerprint,
     /// SHA-256 of the whole file, when the engine hashed it.
@@ -646,6 +666,14 @@ impl ComparisonSession {
             (Side::A, Reference::EncodeSource, Some(encode)) => encode.frames,
             _ => self.facts(side).outputs.unwrap_or(0),
         }
+    }
+
+    /// The canonical paths of the files that the engine read for side A
+    /// and side B. The record of changed files keys the evidence of this
+    /// session by them.
+    #[must_use]
+    pub fn files(&self) -> SideFiles {
+        [self.a.file.clone(), self.b.file.clone()]
     }
 
     /// The key of all evidence computed for this session. `None` only for a

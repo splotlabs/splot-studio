@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use studio_domain::analysis::AnalysisFailure;
+use studio_domain::compare::metrics::MetricRequest;
 use studio_domain::compare::scan::{
     Mismatch, SCAN_SCHEMA, ScanEnd, ScanOutcome, ScanRequest, ScanResult,
 };
@@ -16,7 +17,7 @@ use studio_domain::preview::{SamplePlane, SamplePoint};
 use studio_domain::protocol::Event;
 
 use super::super::{PROGRESS_INTERVAL, Pending, Shared, compare::read_facts};
-use super::{Refusal, changed, read_pairs};
+use super::{Refusal, changed, read_pairs, resolved};
 use crate::picture::Frame;
 use crate::stream::document_limits;
 
@@ -24,8 +25,10 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
     let operation = Pending::CompareScan(id);
     let stop = shared.ledger().flag(operation).cloned().unwrap_or_default();
     let cancelled = || shared.stopped() || stop.load(Ordering::Relaxed);
+    let (read, files) = resolved(&request.metrics);
     let result = scan(
         request,
+        &read,
         &cancelled,
         &stop,
         &mut |scanned_pairs, scanned_samples| {
@@ -51,12 +54,15 @@ pub(super) fn work<W: Write>(shared: &Shared<W>, id: u64, request: &ScanRequest)
     };
     ledger.settle(operation);
     if !shared.stopped() {
-        shared.send(id, Event::CompareScanned { end });
+        shared.send(id, Event::CompareScanned { end, files });
     }
 }
 
+/// Scans `request`. `read` is the measurement of `request` with the paths
+/// resolved, as [`resolved`] gives it: read the files through it only.
 fn scan(
     request: &ScanRequest,
+    read: &MetricRequest,
     cancelled: &dyn Fn() -> bool,
     stop: &AtomicBool,
     progress: &mut dyn FnMut(u64, u64),
@@ -82,7 +88,7 @@ fn scan(
     // the caller could still omit outputs or select the wrong pairs.
     let mut verifying = |_, _| progress(0, 0);
     let a = read_facts(
-        &identity.a.input,
+        &read.identity.a.input,
         document_limits(),
         cancelled,
         &mut verifying,
@@ -96,11 +102,11 @@ fn scan(
             studio_domain::compare::metrics::MetricRefusal::UnverifiedSource,
         ));
     }
-    let b = if identity.b.input == identity.a.input {
+    let b = if read.identity.b.input == read.identity.a.input {
         a.clone()
     } else {
         read_facts(
-            &identity.b.input,
+            &read.identity.b.input,
             document_limits(),
             cancelled,
             &mut verifying,
@@ -125,7 +131,7 @@ fn scan(
     let mut reported = Instant::now();
     // A cancelled scan never publishes evidence. It can stop hashing too.
     read_pairs(
-        metrics,
+        read,
         session.a.y4m_header_proof,
         cancelled,
         cancelled,
@@ -225,6 +231,7 @@ mod tests {
         // The entry check sees false. The next check sees the cancellation.
         let result = scan(
             &request,
+            &request.metrics,
             &|| stop.swap(true, Ordering::Relaxed),
             &stop,
             &mut |_, _| {},

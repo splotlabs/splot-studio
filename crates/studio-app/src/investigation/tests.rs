@@ -1129,6 +1129,7 @@ fn moved(document: u64, path: &Path) -> studio_domain::protocol::Event {
     use studio_domain::protocol::Event;
     if path.ends_with("gone.ivf") {
         Event::AnalysisFailed {
+            file: None,
             document,
             code: studio_domain::analysis::AnalysisFailure::Missing,
             message: "nothing is at the path".into(),

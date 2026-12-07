@@ -289,6 +289,7 @@ mod tests {
         Probed {
             facts: SourceFacts {
                 reader: SourceReader::Ffmpeg,
+                file: None,
                 fingerprint: SourceFingerprint {
                     len: 0,
                     modified: None,

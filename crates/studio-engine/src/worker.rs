@@ -330,10 +330,15 @@ struct Resolution {
     count: u32,
 }
 
+/// Probes the file that `source` names now. The facts name that file.
 fn probe(source: &studio_domain::job::WirePath, video_stream: Option<u32>) -> Event {
+    let mut source = source.clone();
+    let file = source::resolve(&mut source);
     match source.to_path_buf() {
         Ok(path) => match source::probe(&path, video_stream) {
-            Ok(facts) => Event::Probed { facts },
+            Ok(facts) => Event::Probed {
+                facts: Box::new(SourceFacts { file, ..facts }),
+            },
             Err(stop) => failed(stop),
         },
         Err(e) => failed(Stop::failed(FailureCode::InvalidSource, e.to_string())),
@@ -495,6 +500,8 @@ fn start_live<'scope>(
                 generation: 0,
                 code,
                 message,
+                file: None,
+                side: None,
             },
         );
     };
@@ -541,13 +548,17 @@ fn refusal(code: ErrorCode, message: impl Into<String>) -> Event {
 
 fn failed(stop: Stop) -> Event {
     match stop {
-        Stop::Failed(failure) => Event::Failed { failure },
+        Stop::Failed(failure) => Event::Failed {
+            failure,
+            file: None,
+        },
         // Probes and thread starts are not cancellable.
         Stop::Cancelled => Event::Failed {
             failure: Failure {
                 code: FailureCode::Encoder,
                 message: "cancelled".to_owned(),
             },
+            file: None,
         },
     }
 }
@@ -719,6 +730,8 @@ impl Outbox {
                     generation: request.generation,
                     code: PictureFailure::InvalidRequest,
                     message,
+                    file: None,
+                    side: None,
                 },
             );
             return;
@@ -1307,6 +1320,7 @@ mod tests {
                     code: FailureCode::Encoder,
                     message: "late".into(),
                 },
+                file: None,
             },
         );
         let bodies: Vec<Event> = outbox.lock().queue.drain(..).map(|e| e.body).collect();

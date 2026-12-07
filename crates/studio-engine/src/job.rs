@@ -141,13 +141,15 @@ impl Control for AtomicBool {
 /// [`Event::Cancelled`] or [`Event::Failed`]. Every other event goes to
 /// `report` as it happens.
 pub fn run(job: &JobSpec, control: &dyn Control, report: &mut (dyn FnMut(Event) + Send)) -> Event {
-    let end = execute(job, control, report);
+    let mut source = job.source.clone();
+    let file = source::resolve(&mut source);
+    let end = execute(job, &source, control, report);
     // `execute` has dropped or published the temporary file by now.
     control.release_temp();
     match end {
         Ok(report) => Event::Completed { report },
         Err(Stop::Cancelled) => Event::Cancelled,
-        Err(Stop::Failed(failure)) => Event::Failed { failure },
+        Err(Stop::Failed(failure)) => Event::Failed { failure, file },
     }
 }
 
@@ -164,14 +166,15 @@ pub fn spawn<T: Send + 'static>(
         .spawn(body)
 }
 
+/// Runs `job` on the file at `source`: the source path of `job`, resolved.
 fn execute(
     job: &JobSpec,
+    source: &WirePath,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
 ) -> Result<JobReport, Stop> {
     validate_policy_request(job)?;
-    let source_path = job
-        .source
+    let source_path = source
         .to_path_buf()
         .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
     let destination = job
@@ -952,7 +955,7 @@ mod tests {
             spec.settings.values.insert(key.into(), value);
             let end = run(&spec, &AtomicBool::new(false), &mut |_| {});
             assert!(
-                matches!(&end, Event::Failed { failure } if failure.code == code
+                matches!(&end, Event::Failed { failure, .. } if failure.code == code
                     && failure.message.starts_with(message)),
                 "{key}: {end:?}"
             );
@@ -990,7 +993,7 @@ mod tests {
             assert!(
                 matches!(
                     &end,
-                    Event::Failed { failure } if failure.code == FailureCode::InvalidSettings
+                    Event::Failed { failure, .. } if failure.code == FailureCode::InvalidSettings
                         && failure.message.starts_with(field)
                 ),
                 "{end:?}"

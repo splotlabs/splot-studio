@@ -28,7 +28,7 @@ use studio_domain::compare::metrics::{
     MetricEnd, MetricRange, MetricRefusal, MetricReportFormat, MetricRequest, MetricRow,
     SampleError, Scores, StructuralMetric, StructuralScores,
 };
-use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position};
+use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position, SideFiles};
 use studio_domain::job::WirePath;
 use studio_domain::protocol::{Command, Event};
 
@@ -125,6 +125,10 @@ pub struct Measurement {
     held: bool,
     /// The tick of the record of changed files when the measurement started.
     since: u64,
+    /// The canonical paths of the files of the comparison that it measures.
+    files: SideFiles,
+    /// The canonical paths of the files that the end of the engine read.
+    read: SideFiles,
 }
 
 impl Measurement {
@@ -132,6 +136,20 @@ impl Measurement {
     #[must_use]
     pub(crate) const fn since(&self) -> u64 {
         self.since
+    }
+
+    /// The canonical paths of the files of the comparison that it measures:
+    /// the key of its scores.
+    #[must_use]
+    pub(crate) const fn files(&self) -> &SideFiles {
+        &self.files
+    }
+
+    /// The canonical paths of the files that the engine read for the end:
+    /// the files that the end verified or found changed.
+    #[must_use]
+    pub(crate) const fn read(&self) -> &SideFiles {
+        &self.read
     }
 
     /// The engine process holds the rows. A report needs them.
@@ -495,6 +513,8 @@ impl Metrics {
             phase: Phase::Running,
             held: true,
             since,
+            files: session.files(),
+            read: SideFiles::default(),
         });
         Ok(vec![Effect::Start(
             id,
@@ -528,13 +548,15 @@ impl Metrics {
     /// one. `None` means that the comparison is not read. A measurement of
     /// a file that `files` records as changed does not apply: its ended
     /// form stays kept and comes back after a read verifies the file.
+    /// `read` are the canonical paths of the files of the comparison.
     pub(crate) fn sync(
         &mut self,
         identity: Option<&EvidenceIdentity>,
+        read: &SideFiles,
         files: &ChangedFiles,
     ) -> Vec<Effect> {
         let mut effects = Vec::new();
-        let changed = |since| identity.is_some_and(|identity| files.changed(identity, since));
+        let changed = |since| identity.is_some_and(|identity| files.changed(identity, read, since));
         let stale = self
             .measurement
             .as_ref()
@@ -787,7 +809,11 @@ impl Metrics {
                 self.dirty = true;
                 Vec::new()
             }
-            Event::CompareMeasured { measured, end } => {
+            Event::CompareMeasured {
+                measured,
+                end,
+                files,
+            } => {
                 let kept = usize::try_from(measured).unwrap_or(usize::MAX);
                 let complete = measured == measurement.request.coverage.pairs;
                 if kept > measurement.rows.len() || (end == MetricEnd::Complete && !complete) {
@@ -795,6 +821,7 @@ impl Metrics {
                 }
                 measurement.rows.truncate(kept);
                 measurement.phase = Phase::Ended(end);
+                measurement.read = files;
                 self.saved = SavedMetrics::of(measurement);
                 if self.selected.is_some_and(|at| at >= kept) {
                     self.selected = None;

@@ -27,8 +27,8 @@
 
 use studio_domain::compare::{
     ComparisonSession, Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN,
-    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideRefusal,
-    StreamInput,
+    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideFiles,
+    SideRefusal, StreamInput,
 };
 use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::preview::{
@@ -37,7 +37,7 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::Command;
 
-use super::SavedComparison;
+use super::{Found, SavedComparison};
 use crate::changed_files::ChangedFiles;
 use crate::engine::PairPictures;
 use crate::preview::{
@@ -285,6 +285,8 @@ struct Sample {
 #[derive(Debug, Clone)]
 struct Plan {
     identity: EvidenceIdentity,
+    /// The canonical paths of the files of the identity.
+    files: SideFiles,
     /// The rows, or why there are none.
     mapping: Result<Mapping, String>,
     /// The targets of side A and side B, or why a side cannot be read.
@@ -338,6 +340,7 @@ impl Plan {
         };
         Some(Self {
             identity: session.identity()?,
+            files: session.files(),
             mapping: session.alignment().map_err(|refusal| refusal.to_string()),
             targets: a.and_then(|a| Ok([a, stream(Side::B, &session.setup.b, 2)?])),
             domains: [session.a.domain, session.b.domain],
@@ -429,7 +432,7 @@ pub struct Pictures {
     broken: Option<String>,
     /// The files of the request in which the engine found a changed file.
     /// The session gives the report to the record of changed files.
-    report: Option<Vec<WirePath>>,
+    report: Option<Vec<Found>>,
     dirty: bool,
 }
 
@@ -501,10 +504,11 @@ impl Pictures {
         self.plan.as_ref().is_some_and(|plan| plan.changed)
     }
 
-    /// The files of the request in which the engine found a changed file
-    /// since the last call. The engine does not say which file changed. A
-    /// request for one side names one file.
-    pub(crate) const fn take_change_report(&mut self) -> Option<Vec<WirePath>> {
+    /// The files that the engine found changed since the last call: the
+    /// file of the side that the engine names, or of the one side of the
+    /// request. Without them, every side of the request, with no canonical
+    /// path.
+    pub(crate) const fn take_change_report(&mut self) -> Option<Vec<Found>> {
         self.report.take()
     }
 
@@ -874,8 +878,10 @@ impl Pictures {
         visible: bool,
         files: &ChangedFiles,
     ) -> Vec<Effect> {
-        let identity = session.and_then(ComparisonSession::identity);
-        if identity.as_ref() != self.plan.as_ref().map(|plan| &plan.identity) {
+        let identity = session.and_then(|session| Some((session.identity()?, session.files())));
+        if identity.as_ref().map(|(identity, files)| (identity, files))
+            != self.plan.as_ref().map(|plan| (&plan.identity, &plan.files))
+        {
             let position = self.position();
             self.plan = session.and_then(Plan::new);
             self.epoch += 1;
@@ -924,7 +930,7 @@ impl Pictures {
             self.dirty = true;
         }
         if let Some(plan) = &mut self.plan {
-            let changed = files.changed(&plan.identity, 0);
+            let changed = files.changed(&plan.identity, &plan.files, 0);
             if plan.changed != changed {
                 plan.changed = changed;
                 // No picture of a changed file stays on screen.
@@ -1557,11 +1563,14 @@ impl Pictures {
     }
 
     /// The engine cannot answer a request.
+    /// `changed` is the canonical path of the file that changed, and the
+    /// side of that file when the engine names it.
     pub(crate) fn unavailable(
         &mut self,
         generation: u64,
         code: PictureFailure,
         message: &str,
+        (file, side): (Option<WirePath>, Option<Side>),
     ) -> Vec<Effect> {
         let changed = code == PictureFailure::SourceChanged;
         // The sides that the failed request named.
@@ -1593,14 +1602,28 @@ impl Pictures {
         if changed && let Some(plan) = &mut self.plan {
             // No picture of a changed file stays on screen.
             plan.changed = true;
-            self.report = Some(
-                [&plan.identity.a, &plan.identity.b]
-                    .into_iter()
-                    .zip(sides)
-                    .filter(|(_, named)| *named)
-                    .map(|(side, _)| side.input.path().clone())
-                    .collect(),
-            );
+            let named = [Side::A, Side::B]
+                .into_iter()
+                .zip(sides)
+                .filter(|(_, named)| *named);
+            let named: Vec<Side> = named.map(|(side, _)| side).collect();
+            let known = side.or(match named[..] {
+                [only] => Some(only),
+                _ => None,
+            });
+            let found = |side: Side, file: Option<WirePath>| {
+                let at = usize::from(side == Side::B);
+                let input = [&plan.identity.a, &plan.identity.b][at];
+                Found {
+                    asked: input.input.path().clone(),
+                    file,
+                    expected: plan.files[at].clone(),
+                }
+            };
+            self.report = Some(match known {
+                Some(side) => vec![found(side, file)],
+                None => named.into_iter().map(|side| found(side, None)).collect(),
+            });
             self.shown = None;
             self.sample = None;
         }

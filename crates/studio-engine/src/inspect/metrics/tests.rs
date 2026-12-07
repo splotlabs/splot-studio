@@ -110,7 +110,8 @@ fn a_queued_scan_acknowledges_cancel_before_its_cancelled_reply() -> TestResult 
     assert!(matches!(
         terminal.body,
         Event::CompareScanned {
-            end: ScanEnd::Cancelled
+            end: ScanEnd::Cancelled,
+            ..
         }
     ));
     assert!(read_event(&mut bytes)?.is_none());

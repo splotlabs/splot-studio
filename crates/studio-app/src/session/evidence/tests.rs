@@ -11,7 +11,7 @@ use std::time::Instant;
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::metrics::MetricEnd;
 use studio_domain::compare::scan::{SCAN_SCHEMA, ScanEnd, ScanOutcome, ScanRequest, ScanResult};
-use studio_domain::compare::{AlignmentBasis, EvidenceIdentity};
+use studio_domain::compare::{AlignmentBasis, EvidenceIdentity, SideFiles};
 use studio_domain::job::{SourceFingerprint, WirePath};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, PictureBox, PictureFailure};
@@ -53,6 +53,15 @@ fn identity(session: &Session) -> EvidenceIdentity {
     }
 }
 
+/// The canonical paths of the files of the shown pair: the files that a
+/// read of the engine opens.
+fn read_files(session: &Session) -> SideFiles {
+    match session.compare.status() {
+        Status::Ready(pair) => pair.files(),
+        other => unreachable!("{other:?}"),
+    }
+}
+
 /// Measures all `pairs` of the shown pair to the end. Gives the ended
 /// measurement.
 fn measure_to_the_end(session: &mut Session, pairs: u64) -> Option<SavedMetrics> {
@@ -78,9 +87,11 @@ fn start_measurement(session: &mut Session) -> u64 {
 
 /// The engine ends measurement `id`: an input changed.
 fn input_changed(session: &mut Session, id: u64) {
+    let files = read_files(session);
     let _ = session.metrics_event(
         id,
         Event::CompareMeasured {
+            files,
             measured: 0,
             end: MetricEnd::Failed {
                 code: AnalysisFailure::SourceChanged,
@@ -113,7 +124,12 @@ fn picture_finds_a_change(session: &mut Session) {
             PictureEffect::Send(..) | PictureEffect::Release => None,
         })
         .unwrap_or_else(|| unreachable!("no picture request"));
-    let effects = area.unavailable(generation, PictureFailure::SourceChanged, "changed");
+    let effects = area.unavailable(
+        generation,
+        PictureFailure::SourceChanged,
+        "changed",
+        (None, None),
+    );
     let _ = session.picture_answer(effects);
     assert!(session.compare_pictures.changed());
 }
@@ -316,9 +332,12 @@ fn a_verified_scan_clears_only_the_reports_before_it() {
     picture_finds_a_change(&mut session);
     let _ = session.find_first_difference();
     let result = verified_scan(&session);
-    let _ = session.finish_difference(ScanEnd::Verified {
-        result: Box::new(result.clone()),
-    });
+    let _ = session.finish_difference(
+        ScanEnd::Verified {
+            result: Box::new(result.clone()),
+        },
+        &read_files(&session),
+    );
     assert_eq!(session.first_difference(), Some(&result));
     assert!(!session.compare_pictures.changed());
     let _ = session.sync_comparison();
@@ -343,9 +362,11 @@ fn end_measurement(session: &mut Session, id: u64, rows: u64, end: MetricEnd) {
             },
         );
     }
+    let files = read_files(session);
     let _ = session.metrics_event(
         id,
         Event::CompareMeasured {
+            files,
             measured: rows,
             end,
         },
@@ -402,10 +423,13 @@ fn a_scan_or_a_read_that_finds_a_changed_input_hides_the_evidence() {
     let mut session = session_with(imported_reference_pair());
     let _ = measure_to_the_end(&mut session, 5);
     let _ = session.find_first_difference();
-    let _ = session.finish_difference(ScanEnd::Failed {
-        code: AnalysisFailure::SourceChanged,
-        message: "Side B: The file changed.".into(),
-    });
+    let _ = session.finish_difference(
+        ScanEnd::Failed {
+            code: AnalysisFailure::SourceChanged,
+            message: "Side B: The file changed.".into(),
+        },
+        &read_files(&session),
+    );
     unavailable(&session, "the scan");
 
     let mut session = session_with(imported_reference_pair());
@@ -509,10 +533,12 @@ fn a_changed_analyze_picture_of_a_file_of_the_pair_hides_its_evidence() {
     let [open] = asked.as_slice() else {
         unreachable!("{asked:?}");
     };
-    let effects =
-        session
-            .preview
-            .unavailable(open.request_id, PictureFailure::SourceChanged, "changed");
+    let effects = session.preview.unavailable(
+        open.request_id,
+        PictureFailure::SourceChanged,
+        "changed",
+        None,
+    );
     let _ = session.preview_answer(effects);
     unavailable(&session, "the Analyze picture");
 }
@@ -583,7 +609,11 @@ fn an_analyze_read_that_finds_other_bytes_hides_the_evidence() {
     analyze_answer(
         &mut session,
         request,
-        Event::AnalysisOpened { document, summary },
+        Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(summary),
+        },
     );
     unavailable(&session, "another digest");
 
@@ -594,6 +624,7 @@ fn an_analyze_read_that_finds_other_bytes_hides_the_evidence() {
         &mut session,
         request,
         Event::AnalysisFailed {
+            file: None,
             document,
             code: AnalysisFailure::SourceChanged,
             message: "The file changed.".into(),
@@ -609,6 +640,7 @@ fn a_new_analyze_read_that_finds_a_change_reports_it_again() {
     let mut session = session_with(imported_reference_pair());
     let kept = measure_to_the_end(&mut session, 5);
     let changed = |document| Event::AnalysisFailed {
+        file: None,
         document,
         code: AnalysisFailure::SourceChanged,
         message: "The file changed.".into(),
@@ -652,9 +684,12 @@ fn a_first_difference_that_a_changed_file_hid_comes_back_after_a_verifying_read(
         let mut session = session_with(imported_reference_pair());
         let _ = session.find_first_difference();
         let result = verified_scan(&session);
-        let _ = session.finish_difference(ScanEnd::Verified {
-            result: Box::new(result.clone()),
-        });
+        let _ = session.finish_difference(
+            ScanEnd::Verified {
+                result: Box::new(result.clone()),
+            },
+            &read_files(&session),
+        );
         assert_eq!(session.first_difference(), Some(&result));
         (session, result)
     };
@@ -699,9 +734,12 @@ fn a_verified_scan_end_after_a_stop_verifies_its_files() {
         crate::jobs::State::Cancelling,
         "Studio stops the scan.".into(),
     );
-    let _ = session.finish_difference(ScanEnd::Verified {
-        result: Box::new(result),
-    });
+    let _ = session.finish_difference(
+        ScanEnd::Verified {
+            result: Box::new(result),
+        },
+        &read_files(&session),
+    );
     assert_eq!(session.difference_message(), "The scan stopped.");
     assert_eq!(session.first_difference(), None);
     assert!(!session.compare_pictures.changed());
@@ -721,7 +759,11 @@ fn an_analyze_read_counts_over_the_whole_time_of_its_read() {
             sha256: "ff".repeat(32),
             bytes: 600,
         }));
-        Event::AnalysisOpened { document, summary }
+        Event::AnalysisOpened {
+            file: None,
+            document,
+            summary: Box::new(summary),
+        }
     };
 
     // The session takes the tick when it sends the read to the engine.
@@ -791,9 +833,12 @@ fn a_dropped_first_difference_takes_the_way_back_from_analyze() {
                 delta: 1,
             },
         };
-        let _ = session.finish_difference(ScanEnd::Verified {
-            result: Box::new(result),
-        });
+        let _ = session.finish_difference(
+            ScanEnd::Verified {
+                result: Box::new(result),
+            },
+            &read_files(&session),
+        );
         let _ = session.analyze_mismatch(Side::B, Instant::now());
         assert!(session.can_return_to_comparison());
         picture_finds_a_change(&mut session);
@@ -816,4 +861,53 @@ fn a_dropped_first_difference_takes_the_way_back_from_analyze() {
     let _ = session.perform_compare(effects);
     assert_eq!(session.first_difference(), None);
     assert!(!session.can_return_to_comparison());
+}
+
+/// #387: the record keys a file by the canonical path that a read opened.
+/// A report under another spelling of a file of the pair hides the
+/// evidence of the pair. A report on another file hides nothing, also when
+/// it comes under a spelling of a file of the pair: that path names another
+/// file now, and that hides the evidence of that path only.
+#[test]
+fn a_report_under_another_spelling_of_a_file_hides_its_evidence() {
+    let fresh = || {
+        let mut session = session_with(imported_reference_pair());
+        // The reads of the pair verified its files, as in a session.
+        let (identity, files) = (identity(&session), read_files(&session));
+        let since = session.changed_files.start();
+        session
+            .changed_files
+            .verify_identity(&identity, &files, since);
+        let kept = measure_to_the_end(&mut session, 5);
+        let _ = session.sync_evidence();
+        assert!(session.metrics.saved().is_some());
+        (session, kept)
+    };
+    let [_, b] = read_files(&fresh().0);
+    let b = b.unwrap_or_else(|| unreachable!("the read named side B"));
+    let spelled = WirePath::Utf8("/media/folder/../old.obu".into());
+    assert_ne!(spelled, b, "another spelling of the file of side B");
+
+    // Another spelling, the same file: the evidence goes.
+    let (mut session, _) = fresh();
+    let _ = session.file_changed(&spelled, Some(&b));
+    unavailable(&session, "another spelling");
+
+    // Another file at a path that the pair does not use: nothing goes.
+    let (mut session, kept) = fresh();
+    let other = WirePath::Utf8("/media/other.obu".into());
+    let _ = session.file_changed(&other, Some(&other));
+    assert_eq!(session.metrics.saved().cloned(), kept, "another file");
+
+    // The path of side B, but another file there: the record reports no
+    // file. The path of side B names another file, so its evidence goes.
+    let (mut session, _) = fresh();
+    let identity = identity(&session);
+    let _ = session.file_changed(identity.b.input.path(), Some(&other));
+    assert!(!session.changed_files.reported(&b), "no report on side B");
+    assert!(
+        !session.changed_files.reported(&other),
+        "no report on the other file"
+    );
+    unavailable(&session, "a moved path");
 }

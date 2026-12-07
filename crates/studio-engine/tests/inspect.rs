@@ -154,7 +154,8 @@ impl Inspect {
             Event::AnalysisOpened {
                 document: d,
                 summary,
-            } if d == document => Ok(summary),
+                ..
+            } if d == document => Ok(*summary),
             other => Err(format!("open answered {other:?}").into()),
         }
     }
@@ -660,7 +661,7 @@ fn progressive_open_serves_pages_before_its_terminal_reply() -> TestResult {
     assert_eq!(partial.request_id, open);
     assert!(matches!(
         partial.body,
-        Event::AnalysisOpenProgress { document: 1, summary }
+        Event::AnalysisOpenProgress { document: 1, summary, .. }
             if summary.outcome == ScanOutcome::Scanning && summary.elements > 0 &&
                 summary.digest.as_ref().is_some_and(|digest| digest.bytes < summary.fingerprint.len)
     ));
@@ -691,7 +692,8 @@ fn progressive_open_serves_pages_before_its_terminal_reply() -> TestResult {
             Event::AnalysisOpened {
                 document: 1,
                 summary,
-            } => break summary,
+                ..
+            } => break *summary,
             other => return Err(format!("Unexpected open reply {other:?}.").into()),
         }
     };
@@ -960,7 +962,7 @@ fn cancelling_one_open_leaves_another_alone() -> TestResult {
         answers.insert(answer.request_id, answer.body);
     }
     assert!(
-        matches!(answers.get(&ids[0]), Some(Event::AnalysisOpened { document: 1, summary }) if summary.outcome == ScanOutcome::Complete),
+        matches!(answers.get(&ids[0]), Some(Event::AnalysisOpened { document: 1, summary, .. }) if summary.outcome == ScanOutcome::Complete),
         "{answers:?}"
     );
     let consistent = matches!(

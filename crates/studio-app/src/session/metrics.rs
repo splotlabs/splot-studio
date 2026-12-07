@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use studio_domain::compare::Position;
+use studio_domain::compare::{Position, SideFiles};
 use studio_domain::protocol::{Command, Event};
 
 use super::files::Notice;
@@ -118,11 +118,13 @@ impl Session {
     /// Drops a measurement that the comparison no longer owns. Every change
     /// of the comparison calls this.
     pub(super) fn sync_metrics(&mut self) {
-        let identity = match self.compare.status() {
-            Status::Ready(session) => session.identity(),
-            _ => None,
+        let (identity, read) = match self.compare.status() {
+            Status::Ready(session) => (session.identity(), session.files()),
+            _ => (None, SideFiles::default()),
         };
-        let effects = self.metrics.sync(identity.as_ref(), &self.changed_files);
+        let effects = self
+            .metrics
+            .sync(identity.as_ref(), &read, &self.changed_files);
         self.run_metrics(effects);
     }
 

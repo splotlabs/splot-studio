@@ -7,43 +7,81 @@
 use std::path::PathBuf;
 
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
-use studio_domain::compare::EvidenceIdentity;
 use studio_domain::compare::metrics::MetricEnd;
+use studio_domain::compare::{EvidenceIdentity, SideFiles};
 use studio_domain::job::WirePath;
 
 use super::{Outcome, Session};
 use crate::changed_files::ChangedFiles;
+use crate::compare;
 use crate::metrics::Measurement;
 
 /// What one read of an Analyze document found about the file now at its
-/// path: the engine id of the read, the path, whether the engine found that
-/// the file changed during or after the read, and the digest of the whole
-/// file that the read found.
-pub(super) type Finding = (u64, PathBuf, bool, Option<SourceDigest>);
+/// path: the engine id of the read, the path, the canonical path of the
+/// file that the read opened, whether the engine found that the file
+/// changed during or after the read, and the digest of the whole file that
+/// the read found.
+pub(super) type Finding = (u64, PathBuf, Option<WirePath>, bool, Option<SourceDigest>);
 
 impl Session {
-    /// A reader found that a file of `identity` changed. The reader cannot
-    /// say which file, so the record has a report about both.
-    pub(super) fn files_changed(&mut self, identity: &EvidenceIdentity) -> Outcome {
-        for side in [&identity.a, &identity.b] {
-            self.changed_files.observe(side.input.path());
+    /// A reader that started at tick `started` found that a file of
+    /// `identity`, with the canonical paths `files`, changed. It read the
+    /// files at the canonical paths `read`. The reader cannot say which
+    /// file, so the record has a report about both.
+    pub(super) fn files_changed(
+        &mut self,
+        identity: &EvidenceIdentity,
+        (files, read): (&SideFiles, &SideFiles),
+        started: u64,
+    ) -> Outcome {
+        for ((side, file), expected) in [&identity.a, &identity.b].into_iter().zip(read).zip(files)
+        {
+            self.changed_files.observe(
+                side.input.path(),
+                file.as_ref(),
+                expected.as_ref(),
+                started,
+            );
         }
         self.sync_evidence()
     }
 
-    /// A reader found that the file at `path` changed after it read it. A
-    /// report about a file that no evidence used hides nothing, and a later
-    /// read of the file clears it.
-    pub(super) fn file_changed(&mut self, path: &WirePath) -> Outcome {
-        self.changed_files.observe(path);
+    /// A reader asked for `asked`, opened the file at the canonical path
+    /// `file` and found that it changed after it read it. A report about a
+    /// file that no evidence used hides nothing, and a later read of the
+    /// file clears it.
+    pub(super) fn file_changed(&mut self, asked: &WirePath, file: Option<&WirePath>) -> Outcome {
+        self.changed_files.observe(asked, file, None, 0);
         self.sync_evidence()
     }
 
-    /// Whether the record of changed files has a report about the file at
-    /// `path` that no read cleared.
+    /// Gives what a Compare read verified or found changed to the record.
+    pub(super) fn compare_found(&mut self, effect: &compare::Effect) {
+        match effect {
+            compare::Effect::Verified { inputs, since } => {
+                for (input, file) in inputs {
+                    self.changed_files.verify(input, file.as_ref(), *since);
+                }
+            }
+            compare::Effect::Changed { files, since } => {
+                for found in files {
+                    self.changed_files.observe(
+                        &found.asked,
+                        found.file.as_ref(),
+                        found.expected.as_ref(),
+                        *since,
+                    );
+                }
+            }
+            compare::Effect::Read(_) | compare::Effect::Stop => {}
+        }
+    }
+
+    /// Whether the record of changed files cannot say that `path` names a
+    /// file without a report that no read cleared.
     #[must_use]
     pub fn reports_changed_file(&self, path: &std::path::Path) -> bool {
-        self.changed_files.reported(&WirePath::from_path(path))
+        self.changed_files.path_reported(&WirePath::from_path(path))
     }
 
     /// Brings every reader of the record up to date. The journal keeps the
@@ -74,7 +112,7 @@ impl Session {
         let Some(measurement) = self.metrics.measurement().filter(|m| !m.active()) else {
             return Outcome::nothing();
         };
-        measurement_end(&mut self.changed_files, measurement);
+        let _ = measurement_end(&mut self.changed_files, measurement);
         self.sync_evidence()
     }
 
@@ -96,6 +134,7 @@ impl Session {
                 (
                     doc.id(),
                     doc.path().to_path_buf(),
+                    doc.file().cloned(),
                     doc.changed_on_disk(),
                     doc.found_digest().cloned(),
                 )
@@ -112,18 +151,21 @@ impl Session {
     /// of Compare.
     pub(super) fn analyze_found(&mut self, before: &[Finding]) -> Outcome {
         let mut found = false;
-        for (read, path, changed, digest) in self.analyze_findings() {
+        for (read, path, file, changed, digest) in self.analyze_findings() {
             let earlier = before.iter().find(|(old, ..)| *old == read);
-            let was_changed = earlier.is_some_and(|(_, _, old, _)| *old);
+            let was_changed = earlier.is_some_and(|(_, _, _, old, _)| *old);
             let had_digest = earlier.is_some_and(|(.., old)| digest.is_some() && *old == digest);
             let path = WirePath::from_path(&path);
+            let since = self.analyze_read_tick(read);
             if changed && !was_changed {
-                self.changed_files.observe(&path);
+                // The document checks the file that it opened.
+                self.changed_files
+                    .observe(&path, file.as_ref(), file.as_ref(), since);
                 found = true;
             }
             if let Some(digest) = digest.filter(|_| !had_digest) {
-                let since = self.analyze_read_tick(read);
-                self.changed_files.observe_digest(&path, digest, since);
+                self.changed_files
+                    .observe_digest(&path, file.as_ref(), digest, since);
                 found = true;
             }
         }
@@ -140,27 +182,34 @@ impl Session {
 
 /// Gives the end of `measurement` to the record. Returns whether a file of
 /// the measurement is changed now. A measurement that found a changed input
-/// is a report about its files. The engine keeps rows only after it checked
+/// is a report about the files that its end read. The engine keeps rows only after it checked
 /// both digests to the end of the files, also after a stop or another
 /// failure. So an end with rows, or a complete end, verified the files.
 /// Every other end writes nothing.
 pub(super) fn measurement_end(files: &mut ChangedFiles, measurement: &Measurement) -> bool {
     let identity = &measurement.request().identity;
+    let read = measurement.read();
     match measurement.end() {
         Some(MetricEnd::Failed {
             code: AnalysisFailure::SourceChanged,
             ..
         }) => {
-            for side in [&identity.a, &identity.b] {
-                files.observe(side.input.path());
+            let sides = [&identity.a, &identity.b].into_iter().zip(read);
+            for ((side, file), expected) in sides.zip(measurement.files()) {
+                files.observe(
+                    side.input.path(),
+                    file.as_ref(),
+                    expected.as_ref(),
+                    measurement.since(),
+                );
             }
         }
         Some(end) if *end == MetricEnd::Complete || !measurement.rows().is_empty() => {
-            files.verify_identity(identity, measurement.since());
+            files.verify_identity(identity, read, measurement.since());
         }
         _ => {}
     }
-    files.changed(identity, 0)
+    files.changed(identity, measurement.files(), 0)
 }
 
 #[cfg(test)]

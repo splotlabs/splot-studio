@@ -9,6 +9,7 @@ use super::*;
 
 fn failure(code: AnalysisFailure) -> Event {
     Event::AnalysisFailed {
+        file: None,
         document: 1,
         code,
         message: "the engine refused the request".into(),

@@ -10,6 +10,16 @@
 //! not apply, whatever its policy or operating point: scores, pictures,
 //! exports and first-difference results ask [`ChangedFiles::changed`].
 //!
+//! The key of a file is its canonical path. Each read resolves the path
+//! that Studio asked for and then reads the file at the canonical path, so
+//! the read knows the key of its facts when they come in. Nothing is
+//! resolved later. Evidence carries the canonical path that its own read
+//! found ([`SideFacts::file`](studio_domain::compare::SideFacts::file)).
+//! Two spellings of one file, such as a link, a `..` part or another letter
+//! case, are one file. A path that names another file than the file of the
+//! evidence, such as a link that a user moved to another file, hides the
+//! evidence too: the record keeps what each path last named.
+//!
 //! Only a read that verified a file again clears a report that the file
 //! changed: a Compare read or check, a measurement that kept rows or a
 //! verified scan. Each observation and each start of a read takes the next
@@ -24,21 +34,23 @@
 //! that verified other bytes. One rule, [`holds`], decides it: two digests
 //! must be equal, and otherwise the sizes must be equal. Newer knowledge
 //! replaces older: evidence that is consistent with it can be the bytes
-//! that the file holds now.
+//! that the file holds now. The same rule, [`learn`], adds the bytes of a
+//! file and the file that a path names.
 
 use studio_domain::analysis::SourceDigest;
-use studio_domain::compare::{EvidenceIdentity, InputIdentity};
+use studio_domain::compare::{EvidenceIdentity, InputIdentity, SideFiles};
 use studio_domain::job::{SourceFingerprint, WirePath};
 
 /// What Studio knows about one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct File {
+    /// The canonical path.
     path: WirePath,
     /// The tick of the last report that the file changed. `0` means none.
     changed: u64,
     /// What Studio last knew about the bytes of the whole file: from a
     /// reader or from a verifying read.
-    bytes: Option<Known>,
+    bytes: Option<Known<Bytes>>,
     /// The tick at which the last read that verified the file started.
     verified: u64,
     /// The tick at which that read ended, and the size and modification
@@ -46,14 +58,30 @@ struct File {
     verification: Option<(u64, SourceFingerprint)>,
 }
 
-/// Bytes that a read found, and the ticks between which it read them: the
-/// start of the read and the delivery of its end. A read can wait in a
-/// queue of the engine, so the bytes are from some time in that window.
+/// What Studio knows about one path that it asked for.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Known {
+struct Spelling {
+    /// The absolute path without `.` parts and repeated separators.
+    path: WirePath,
+    /// The tick until which Studio cannot say which file the path names: a
+    /// read did not resolve it, or two reads at the same time found two
+    /// files. `0` means never.
+    changed: u64,
+    /// The tick at which the last read that resolved the path started.
+    resolved: u64,
+    /// The canonical path of the file that the path last named, and the
+    /// reads that found it. `None` inside: the path named no file.
+    names: Option<Known<Option<WirePath>>>,
+}
+
+/// A fact that a read found, and the ticks between which it read it: the
+/// start of the read and the delivery of its end. A read can wait in a
+/// queue of the engine, so the fact is from some time in that window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Known<T> {
     started: u64,
     ended: u64,
-    bytes: Bytes,
+    value: T,
 }
 
 /// What Studio knows about the bytes of a whole file.
@@ -75,21 +103,50 @@ impl Bytes {
     }
 }
 
+/// A fact that [`learn`] adds to what Studio knows.
+trait Fact {
+    /// Whether the two facts can be true of the file at the same time.
+    fn same(&self, other: &Self) -> bool;
+    /// Whether an equal fact says more than this one.
+    fn weaker(&self) -> bool {
+        false
+    }
+}
+
+impl Fact for Bytes {
+    /// A size and a digest of that size can be the same bytes.
+    fn same(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Size(len), other) | (other, Self::Size(len)) => size(other) == *len,
+            (Self::Digest(a), Self::Digest(b)) => a == b,
+        }
+    }
+
+    fn weaker(&self) -> bool {
+        matches!(self, Self::Size(_))
+    }
+}
+
+impl Fact for Option<WirePath> {
+    fn same(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
 /// The record of changed files. The session owns the only one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ChangedFiles {
     clock: u64,
     files: Vec<File>,
+    spellings: Vec<Spelling>,
     /// A writer changed the record and the readers do not know it.
     dirty: bool,
 }
 
-/// The one key of the file at `path`: its absolute path without `.` parts
-/// and repeated separators. Every writer and reader of the record uses it.
-// shortcut: a symbolic link, a `..` part or another letter case gives a second
-// key for one file. Upgrade when the engine reports the identity of the file
-// that it read.
-fn key(path: &WirePath) -> WirePath {
+/// The key of the path that Studio asked for: its absolute path without
+/// `.` parts and repeated separators. It is a spelling, not a file: the
+/// file is the canonical path that a read found.
+fn spelling(path: &WirePath) -> WirePath {
     path.to_path_buf()
         .ok()
         .and_then(|path| std::path::absolute(path).ok())
@@ -112,12 +169,11 @@ impl ChangedFiles {
 
     fn file(&mut self, path: &WirePath) -> &mut File {
         self.dirty = true;
-        let path = key(path);
-        if let Some(at) = self.files.iter().position(|file| file.path == path) {
+        if let Some(at) = self.files.iter().position(|file| file.path == *path) {
             return &mut self.files[at];
         }
         self.files.push(File {
-            path,
+            path: path.clone(),
             changed: 0,
             bytes: None,
             verified: 0,
@@ -127,144 +183,290 @@ impl ChangedFiles {
         &mut self.files[last]
     }
 
-    /// A reader found that the file at `path` is not the file that Studio read.
-    pub(crate) fn observe(&mut self, path: &WirePath) {
-        let tick = self.start();
-        self.file(path).changed = tick;
+    fn spelling_mut(&mut self, asked: &WirePath) -> &mut Spelling {
+        self.dirty = true;
+        let path = spelling(asked);
+        if let Some(at) = self.spellings.iter().position(|known| known.path == path) {
+            return &mut self.spellings[at];
+        }
+        self.spellings.push(Spelling {
+            path,
+            changed: 0,
+            resolved: 0,
+            names: None,
+        });
+        let last = self.spellings.len() - 1;
+        &mut self.spellings[last]
     }
 
-    /// A read that was sent at tick `started` and ends now read the whole
-    /// file at `path` and found `digest`. Give `0` when the start is not
-    /// known. The SHA-256 and the size of the whole file name its bytes, so
-    /// evidence with that digest was made from the bytes that the file held.
-    ///
-    /// The read happened at some time between its start and now. [`learn`]
-    /// adds the bytes to what the record knows. A digest never clears a
-    /// report.
-    pub(crate) fn observe_digest(&mut self, path: &WirePath, digest: SourceDigest, started: u64) {
-        let ended = self.start();
-        let file = self.file(path);
+    /// A read that started at tick `started` and ended at tick `ended`
+    /// asked for `asked` and opened the file at the canonical path `file`.
+    /// `None` means that the read did not resolve the path: then Studio
+    /// cannot say which file the path names until a read that starts later.
+    fn opened(&mut self, asked: &WirePath, file: Option<&WirePath>, started: u64, ended: u64) {
+        if let Some(file) = file {
+            self.resolve(asked, Some(file), started, ended);
+        } else {
+            let known = self.spelling_mut(asked);
+            known.changed = known.changed.max(ended);
+        }
+    }
+
+    /// A read that started at tick `started` and ended at tick `ended`
+    /// found that `asked` names the file at the canonical path `file`, or
+    /// no file (`None`).
+    fn resolve(&mut self, asked: &WirePath, file: Option<&WirePath>, started: u64, ended: u64) {
+        let known = self.spelling_mut(asked);
+        known.resolved = known.resolved.max(started);
         learn(
-            file,
+            &mut known.names,
+            &mut known.changed,
             Known {
                 started,
                 ended,
-                bytes: Bytes::Digest(digest),
+                value: file.cloned(),
             },
         );
     }
 
-    /// A read that started at tick `since` and ends now verified the file
-    /// of `side`: it holds the bytes of the side's digest, or for a side
-    /// without a digest, bytes of its size. Reports before that tick do not
-    /// apply to the file now. [`learn`] adds the bytes to what the record
-    /// knows: other bytes from a read at the same time are a report.
-    pub(crate) fn verify(&mut self, side: &InputIdentity, since: u64) {
+    /// A reader that started at tick `started` asked for `asked`, opened
+    /// the file at the canonical path `file` and found that it is not the
+    /// file that Studio read: `expected`, the file of the evidence that the
+    /// reader checked, or else the file that the path named at the last read
+    /// that the record knows. Give `0` when the start is not known.
+    ///
+    /// The report is about `file` only when it is that file, or when the
+    /// record knows no file that the reader expected. Another file is not a
+    /// change of a file: the path names another file now, and that hides
+    /// the evidence of the path. Without `file`, the report hides the
+    /// evidence of the path until a read resolves it again.
+    pub(crate) fn observe(
+        &mut self,
+        asked: &WirePath,
+        file: Option<&WirePath>,
+        expected: Option<&WirePath>,
+        started: u64,
+    ) {
+        let tick = self.start();
+        let read = expected.cloned().or_else(|| self.names(asked));
+        self.opened(asked, file, started, tick);
+        if let Some(file) = file.filter(|file| read.as_ref().is_none_or(|read| read == *file)) {
+            self.file(file).changed = tick;
+        }
+    }
+
+    /// The canonical path of the file that `asked` named at the last read
+    /// that the record knows.
+    fn names(&self, asked: &WirePath) -> Option<WirePath> {
+        let path = spelling(asked);
+        self.spellings
+            .iter()
+            .find(|known| known.path == path)
+            .and_then(|known| known.names.as_ref())
+            .and_then(|names| names.value.clone())
+    }
+
+    /// A read that was sent at tick `started` and ends now asked for
+    /// `asked`, opened the file at `file` and read the whole file. It found
+    /// `digest`. Give `0` when the start is not known. The SHA-256 and the
+    /// size of the whole file name its bytes, so evidence with that digest
+    /// was made from the bytes that the file held.
+    ///
+    /// The read happened at some time between its start and now. [`learn`]
+    /// adds the bytes to what the record knows. A digest never clears a
+    /// report.
+    pub(crate) fn observe_digest(
+        &mut self,
+        asked: &WirePath,
+        file: Option<&WirePath>,
+        digest: SourceDigest,
+        started: u64,
+    ) {
         let ended = self.start();
-        let file = self.file(side.input.path());
+        self.opened(asked, file, started, ended);
+        let Some(file) = file else {
+            return;
+        };
+        let file = self.file(file);
+        learn(
+            &mut file.bytes,
+            &mut file.changed,
+            Known {
+                started,
+                ended,
+                value: Bytes::Digest(digest),
+            },
+        );
+    }
+
+    /// A read that started at tick `started` found that `asked` names no
+    /// file.
+    pub(crate) fn missing(&mut self, asked: &WirePath, started: u64) {
+        let ended = self.start();
+        self.resolve(asked, None, started, ended);
+    }
+
+    /// A read that started at tick `since` and ends now verified the file
+    /// of `side` at the canonical path `file`: it holds the bytes of the
+    /// side's digest, or for a side without a digest, bytes of its size.
+    /// Reports before that tick do not apply to the file now. [`learn`]
+    /// adds the bytes to what the record knows: other bytes from a read at
+    /// the same time are a report. A read that did not resolve the path
+    /// verifies nothing.
+    pub(crate) fn verify(&mut self, side: &InputIdentity, file: Option<&WirePath>, since: u64) {
+        let ended = self.start();
+        self.opened(side.input.path(), file, since, ended);
+        let Some(file) = file else {
+            return;
+        };
+        let file = self.file(file);
         if since >= file.verified {
             file.verified = since;
             file.verification = Some((ended, side.fingerprint));
         }
         learn(
-            file,
+            &mut file.bytes,
+            &mut file.changed,
             Known {
                 started: since,
                 ended,
-                bytes: Bytes::of(side),
+                value: Bytes::of(side),
             },
         );
     }
 
-    /// A read that started at tick `since` verified both files of `identity`.
-    pub(crate) fn verify_identity(&mut self, identity: &EvidenceIdentity, since: u64) {
-        for side in [&identity.a, &identity.b] {
-            self.verify(side, since);
+    /// A read that started at tick `since` verified both files of
+    /// `identity`, at the canonical paths `files`.
+    pub(crate) fn verify_identity(
+        &mut self,
+        identity: &EvidenceIdentity,
+        files: &SideFiles,
+        since: u64,
+    ) {
+        for (side, file) in [&identity.a, &identity.b].into_iter().zip(files) {
+            self.verify(side, file.as_ref(), since);
         }
     }
 
-    /// Whether a file of `identity` changed after the last read that
-    /// verified it, or is known to hold other bytes than the identity.
-    /// `since` is the tick of a read that runs now: a report or a digest
-    /// before it does not stop it. Ended evidence gives `0`.
-    pub(crate) fn changed(&self, identity: &EvidenceIdentity, since: u64) -> bool {
+    /// Whether a file of `identity`, read at the canonical paths `files`,
+    /// changed after the last read that verified it, is known to hold other
+    /// bytes than the identity, or is no longer the file that its path
+    /// names. Evidence without the canonical path of a side cannot be
+    /// checked: it changed. `since` is the tick of a read that runs now: a
+    /// report or a digest before it does not stop it. Ended evidence gives
+    /// `0`.
+    pub(crate) fn changed(
+        &self,
+        identity: &EvidenceIdentity,
+        files: &SideFiles,
+        since: u64,
+    ) -> bool {
         [&identity.a, &identity.b]
             .into_iter()
-            .any(|side| self.side_changed(side, since))
+            .zip(files)
+            .any(|(side, file)| {
+                file.as_ref()
+                    .is_none_or(|file| self.side_changed(side, file, since))
+            })
     }
 
-    /// Whether the file at `path` has a report that no read cleared.
-    pub(crate) fn reported(&self, path: &WirePath) -> bool {
-        let path = key(path);
+    /// Whether the file at the canonical path `file` has a report that no
+    /// read cleared.
+    pub(crate) fn reported(&self, file: &WirePath) -> bool {
         self.files
             .iter()
-            .any(|file| file.path == path && file.changed > file.verified)
+            .any(|known| known.path == *file && known.changed > known.verified)
     }
 
-    /// The tick at which the last read that verified the file at `path`
-    /// ended, and the size and modification time that it found.
-    pub(crate) fn last_verification(&self, path: &WirePath) -> Option<(u64, SourceFingerprint)> {
-        let path = key(path);
+    /// Whether Studio cannot say that the path `asked` names an unchanged
+    /// file: the path named no file, the record cannot say which file it
+    /// names, or that file has a report that no read cleared.
+    pub(crate) fn path_reported(&self, asked: &WirePath) -> bool {
+        let path = spelling(asked);
+        self.spellings
+            .iter()
+            .find(|known| known.path == path)
+            .is_some_and(|known| {
+                known.changed > known.resolved
+                    || known.names.as_ref().is_some_and(|names| {
+                        names.value.as_ref().is_none_or(|file| self.reported(file))
+                    })
+            })
+    }
+
+    /// The tick at which the last read that verified the file at the
+    /// canonical path `file` ended, and the size and modification time that
+    /// it found.
+    pub(crate) fn last_verification(&self, file: &WirePath) -> Option<(u64, SourceFingerprint)> {
         self.files
             .iter()
-            .find(|file| file.path == path)
-            .and_then(|file| file.verification)
+            .find(|known| known.path == *file)
+            .and_then(|known| known.verification)
     }
 
-    fn side_changed(&self, side: &InputIdentity, since: u64) -> bool {
-        let path = key(side.input.path());
-        let Some(file) = self.files.iter().find(|file| file.path == path) else {
-            return false;
-        };
-        file.changed > file.verified.max(since)
-            || file
-                .bytes
-                .as_ref()
-                .is_some_and(|known| known.ended > since && !holds(side, &known.bytes))
+    fn side_changed(&self, side: &InputIdentity, file: &WirePath, since: u64) -> bool {
+        let path = spelling(side.input.path());
+        let renamed = self
+            .spellings
+            .iter()
+            .find(|known| known.path == path)
+            .is_some_and(|known| {
+                known.changed > known.resolved.max(since)
+                    || known.names.as_ref().is_some_and(|names| {
+                        names.ended > since && names.value.as_ref() != Some(file)
+                    })
+            });
+        renamed
+            || self
+                .files
+                .iter()
+                .find(|known| known.path == *file)
+                .is_some_and(|known| {
+                    known.changed > known.verified.max(since)
+                        || known
+                            .bytes
+                            .as_ref()
+                            .is_some_and(|bytes| bytes.ended > since && !holds(side, &bytes.value))
+                })
     }
 }
 
-/// Adds bytes that a read `found` to what `file` knows. Each read happened
-/// at some time in its window, so each side of the rule takes the time that
-/// is safe for it:
+/// Adds a fact that a read `found` to what Studio `known`s. Each read
+/// happened at some time in its window, so each side of the rule takes the
+/// time that is safe for it:
 ///
-/// - A read that started after the other read ended: its bytes are what
-///   the file holds. A read that ended before the other started adds
-///   nothing.
-/// - Two reads whose windows overlap and the same bytes: the file held
-///   them at some time in each window, so the known window is the whole
-///   time of both. A narrower window would let a later read with other
-///   bytes that overlaps only the wider one count as older. A size and a
-///   digest of that size can be the same bytes, and the digest stays.
-/// - Two reads whose windows overlap and other bytes: Studio cannot tell
-///   which came last. The file is changed until the end of the later
-///   window, so only a read that starts after it verifies the file.
-fn learn(file: &mut File, found: Known) {
-    let Some(known) = &mut file.bytes else {
-        file.bytes = Some(found);
+/// - A read that started after the other read ended: its fact is what is
+///   true now. A read that ended before the other started adds nothing.
+/// - Two reads whose windows overlap and the same fact: it was true at some
+///   time in each window, so the known window is the whole time of both. A
+///   narrower window would let a later read with another fact that
+///   overlaps only the wider one count as older. A size and a digest of
+///   that size can be the same bytes, and the digest stays.
+/// - Two reads whose windows overlap and other facts: Studio cannot tell
+///   which came last. The fact is unknown until the end of the later
+///   window (`changed`), so only a read that starts after it confirms it.
+fn learn<T: Fact>(known: &mut Option<Known<T>>, changed: &mut u64, found: Known<T>) {
+    let Some(old) = known else {
+        *known = Some(found);
         return;
     };
-    if found.started > known.ended {
-        file.bytes = Some(found);
+    if found.started > old.ended {
+        *known = Some(found);
         return;
     }
-    if known.started > found.ended {
+    if old.started > found.ended {
         return;
     }
-    let same = match (&known.bytes, &found.bytes) {
-        (Bytes::Size(len), other) | (other, Bytes::Size(len)) => size(other) == *len,
-        (Bytes::Digest(a), Bytes::Digest(b)) => a == b,
-    };
-    if same {
-        known.started = known.started.min(found.started);
-        known.ended = known.ended.max(found.ended);
-        if matches!(known.bytes, Bytes::Size(_)) {
-            known.bytes = found.bytes;
+    if old.value.same(&found.value) {
+        old.started = old.started.min(found.started);
+        old.ended = old.ended.max(found.ended);
+        if old.value.weaker() {
+            old.value = found.value;
         }
     } else {
-        file.changed = file.changed.max(known.ended).max(found.ended);
-        if found.ended > known.ended {
-            file.bytes = Some(found);
+        *changed = (*changed).max(old.ended).max(found.ended);
+        if found.ended > old.ended {
+            *known = Some(found);
         }
     }
 }
@@ -282,12 +484,7 @@ const fn size(bytes: &Bytes) -> u64 {
 /// must be equal: another size is other bytes, and the same size says
 /// nothing more.
 fn holds(side: &InputIdentity, known: &Bytes) -> bool {
-    match (Bytes::of(side), known) {
-        (Bytes::Digest(read), Bytes::Digest(known)) => read == *known,
-        (Bytes::Digest(read), Bytes::Size(len)) => read.bytes == *len,
-        (Bytes::Size(len), Bytes::Digest(known)) => len == known.bytes,
-        (Bytes::Size(len), Bytes::Size(known)) => len == *known,
-    }
+    Bytes::of(side).same(known)
 }
 
 #[cfg(test)]
@@ -324,6 +521,15 @@ mod tests {
         WirePath::Utf8(format!("/media/{name}"))
     }
 
+    /// The canonical paths of the files of `identity`, read as they are
+    /// spelled.
+    fn real(identity: &EvidenceIdentity) -> SideFiles {
+        [
+            Some(identity.a.input.path().clone()),
+            Some(identity.b.input.path().clone()),
+        ]
+    }
+
     fn identity(grain: GrainPolicy) -> EvidenceIdentity {
         EvidenceIdentity {
             schema: COMPARE_SCHEMA,
@@ -339,14 +545,31 @@ mod tests {
     fn a_report_about_one_file_hides_all_evidence_that_used_it() {
         let mut files = ChangedFiles::default();
         let read = files.start();
-        files.verify_identity(&identity(GrainPolicy::Skip), read);
-        files.observe(&path("b.ivf"));
+        files.verify_identity(
+            &identity(GrainPolicy::Skip),
+            &real(&identity(GrainPolicy::Skip)),
+            read,
+        );
+        files.observe(
+            &path("b.ivf"),
+            Some(&path("b.ivf")),
+            Some(&path("b.ivf")),
+            0,
+        );
         // The policy is not part of the file: both identities changed.
-        assert!(files.changed(&identity(GrainPolicy::Skip), 0));
-        assert!(files.changed(&identity(GrainPolicy::Apply), 0));
+        assert!(files.changed(
+            &identity(GrainPolicy::Skip),
+            &real(&identity(GrainPolicy::Skip)),
+            0
+        ));
+        assert!(files.changed(
+            &identity(GrainPolicy::Apply),
+            &real(&identity(GrainPolicy::Apply)),
+            0
+        ));
         let mut other = identity(GrainPolicy::Skip);
         other.b = input("c.ivf", "cc");
-        assert!(!files.changed(&other, 0));
+        assert!(!files.changed(&other, &real(&other), 0));
     }
 
     #[test]
@@ -354,31 +577,51 @@ mod tests {
         let mut files = ChangedFiles::default();
         let evidence = identity(GrainPolicy::Skip);
         let early = files.start();
-        files.observe(&path("a.ivf"));
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
         // A read that started before the report cannot clear it.
-        files.verify_identity(&evidence, early);
-        assert!(files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), early);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let late = files.start();
-        files.verify_identity(&evidence, late);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), late);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
         // A report after the read stays.
-        files.observe(&path("a.ivf"));
-        assert!(files.changed(&evidence, 0));
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         // An earlier read that ends after a later one changes nothing.
-        files.verify_identity(&evidence, early);
-        assert!(files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), early);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
     }
 
     #[test]
     fn a_running_read_is_stopped_only_by_a_report_after_its_start() {
         let mut files = ChangedFiles::default();
         let evidence = identity(GrainPolicy::Skip);
-        files.observe(&path("a.ivf"));
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
         let read = files.start();
-        assert!(files.changed(&evidence, 0));
-        assert!(!files.changed(&evidence, read));
-        files.observe(&path("b.ivf"));
-        assert!(files.changed(&evidence, read));
+        assert!(files.changed(&evidence, &real(&evidence), 0));
+        assert!(!files.changed(&evidence, &real(&evidence), read));
+        files.observe(
+            &path("b.ivf"),
+            Some(&path("b.ivf")),
+            Some(&path("b.ivf")),
+            0,
+        );
+        assert!(files.changed(&evidence, &real(&evidence), read));
     }
 
     #[test]
@@ -387,20 +630,20 @@ mod tests {
         let evidence = identity(GrainPolicy::Skip);
         // An old reading of another digest. A later read verified the file.
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), tick);
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), tick);
         let read = files.start();
-        files.verify_identity(&evidence, read);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), read);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
         // The same digest after the read is no change.
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("aa"), tick);
-        assert!(!files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("aa"), tick);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), tick);
-        assert!(files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), tick);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let again = files.start();
-        files.verify_identity(&evidence, again);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), again);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
     }
 
     #[test]
@@ -410,17 +653,17 @@ mod tests {
         let mut other = identity(GrainPolicy::Skip);
         other.a = input("a.ivf", "ff");
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), tick);
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), tick);
         let read = files.start();
-        files.verify_identity(&other, read);
-        assert!(!files.changed(&other, 0));
+        files.verify_identity(&other, &real(&other), read);
+        assert!(!files.changed(&other, &real(&other), 0));
         // The file holds the bytes of `other`, not those of the evidence.
-        assert!(files.changed(&evidence, 0));
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         // A read that verifies the bytes of the evidence gives it back.
         let again = files.start();
-        files.verify_identity(&evidence, again);
-        assert!(!files.changed(&evidence, 0));
-        assert!(files.changed(&other, 0));
+        files.verify_identity(&evidence, &real(&evidence), again);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
+        assert!(files.changed(&other, &real(&other), 0));
     }
 
     #[test]
@@ -430,21 +673,22 @@ mod tests {
         evidence.a.digest = None;
         // The size of the side is all that Studio knows of its bytes.
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), tick);
-        assert!(!files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), tick);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
         let tick = files.start();
         files.observe_digest(
             &path("a.ivf"),
+            Some(&path("a.ivf")),
             SourceDigest {
                 sha256: "ff".repeat(32),
                 bytes: 120,
             },
             tick,
         );
-        assert!(files.changed(&evidence, 0));
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let read = files.start();
-        files.verify_identity(&evidence, read);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), read);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
     }
 
     /// A side of `a.ivf` without a digest, known by its size only.
@@ -464,25 +708,29 @@ mod tests {
             bytes: 120,
         });
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ee"), tick);
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ee"), tick);
         let mut verified = identity(GrainPolicy::Skip);
         verified.a = sized(100);
         let read = files.start();
-        files.verify_identity(&verified, read);
-        assert!(!files.changed(&verified, 0));
+        files.verify_identity(&verified, &real(&verified), read);
+        assert!(!files.changed(&verified, &real(&verified), 0));
         // Digest evidence of another size is other bytes.
-        assert!(files.changed(&larger, 0));
+        assert!(files.changed(&larger, &real(&larger), 0));
         // Digest evidence of the verified size can be these bytes.
-        assert!(!files.changed(&identity(GrainPolicy::Skip), 0));
+        assert!(!files.changed(
+            &identity(GrainPolicy::Skip),
+            &real(&identity(GrainPolicy::Skip)),
+            0
+        ));
         // A side without a digest of another size is other bytes too.
         let mut other = identity(GrainPolicy::Skip);
         other.a = sized(120);
-        assert!(files.changed(&other, 0));
+        assert!(files.changed(&other, &real(&other), 0));
         // A read that verifies the larger bytes gives their evidence back.
         let again = files.start();
-        files.verify_identity(&larger, again);
-        assert!(!files.changed(&larger, 0));
-        assert!(files.changed(&verified, 0));
+        files.verify_identity(&larger, &real(&larger), again);
+        assert!(!files.changed(&larger, &real(&larger), 0));
+        assert!(files.changed(&verified, &real(&verified), 0));
     }
 
     #[test]
@@ -492,22 +740,27 @@ mod tests {
         let mut older = identity(GrainPolicy::Skip);
         older.a = input("a.ivf", "ff");
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), tick);
-        assert!(files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), tick);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         assert!(
-            !files.changed(&older, 0),
+            !files.changed(&older, &real(&older), 0),
             "made from the bytes of the file now"
         );
         // The file holds the bytes of the evidence again.
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("aa"), tick);
-        assert!(!files.changed(&evidence, 0));
-        assert!(files.changed(&older, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("aa"), tick);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
+        assert!(files.changed(&older, &real(&older), 0));
         // A report that the file changed is not a digest: it stays.
-        files.observe(&path("a.ivf"));
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
         let tick = files.start();
-        files.observe_digest(&path("a.ivf"), digest("aa"), tick);
-        assert!(files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("aa"), tick);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
     }
 
     /// Review of #383: a read can wait in the queue of the engine, so it
@@ -520,25 +773,28 @@ mod tests {
         let evidence = identity(GrainPolicy::Skip);
         let analyze = files.start();
         let read = files.start();
-        files.verify_identity(&evidence, read);
+        files.verify_identity(&evidence, &real(&evidence), read);
         // The file changed after the verification and the queued read found it.
-        files.observe_digest(&path("a.ivf"), digest("ff"), analyze);
-        assert!(files.changed(&evidence, 0));
-        assert!(files.changed(&evidence, read), "it stops the read too");
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), analyze);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
+        assert!(
+            files.changed(&evidence, &real(&evidence), read),
+            "it stops the read too"
+        );
         // Only a read that started after the end verifies the file again.
-        files.verify_identity(&evidence, read);
-        assert!(files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), read);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let again = files.start();
-        files.verify_identity(&evidence, again);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), again);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
         // Other bytes from a read that started after the last end hide the
         // evidence, and nothing is unsure: their own evidence applies.
         let later = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), later);
-        assert!(files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), later);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let mut other = identity(GrainPolicy::Skip);
         other.a = input("a.ivf", "ff");
-        assert!(!files.changed(&other, 0));
+        assert!(!files.changed(&other, &real(&other), 0));
     }
 
     /// Review of #383: the known bytes found again confirm them only from
@@ -549,45 +805,201 @@ mod tests {
         let mut files = ChangedFiles::default();
         let evidence = identity(GrainPolicy::Skip);
         let read = files.start();
-        files.verify_identity(&evidence, read);
+        files.verify_identity(&evidence, &real(&evidence), read);
         let analyze = files.start();
-        files.observe(&path("a.ivf"));
-        files.observe_digest(&path("a.ivf"), digest("aa"), analyze);
-        assert!(files.changed(&evidence, 0), "the report while it ran stays");
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("aa"), analyze);
+        assert!(
+            files.changed(&evidence, &real(&evidence), 0),
+            "the report while it ran stays"
+        );
 
         // Other bytes that another read found while this read ran: Studio
         // cannot tell which came last.
         let mut files = ChangedFiles::default();
         let analyze = files.start();
         let other = files.start();
-        files.observe_digest(&path("a.ivf"), digest("ff"), other);
-        files.observe_digest(&path("a.ivf"), digest("aa"), analyze);
-        assert!(files.changed(&evidence, 0));
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), other);
+        files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("aa"), analyze);
+        assert!(files.changed(&evidence, &real(&evidence), 0));
         let mut changed = identity(GrainPolicy::Skip);
         changed.a = input("a.ivf", "ff");
-        assert!(files.changed(&changed, 0));
+        assert!(files.changed(&changed, &real(&changed), 0));
         let again = files.start();
-        files.verify_identity(&evidence, again);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&evidence, &real(&evidence), again);
+        assert!(!files.changed(&evidence, &real(&evidence), 0));
     }
 
-    /// Item 14 of #383: two spellings of one path are one file.
-    #[test]
-    fn two_spellings_of_a_path_are_one_file() {
-        let mut files = ChangedFiles::default();
-        let evidence = identity(GrainPolicy::Skip);
-        files.observe(&WirePath::Utf8("/media/./a.ivf".into()));
-        assert!(files.changed(&evidence, 0));
-        let mut spelled = identity(GrainPolicy::Skip);
-        spelled.a.input = DescribeInput::Stream {
-            path: WirePath::Utf8("/media//a.ivf".into()),
+    /// Evidence of `a.ivf`, spelled `asked` and read at the canonical path
+    /// `file`, with the digest of `sha`.
+    fn spelled(asked: &str, file: &str, sha: &str) -> (EvidenceIdentity, SideFiles) {
+        let mut evidence = identity(GrainPolicy::Skip);
+        evidence.a.input = DescribeInput::Stream {
+            path: WirePath::Utf8(asked.into()),
             selection: LayerDecodeSelection::Default,
         };
-        assert!(files.changed(&spelled, 0));
+        evidence.a.digest = Some(digest(sha));
+        let files = [
+            Some(WirePath::Utf8(file.into())),
+            Some(evidence.b.input.path().clone()),
+        ];
+        (evidence, files)
+    }
+
+    /// Item of #387: two spellings of one file are one file. A report
+    /// under one spelling hides the evidence that a read verified under
+    /// the other, and a read under one spelling verifies it again.
+    #[test]
+    fn two_spellings_of_one_file_are_one_file() {
+        let canonical = WirePath::Utf8("/data/a.ivf".into());
+        let (linked, linked_files) = spelled("/media/link.ivf", "/data/a.ivf", "aa");
+        let (direct, direct_files) = spelled("/media/../data/a.ivf", "/data/a.ivf", "aa");
+        let mut files = ChangedFiles::default();
         let read = files.start();
-        files.verify_identity(&spelled, read);
-        assert!(!files.changed(&evidence, 0));
+        files.verify_identity(&linked, &linked_files, read);
+        assert!(!files.changed(&linked, &linked_files, 0));
+        files.observe(direct.a.input.path(), Some(&canonical), Some(&canonical), 0);
+        assert!(files.changed(&linked, &linked_files, 0), "one file");
+        assert!(files.path_reported(linked.a.input.path()));
+        let read = files.start();
+        files.verify_identity(&direct, &direct_files, read);
+        assert!(!files.changed(&linked, &linked_files, 0));
+        assert!(!files.changed(&direct, &direct_files, 0));
         assert_eq!(files.files.len(), 2, "a.ivf and b.ivf");
+        // A digest of other bytes under one spelling is about the file too.
+        let tick = files.start();
+        files.observe_digest(direct.a.input.path(), Some(&canonical), digest("ff"), tick);
+        assert!(files.changed(&linked, &linked_files, 0));
+    }
+
+    /// Item of #387: a report about one file never applies to another file,
+    /// also when Studio asked for both by one path at other times.
+    #[test]
+    fn a_report_on_one_file_never_applies_to_another_file() {
+        let (first, first_files) = spelled("/media/link.ivf", "/data/a.ivf", "aa");
+        let (other, other_files) = spelled("/media/other.ivf", "/data/c.ivf", "aa");
+        let mut files = ChangedFiles::default();
+        let read = files.start();
+        files.verify_identity(&first, &first_files, read);
+        files.verify_identity(&other, &other_files, read);
+        let c = WirePath::Utf8("/data/c.ivf".into());
+        files.observe(other.a.input.path(), Some(&c), Some(&c), 0);
+        assert!(files.changed(&other, &other_files, 0));
+        assert!(!files.changed(&first, &first_files, 0));
+        assert!(!files.reported(&WirePath::Utf8("/data/a.ivf".into())));
+
+        // A reader of the evidence of the link found that the link names
+        // c.ivf now, which is not the file of the evidence. That is no
+        // report about c.ivf, whose evidence under its own path applies.
+        let mut files = ChangedFiles::default();
+        let (direct, direct_files) = spelled("/data/c.ivf", "/data/c.ivf", "aa");
+        let read = files.start();
+        files.verify_identity(&first, &first_files, read);
+        files.verify_identity(&direct, &direct_files, read);
+        files.observe(first.a.input.path(), Some(&c), first_files[0].as_ref(), 0);
+        assert!(files.changed(&first, &first_files, 0), "the link moved");
+        assert!(!files.changed(&direct, &direct_files, 0));
+        assert!(!files.reported(&c));
+        assert!(!files.reported(&WirePath::Utf8("/data/a.ivf".into())));
+
+        // A reader without an expected file: the file that the record last
+        // knew at the path decides. The link named a.ivf, so a report that
+        // found c.ivf there is no report about c.ivf.
+        let mut files = ChangedFiles::default();
+        let read = files.start();
+        files.verify_identity(&first, &first_files, read);
+        files.verify_identity(&direct, &direct_files, read);
+        files.observe(first.a.input.path(), Some(&c), None, 0);
+        assert!(!files.reported(&c));
+        assert!(!files.changed(&direct, &direct_files, 0));
+        // A path that the record never resolved: the file that the reader
+        // opened is the only file that the report can be about.
+        files.observe(&WirePath::Utf8("/media/new.ivf".into()), Some(&c), None, 0);
+        assert!(files.reported(&c));
+    }
+
+    /// Item of #387: a link that moves to another file between two reads
+    /// gives two files. The evidence of the first file applies to that
+    /// file under another spelling, but not to the link, which names the
+    /// other file now. A report about the new file does not reach the old.
+    #[test]
+    fn a_link_moved_between_two_reads_gives_two_files() {
+        let (old, old_files) = spelled("/media/link.ivf", "/data/a.ivf", "aa");
+        let (direct, direct_files) = spelled("/data/a.ivf", "/data/a.ivf", "aa");
+        let (new, new_files) = spelled("/media/link.ivf", "/data/c.ivf", "aa");
+        let mut files = ChangedFiles::default();
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        files.verify_identity(&direct, &direct_files, read);
+        let read = files.start();
+        files.verify_identity(&new, &new_files, read);
+        assert_eq!(files.files.len(), 3, "a.ivf, c.ivf and b.ivf");
+        assert!(files.changed(&old, &old_files, 0), "the link names c.ivf");
+        assert!(!files.changed(&new, &new_files, 0));
+        assert!(!files.changed(&direct, &direct_files, 0));
+        // The record knows that the link named c.ivf at the last read.
+        let c = WirePath::Utf8("/data/c.ivf".into());
+        files.observe(new.a.input.path(), Some(&c), None, 0);
+        assert!(files.changed(&new, &new_files, 0));
+        assert!(
+            !files.changed(&direct, &direct_files, 0),
+            "a.ivf did not change"
+        );
+        // A read that found the link on a.ivf again gives its evidence back.
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        assert!(!files.changed(&old, &old_files, 0));
+        assert!(files.changed(&new, &new_files, 0));
+    }
+
+    /// Item of #387: two reads at the same time that found two files for
+    /// one path: Studio cannot tell which came last. A read that did not
+    /// resolve the path, or found that it names no file, hides the evidence
+    /// of the path too. Only a read that starts later gives it back.
+    #[test]
+    fn a_path_that_names_an_unknown_file_hides_its_evidence() {
+        let (old, old_files) = spelled("/media/link.ivf", "/data/a.ivf", "aa");
+        let (new, new_files) = spelled("/media/link.ivf", "/data/c.ivf", "aa");
+        let mut files = ChangedFiles::default();
+        let early = files.start();
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        // A read sent before the verification found the other file, which
+        // is not the file of its evidence.
+        files.observe(
+            old.a.input.path(),
+            new_files[0].as_ref(),
+            old_files[0].as_ref(),
+            early,
+        );
+        assert!(files.changed(&old, &old_files, 0));
+        assert!(files.changed(&new, &new_files, 0));
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        assert!(!files.changed(&old, &old_files, 0));
+        // A report without a canonical path.
+        files.observe(old.a.input.path(), None, old_files[0].as_ref(), 0);
+        assert!(files.changed(&old, &old_files, 0));
+        assert!(files.path_reported(old.a.input.path()));
+        assert!(!files.reported(&WirePath::Utf8("/data/a.ivf".into())));
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        assert!(!files.changed(&old, &old_files, 0));
+        // A path that names no file.
+        let check = files.start();
+        files.missing(old.a.input.path(), check);
+        assert!(files.changed(&old, &old_files, 0));
+        assert!(files.path_reported(old.a.input.path()));
+        // Evidence without a canonical path cannot be checked.
+        let read = files.start();
+        files.verify_identity(&old, &old_files, read);
+        assert!(!files.changed(&old, &old_files, 0));
+        assert!(files.changed(&old, &[None, old_files[1].clone()], 0));
     }
 
     /// Evidence of `a.ivf` with the digest of `sha`, at `name`.
@@ -614,14 +1026,20 @@ mod tests {
                 let compare = files.start();
                 (files.start(), compare)
             };
-            files.observe_digest(&path("a.ivf"), digest("ff"), analyze);
-            files.verify(&verified.a, compare);
-            assert!(files.changed(&verified, 0), "{analyze_first}");
-            assert!(files.changed(&other, 0), "{analyze_first}");
+            files.observe_digest(&path("a.ivf"), Some(&path("a.ivf")), digest("ff"), analyze);
+            files.verify(&verified.a, Some(verified.a.input.path()), compare);
+            assert!(
+                files.changed(&verified, &real(&verified), 0),
+                "{analyze_first}"
+            );
+            assert!(files.changed(&other, &real(&other), 0), "{analyze_first}");
             let later = files.start();
-            files.verify(&verified.a, later);
-            assert!(!files.changed(&verified, 0), "{analyze_first}");
-            assert!(files.changed(&other, 0), "{analyze_first}");
+            files.verify(&verified.a, Some(verified.a.input.path()), later);
+            assert!(
+                !files.changed(&verified, &real(&verified), 0),
+                "{analyze_first}"
+            );
+            assert!(files.changed(&other, &real(&other), 0), "{analyze_first}");
         }
     }
 
@@ -638,11 +1056,12 @@ mod tests {
         for (started, ended, bytes) in reads {
             let (started, ended, bytes) = (*started, *ended, bytes.clone());
             learn(
-                &mut file,
+                &mut file.bytes,
+                &mut file.changed,
                 Known {
                     started,
                     ended,
-                    bytes,
+                    value: bytes,
                 },
             );
         }
@@ -672,9 +1091,18 @@ mod tests {
         let mut files = ChangedFiles::default();
         let read = files.start();
         assert!(!files.take_dirty());
-        files.observe(&path("a.ivf"));
+        files.observe(
+            &path("a.ivf"),
+            Some(&path("a.ivf")),
+            Some(&path("a.ivf")),
+            0,
+        );
         assert!(files.take_dirty() && !files.take_dirty());
-        files.verify_identity(&identity(GrainPolicy::Skip), read);
+        files.verify_identity(
+            &identity(GrainPolicy::Skip),
+            &real(&identity(GrainPolicy::Skip)),
+            read,
+        );
         assert!(files.take_dirty());
     }
 }

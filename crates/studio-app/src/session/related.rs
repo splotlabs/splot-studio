@@ -99,8 +99,8 @@ fn resolve(engine: &Path, job: &JobSpec) -> RelatedResolution {
             video_stream: Some(job.video_stream),
         },
     )? {
-        Event::Probed { facts } => facts,
-        Event::Failed { failure } => return Err(FieldError::new("source", failure.message)),
+        Event::Probed { facts } => *facts,
+        Event::Failed { failure, .. } => return Err(FieldError::new("source", failure.message)),
         _ => {
             return Err(FieldError::new(
                 "source",
