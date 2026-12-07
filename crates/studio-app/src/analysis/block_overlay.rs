@@ -586,13 +586,25 @@ impl Analysis {
         out
     }
 
-    /// The user moved to another output or document. A held pick, and a
-    /// point pick that still waits for its capture, are of the output that
-    /// the user left. The preview sync after the navigation must not hold
-    /// the pick again, so its capture stops now.
+    /// The user moved from `output` of `document` to another output or
+    /// document. A held pick, and a point pick that still waits for its
+    /// capture, are of the output that the user left. The preview sync after
+    /// the navigation must not hold the pick again, so its capture stops now.
+    /// A block that the pick already selected goes too: the preview can
+    /// return to that output before a picture of another output clears it.
     #[must_use]
-    pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
+    pub(crate) fn forget_held_pick(&mut self, document: u64, output: u64) -> Vec<Effect> {
         self.overlay.held_pick = None;
+        if self
+            .overlay
+            .selected
+            .is_some_and(|selected| selected.document == document && selected.output == output)
+        {
+            self.overlay.selected = None;
+            self.overlay.details = None;
+            self.overlay.clear_coefficients();
+            self.dirty = true;
+        }
         let mut out = Vec::new();
         if matches!(self.overlay.pending, Some((_, Capture::Point(..)))) {
             self.cancel_overlay(&mut out);

@@ -31,6 +31,51 @@ const BLOCK: BlockRect = BlockRect {
     height: 8,
 };
 
+const ID: BlockId = BlockId {
+    tile: 0,
+    tree: BlockTree::Shared,
+    coded: BLOCK,
+};
+
+/// Answers the point capture `request` of output 1 with the block `ID`.
+fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u64) {
+    let evidence = BlockEvidence {
+        query,
+        frame: Some(BlockFrame {
+            coded_offset: 9,
+            sequence_offset: 0,
+            layers: DecodeLayers {
+                extended: 0,
+                embedded: 0,
+                temporal: 0,
+            },
+        }),
+        replayed_through: 18,
+        coverage: BlockCoverage::Complete,
+        records: vec![BlockRecord {
+            id: ID,
+            visible: Some(BLOCK),
+            parent: None,
+            data: BlockData::Coding {
+                prediction: None,
+                segment: 0,
+                qindex: 64,
+                has_chroma: true,
+            },
+        }],
+        coefficients: None,
+        stages: Vec::new(),
+        entropy: None,
+    };
+    let _ = analysis.event(
+        request,
+        Event::AnalysisBlocksReady {
+            document,
+            evidence: Box::new(evidence),
+        },
+    );
+}
+
 /// The picture of output `ordinal` in a stage that paints `width` columns.
 fn picture(analysis: &Analysis, ordinal: u64, width: u16) -> BlockPicture {
     let rect = |width, height| SampleRect {
@@ -149,47 +194,8 @@ fn a_pending_pick_selects_its_block_after_a_stage_resize() {
     let [(request, query)] = point_captures(&effects)[..] else {
         unreachable!("the pick is not sent again: {effects:?}");
     };
-    let id = BlockId {
-        tile: 0,
-        tree: BlockTree::Shared,
-        coded: BLOCK,
-    };
-    let evidence = BlockEvidence {
-        query,
-        frame: Some(BlockFrame {
-            coded_offset: 9,
-            sequence_offset: 0,
-            layers: DecodeLayers {
-                extended: 0,
-                embedded: 0,
-                temporal: 0,
-            },
-        }),
-        replayed_through: 18,
-        coverage: BlockCoverage::Complete,
-        records: vec![BlockRecord {
-            id,
-            visible: Some(BLOCK),
-            parent: None,
-            data: BlockData::Coding {
-                prediction: None,
-                segment: 0,
-                qindex: 64,
-                has_chroma: true,
-            },
-        }],
-        coefficients: None,
-        stages: Vec::new(),
-        entropy: None,
-    };
-    let _ = analysis.event(
-        request,
-        Event::AnalysisBlocksReady {
-            document: narrow.document,
-            evidence: Box::new(evidence),
-        },
-    );
-    assert_eq!(analysis.selected_block(), Some((9, id)));
+    answer(&mut analysis, request, query, narrow.document);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
     // The pick is done. A later picture of the output does not send it again.
     let _ = analysis.sync_overlay(None);
     let wide = picture(&analysis, 1, 64);
@@ -221,7 +227,7 @@ fn a_stop_or_another_output_discards_a_held_pick() {
     // The user moved to another output before a picture of it came.
     let (mut analysis, wide) = picked();
     let _ = analysis.sync_overlay(None);
-    let _ = analysis.forget_held_pick();
+    let _ = analysis.forget_held_pick(wide.document, 1);
     assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
     assert_eq!(analysis.selected_block(), None);
 }
@@ -232,8 +238,30 @@ fn a_stop_or_another_output_discards_a_held_pick() {
 #[test]
 fn navigation_before_the_sync_discards_a_pending_pick() {
     let (mut analysis, wide) = picked();
-    let _ = analysis.forget_held_pick();
+    let _ = analysis.forget_held_pick(wide.document, 1);
     let _ = analysis.sync_overlay(None);
     assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
+    assert_eq!(analysis.selected_block(), None);
+}
+
+/// Issue #395: the capture answers after the user asked for another output
+/// and before the output moved. Leaving the output also removes the block
+/// that the pick selected, so a return to the output does not show it.
+#[test]
+fn leaving_the_output_removes_the_block_of_an_answered_pick() {
+    let mut analysis = verified();
+    let wide = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    // Another output keeps the selection of this one.
+    let _ = analysis.forget_held_pick(wide.document, 2);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let _ = analysis.forget_held_pick(wide.document, 1);
+    let _ = analysis.sync_overlay(None);
+    let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), None);
 }
