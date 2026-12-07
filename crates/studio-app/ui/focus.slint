@@ -20,16 +20,40 @@ export component FocusRing inherits Rectangle {
 export component KeyboardFocus inherits FocusScope {
     out property <bool> ring: self.has-focus && self.from-keyboard;
     property <bool> from-keyboard;
+    property <bool> show-on-focus;
     focus-gained(reason) => {
-        self.from-keyboard = reason == FocusReason.tab-navigation;
+        if reason == FocusReason.tab-navigation {
+            self.from-keyboard = true;
+        } else if reason == FocusReason.pointer-click {
+            self.from-keyboard = false;
+        } else if reason == FocusReason.programmatic {
+            self.from-keyboard = self.show-on-focus;
+        } else {
+            // Preserve keyboard-ring visibility across WindowActivation and
+            // PopupActivation (Cmd+Tab or closing a child popup).
+            self.from-keyboard = self.from-keyboard || self.show-on-focus;
+        }
+        self.show-on-focus = false;
     }
-    focus-lost => {
-        self.from-keyboard = false;
+    focus-lost(reason) => {
+        if reason != FocusReason.window-activation && reason != FocusReason.popup-activation {
+            self.from-keyboard = false;
+            self.show-on-focus = false;
+        }
     }
 
     // Lets a subclass mark keyboard use after a click focused it.
     public function keyboard-used() {
         self.from-keyboard = true;
+    }
+
+    // Focuses the control and shows its focus ring immediately (e.g. safe
+    // initial focus on Cancel when a modal dialog opens), regardless of
+    // whether Slint delivers focus-gained synchronously or on the next tick.
+    public function focus-visible() {
+        self.show-on-focus = true;
+        self.from-keyboard = true;
+        self.focus();
     }
 }
 

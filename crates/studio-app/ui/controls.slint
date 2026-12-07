@@ -190,13 +190,14 @@ export component LinkButton inherits KeyboardFocus {
     }
 }
 
-// A tactile bordered desktop button for toolbars and secondary actions.
+// A tactile bordered desktop button for toolbars, dialog footers and secondary actions.
 export component ActionButton inherits KeyboardFocus {
     in property <string> text;
     in property <string> description;
     in property <bool> compact: false;
     in property <bool> active: false;
     in property <bool> primary: false;
+    in property <bool> destructive: false;
     // Optional 16x16 SVG path.
     in property <string> icon;
     callback clicked();
@@ -230,7 +231,12 @@ export component ActionButton inherits KeyboardFocus {
         radius: Tokens.radius-small + 1px;
     }
 
-    Rectangle {
+    // Separate destructive and non-destructive background layers so toggling
+    // `destructive` (in either direction) or inverting on hover/press swaps the
+    // background in the exact same frame as the foreground with zero contrast dip.
+    if !root.destructive: Rectangle {
+        width: 100%;
+        height: 100%;
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
             : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
@@ -246,38 +252,54 @@ export component ActionButton inherits KeyboardFocus {
             : Tokens.border;
         animate background { duration: Tokens.motion-short; }
         animate border-color { duration: Tokens.motion-short; }
+    }
 
-        content-row := HorizontalLayout {
-            padding-left: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
-            padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
-            spacing: Tokens.space-1 + 2px;
+    if root.destructive: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled ? Tokens.track
+            : touch.pressed ? Tokens.error.darker(0.1)
+            : touch.has-hover ? Tokens.error
+            : Tokens.error-subtle;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : touch.pressed || touch.has-hover ? Tokens.error
+            : Tokens.error.transparentize(0.45);
+    }
 
-            if root.icon != "": Path {
-                width: 14px;
-                height: 14px;
-                y: (parent.height - self.height) / 2;
-                viewbox-width: 16;
-                viewbox-height: 16;
-                commands: root.icon;
-                fill: !root.enabled ? Tokens.text-disabled
-                    : root.primary ? Tokens.on-accent
-                    : root.active ? Tokens.accent
-                    : Tokens.text;
-                accessible-role: none;
-            }
+    content-row := HorizontalLayout {
+        padding-left: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+        padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+        spacing: Tokens.space-1 + 2px;
 
-            Text {
-                text: root.text;
-                color: !root.enabled ? Tokens.text-disabled
-                    : root.primary ? Tokens.on-accent
-                    : root.active ? Tokens.accent
-                    : Tokens.text;
-                font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                font-weight: Tokens.weight-semibold;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-                accessible-role: none;
-            }
+        if root.icon != "": Path {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icon;
+            fill: !root.enabled ? Tokens.text-disabled
+                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.primary ? Tokens.on-accent
+                : root.active ? Tokens.accent
+                : Tokens.text;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: !root.enabled ? Tokens.text-disabled
+                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.primary ? Tokens.on-accent
+                : root.active ? Tokens.accent
+                : Tokens.text;
+            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+            font-weight: Tokens.weight-semibold;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            accessible-role: none;
         }
     }
 
@@ -421,7 +443,7 @@ export component Segmented inherits PressFocus {
                 background: self.on ? Tokens.selected : touch.has-hover && root.enabled ? Tokens.control-hover.transparentize(0.35) : transparent;
                 drop-shadow-blur: self.on ? 3px : 0px;
                 drop-shadow-offset-y: self.on ? 1px : 0px;
-                drop-shadow-color: #00000026;
+                drop-shadow-color: Tokens.shadow-control;
                 accessible-role: radio-button;
                 accessible-label: option;
                 accessible-checkable: true;
@@ -584,7 +606,7 @@ export component WorkspaceSwitch inherits KeyboardFocus {
                 background: self.on ? Tokens.selected : touch.has-hover ? Tokens.control-hover.transparentize(0.45) : transparent;
                 drop-shadow-blur: self.on ? 3px : 0px;
                 drop-shadow-offset-y: self.on ? 1px : 0px;
-                drop-shadow-color: #00000026;
+                drop-shadow-color: Tokens.shadow-control;
                 accessible-role: tab;
                 accessible-label: option;
                 accessible-item-selectable: true;
@@ -736,4 +758,107 @@ export component PanelCard inherits Rectangle {
     clip: true;
 
     @children
+}
+
+// Structured inline status, caution or refusal notice inside a pane or card.
+// Announces updates politely without stealing keyboard focus.
+export component InlineNotice inherits Rectangle {
+    in property <string> text;
+    in property <Tone> tone: Tone.neutral;
+
+    border-radius: Tokens.radius-medium;
+    background: Tones.subtle(root.tone);
+    border-width: 1px;
+    border-color: root.tone == Tone.neutral ? Tokens.border : Tones.color(root.tone).transparentize(0.55);
+
+    HorizontalLayout {
+        padding-left: Tokens.space-3;
+        padding-right: Tokens.space-3;
+        padding-top: Tokens.space-2;
+        padding-bottom: Tokens.space-2;
+        spacing: Tokens.space-2;
+
+        Rectangle {
+            width: 8px;
+
+            StatusDot {
+                y: 4px;
+                tone: root.tone;
+            }
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.text;
+            color: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);
+            font-size: Tokens.type-caption * 1rem;
+            font-weight: root.tone == Tone.neutral ? Tokens.weight-regular : Tokens.weight-semibold;
+            wrap: word-wrap;
+            accessible-live-region: polite;
+        }
+    }
+}
+
+// Full-window modal backdrop that dims the workspace, blocks background clicks,
+// and maps Escape to a safe dismissal callback.
+export component ModalScrim inherits Rectangle {
+    callback dismissed();
+
+    width: 100%;
+    height: 100%;
+    background: Tokens.scrim;
+
+    // Blocks pointer events from reaching the workspace behind the modal.
+    TouchArea { }
+
+    FocusScope {
+        width: 100%;
+        height: 100%;
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismissed();
+                return accept;
+            }
+            reject
+        }
+
+        @children
+    }
+}
+
+// Elevated card container for app-owned modal dialogs placed inside ModalScrim.
+export component DialogCard inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <length> max-card-width: 420px;
+
+    width: 100%;
+    height: 100%;
+    background: transparent;
+
+    Rectangle {
+        width: min(root.max-card-width, max(240px, parent.width - 2 * Tokens.space-6));
+        height: body.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: max(Tokens.space-3, (parent.height - self.height) / 2.5);
+        background: Tokens.raised;
+        border-color: Tokens.border-strong;
+        border-width: 1px;
+        border-radius: Tokens.radius-large;
+        drop-shadow-blur: 24px;
+        drop-shadow-color: Tokens.shadow-overlay;
+        drop-shadow-offset-y: 8px;
+        accessible-role: groupbox;
+        accessible-label: root.title;
+        accessible-description: root.description;
+
+        body := VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
+
+            @children
+        }
+    }
 }
