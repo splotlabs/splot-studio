@@ -430,12 +430,19 @@ export component AppWindow inherits Window {
     }
 
     property <bool> experiment-open: Experiment.shown;
+    property <bool> experiment-dismissing: false;
     changed experiment-open => {
         if root.experiment-open {
+            root.experiment-dismissing = false;
             experiment-popup.show();
         } else {
             experiment-popup.close();
-            root.restore-transient-invoker(TransientInvoker.experiment);
+            if root.experiment-dismissing {
+                root.experiment-dismissing = false;
+                root.restore-transient-invoker(TransientInvoker.experiment);
+            } else {
+                root.transient-invoker = TransientInvoker.none;
+            }
         }
     }
     callback experiment-requested();
@@ -1104,6 +1111,7 @@ export component AppWindow inherits Window {
                 self.focus-start();
             }
             close => {
+                root.experiment-dismissing = true;
                 Experiment.close();
             }
         }

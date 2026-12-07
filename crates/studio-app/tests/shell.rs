@@ -459,6 +459,9 @@ fn transients_dismiss_on_escape_and_restore_invoker(
     );
 
     stale_toolbar_invoker_not_restored_after_outside_click(platform, window, inv_box, jobs_box);
+    experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
+        platform, window, jobs_box,
+    );
 
     // About popup opens with Close focused and dismisses cleanly on Escape and Return.
     let before_about = pixels(platform, window);
@@ -514,11 +517,199 @@ fn stale_toolbar_invoker_not_restored_after_outside_click(
     assert_eq!(spot(platform, window, RING), jobs_box);
     window.invoke_show_investigation();
     press(window, Key::Escape);
+    // Also verify clicking outside Investigation dismisses it cleanly via
+    // close-on-click-outside (Slint consumes the dismissing click without
+    // firing InvestigationPanel.close), and focusing Jobs afterward is never
+    // overridden back to Investigation.
+    press(window, Key::Backtab);
+    assert_eq!(spot(platform, window, RING), inv_box);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    let before_inv = animate(platform, window);
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) != before_inv,
+        "Investigation popup did not open before outside click"
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let jobs_center = LogicalPosition::new(
+        usize::midpoint(jobs_box.0, jobs_box.2) as f32,
+        usize::midpoint(jobs_box.1, jobs_box.3) as f32,
+    );
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: jobs_center,
+    });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: jobs_center,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: jobs_center,
+            button: PointerEventButton::Left,
+        });
+    // Move pointer off Jobs and finish its short hover fade-out animation so
+    // the frame matches `before_inv`.
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    assert!(
+        animate(platform, window) == before_inv,
+        "outside click must dismiss Investigation popup cleanly"
+    );
+    // Advance to Jobs so subsequent toolbar assertions start from Jobs.
+    press(window, Key::Tab);
+    assert_eq!(spot(platform, window, RING), jobs_box);
+}
+
+fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    jobs_box: (usize, usize, usize, usize),
+) {
+    window.on_experiment_requested({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::Experiment>().set_shown(true);
+            }
+        }
+    });
+    window.global::<studio_app::Experiment>().on_close({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::Experiment>().set_shown(false);
+            }
+        }
+    });
+
+    // Standard toolbar tier (>= 640px): Tab from Jobs lands on Experiment;
+    // Return opens ExperimentPanel, Escape dismisses and restores focus to Experiment.
+    press(window, Key::Tab);
+    let exp_box = spot(platform, window, RING);
+    assert!(
+        exp_box.0 > jobs_box.0 && exp_box.1 == jobs_box.1,
+        "Tab after Jobs should land on Experiment: jobs={jobs_box:?} exp={exp_box:?}"
+    );
+    let before_exp = pixels(platform, window);
+    press(window, Key::Return);
+    assert!(
+        window.global::<studio_app::Experiment>().get_shown(),
+        "Return on Experiment did not open ExperimentPanel"
+    );
+    assert!(
+        pixels(platform, window) != before_exp,
+        "ExperimentPanel did not render when opened"
+    );
+    press(window, Key::Escape);
+    assert!(
+        !window.global::<studio_app::Experiment>().get_shown(),
+        "Escape did not close ExperimentPanel"
+    );
     assert_eq!(
         spot(platform, window, RING),
-        jobs_box,
-        "Escape after menu/shortcut Investigation open must not restore stale toolbar invoker"
+        exp_box,
+        "Escape on Experiment did not restore focus to standard toolbar invoker"
     );
+
+    // Non-dismissal close (e.g. Clone Settings opens Jobs first, then closes
+    // Experiment without firing ExperimentPanel.close) must keep keyboard focus
+    // inside the destination popup rather than stealing focus back to Experiment.
+    let closed_all = animate(platform, window);
+    press(window, Key::Return);
+    assert!(window.global::<studio_app::Experiment>().get_shown());
+    window.invoke_show_jobs();
+    window.global::<studio_app::Experiment>().set_shown(false);
+    assert!(
+        animate(platform, window) != closed_all,
+        "Jobs popup should remain open when Experiment closes for Clone Settings"
+    );
+    // Escape must reach JobsPanel (proving Experiment close did NOT steal focus back to toolbar).
+    press(window, Key::Escape);
+    assert!(
+        animate(platform, window) == closed_all,
+        "Escape must dismiss Jobs popup because Experiment non-dismissal close did not steal focus"
+    );
+
+    experiment_invoker_restores_in_compact_toolbar_tier(platform, window);
+}
+
+fn experiment_invoker_restores_in_compact_toolbar_tier(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    // Compact toolbar tier (< 640px): open Experiment via keyboard and verify
+    // Escape restores focus to the compact-row Experiment button.
+    let (compact_w, compact_h) = (520_u32, 680_u32);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    // Locate compact WorkspaceSwitch, then Tab 3 times to compact Experiment.
+    let mut found_switch = false;
+    for _ in 0..16 {
+        press(window, Key::Tab);
+        let frame = pixels_sized(platform, window, compact_w, compact_h);
+        if let Some(ring) = try_spot_in(&frame, compact_w as usize, RING)
+            && ring.2.saturating_sub(ring.0) > 200
+            && ring.1 < 96
+        {
+            found_switch = true;
+            break;
+        }
+    }
+    assert!(
+        found_switch,
+        "could not focus WorkspaceSwitch in compact toolbar tier"
+    );
+    press(window, Key::Tab);
+    let compact_inv = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Investigation focus ring"));
+    press(window, Key::Tab);
+    let compact_jobs = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Jobs focus ring"));
+    press(window, Key::Tab);
+    let compact_exp = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Experiment focus ring"));
+    assert!(
+        compact_exp.0 > compact_jobs.0 && compact_exp.1 == compact_inv.1,
+        "compact toolbar row must order Investigation -> Jobs -> Experiment: inv={compact_inv:?} jobs={compact_jobs:?} exp={compact_exp:?}"
+    );
+    press(window, Key::Return);
+    assert!(
+        window.global::<studio_app::Experiment>().get_shown(),
+        "Return on compact Experiment did not open ExperimentPanel"
+    );
+    press(window, Key::Escape);
+    assert!(
+        !window.global::<studio_app::Experiment>().get_shown(),
+        "Escape did not close compact ExperimentPanel"
+    );
+    assert_eq!(
+        try_spot_in(
+            &pixels_sized(platform, window, compact_w, compact_h),
+            compact_w as usize,
+            RING,
+        ),
+        Some(compact_exp),
+        "Escape on Experiment did not restore focus to compact toolbar invoker"
+    );
+
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
 }
 
 fn srgb_luminance(px: Rgb8Pixel) -> f64 {
@@ -556,28 +747,40 @@ fn disabled_convert_cannot_invoke(window: &AppWindow) {
         Intent::FilesOpened(vec![PathBuf::from("/media/hdr.mov")]),
         now,
     );
-    if let Some(Effect::Probe { request }) = effects
+    let request = effects
         .effects
         .into_iter()
-        .find(|e| matches!(e, Effect::Probe { .. }))
-    {
-        refused.apply(
-            Intent::ProbeAnswered {
-                id: request.id,
-                result: Err(ProbeFailure {
-                    code: Some(FailureCode::UnsupportedSource),
-                    message: "The video is HDR (PQ transfer). Only SDR video is encoded.".into(),
-                }),
-            },
-            now,
-        );
-    }
+        .find_map(|e| match e {
+            Effect::Probe { request } => Some(request),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("FilesOpened must emit Effect::Probe for HDR refusal"));
+    refused.apply(
+        Intent::ProbeAnswered {
+            id: request.id,
+            result: Err(ProbeFailure {
+                code: Some(FailureCode::UnsupportedSource),
+                message: "The video is HDR (PQ transfer). Only SDR video is encoded.".into(),
+            }),
+        },
+        now,
+    );
     let encode_clicks = Rc::new(Cell::new(0_usize));
     window.on_encode_requested({
         let encode_clicks = encode_clicks.clone();
         move || encode_clicks.set(encode_clicks.get() + 1)
     });
     studio_app::render(window, &refused, now);
+    assert_eq!(
+        window.get_source_view(),
+        studio_app::SourceView::Unreadable,
+        "unsupported HDR probe failure must put Encode into Unreadable refused state"
+    );
+    assert!(
+        window.get_source_problem().contains("HDR"),
+        "HDR refusal reason must be displayed, got: {:?}",
+        window.get_source_problem()
+    );
     assert!(
         !window.get_can_encode(),
         "unsupported HDR source must keep Convert disabled"
@@ -694,24 +897,55 @@ fn live_progress_keeps_focus_and_dark_contrast(
         "live progress updates must not steal keyboard focus"
     );
 
-    // Dark appearance focus ring renders cleanly with >= 3.0:1 contrast against Dark chrome.
-    // Check pixels in the focused button's bounding box (Dark Wordmark's gradient also starts at #5EE7FF on the left).
+    // Dark appearance focus ring renders cleanly with >= 3.0:1 contrast against
+    // actual rendered Dark chrome pixels adjacent to the focused control.
+    // Scope to the focused button's bounding box (Dark Wordmark's gradient also starts at #5EE7FF on the left).
     window
         .global::<studio_app::Palette>()
         .set_color_scheme(slint::language::ColorScheme::Dark);
     let dark_frame = pixels(platform, window);
-    let dark_ring_in_box = (focused_before.1..=focused_before.3)
+    let dark_ring_spots: Vec<(usize, usize)> = (focused_before.1..=focused_before.3)
         .flat_map(|y| (focused_before.0..=focused_before.2).map(move |x| (x, y)))
         .filter(|&(x, y)| dark_frame[y * SIZE.0 as usize + x] == DARK_RING)
-        .count();
+        .collect();
     assert!(
-        dark_ring_in_box >= 100,
-        "Dark focus ring should render around the exact same focused control, found {dark_ring_in_box} pixels"
+        dark_ring_spots.len() >= 100,
+        "Dark focus ring should render around the exact same focused control, found {} pixels",
+        dark_ring_spots.len()
     );
-    let dark_chrome = Rgb8Pixel::new(0x13, 0x15, 0x1C);
+    let (dl, dt, dr, db) = (
+        dark_ring_spots.iter().map(|s| s.0).min().unwrap_or(0),
+        dark_ring_spots.iter().map(|s| s.1).min().unwrap_or(0),
+        dark_ring_spots.iter().map(|s| s.0).max().unwrap_or(0),
+        dark_ring_spots.iter().map(|s| s.1).max().unwrap_or(0),
+    );
+    let w = SIZE.0 as usize;
+    let h = SIZE.1 as usize;
+    let sample_coords = [
+        (dl.saturating_sub(2), usize::midpoint(dt, db)),
+        ((dr + 2).min(w - 1), usize::midpoint(dt, db)),
+        (usize::midpoint(dl, dr), dt.saturating_sub(2)),
+        (usize::midpoint(dl, dr), (db + 2).min(h - 1)),
+    ];
+    let mut rendered_chrome_samples = 0_usize;
+    for (sx, sy) in sample_coords {
+        let bg = dark_frame[sy * w + sx];
+        if bg != DARK_RING {
+            rendered_chrome_samples += 1;
+            assert!(
+                srgb_luminance(bg) < 0.1,
+                "expected dark rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
+            );
+            let ratio = contrast_ratio(DARK_RING, bg);
+            assert!(
+                ratio >= 3.0,
+                "Dark focus ring contrast against rendered chrome pixel {bg:?} at ({sx}, {sy}) must be >= 3.0:1, got {ratio:.2}"
+            );
+        }
+    }
     assert!(
-        contrast_ratio(DARK_RING, dark_chrome) >= 3.0,
-        "Dark focus ring contrast must be >= 3.0:1"
+        rendered_chrome_samples >= 3,
+        "expected at least 3 rendered Dark chrome samples adjacent to focus ring, got {rendered_chrome_samples}"
     );
     window
         .global::<studio_app::Palette>()
@@ -806,44 +1040,55 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         effects.extend(state.apply(answer, now).effects);
     }
     studio_app::render(window, &state, now);
+    let expected_name = "2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m";
+    assert_eq!(
+        window.get_source_name().as_str(),
+        expected_name,
+        "long source filename must remain exposed on the compact SourcePane"
+    );
+    assert!(
+        window.get_source_path().contains(expected_name),
+        "full long source path must remain exposed on AppWindow"
+    );
+    assert!(
+        !window.get_destination_line().is_empty(),
+        "destination summary line must remain exposed for the long-path source"
+    );
+
+    let change_clicks = Rc::new(Cell::new(0_usize));
+    window.on_change_requested({
+        let clicks = change_clicks.clone();
+        move || clicks.set(clicks.get() + 1)
+    });
 
     // Compact minimum logical dimensions (460x540) at non-default 1.5x DPI -> 690x810 physical.
+    // Note: at 460px logical width (< 760px), Wordmark is hidden so DARK_RING (#5EE7FF)
+    // appears exclusively on FocusRing.
     let (phys_w, phys_h) = (690_u32, 810_u32);
     window
         .window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
     window.window().set_size(PhysicalSize::new(phys_w, phys_h));
 
-    for (scheme, ring_color) in [
-        (slint::language::ColorScheme::Light, RING),
-        (slint::language::ColorScheme::Dark, DARK_RING),
-    ] {
-        window
-            .global::<studio_app::Palette>()
-            .set_color_scheme(scheme);
-        let mut visible_rings = 0_usize;
-        for _ in 0..12 {
-            press(window, Key::Tab);
-            let frame = pixels_sized(platform, window, phys_w, phys_h);
-            if try_spot_in(&frame, phys_w as usize, ring_color).is_some() {
-                verify_complete_focus_outline(
-                    &frame,
-                    phys_w as usize,
-                    phys_h as usize,
-                    ring_color,
-                    0,
-                )
-                .unwrap_or_else(|e| {
-                    unreachable!("focus ring clipped at compact 460x540 1.5x DPI ({scheme:?}): {e}")
-                });
-                visible_rings += 1;
-            }
+    // Align focus deterministically to WorkspaceSwitch (the wide pill switch in row 1).
+    let mut on_switch = false;
+    for _ in 0..20 {
+        press(window, Key::Tab);
+        let frame = pixels_sized(platform, window, phys_w, phys_h);
+        if let Some(ring) = try_spot_in(&frame, phys_w as usize, RING)
+            && ring.2.saturating_sub(ring.0) > 300
+            && ring.1 < 140
+        {
+            on_switch = true;
+            break;
         }
-        assert!(
-            visible_rings >= 4,
-            "expected at least 4 complete unclipped FocusRing controls at compact 460x540 1.5x DPI ({scheme:?}), saw {visible_rings}"
-        );
     }
+    assert!(
+        on_switch,
+        "could not align focus to WorkspaceSwitch at compact 460x540 1.5x DPI"
+    );
+
+    verify_compact_above_the_fold_stops(platform, window, phys_w, phys_h, &change_clicks);
 
     // Restore default scale, size, and Light appearance.
     window
@@ -853,6 +1098,86 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         .window()
         .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
     window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn verify_compact_above_the_fold_stops(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    phys_w: u32,
+    phys_h: u32,
+    change_clicks: &Cell<usize>,
+) {
+    // Check 6 deterministic above-the-fold controls in order across Light and Dark:
+    // 0: WorkspaceSwitch, 1: Investigation, 2: Jobs, 3: Experiment,
+    // 4: SourcePane Change… (paired with the 116-char long path), 5: Quality Segmented.
+    // All 6 stay comfortably above the bottom fold of narrow-scroll across macOS and Linux.
+    let mut expected_change_clicks = 0_usize;
+    for (scheme, ring_color) in [
+        (slint::language::ColorScheme::Light, RING),
+        (slint::language::ColorScheme::Dark, DARK_RING),
+    ] {
+        window
+            .global::<studio_app::Palette>()
+            .set_color_scheme(scheme);
+        let mut exp_bottom = 0_usize;
+        for stop in 0..6_usize {
+            if stop > 0 {
+                press(window, Key::Tab);
+            }
+            let frame = pixels_sized(platform, window, phys_w, phys_h);
+            let ring_box = verify_complete_focus_outline(
+                &frame,
+                phys_w as usize,
+                phys_h as usize,
+                ring_color,
+                0,
+            )
+            .unwrap_or_else(|e| {
+                unreachable!(
+                    "focus ring clipped at compact 460x540 1.5x DPI ({scheme:?}, stop {stop}): {e}"
+                )
+            });
+            if stop == 3 {
+                exp_bottom = ring_box.3;
+            }
+            if stop == 4 {
+                assert!(
+                    ring_box.1 > exp_bottom,
+                    "stop 4 must be SourcePane Change… below chrome-bar: change={ring_box:?} exp_bottom={exp_bottom}"
+                );
+                // Confirm elided long-path text visibly renders left of Change… inside the SourcePane card.
+                let card_bg = frame[ring_box.1 * phys_w as usize + 40];
+                let title_left = 48_usize;
+                let title_right = ring_box.0.saturating_sub(12);
+                assert!(
+                    title_right > title_left + 120,
+                    "long-path title area left of Change… was squeezed too narrow: {title_left}..{title_right}"
+                );
+                let high_contrast_text_pixels = (ring_box.1..=ring_box.3)
+                    .flat_map(|y| (title_left..title_right).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        contrast_ratio(frame[y * phys_w as usize + x], card_bg) >= 4.5
+                    })
+                    .count();
+                assert!(
+                    high_contrast_text_pixels >= 40,
+                    "expected visible long-path text pixels beside Change… at compact 460x540 1.5x DPI ({scheme:?}), found {high_contrast_text_pixels}"
+                );
+                // Confirm the paired Change… action next to the long path is keyboard-reachable.
+                press(window, Key::Return);
+                expected_change_clicks += 1;
+                assert_eq!(
+                    change_clicks.get(),
+                    expected_change_clicks,
+                    "Return on Change… beside long path must invoke change_requested ({scheme:?})"
+                );
+            }
+        }
+        // Step back to WorkspaceSwitch so the next appearance starts from the exact same control.
+        for _ in 0..5 {
+            press(window, Key::Backtab);
+        }
+    }
 }
 
 fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {
