@@ -335,23 +335,26 @@ fn probe(source: &studio_domain::job::WirePath, video_stream: Option<u32>) -> Ev
     let asked = source;
     let mut source = source.clone();
     let file = source::resolve(&mut source);
-    match source.to_path_buf() {
-        Ok(path) => match source::probe(&path, video_stream) {
-            Ok(facts) => match source::still_names(asked, file.as_ref()) {
-                Ok(()) => Event::Probed {
-                    facts: Box::new(SourceFacts { file, ..facts }),
-                },
-                Err(now) => Event::Failed {
-                    failure: Failure {
-                        code: FailureCode::SourceChanged,
-                        message: source::RETARGETED.into(),
-                    },
-                    file: now,
-                },
+    let probed = source
+        .to_path_buf()
+        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))
+        .and_then(|path| source::probe(&path, video_stream));
+    // The end of the probe: a result or a failure of another file than the
+    // file that the path names now names that file. A failure names the file
+    // that the probe resolved, or none when it resolved nothing.
+    match (probed, source::still_names(asked, file.as_ref())) {
+        (_, Err(now)) => Event::Failed {
+            failure: Failure {
+                code: FailureCode::SourceChanged,
+                message: source::RETARGETED.into(),
             },
-            Err(stop) => failed(stop),
+            file: now,
         },
-        Err(e) => failed(Stop::failed(FailureCode::InvalidSource, e.to_string())),
+        (Ok(facts), Ok(())) => Event::Probed {
+            facts: Box::new(SourceFacts { file, ..facts }),
+        },
+        (Err(Stop::Failed(failure)), Ok(())) => Event::Failed { failure, file },
+        (Err(stop), Ok(())) => failed(stop),
     }
 }
 
@@ -1113,6 +1116,27 @@ mod tests {
     use studio_domain::protocol::{BuildIdentity, PROTOCOL_VERSION, read_message};
 
     use super::*;
+
+    /// #387: a probe that resolved the file and then fails names that file.
+    /// A path that names no file names none.
+    #[test]
+    fn a_failed_probe_names_the_file_that_it_resolved() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let empty = dir.path().join("empty.y4m");
+        fs::write(&empty, b"")?;
+        let key = WirePath::from_path(&fs::canonicalize(&empty)?);
+        let answer = probe(&WirePath::from_path(&empty), None);
+        assert!(
+            matches!(&answer, Event::Failed { file: Some(file), .. } if *file == key),
+            "{answer:?}"
+        );
+        let missing = probe(&WirePath::from_path(&dir.path().join("gone.y4m")), None);
+        assert!(
+            matches!(missing, Event::Failed { file: None, .. }),
+            "{missing:?}"
+        );
+        Ok(())
+    }
 
     fn hello(id: u64) -> Envelope<Command> {
         let client = BuildIdentity {
