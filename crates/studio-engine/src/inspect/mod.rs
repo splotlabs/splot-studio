@@ -641,10 +641,15 @@ impl<W: Write> Shared<W> {
 
 /// The failure of a request on `document`. `file` is the canonical path
 /// of the file that an open read, as [`source::resolve`] gives it, and
-/// `None` for every other request.
+/// `None` for every other request. Another file than the expected file is
+/// also at that path.
 fn failed(document: u64, refusal: Refusal, file: Option<WirePath>) -> Event {
     match refusal.found {
-        Some(found) => Event::AnalysisChanged { document, found },
+        Some(found) => Event::AnalysisChanged {
+            document,
+            found,
+            file,
+        },
         None => Event::AnalysisFailed {
             document,
             code: refusal.code,

@@ -998,6 +998,11 @@ pub enum Event {
         document: u64,
         /// The file that is at the path.
         found: SourceFingerprint,
+        /// The canonical path of the file that is at the path, as
+        /// [`SideFacts::file`]. `None` when the engine did not resolve the
+        /// path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// Answers [`Command::AnalysisClearCache`].
     AnalysisCacheCleared,
@@ -1937,7 +1942,7 @@ mod tests {
 
     /// One message of each kind that carries a canonical path, without the
     /// path.
-    fn messages_with_canonical_paths() -> [Event; 10] {
+    fn messages_with_canonical_paths() -> [Event; 11] {
         use crate::analysis::{Framing, ScanOutcome};
         use crate::compare::Clock;
         use crate::job::FailureCode;
@@ -2022,6 +2027,14 @@ mod tests {
                 message: "m".into(),
                 file: None,
             },
+            Event::AnalysisChanged {
+                document: 1,
+                found: SourceFingerprint {
+                    len: 1,
+                    modified: None,
+                },
+                file: None,
+            },
         ]
     }
 
@@ -2062,7 +2075,8 @@ mod tests {
                 | Event::Failed { file: path, .. }
                 | Event::AnalysisOpenProgress { file: path, .. }
                 | Event::AnalysisOpened { file: path, .. }
-                | Event::AnalysisFailed { file: path, .. } => *path = Some(file.clone()),
+                | Event::AnalysisFailed { file: path, .. }
+                | Event::AnalysisChanged { file: path, .. } => *path = Some(file.clone()),
                 _ => unreachable!(),
             }
             let json = serde_json::to_string(&reported)?;

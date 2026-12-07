@@ -2183,7 +2183,8 @@ fn keep_opened_file(doc: &mut Document, asked: Asked, event: &Event) {
         Asked::Open,
         Event::AnalysisOpenProgress { file, .. }
         | Event::AnalysisOpened { file, .. }
-        | Event::AnalysisFailed { file, .. },
+        | Event::AnalysisFailed { file, .. }
+        | Event::AnalysisChanged { file, .. },
     ) = (asked, event)
     {
         doc.file.clone_from(file);

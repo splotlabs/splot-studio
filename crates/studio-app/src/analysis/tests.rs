@@ -151,6 +151,7 @@ impl Engine {
                 match expected {
                     Some(expected) if !expected.admits(summary.fingerprint, None) => {
                         Event::AnalysisChanged {
+                            file: None,
                             document,
                             found: summary.fingerprint,
                         }
@@ -864,7 +865,11 @@ fn a_converted_result_opens_only_as_the_file_its_job_published() {
         let effects = analysis.input(Input::OpenResult(result.clone()));
         let next = analysis.event(
             effects[0].request_id,
-            Event::AnalysisChanged { document: 1, found },
+            Event::AnalysisChanged {
+                document: 1,
+                found,
+                file: None,
+            },
         );
         assert_eq!(next, []);
         assert!(failed(&analysis, part), "{:?}", doc(&analysis).phase());

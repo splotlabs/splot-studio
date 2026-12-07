@@ -657,6 +657,7 @@ fn an_analyze_document_of_another_file_than_it_expects_is_no_report() {
         &mut session,
         request,
         Event::AnalysisChanged {
+            file: None,
             document,
             found: SourceFingerprint {
                 len: 600,
@@ -667,6 +668,39 @@ fn an_analyze_document_of_another_file_than_it_expects_is_no_report() {
     assert!(session.analysis.documents()[0].source_changed());
     assert_eq!(session.metrics.saved().cloned(), kept);
     assert!(!session.compare_pictures.changed());
+}
+
+/// #387: an Analyze open that finds another file than it expects names
+/// the file at the path. The path of side B names another file now, so the
+/// evidence of the pair goes. The same file keeps it.
+#[test]
+fn an_analyze_document_of_another_file_records_which_file_the_path_names() {
+    let answer = |file: &str| {
+        let mut session = session_with(imported_reference_pair());
+        let kept = measure_to_the_end(&mut session, 5);
+        let (request, document) = open_in_analyze(&mut session);
+        analyze_answer(
+            &mut session,
+            request,
+            Event::AnalysisChanged {
+                file: Some(WirePath::Utf8(file.into())),
+                document,
+                found: SourceFingerprint {
+                    len: 600,
+                    modified: None,
+                },
+            },
+        );
+        assert_eq!(
+            session.analysis.documents()[0].file(),
+            Some(&WirePath::Utf8(file.into()))
+        );
+        (session, kept)
+    };
+    let (session, kept) = answer("/media/old.obu");
+    assert_eq!(session.metrics.saved().cloned(), kept, "the same file");
+    let (session, _) = answer("/media/other.obu");
+    unavailable(&session, "another file at the path of side B");
 }
 
 /// An Analyze read of the whole file found another digest than the read of

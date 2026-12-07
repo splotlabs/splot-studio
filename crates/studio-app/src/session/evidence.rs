@@ -156,11 +156,12 @@ impl Session {
 
     /// Gives what the Analyze documents found since `before` to the record.
     /// A finding that the same read still shows is not a new report: it
-    /// keeps the tick of its first observation. Each read has its own
-    /// engine id, so a finding of an older read of the path hides nothing. The record compares a digest with
-    /// the digests of the evidence. A document that holds another file than
-    /// its own baseline is no report, because the baseline is not the read
-    /// of Compare.
+    /// keeps the tick of its first observation. The file that a read opened
+    /// is what the path names now. Each read has its own engine id, so a
+    /// finding of an older read of the path hides nothing. The record
+    /// compares a digest with the digests of the evidence. A document that
+    /// holds another file than its own baseline is no report, because the
+    /// baseline is not the read of Compare.
     pub(super) fn analyze_found(&mut self, before: &[Finding]) -> Outcome {
         let mut found = false;
         for (read, path, file, changed, digest) in self.analyze_findings() {
@@ -169,6 +170,13 @@ impl Session {
             let had_digest = earlier.is_some_and(|(.., old)| digest.is_some() && *old == digest);
             let path = WirePath::from_path(&path);
             let since = self.analyze_read_tick(read);
+            let had_file = earlier.is_some_and(|(_, _, old, ..)| *old == file);
+            if let Some(file) = file.as_ref().filter(|_| !had_file) {
+                // The read found which file the path names now, also when
+                // that is another file than the document expected.
+                self.changed_files.resolved(&path, Some(file), since);
+                found = true;
+            }
             if changed && !was_changed {
                 // The document checks the file that it opened.
                 self.changed_files

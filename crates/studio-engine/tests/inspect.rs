@@ -923,6 +923,7 @@ fn versions_foreign_commands_and_the_document_limit() -> TestResult {
         Event::AnalysisChanged {
             document: 8,
             found: common::fingerprint(&empty),
+            file: common::key(&empty),
         }
     );
     let gone = inspect.ask(Command::AnalysisOpen {
@@ -1661,6 +1662,7 @@ fn only_the_file_a_job_published_opens_as_its_result() -> TestResult {
             Event::AnalysisChanged {
                 document: 2,
                 found: published.fingerprint,
+                file: common::key(&encoded),
             }
         );
     }
@@ -1672,6 +1674,7 @@ fn only_the_file_a_job_published_opens_as_its_result() -> TestResult {
         Event::AnalysisChanged {
             document: 3,
             found: common::fingerprint(&encoded),
+            file: common::key(&encoded),
         }
     );
 

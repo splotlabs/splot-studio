@@ -1136,6 +1136,7 @@ fn moved(document: u64, path: &Path) -> studio_domain::protocol::Event {
         }
     } else {
         Event::AnalysisChanged {
+            file: None,
             document,
             found: fingerprint(90),
         }
