@@ -141,9 +141,8 @@ impl Control for AtomicBool {
 /// [`Event::Cancelled`] or [`Event::Failed`]. Every other event goes to
 /// `report` as it happens.
 pub fn run(job: &JobSpec, control: &dyn Control, report: &mut (dyn FnMut(Event) + Send)) -> Event {
-    let mut source = job.source.clone();
-    let file = source::resolve(&mut source);
-    let end = execute(job, &source, control, report);
+    let mut file = None;
+    let end = execute(job, &mut file, control, report);
     // `execute` has dropped or published the temporary file by now.
     control.release_temp();
     match end {
@@ -166,21 +165,25 @@ pub fn spawn<T: Send + 'static>(
         .spawn(body)
 }
 
-/// Runs `job` on the file at `source`: the source path of `job`, resolved.
+/// Runs `job` on the file that its source path names. Sets `file` to the
+/// canonical path of that file when the job resolves the path to open it,
+/// so a failure before the open names no file.
 fn execute(
     job: &JobSpec,
-    source: &WirePath,
+    file: &mut Option<WirePath>,
     control: &dyn Control,
     report: &mut (dyn FnMut(Event) + Send),
 ) -> Result<JobReport, Stop> {
     validate_policy_request(job)?;
-    let source_path = source
-        .to_path_buf()
-        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
     let destination = job
         .destination
         .to_path_buf()
         .map_err(|e| output::output(e.to_string()))?;
+    let mut source = job.source.clone();
+    *file = source::resolve(&mut source);
+    let source_path = source
+        .to_path_buf()
+        .map_err(|e| Stop::failed(FailureCode::InvalidSource, e.to_string()))?;
     let mut source = source::open(
         &source_path,
         Selection {
@@ -1001,6 +1004,32 @@ mod tests {
             assert_eq!(events, [] as [Event; 0]);
             assert_eq!(dir.path().read_dir()?.count(), 1);
         }
+        Ok(())
+    }
+
+    /// #387: a failure names the file of the source only when the job
+    /// opened it. A refusal before the open names no file.
+    #[test]
+    fn a_failure_names_the_source_file_only_after_the_open() -> TestResult {
+        let (_dir, spec) = job()?;
+        let failed_file = |spec: &JobSpec| match run(spec, &AtomicBool::new(false), &mut |_| {}) {
+            Event::Failed { failure, file } => Ok((failure.code, file)),
+            other => Err(format!("{other:?}")),
+        };
+        let mut stale = spec.clone();
+        stale.identity = Some(OptionsIdentity {
+            codec_revision: "old".into(),
+            ..options_identity()
+        });
+        assert_eq!(failed_file(&stale)?, (FailureCode::InvalidSettings, None));
+        let mut changed = spec.clone();
+        changed.fingerprint.len += 1;
+        let source = spec.source.to_path_buf()?;
+        let key = studio_domain::file_key::file_key(&source, fs::canonicalize(&source), || true)?;
+        assert_eq!(
+            failed_file(&changed)?,
+            (FailureCode::SourceChanged, Some(WirePath::from_path(&key)))
+        );
         Ok(())
     }
 }
