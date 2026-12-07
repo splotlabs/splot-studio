@@ -209,7 +209,7 @@ Every workspace and transient must remain usable across all three tested desktop
 | `InlineNotice` | Contextual inline status, warning, or refusal surface inside a pane/card (`accessible-live-region: polite`). | Blocking confirmations that require explicit acknowledgement. |
 | `ModalScrim` + `DialogCard` | App-owned blocking modal dialogs (`no-auto-close`, full-window `Tokens.scrim`, `Escape` cancels, trapped Tab order, safe initial focus). | Non-blocking toolbar popovers (`Jobs`, `Investigation`) or OS file pickers. |
 
-**Developer-only component gallery:** Run `cargo run -p studio-app --example gallery -- [light|dark] [compact] [dialog]` locally to inspect and interact with the real exported production controls across all states without adding code, menus, or models to production binaries.
+**Developer-only component gallery:** Run `cargo run -p studio-app --example gallery -- dark compact dialog` locally (optional arguments: `light` or `dark`, `compact`, `dialog`) to inspect and interact with the real exported production controls across all states without adding code, menus, or models to production binaries.
 
 ### Iconography
 

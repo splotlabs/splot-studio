@@ -5,8 +5,10 @@
 //! Slint primitives (`ui/controls.slint`, `ui/tokens.slint`, `ui/focus.slint`).
 //!
 //! ```text
-//! cargo run -p studio-app --example gallery -- [light|dark] [compact] [dialog]
+//! cargo run -p studio-app --example gallery -- dark compact dialog
 //! ```
+//!
+//! Optional arguments: `light` or `dark`, `compact`, `dialog`.
 //!
 //! Compiled solely as an example target so the shipping `splot-studio` binary
 //! carries zero gallery code or assets.

@@ -204,6 +204,7 @@ export component ActionButton inherits KeyboardFocus {
     callback clicked();
 
     property <bool> interactive: root.enabled && !root.busy;
+    focus-on-tab-navigation: root.interactive;
     min-height: root.compact ? Tokens.compact-control-height : Tokens.control-height;
     min-width: content-row.preferred-width;
     horizontal-stretch: 0;
@@ -1052,6 +1053,7 @@ export component TextField inherits Rectangle {
     property <bool> from-keyboard: false;
     property <bool> show-on-focus: false;
     property <bool> pointer-focused: false;
+    property <bool> key-navigating: false;
     callback accepted(string);
     callback edited(string);
 
@@ -1216,14 +1218,25 @@ export component TextField inherits Rectangle {
                                     root.from-keyboard = false;
                                     root.show-on-focus = false;
                                     root.pointer-focused = false;
+                                    root.key-navigating = false;
                                 }
                             }
+                            key-pressed(event) => {
+                                root.key-navigating = true;
+                                reject
+                            }
+                            key-released(event) => {
+                                root.key-navigating = false;
+                                reject
+                            }
                             cursor-position-changed(cursor-position) => {
-                                // A pointer press inside `TextInput` fires `cursor-position-changed`
-                                // synchronously before deferred `changed has-focus` runs, while
-                                // `pointer-probe.has-hover` is true and `!self.has-selection`.
-                                if pointer-probe.has-hover && !self.has-selection && !root.from-keyboard {
+                                // A pointer click inside `TextInput` fires `cursor-position-changed`
+                                // synchronously while hovered with no key press and no selection
+                                // (both on initial pointer focus and when clicking an already
+                                // keyboard-focused field to place the caret).
+                                if pointer-probe.has-hover && !root.key-navigating && (root.from-keyboard || !self.has-selection) {
                                     root.pointer-focused = true;
+                                    root.from-keyboard = false;
                                 }
                                 if cursor-position.x + self.computed-x < 2px {
                                     self.computed-x = -cursor-position.x + 2px;

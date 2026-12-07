@@ -223,7 +223,8 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         "focus-input() must show FocusRing even when TextField already has pointer focus"
     );
     // Tabbing into TextField while the pointer hovers over it must still show
-    // the keyboard focus ring.
+    // the keyboard focus ring, and then clicking inside the text must clear
+    // the keyboard ring while keeping typing focus.
     window.invoke_focus_segmented();
     let _ = render(platform, window, 1180, 1080);
     native.dispatch_event(WindowEvent::PointerMoved {
@@ -235,9 +236,30 @@ fn verify_text_and_check_fields(platform: &MinimalSoftwareWindow, window: &Galle
         count_color(&hover_tab_frame, LIGHT_RING) > 0,
         "Tabbing into a hovered TextField must show FocusRing"
     );
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: field_pos,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: field_pos,
+        button: PointerEventButton::Left,
+    });
+    let tab_then_click_frame = render(platform, window, 1180, 1080);
+    assert_eq!(
+        count_color(&tab_then_click_frame, LIGHT_RING),
+        0,
+        "Clicking inside a keyboard-focused TextField must clear FocusRing"
+    );
+    press(window, "8");
+    assert!(
+        window.get_field_default().contains('8'),
+        "TextField did not retain typing focus after Tab-then-click"
+    );
     // Move pointer away so hover state does not linger into subsequent checks.
     native.dispatch_event(WindowEvent::PointerExited);
+}
 
+fn verify_readonly_disabled_and_check_fields(window: &GalleryWindow) {
     let readonly_before = window.get_field_readonly();
     window.invoke_focus_readonly_field();
     press(window, "x");
@@ -333,5 +355,6 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
     verify_themes_and_viewports(&platform, &window);
     verify_keyboard_invariants(&window);
     verify_text_and_check_fields(&platform, &window);
+    verify_readonly_disabled_and_check_fields(&window);
     verify_dialog_containment(&platform, &window);
 }
