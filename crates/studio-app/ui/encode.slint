@@ -11,7 +11,7 @@ import { Button, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
-    ActionButton, Bar, Caption, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
+    ActionButton, Bar, Caption, InlineNotice, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
     SectionTitle, Segmented, StatusBadge, StatusDot, Tone, Tones, Wordmark
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
@@ -1008,12 +1008,9 @@ component InspectorPane inherits VerticalLayout {
                     clicked => { root.encode-requested(); }
                 }
 
-                if !root.can-encode && root.encode-status != "": Caption {
+                if !root.can-encode && root.encode-status != "": InlineNotice {
                     text: root.encode-status;
-                    color: root.encode-status-tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.encode-status-tone);
-                    font-weight: root.encode-status-tone == Tone.error ? Tokens.weight-semibold : Tokens.weight-regular;
-                    horizontal-alignment: center;
-                    accessible-live-region: polite;
+                    tone: root.encode-status-tone;
                 }
             }
 

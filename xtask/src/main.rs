@@ -133,6 +133,7 @@ fn package_options(args: &[&str]) -> Option<(Option<PathBuf>, bool)> {
 fn ci(fast: bool) -> Result<(), String> {
     run::cargo(&["fmt", "--all", "--", "--check"])?;
     checks::headers()?;
+    checks::design_contract()?;
     let metadata = run::cargo_metadata()?;
     checks::dependency_direction(&metadata)?;
     release_inputs::check(&metadata)?;
