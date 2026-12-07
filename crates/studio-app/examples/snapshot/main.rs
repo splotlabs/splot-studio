@@ -4,7 +4,7 @@
 //! Renders the real window once and writes a renderer snapshot as binary PPM.
 //!
 //! ```text
-//! cargo run -p studio-app --example snapshot -- OUT.ppm light|dark [about] [advanced] [jobs] [long] [SCENARIO]
+//! cargo run -p studio-app --example snapshot -- OUT.ppm light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]
 //! ```
 //!
 //! This is Slint's own `Window::take_snapshot`, not an OS screenshot: no
@@ -41,12 +41,13 @@
 //! frame timing) show its other states.
 
 mod analyze;
+mod compare;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use slint::{ComponentHandle, Model, Rgba8Pixel, SharedPixelBuffer};
+use slint::{ComponentHandle, LogicalSize, Model, Rgba8Pixel, SharedPixelBuffer};
 use studio_app::activity::Input;
 use studio_app::engine::Picture;
 use studio_app::journal::{Journal, JournalCause, JournalItem, JournalPartial, JournalState};
@@ -54,7 +55,10 @@ use studio_app::preview::{self, Preview};
 use studio_app::recovery::{Disk, Kind};
 use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent, Startup};
-use studio_app::{NoticeWindow, Palette};
+use studio_app::{
+    BookmarkRow, DecisionFact, DecisionRow, EncoderDecisions, Experiment, Investigation,
+    NoticeWindow, Palette, ResultSourceRow, TrialRow,
+};
 use studio_domain::job::{
     Check, CheckKind, CheckOutcome, ChromaLayout, Disclosure, Failure, FailureCode, JobReport,
     JobSpec, Omissions, Progress, Rational, SourceColor, SourceFacts, SourceFingerprint,
@@ -710,11 +714,294 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
     Ok(d.state)
 }
 
+fn populate_updates(window: &studio_app::AppWindow, long: bool) {
+    window.set_update_available(true);
+    window.set_update_check_enabled(false);
+    window.set_update_restart_enabled(true);
+    window.set_update_defer_enabled(true);
+    window.set_automatic_updates(true);
+    window.set_update_notes_url(
+        "https://github.com/splotlabs/splot-studio/releases/tag/v0.3.0".into(),
+    );
+    window.set_update_status(
+        if long {
+            "Studio 0.3.0 is ready to install. Close open dialogs. Finish active work before restarting."
+        } else {
+            "Studio 0.3.0 is ready to install."
+        }
+        .into(),
+    );
+    window.invoke_show_updates();
+}
+
+fn populate_validation_setup(window: &studio_app::AppWindow, long: bool) {
+    window.set_validation_strict(true);
+    window.set_validation_busy(false);
+    window.set_validation_context(
+        if long {
+            "/home/user/Videos/2026-11-20-av2-sequence-headers/external-context-sequence-header-01.obu"
+        } else {
+            "/home/user/Videos/context.obu"
+        }
+        .into(),
+    );
+    window.set_validation_notice(
+        if long {
+            "Context file must be an Annex B stream under 1 MB. Choose another file or clear the context."
+        } else {
+            ""
+        }
+        .into(),
+    );
+    window.invoke_show_validation_setup();
+}
+
+fn populate_investigation(window: &studio_app::AppWindow, cli_result: bool, long: bool) {
+    let inv = window.global::<Investigation>();
+    inv.set_label("Investigation · 2".into());
+    inv.set_notes("Checked output #1 chroma residual at block (64, 32).".into());
+    inv.set_can_bookmark(true);
+    let bookmarks = vec![
+        BookmarkRow {
+            title: "baseline-8bit.ivf · Output #1 · Block (0, 0) 16×16".into(),
+            state: "Verified file".into(),
+            note: "First coding block in frame 0".into(),
+            workspace: "Analyze".into(),
+            usable: true,
+        },
+        BookmarkRow {
+            title: if long {
+                "2026-11-20-family-reunion-lake-house-drone-pass-take-3.ivf · Output #14 · trailing-bits/missing-one-bit"
+            } else {
+                "candidate-8bit.ivf · Output #2 · Sample (12, 8)"
+            }
+            .into(),
+            state: if long {
+                "File changed since bookmark was saved"
+            } else {
+                "Verified file"
+            }
+            .into(),
+            note: "Compare delta +4 on Y plane".into(),
+            workspace: "Compare".into(),
+            usable: !long,
+        },
+    ];
+    inv.set_bookmarks(std::rc::Rc::new(slint::VecModel::from(bookmarks)).into());
+    if cli_result {
+        inv.set_result_verdict("FAIL — 1 regression above threshold".into());
+        inv.set_result_trust("Saved CLI regression report · SHA-256 verified".into());
+        inv.set_result_record("baseline-8bit.ivf vs candidate-8bit.ivf".into());
+        inv.set_result_detail("All-plane PSNR delta −1.42 dB (threshold −0.50 dB)".into());
+        inv.set_result_position("Record 1 of 2".into());
+        inv.set_result_previous(false);
+        inv.set_result_next(true);
+        inv.set_result_summary("2 compared pairs · 8-bit 4:2:0 native planes".into());
+        inv.set_result_policy(
+            "Native-plane MSE/PSNR before film grain; aggregate over matched outputs.".into(),
+        );
+        inv.set_result_build("splot-studio-engine 0.2.0 · splot v0.3.0".into());
+        let sources = vec![ResultSourceRow {
+            label: "Side A · baseline-8bit.ivf".into(),
+            identity: "sha256:c5a084eb6abdad5fa89c76d359e55147".into(),
+            state: "Missing at recorded path — relink to inspect locally".into(),
+            can_relink: true,
+        }];
+        inv.set_result_sources(std::rc::Rc::new(slint::VecModel::from(sources)).into());
+    }
+    window.invoke_show_investigation();
+}
+
+fn populate_experiment(window: &studio_app::AppWindow) {
+    let exp = window.global::<Experiment>();
+    exp.set_source("Source: park walk.y4m (1920×1080, 10-bit 4:2:0, 300 frames)".into());
+    exp.set_crfs("28, 34, 40".into());
+    exp.set_presets("6, 8".into());
+    exp.set_metric_choices(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            slint::SharedString::from("MSE / PSNR"),
+            slint::SharedString::from("SSIM"),
+            slint::SharedString::from("MS-SSIM"),
+        ]))
+        .into(),
+    );
+    exp.set_metric_choice(0);
+    exp.set_quality_name("PSNR".into());
+    exp.set_plan(
+        std::rc::Rc::new(slint::VecModel::from(vec![slint::SharedString::from(
+            "6 trials: CRF 28, 34, 40 × preset 6, 8 · output IVF",
+        )]))
+        .into(),
+    );
+    exp.set_space("Output folder free space: 48.2 GB".into());
+    exp.set_can_queue(true);
+    exp.set_summary("3 of 4 completed trials ranked by all-plane PSNR.".into());
+    exp.set_policy_name("Native 10-bit 4:2:0 MSE/PSNR before film grain".into());
+    let rows = vec![
+        TrialRow {
+            index: 0,
+            trial: "#1".into(),
+            crf: "28".into(),
+            preset: "6".into(),
+            status: "Done".into(),
+            size: "8.42 MB".into(),
+            quality: "43.81".into(),
+            coverage: "300 / 300".into(),
+            timing: "14.2 s".into(),
+            rank: "".into(),
+            ranked: true,
+            label: "Trial 1, CRF 28, preset 6, 43.81 dB".into(),
+        },
+        TrialRow {
+            index: 1,
+            trial: "#2".into(),
+            crf: "34".into(),
+            preset: "6".into(),
+            status: "Done".into(),
+            size: "5.18 MB".into(),
+            quality: "40.94".into(),
+            coverage: "300 / 300".into(),
+            timing: "11.8 s".into(),
+            rank: "".into(),
+            ranked: true,
+            label: "Trial 2, CRF 34, preset 6, 40.94 dB".into(),
+        },
+        TrialRow {
+            index: 2,
+            trial: "#3".into(),
+            crf: "40".into(),
+            preset: "8".into(),
+            status: "Done".into(),
+            size: "2.94 MB".into(),
+            quality: "37.62".into(),
+            coverage: "300 / 300".into(),
+            timing: "6.1 s".into(),
+            rank: "".into(),
+            ranked: true,
+            label: "Trial 3, CRF 40, preset 8, 37.62 dB".into(),
+        },
+        TrialRow {
+            index: 3,
+            trial: "#4".into(),
+            crf: "28".into(),
+            preset: "8".into(),
+            status: "Cancelled".into(),
+            size: "—".into(),
+            quality: "—".into(),
+            coverage: "112 / 300".into(),
+            timing: "3.4 s".into(),
+            rank: "Unranked: partial coverage (112 / 300 frames)".into(),
+            ranked: false,
+            label: "Trial 4, cancelled, not ranked".into(),
+        },
+    ];
+    exp.set_rows(std::rc::Rc::new(slint::VecModel::from(rows)).into());
+    exp.set_selected(1);
+    exp.set_can_open(true);
+    exp.set_can_clone(true);
+    exp.set_detail("park walk.crf34.p6.ivf · encode 11.8 s · verify 0.4 s".into());
+    exp.set_plot_commands("M 24 132 L 170 72 L 336 28".into());
+    exp.set_plot_caption("Size (MB) vs all-plane PSNR (dB) for ranked trials".into());
+    exp.set_plot_x(0.47);
+    exp.set_plot_y(0.45);
+    exp.set_shown(true);
+}
+
+fn populate_decisions(window: &studio_app::AppWindow) {
+    let dec = window.global::<EncoderDecisions>();
+    dec.set_attached(true);
+    dec.set_title("Encoder Decisions — park walk.ivf".into());
+    dec.set_status("Attached trace verified against published output SHA-256.".into());
+    dec.set_codings_range("1–2 of 2".into());
+    dec.set_codings_total(2);
+    dec.set_codings(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            DecisionRow {
+                label: "Frame 0 · Keyframe".into(),
+                detail: "q=34 · 48,120 B".into(),
+                selected: true,
+                position: 0,
+            },
+            DecisionRow {
+                label: "Frame 1 · Inter".into(),
+                detail: "q=36 · 14,904 B".into(),
+                selected: false,
+                position: 1,
+            },
+        ]))
+        .into(),
+    );
+    dec.set_superblocks_range("1–2 of 120".into());
+    dec.set_superblocks_total(120);
+    dec.set_superblocks(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            DecisionRow {
+                label: "SB (0, 0) · 128×128".into(),
+                detail: "rd=184,210".into(),
+                selected: true,
+                position: 0,
+            },
+            DecisionRow {
+                label: "SB (128, 0) · 128×128".into(),
+                detail: "rd=201,440".into(),
+                selected: false,
+                position: 1,
+            },
+        ]))
+        .into(),
+    );
+    dec.set_events_range("1–2 of 48".into());
+    dec.set_events_total(48);
+    dec.set_events(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            DecisionRow {
+                label: "Partition trial · SPLIT".into(),
+                detail: "64×64 · rd=42,110".into(),
+                selected: true,
+                position: 0,
+            },
+            DecisionRow {
+                label: "Mode committed · DC_PRED".into(),
+                detail: "32×32 · dist=812".into(),
+                selected: false,
+                position: 1,
+            },
+        ]))
+        .into(),
+    );
+    let fact = |label: &str, value: &str, exact: bool| DecisionFact {
+        label: label.into(),
+        value: value.into(),
+        exact,
+    };
+    dec.set_event_facts(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            fact("Node", "(0, 0) 64×64", false),
+            fact("Kind", "Partition trial (SPLIT)", false),
+            fact("RD cost", "42,110", true),
+        ]))
+        .into(),
+    );
+    dec.set_identity(
+        std::rc::Rc::new(slint::VecModel::from(vec![
+            fact("Output SHA-256", "c5a084eb6abdad5fa89c76d359e55147", true),
+            fact("Encoder", "splot v0.3.0 (c799fe4ae9)", true),
+        ]))
+        .into(),
+    );
+    dec.set_can_show_bytes(true);
+    dec.set_can_bookmark(true);
+    dec.set_explanation("Frame 0, SB (0,0), Partition trial SPLIT, RD cost 42,110.".into());
+    dec.set_shown(true);
+}
+
+#[allow(clippy::too_many_lines)]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [out, scheme, rest @ ..] = args.as_slice() else {
         return Err(
-            "usage: snapshot OUT.ppm light|dark [about] [advanced] [jobs] [long] [SCENARIO]".into(),
+            "usage: snapshot OUT.ppm light|dark [about] [advanced] [jobs] [updates] [validation-setup] [investigation] [investigation-result] [experiment] [decisions] [compact|narrow] [long] [SCENARIO]"
+                .into(),
         );
     };
     let scheme = match scheme.as_str() {
@@ -724,9 +1011,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     let long = rest.iter().any(|a| a == "long");
+    let compact = rest.iter().any(|a| a == "compact");
+    let narrow = rest.iter().any(|a| a == "narrow");
     let mut name = "empty";
     for arg in rest {
-        if !matches!(arg.as_str(), "about" | "advanced" | "jobs" | "long") {
+        if !matches!(
+            arg.as_str(),
+            "about"
+                | "advanced"
+                | "jobs"
+                | "updates"
+                | "validation-setup"
+                | "investigation"
+                | "investigation-result"
+                | "experiment"
+                | "decisions"
+                | "compact"
+                | "narrow"
+                | "long"
+        ) {
             name = arg;
         }
     }
@@ -740,6 +1043,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let window = studio_app::new_window()?;
     window.global::<Palette>().set_color_scheme(scheme);
+    if compact {
+        window.window().set_size(LogicalSize::new(460.0, 540.0));
+    } else if narrow {
+        window.window().set_size(LogicalSize::new(760.0, 600.0));
+    }
     let now = Instant::now();
     for arg in rest {
         match arg.as_str() {
@@ -755,6 +1063,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         other => other,
     };
     let jobs = rest.iter().any(|a| a == "jobs");
+    let open_overlay = |window: &studio_app::AppWindow| {
+        if rest.iter().any(|a| a == "updates") {
+            populate_updates(window, long);
+        } else if rest.iter().any(|a| a == "validation-setup") {
+            populate_validation_setup(window, long);
+        } else if rest.iter().any(|a| a == "investigation-result") {
+            populate_investigation(window, true, long);
+        } else if rest.iter().any(|a| a == "investigation") {
+            populate_investigation(window, false, long);
+        } else if rest.iter().any(|a| a == "experiment") {
+            populate_experiment(window);
+        } else if rest.iter().any(|a| a == "decisions") {
+            populate_decisions(window);
+        } else if jobs {
+            window.invoke_show_jobs();
+        }
+    };
+    if let Some(compared) = compare::scenario(name, long)? {
+        compared.render(&window);
+        window.set_engine_identity("renderer snapshot, real inspect engine".into());
+        window.show()?;
+        open_overlay(&window);
+        return capture(&window, out);
+    }
     if let Some(mut analyze) = analyze::scenario(name)? {
         let encode = if name == "analyze-jobs" {
             scenario("running", long, now)?
@@ -778,8 +1110,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         window.show()?;
         if name == "analyze-export-setup" {
             window.invoke_show_export_setup();
-        } else if jobs {
-            window.invoke_show_jobs();
+        } else {
+            open_overlay(&window);
         }
         return capture(&window, out);
     }
@@ -798,9 +1130,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     studio_app::render_preview(&window, &state, &preview, all);
     window.set_engine_identity("renderer snapshot, no engine ran".into());
     window.show()?;
-    if jobs {
-        window.invoke_show_jobs();
-    }
+    open_overlay(&window);
     capture(&window, out)
 }
 
