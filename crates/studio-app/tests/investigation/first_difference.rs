@@ -580,6 +580,10 @@ fn analyze_block_of(
 /// change, and the verified result is gone from the session, the report and
 /// the snapshot. The original file then comes back, and a new scan verifies
 /// the same result.
+///
+/// On Windows the open document holds side B with a handle that denies
+/// writes, because Windows gives no change time to detect a write. There the
+/// write is refused, and the file and the verified result stay.
 fn changed_in_analyze(
     rig: &mut Rig,
     inputs: &Cell<Option<Action>>,
@@ -592,6 +596,26 @@ fn changed_in_analyze(
     let mut changed = vector.av2.to_vec();
     let last = changed.len() - 1;
     changed[last] ^= 1;
+    if cfg!(windows) {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let refused = fs::write(av2, &changed);
+        assert!(
+            matches!(&refused, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)),
+            "{refused:?}"
+        );
+        assert_eq!(ok(fs::read(av2)), vector.av2);
+        assert!(
+            rig.session
+                .analysis()
+                .shown()
+                .is_some_and(|doc| !doc.source_changed())
+        );
+        assert_eq!(rig.session.first_difference(), Some(result));
+        send(rig, inputs, Action::Back);
+        assert_eq!(rig.session.state().workspace(), Workspace::Compare);
+        assert_eq!(rig.session.first_difference(), Some(result));
+        return;
+    }
     ok(fs::write(av2, &changed));
     // Another map needs block evidence that the overlay does not hold, so
     // the engine reads the file again.
