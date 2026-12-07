@@ -963,9 +963,11 @@ pub enum Event {
     Failed {
         /// Why.
         failure: Failure,
-        /// The canonical path of the source that the job opened,
-        /// as [`SideFacts::file`]. `None` when the engine did not resolve
-        /// the path.
+        /// The canonical path of the source that the job or the probe
+        /// opened, as [`SideFacts::file`]. `None` when it failed before it
+        /// resolved the path to open it. When it ends because the path
+        /// names another file, the canonical path of that file, or `None`
+        /// when the path names no file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<WirePath>,
     },
@@ -1218,8 +1220,11 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
-        /// The canonical path of the file that the engine opened, as
-        /// [`SideFacts::file`]. `None` when the engine did not resolve the path.
+        /// The canonical path of the file that the path named when the
+        /// read resolved it, as [`SideFacts::file`]. The read opens only
+        /// that file. `None` when the engine did not resolve the path. When
+        /// the read ends because the path names another file, the canonical
+        /// path of that file, or `None` when the path names no file.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<WirePath>,
     },
@@ -1235,8 +1240,11 @@ pub enum Event {
     CompareScanned {
         /// The scan outcome.
         end: ScanEnd,
-        /// The canonical paths of the files that the read opened, as
-        /// [`SideFacts::file`].
+        /// The canonical paths of the files that the paths named when the
+        /// read resolved them, as [`SideFacts::file`]. The read opens only
+        /// those files. When the read ends because a path names another
+        /// file, the canonical path of that file, or `None` when the path
+        /// names no file.
         #[serde(default, skip_serializing_if = "no_files")]
         files: SideFiles,
     },
@@ -1253,8 +1261,11 @@ pub enum Event {
         measured: u64,
         /// How the measurement ended.
         end: MetricEnd,
-        /// The canonical paths of the files that the read opened, as
-        /// [`SideFacts::file`].
+        /// The canonical paths of the files that the paths named when the
+        /// read resolved them, as [`SideFacts::file`]. The read opens only
+        /// those files. When the read ends because a path names another
+        /// file, the canonical path of that file, or `None` when the path
+        /// names no file.
         #[serde(default, skip_serializing_if = "no_files")]
         files: SideFiles,
     },
@@ -1302,9 +1313,12 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
-        /// For a failed open: the canonical path of the file that the
-        /// engine opened, as [`SideFacts::file`]. `None` for a later
-        /// request, or when the engine did not resolve the path.
+        /// For a failed open: the canonical path of the file that the path
+        /// named when the open resolved it, as [`SideFacts::file`]. The
+        /// open reads only that file. When the open ends because the path
+        /// names another file, the canonical path of that file, or `None`
+        /// when the path names no file. `None` for a later request, or when
+        /// the engine did not resolve the path.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         file: Option<WirePath>,
     },
