@@ -591,6 +591,12 @@ mod tests {
         let (directory, first) = fixture(Y4M)?;
         let second = directory.path().join("second");
         std::fs::write(&second, Y4M)?;
+        // The two files have the same bytes. A coarse file clock can give
+        // them the same time, and then the same fingerprint.
+        std::fs::File::options()
+            .write(true)
+            .open(&second)?
+            .set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000))?;
         let link = directory.path().join("link");
         std::os::unix::fs::symlink(&first, &link)?;
         let before = file_of(&describe_at(&link, &first)?);
