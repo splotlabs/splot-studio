@@ -172,9 +172,29 @@ struct Decoding {
 /// the rewritten path: a later resolve can name another file. A path that
 /// names no file stays unchanged, and its read fails as before.
 pub(crate) fn resolve(path: &mut WirePath) -> Option<WirePath> {
-    let file = std::fs::canonicalize(path.to_path_buf().ok()?).ok()?;
-    #[cfg(windows)]
-    let file = plain(file);
+    resolve_with(path, |path| std::fs::canonicalize(path))
+}
+
+/// `resolve` with the canonicalization as a parameter, so that a test can
+/// make it fail.
+fn resolve_with(
+    path: &mut WirePath,
+    canonicalize: impl FnOnce(&Path) -> io::Result<PathBuf>,
+) -> Option<WirePath> {
+    let asked = path.to_path_buf().ok()?;
+    let file = match canonicalize(&asked) {
+        #[cfg(windows)]
+        Ok(file) => plain(file),
+        #[cfg(not(windows))]
+        Ok(file) => file,
+        // Some volumes open a file that canonicalize cannot resolve, for
+        // example RAM disks and cloud or network file systems on Windows
+        // (rust-lang/rust#48249). Such a file gets the lexical absolute path
+        // as its key. Limit: other spellings of that file and links to it
+        // are then other files.
+        Err(_) if std::fs::metadata(&asked).is_ok() => std::path::absolute(&asked).ok()?,
+        Err(_) => return None,
+    };
     *path = WirePath::from_path(&file);
     Some(path.clone())
 }
@@ -1617,7 +1637,36 @@ mod verified_file_tests {
 
 #[cfg(test)]
 mod plain_path_tests {
-    use super::plain_windows_path;
+    use super::{WirePath, plain_windows_path, resolve_with};
+
+    #[test]
+    fn a_file_that_canonicalize_cannot_resolve_has_its_absolute_path_as_key() -> std::io::Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        std::fs::write(dir.path().join("a.y4m"), b"")?;
+        let fails = |_: &std::path::Path| Err(std::io::Error::other("no final path"));
+        let key = |spelling: std::path::PathBuf| {
+            let mut path = WirePath::from_path(&spelling);
+            let key = resolve_with(&mut path, fails);
+            assert_eq!(key.as_ref(), Some(&path), "the read uses the key");
+            key
+        };
+        let expected = Some(WirePath::from_path(&dir.path().join("a.y4m")));
+        assert_eq!(key(dir.path().join("a.y4m")), expected);
+        assert_eq!(key(dir.path().join(".").join("a.y4m")), expected);
+        let doubled = format!(
+            "{}{}{}a.y4m",
+            dir.path().display(),
+            std::path::MAIN_SEPARATOR,
+            std::path::MAIN_SEPARATOR
+        );
+        assert_eq!(key(doubled.into()), expected);
+        // A path that names no file stays unresolved.
+        let mut missing = WirePath::from_path(&dir.path().join("b.y4m"));
+        assert_eq!(resolve_with(&mut missing, fails), None);
+        assert_eq!(missing, WirePath::from_path(&dir.path().join("b.y4m")));
+        Ok(())
+    }
 
     #[test]
     fn a_verbatim_path_becomes_plain_when_it_names_the_same_file() {
