@@ -34,7 +34,6 @@ use studio_app::state::{AppState, Intent, Startup};
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 use studio_app::workspace::Workspace;
 use studio_app::{Opening, Prepared};
-#[cfg(any(target_os = "linux", target_os = "macos"))]
 use studio_domain::job::{FailureCode, Stage};
 use studio_domain::options::OptionValue;
 use studio_domain::protocol::{BuildIdentity, Event};
