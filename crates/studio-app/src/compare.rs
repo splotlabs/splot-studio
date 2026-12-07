@@ -491,12 +491,7 @@ impl Compare {
             grain,
             format,
         });
-        let Some(b) = self
-            .status()
-            .setup()
-            .map(|setup| setup.b.clone())
-            .or_else(|| self.picked.1.take())
-        else {
+        let Some(b) = self.next_b() else {
             self.picked.0 = Some(reference);
             self.reference_error = None;
             self.dirty = true;
@@ -517,13 +512,16 @@ impl Compare {
             }
         }
         self.reference_error = None;
-        self.picked = (None, None);
+        // A picked side B stays until the read succeeds.
+        self.picked.0 = None;
         self.begin(OperationKind::Import, setup)
     }
 
     /// Sets the stream of `side`. The pair is read once both sides are set.
-    /// A new side B for an accepted pair keeps its side A until the new pair
-    /// is read, unless side A is the source of the replaced encode.
+    /// An accepted pair stays until the new pair is read: a stop or a
+    /// failure of the read returns to it. A new side B for the pair of an
+    /// encode with its source has no side A, because the source belonged to
+    /// the result that it replaces. It waits for a pick of side A.
     pub(crate) fn pick(&mut self, side: Side, input: StreamInput) -> Vec<Effect> {
         if self.locked() {
             return Vec::new();
@@ -544,9 +542,12 @@ impl Compare {
                     self.dirty = true;
                     return Vec::new();
                 }
-                if let Some(previous) = self.accepted().map(Pair::setup)
-                    && previous.a != Reference::EncodeSource
-                {
+                if let Some(previous) = self.accepted().map(Pair::setup) {
+                    if previous.a == Reference::EncodeSource {
+                        self.picked.1 = Some(input);
+                        self.dirty = true;
+                        return Vec::new();
+                    }
                     let setup = ComparisonSetup::new(previous.a.clone(), input);
                     // An open reference draft stays for its own Import. Its error was about the old B.
                     self.reference_error = None;
@@ -570,13 +571,31 @@ impl Compare {
         }
     }
 
+    /// The file that the user picked for side B of the next pair, while the
+    /// accepted pair stays. The next pick or import of side A reads it.
+    #[must_use]
+    pub fn pending_b(&self) -> Option<&StreamInput> {
+        self.pair.as_ref().and(self.picked.1.as_ref())
+    }
+
+    /// The side B of the next read: the file that the user picked for it,
+    /// or else the side B in use.
+    fn next_b(&self) -> Option<StreamInput> {
+        self.picked
+            .1
+            .clone()
+            .or_else(|| self.status().setup().map(|setup| setup.b.clone()))
+    }
+
     fn pick_reference(&mut self, a: Reference) -> Vec<Effect> {
-        let b = self
-            .status()
-            .setup()
-            .map(|setup| setup.b.clone())
-            .or_else(|| self.picked.1.take());
-        self.set_picks(Some(a), b)
+        let b = self.next_b();
+        match (b, self.pair.is_some()) {
+            (Some(b), true) => {
+                self.set_reference_draft(None);
+                self.begin(OperationKind::ReplacePair, ComparisonSetup::new(a, b))
+            }
+            (b, _) => self.set_picks(Some(a), b),
+        }
     }
 
     fn set_picks(&mut self, a: Option<Reference>, b: Option<StreamInput>) -> Vec<Effect> {
@@ -778,7 +797,10 @@ impl Compare {
                 }
                 self.reference_error = Some(message);
             }
-            OperationKind::Check | OperationKind::ReplaceB | OperationKind::OperatingPoint(_) => {
+            OperationKind::Check
+            | OperationKind::ReplaceB
+            | OperationKind::ReplacePair
+            | OperationKind::OperatingPoint(_) => {
                 self.outcome = Some(message);
             }
         }
@@ -814,11 +836,15 @@ impl Compare {
                 codec_revision,
                 facts,
             } => {
+                let picked_b = self.picked.1.is_some();
                 if let Some(accepted) = &self.expected
-                    && let Some((reason, changed)) =
-                        operation
-                            .running()
-                            .refusal(side, &facts, &codec_revision, accepted)
+                    && let Some((reason, changed)) = operation.running().refusal(
+                        side,
+                        &facts,
+                        &codec_revision,
+                        accepted,
+                        picked_b,
+                    )
                 {
                     let mut effects = self.refuse(reason);
                     effects.extend(changed.map(|path| Effect::Changed(vec![path])));
@@ -942,6 +968,24 @@ impl Compare {
         vec![Effect::Read(vec![(requests[0], describe)])]
     }
 
+    /// Whether the alignment of `setup` applies to its side A, read as `a`.
+    /// An assumed offset is an assumption about the samples of one
+    /// reference. It stays only when the accepted pair had this reference:
+    /// the same path, layout and digest.
+    fn offset_applies(&self, setup: &ComparisonSetup, a: &SideFacts) -> bool {
+        let (AlignmentBasis::AssumedOffset { .. }, Reference::External(reference)) =
+            (setup.basis, &setup.a)
+        else {
+            return true;
+        };
+        self.expected.as_ref().is_some_and(|accepted| {
+            a.digest.is_some()
+                && accepted.a.digest == a.digest
+                && matches!(&accepted.a.input, DescribeInput::Reference { reference: old }
+                    if old.path == reference.path && old.format == reference.format)
+        })
+    }
+
     fn accept(
         &mut self,
         mut setup: ComparisonSetup,
@@ -949,54 +993,13 @@ impl Compare {
         a: SideFacts,
         b: SideFacts,
     ) -> Vec<Effect> {
-        let mut job_notice = None;
-        // The app attached the job of a picked file by its path. A file that
-        // the job did not publish, or that Studio cannot check against the
-        // job, is an independent stream and keeps no settings.
-        if !matches!(setup.a, Reference::EncodeSource) {
-            let a_stream = match &mut setup.a {
-                Reference::Stream(input) => Some((Side::A, input, &a)),
-                _ => None,
-            };
-            let mut changed = Vec::new();
-            let mut older = Vec::new();
-            for (side, input, facts) in a_stream.into_iter().chain([(Side::B, &mut setup.b, &b)]) {
-                match input.encode.as_deref() {
-                    Some(job) if !job.checkable(input.selection) => older.push(side),
-                    Some(job) if !job.published(input.selection, facts) => changed.push(side),
-                    _ => continue,
-                }
-                input.encode = None;
-            }
-            let sides = |sides: &[Side]| {
-                sides
-                    .iter()
-                    .map(|side| format!("side {side}"))
-                    .collect::<Vec<_>>()
-                    .join(" and ")
-            };
-            let mut notice = Vec::new();
-            if !changed.is_empty() {
-                notice.push(format!(
-                    "The file of {} is not the file that its encode job published. \
-                     Studio does not use the settings of that job.",
-                    sides(&changed)
-                ));
-            }
-            if !older.is_empty() {
-                notice.push(format!(
-                    "Studio cannot check the file of an older encode job at another operating \
-                     point. Studio does not use the settings of the job of {}.",
-                    sides(&older)
-                ));
-            }
-            if !notice.is_empty() {
-                job_notice = Some(notice.join(" "));
-            }
-            if setup.basis == AlignmentBasis::Provenance && setup.common_source().is_none() {
-                setup.basis = AlignmentBasis::Timestamps;
-            }
-        }
+        let job_notice = drop_unchecked_jobs(&mut setup, &a, &b);
+        let offset_notice = (!self.offset_applies(&setup, &a)).then(|| {
+            setup.basis = AlignmentBasis::Timestamps;
+            "The reference is not the reference of the assumed offset. Studio aligns the \
+             sides by their timestamps. Set the offset again if it applies."
+                .to_owned()
+        });
         let session = match ComparisonSession::resolve(setup, codec_revision, a, b) {
             Ok(session) => session,
             Err(refusal) => return self.fail(&refusal.to_string()),
@@ -1025,6 +1028,12 @@ impl Compare {
                     .into(),
             );
         }
+        if let Some(offset_notice) = offset_notice {
+            self.notice = Some(match self.notice.take() {
+                Some(notice) => format!("{notice} {offset_notice}"),
+                None => offset_notice,
+            });
+        }
         // The read verified the files that it read. A report during the read
         // stays: the record clears only reports before its first read.
         let reads = Operation::first_reads(operation.kind);
@@ -1038,6 +1047,14 @@ impl Compare {
         });
         self.expected = identity;
         self.pair = Some(Pair::Ready(Box::new(session)));
+        // Only the picks that this read used are done. A side B that waits
+        // for a side A stays, for example through the read of a restore.
+        if self.picked.0.as_ref() == Some(&operation.setup.a) {
+            self.picked.0 = None;
+        }
+        if self.picked.1.as_ref() == Some(&operation.setup.b) {
+            self.picked.1 = None;
+        }
         self.dirty = true;
         vec![
             Effect::Stop,
@@ -1136,6 +1153,59 @@ impl Compare {
         }
         self.dirty = true;
     }
+}
+
+/// The app attached the job of a picked file by its path. A file that the
+/// job did not publish, or that Studio cannot check against the job, is an
+/// independent stream and keeps no settings. Returns what to say about it.
+fn drop_unchecked_jobs(
+    setup: &mut ComparisonSetup,
+    a: &SideFacts,
+    b: &SideFacts,
+) -> Option<String> {
+    if matches!(setup.a, Reference::EncodeSource) {
+        return None;
+    }
+    let a_stream = match &mut setup.a {
+        Reference::Stream(input) => Some((Side::A, input, a)),
+        _ => None,
+    };
+    let mut changed = Vec::new();
+    let mut older = Vec::new();
+    for (side, input, facts) in a_stream.into_iter().chain([(Side::B, &mut setup.b, b)]) {
+        match input.encode.as_deref() {
+            Some(job) if !job.checkable(input.selection) => older.push(side),
+            Some(job) if !job.published(input.selection, facts) => changed.push(side),
+            _ => continue,
+        }
+        input.encode = None;
+    }
+    let sides = |sides: &[Side]| {
+        sides
+            .iter()
+            .map(|side| format!("side {side}"))
+            .collect::<Vec<_>>()
+            .join(" and ")
+    };
+    let mut notice = Vec::new();
+    if !changed.is_empty() {
+        notice.push(format!(
+            "The file of {} is not the file that its encode job published. \
+             Studio does not use the settings of that job.",
+            sides(&changed)
+        ));
+    }
+    if !older.is_empty() {
+        notice.push(format!(
+            "Studio cannot check the file of an older encode job at another operating \
+             point. Studio does not use the settings of the job of {}.",
+            sides(&older)
+        ));
+    }
+    if setup.basis == AlignmentBasis::Provenance && setup.common_source().is_none() {
+        setup.basis = AlignmentBasis::Timestamps;
+    }
+    (!notice.is_empty()).then(|| notice.join(" "))
 }
 
 #[cfg(test)]

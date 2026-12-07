@@ -191,6 +191,11 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
         Err(AlignmentRefusal::NoTimestamps(Side::A)),
         "raw frame rate was not declared"
     );
+    // The policy does not change an imported reference, and the control says so.
+    assert_eq!(
+        grain_description(rig),
+        "Compare side B with the film grain that its stream signals. Clear it to compare side B before grain. This changes side B only. The reference keeps the variant that you imported."
+    );
     assert!(!rig.global().get_a_actions().can_analyze);
     assert!(matches!(
         rig.session().compatibility(),
@@ -230,11 +235,17 @@ pub(super) fn external_reference(rig: &mut Rig, scratch: &Scratch, stream: &Path
     rig.global().invoke_import_reference(true, 1, layout.into());
     rig.compared("the replaced reference");
     assert_ne!(rig.session().identity(), before);
-    assert_eq!(rig.session.compare().notice(), None);
-    assert_eq!(
-        rig.session().setup.basis,
-        AlignmentBasis::AssumedOffset { offset: -1 }
+    // Other bytes at the path: the assumed offset was not set for them.
+    assert_eq!(rig.session().setup.basis, AlignmentBasis::Timestamps);
+    assert!(
+        rig.global()
+            .get_notice()
+            .contains("The reference is not the reference of the assumed offset."),
+        "{}",
+        rig.global().get_notice()
     );
+    rig.global().invoke_choose_basis(1);
+    rig.global().invoke_edit_offset(-1);
     rig.pictured(
         "replacement reference samples",
         &[PictureInput::Seek(2), PictureInput::Surface(1)],
@@ -347,13 +358,22 @@ fn unranged_reference_keeps_side_b(rig: &mut Rig) {
     );
     assert!(single.showing_b && single.panes[0].pixels.is_some());
     assert!(rig.area().get_has_first());
-    // Side A shows its reason from the same answer.
+    // Side A shows its reason from the same answer: Studio sends no request.
+    let requests = rig.session.compare_pictures().requests();
     let single = rig.pictured("side A alone", &[PictureInput::Show(Side::A)]);
     assert!(!single.showing_b && single.panes[0].label.contains(REASON));
     assert!(!rig.area().get_has_first());
+    assert_eq!(rig.session.compare_pictures().requests(), requests);
+    // A wipe needs both pictures. It shows side B, with the reason for side A.
+    read_row_again_keeps_the_focus(rig);
     let wipe = rig.pictured("a wipe without side A", &[mode("Wipe")]);
-    assert!(wipe.panes.iter().all(|pane| pane.pixels.is_none()));
-    assert!(rig.area().get_first_label().contains(REASON));
+    assert!(wipe.panes[0].pixels.is_some() && wipe.panes[1].pixels.is_none());
+    assert!(rig.area().get_has_first());
+    let label = rig.area().get_first_label();
+    assert!(
+        label.starts_with("Side B") && label.contains(REASON),
+        "{label}"
+    );
     rig.pictured(
         "side B again",
         &[mode("A or B"), PictureInput::Show(Side::B)],
@@ -371,6 +391,7 @@ fn initial_reference_with_result(
     let path = scratch.media("initial-reference.yuv");
     fs::write(&path, bytes).unwrap_or_else(|e| unreachable!("{e}"));
     let invalid = layout.replace(r#""row_bytes": 64"#, r#""row_bytes": 63"#);
+    cancel_in_the_empty_state_returns_the_focus(rig, &path);
     // Choose B while the form is open, before or after submitting the layout.
     for submit_first in [true, false] {
         rig.picks.push_back(path.clone());
@@ -472,6 +493,30 @@ fn initial_reference_with_result(
     rig.settle("closed initial pair", ANSWER_TIMEOUT, |_| true);
 }
 
+/// Cancel closes the reference setup. The empty state has no bottom control,
+/// so Import Reference takes the focus of the Cancel control.
+fn cancel_in_the_empty_state_returns_the_focus(rig: &mut Rig, reference: &Path) {
+    assert_eq!(rig.global().get_state(), CompareState::Empty);
+    rig.picks.push_back(reference.to_owned());
+    rig.global().invoke_pick_reference();
+    rig.settle("reference setup in the empty state", ANSWER_TIMEOUT, |_| {
+        true
+    });
+    assert!(rig.global().get_reference_setup());
+    let found = (0..40).any(|_| {
+        rig.press(Key::Tab);
+        focused_label(rig).as_deref() == Some("Cancel")
+    });
+    assert!(found, "Cancel must be available by keyboard");
+    rig.press(Key::Return);
+    rig.settle("cancelled setup in the empty state", ANSWER_TIMEOUT, |_| {
+        true
+    });
+    assert!(!rig.global().get_reference_setup());
+    assert_eq!(rig.global().get_state(), CompareState::Empty);
+    assert_eq!(focused_label(rig).as_deref(), Some("Import Reference…"));
+}
+
 /// A valid raw file with another bit depth remains available for visual inspection.
 fn mismatched_reference_stays_viewable(
     rig: &mut Rig,
@@ -540,7 +585,10 @@ fn stop_initial_reference(rig: &mut Rig, stream: &Path) {
         .session
         .compare_input(Input::Pick(Side::B), Instant::now());
     assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
-    rig.session.compare_picked(Some(stream.to_path_buf()));
+    rig.session.compare_picked_for(
+        rig.session.compare_dialog_generation(),
+        Some(stream.to_path_buf()),
+    );
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
     assert!(rig.session.comparing());
@@ -626,7 +674,8 @@ fn side_b_read_keeps_the_focus_of_the_setup(rig: &mut Rig) {
         .session
         .compare_input(Input::Pick(Side::B), Instant::now());
     assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
-    rig.session.compare_picked(Some(b));
+    rig.session
+        .compare_picked_for(rig.session.compare_dialog_generation(), Some(b));
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
     assert_eq!(rig.global().get_stop_label(), "Stop Reading Side B");
@@ -672,7 +721,9 @@ fn changed_reference_during_import(
             .rx
             .recv_timeout(deadline.saturating_duration_since(Instant::now()))
             .unwrap_or_else(|e| unreachable!("The first candidate read did not finish. {e}"));
-        let read_candidate = matches!(route, Route::Compare(_))
+        // Only an answer of the process of this import is the candidate read.
+        let read_candidate = matches!(route, Route::Compare(spawn)
+                if rig.session.compare_worker() == Some(spawn))
             && matches!(&delivery, Delivery::Event(event) if matches!(
                 &event.body,
                 Event::CompareDescribed { facts, .. }
@@ -791,7 +842,10 @@ pub(super) fn import_during(rig: &mut Rig, reference: &Path, running: OperationK
         .session
         .compare_input(Input::PickReference, Instant::now());
     assert!(outcome.ui.contains(&UiEffect::ShowReferenceDialog));
-    rig.session.compare_picked(Some(reference.to_path_buf()));
+    rig.session.compare_picked_for(
+        rig.session.compare_dialog_generation(),
+        Some(reference.to_path_buf()),
+    );
     studio_app::render_compare(&rig.window, rig.session.compare());
     rig.frame();
     assert_eq!(

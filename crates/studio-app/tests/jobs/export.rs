@@ -3,9 +3,9 @@
 
 use super::*;
 use std::sync::Mutex;
-use studio_app::recovery::{Disk, Kind, RealDisk};
+use studio_app::recovery::{Disk, FileState, Kind, RealDisk};
 use studio_domain::export::{ExportFormat, ExportRange, ExportRequest, ExportSampleFormat};
-use studio_domain::job::{ChromaLayout, SourceFingerprint, WirePath};
+use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::preview::GrainPolicy;
 
 pub(super) fn shared_worker_and_restore(rig: &mut Rig) -> Result<(), Box<dyn std::error::Error>> {
@@ -206,7 +206,7 @@ impl Disk for HeldExport {
         RealDisk.kind(path)
     }
 
-    fn fingerprint(&self, path: &Path) -> Option<SourceFingerprint> {
+    fn fingerprint(&self, path: &Path) -> FileState {
         RealDisk.fingerprint(path)
     }
 

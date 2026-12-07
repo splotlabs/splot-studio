@@ -20,7 +20,9 @@ use studio_domain::preview::{
 };
 use studio_domain::protocol::{Command, Event};
 
-use super::{Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open, render};
+use super::{
+    Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open_for, render,
+};
 use crate::picture::{self, Frame};
 
 /// The outputs of side A and side B in one row.
@@ -208,7 +210,7 @@ fn open_side<'a>(
     }) {
         change();
     }
-    let entry = open(targets, cache, &output.target, context)?;
+    let entry = open_for(targets, cache, &output.target, context, true)?;
     opened[side as usize] = true;
     Ok(entry)
 }
@@ -217,8 +219,9 @@ impl Previews {
     /// The single end of a comparison request. A request that a newer one
     /// replaced during a read passes with no answer; the next request checks
     /// its files again. Then a change of a file this request opened wins over
-    /// every other answer, then a newer request, then the outcome. Only this
-    /// sends the answer.
+    /// every other answer, then a newer request, then a refusal in the
+    /// outcome. Then an output or a document that cannot be inspected ends
+    /// the row: its picture is not verified. Only this sends the answer.
     pub(super) fn finish<T>(
         &mut self,
         context: &Context<'_>,
@@ -230,26 +233,48 @@ impl Previews {
         if matches!(outcome, Err(Stopped::Superseded)) {
             return Err(Stopped::Superseded);
         }
+        let mut unverified = None;
         // A side that did not open has no file to check. Its refusal stays.
         for ((side, output), opened) in SIDES.into_iter().zip(sides).zip(opened) {
             let Some(output) = output.as_ref().filter(|_| opened) else {
                 continue;
             };
             let Some(entry) = self.targets.iter().find(|entry| entry.key == output.target) else {
+                // The other side named the same file, and its check closed
+                // the file after this side read it.
+                if matches!(
+                    output.target,
+                    PictureTarget::Result { .. } | PictureTarget::Document { .. }
+                ) {
+                    unverified.get_or_insert_with(|| {
+                        unreadable(side, "The file was not checked after its read.")
+                    });
+                }
                 continue;
             };
             let checked = match &entry.target {
                 Target::Result(result) => result.check_row(),
                 target => target.check(),
             };
-            if let Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) =
-                of_side(side, checked)
-            {
-                return Err(changed);
+            match of_side(side, checked) {
+                Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
+                    return Err(changed);
+                }
+                // A source and a reference authenticate the bytes they read.
+                // An output and a document do not. A document refuses an
+                // unreadable file in each read too: a refused check can come
+                // from the status of its handle, so the bytes are not proven.
+                Err(stopped) if matches!(entry.target, Target::Result(_)) => {
+                    unverified.get_or_insert(stopped);
+                }
+                _ => {}
             }
         }
         context.check()?;
         let answer = outcome?;
+        if let Some(stopped) = unverified {
+            return Err(stopped);
+        }
         self.release_references();
         send(answer);
         Ok(())
@@ -355,7 +380,13 @@ impl Previews {
         let held = self.pair.0[side as usize]
             .as_ref()
             .ok_or_else(|| unreadable(side, "The decoder returned no picture."))?;
-        let entry = open(&mut self.targets, &mut self.cache, &output.target, context)?;
+        let entry = open_for(
+            &mut self.targets,
+            &mut self.cache,
+            &output.target,
+            context,
+            true,
+        )?;
         let (header, pixels) = render(
             &entry.target,
             output.ordinal,

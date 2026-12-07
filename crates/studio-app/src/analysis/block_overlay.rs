@@ -222,6 +222,10 @@ pub(crate) struct Overlay {
     pub(crate) coefficient_index: usize,
     pub(crate) selected: Option<History>,
     pending: Option<(u64, Capture)>,
+    /// A point pick whose capture a picture change stopped, with the picture
+    /// of the pick. A stage resize replaces the picture of the same output,
+    /// with no inspectable picture in between.
+    held_pick: Option<(BlockPicture, u32, u32, Option<HistoryView>)>,
     pub(crate) notice: Option<String>,
 }
 
@@ -405,6 +409,7 @@ impl Overlay {
 
     pub(super) fn end(&mut self) {
         self.pending = None;
+        self.held_pick = None;
         self.selected = None;
         self.clear_picture();
     }
@@ -520,6 +525,12 @@ impl Analysis {
         if overlay.picture == picture {
             return out;
         }
+        // A pick with a selection is a restore. The region captures do it again.
+        if let (Some(old), Some((_, Capture::Point(x, y, view))), None) =
+            (overlay.picture, overlay.pending, overlay.selected)
+        {
+            self.overlay.held_pick = Some((old, x, y, view));
+        }
         self.cancel_overlay(&mut out);
         self.overlay.refinement_queue.clear();
         self.overlay.refinement_queries_used = 0;
@@ -562,8 +573,29 @@ impl Analysis {
             {
                 self.request_overlay(Capture::Details(id), &mut out);
             }
+            if let Some((old, x, y, view)) = self.overlay.held_pick.take()
+                && old.document == picture.document
+                && old.output == picture.output
+                && old.selection == picture.selection
+            {
+                self.pick_overlay(Some(picture), Some((x, y)), view, &mut out);
+            }
         } else {
             self.overlay.clear_coefficients();
+        }
+        out
+    }
+
+    /// The user moved to another output or document. A held pick, and a
+    /// point pick that still waits for its capture, are of the output that
+    /// the user left. The preview sync after the navigation must not hold
+    /// the pick again, so its capture stops now.
+    #[must_use]
+    pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
+        self.overlay.held_pick = None;
+        let mut out = Vec::new();
+        if matches!(self.overlay.pending, Some((_, Capture::Point(..)))) {
+            self.cancel_overlay(&mut out);
         }
         out
     }
@@ -577,6 +609,8 @@ impl Analysis {
         view: Option<HistoryView>,
     ) -> Vec<Effect> {
         let mut out = Vec::new();
+        // Each action replaces a pick that waits for its picture.
+        self.overlay.held_pick = None;
         match input {
             BlockOverlayInput::Mode(index) => {
                 let mode = Mode::from_index(index);
@@ -688,6 +722,8 @@ impl Analysis {
                 self.overlay.notice = Some("Block capture stopped.".to_owned());
             }
         }
+        // The picture sync of the action can hold the pick that it replaces.
+        self.overlay.held_pick = None;
         self.dirty = true;
         out
     }
@@ -924,7 +960,7 @@ impl Analysis {
         let Some((request, _)) = self.overlay.pending.take() else {
             return;
         };
-        if let Some((document, _)) = self.pending.remove(&request) {
+        if let Some((document, _)) = self.stop_request(request) {
             self.send(document, Asked::Cancel, out, |document| {
                 Command::AnalysisCancelBlocks {
                     document,

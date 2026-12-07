@@ -75,13 +75,11 @@ impl<'a> Source<'a> {
     /// The check after a read: a change wins over a stop, and a stop over a
     /// source that cannot be inspected.
     pub fn check_at_end(&self, cancelled: bool) -> Result<(), Stop> {
-        match self.check() {
-            Err(Stop::Failed(failure)) if failure.code == FailureCode::SourceChanged => {
-                Err(Stop::Failed(failure))
-            }
-            _ if cancelled => Err(Stop::Cancelled),
-            checked => checked,
+        let checked = self.check();
+        if cancelled {
+            return Err(crate::source::change_first(checked, Stop::Cancelled));
         }
+        checked
     }
 
     /// Decode the necessary prefix and verify the actual bytes from this handle.
@@ -97,24 +95,33 @@ impl<'a> Source<'a> {
         let cancelled = || control.cancelled();
         let file = (&mut self.file).take(self.declared.digest.bytes);
         let mut hashed = HashReader::new(Checked::new(file, &cancelled));
-        let count = {
-            let reader = BufReader::new(&mut hashed);
-            let mut decoding = Decoding {
-                reader: TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES),
-                decoder,
-                units: Vec::new(),
-                count: 0,
-                framing: self.declared.framing,
+        let read = (|| {
+            let count = {
+                let reader = BufReader::new(&mut hashed);
+                let mut decoding = Decoding {
+                    reader: TemporalUnitReader::with_max_unit_bytes(reader, MAX_UNIT_BYTES),
+                    decoder,
+                    units: Vec::new(),
+                    count: 0,
+                    framing: self.declared.framing,
+                };
+                decoding.read(control, &mut on_output)?;
+                decoding.count
             };
-            decoding.read(control, &mut on_output)?;
-            decoding.count
-        };
 
-        control.stage(ExportStage::Verifying);
-        // The demuxer may have read beyond the last submitted unit. Read-ahead
-        // bytes already passed through the hash reader.
-        io::copy(&mut hashed, &mut io::sink()).map_err(|e| read_failed(control, e))?;
-        if hashed.finish() != self.declared.digest {
+            control.stage(ExportStage::Verifying);
+            // The demuxer may have read beyond the last submitted unit. Read-ahead
+            // bytes already passed through the hash reader.
+            io::copy(&mut hashed, &mut io::sink()).map_err(|e| read_failed(control, e))?;
+            Ok(count)
+        })();
+        let digest = hashed.finish();
+        let count = match read {
+            Ok(count) => count,
+            // A change of the source wins over the failure of its read.
+            Err(stop) => return Err(crate::source::change_first(self.check(), stop)),
+        };
+        if digest != self.declared.digest {
             return Err(changed());
         }
         self.check_at_end(control.cancelled())?;
@@ -365,6 +372,68 @@ mod tests {
             code(Source::open(&declared).map(|_| ())),
             Some(FailureCode::SourceChanged)
         );
+        Ok(())
+    }
+
+    struct Reading;
+
+    impl ExportControl for Reading {
+        fn cancelled(&self) -> bool {
+            false
+        }
+        fn create_temp(
+            &self,
+            _: studio_domain::export::ExportArtifactKind,
+            path: &std::path::Path,
+            source: &FileId,
+        ) -> Result<tempfile::NamedTempFile, Stop> {
+            crate::output::prepare(path, source)
+        }
+        fn await_prepared(&self) -> Result<(), Stop> {
+            Ok(())
+        }
+        fn stage(&self, _: ExportStage) {}
+        fn progress(&self, _: studio_domain::export::ExportProgress) {}
+        fn claim_publish(&self, _: u64) -> Result<(), Stop> {
+            Ok(())
+        }
+        fn publish(
+            &self,
+            _: studio_domain::export::ExportArtifactKind,
+            file: tempfile::NamedTempFile,
+            path: &std::path::Path,
+        ) -> Result<(), Stop> {
+            crate::output::publish(file, path).map(|_| ())
+        }
+    }
+
+    /// The source changes after it opened, and its new bytes do not decode.
+    /// The change wins over the refusal of the bytes.
+    #[test]
+    fn a_decode_failure_does_not_hide_a_changed_source() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("source.obu");
+        fs::write(&path, b"source")?;
+        let declared = ExportSource {
+            path: WirePath::from_path(&path),
+            fingerprint: SourceFingerprint::of(&fs::metadata(&path)?),
+            digest: SourceDigest {
+                sha256: String::new(),
+                bytes: 6,
+            },
+            framing: Framing::AnnexB,
+        };
+        let mut source =
+            Source::open(&declared).map_err(|_| io::Error::other("Open the source."))?;
+        fs::write(&path, b"another file")?;
+        let decoder = crate::stream::document_decoder(
+            1,
+            studio_domain::preview::GrainPolicy::default(),
+            studio_domain::layers::LayerDecodeSelection::default(),
+        )
+        .map_err(io::Error::other)?;
+        let result = source.decode(decoder, &Reading, |_| Ok(false));
+        assert_eq!(code(result.map(drop)), Some(FailureCode::SourceChanged));
         Ok(())
     }
 }

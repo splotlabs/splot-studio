@@ -166,7 +166,7 @@ impl Analysis {
         }
         self.stop_entropy(out);
         if let Some(request) = self.entropy.pending {
-            self.pending.remove(&request);
+            self.stop_request(request);
         }
         self.entropy = Entropy::default();
     }

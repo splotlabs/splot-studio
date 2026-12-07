@@ -31,7 +31,7 @@ use crate::experiment::{
 use crate::free_space;
 use crate::metrics::{self, Phase};
 use crate::queue::{ItemId, ItemState};
-use crate::recovery::{Disk, RealDisk};
+use crate::recovery::{Disk, FileState, RealDisk};
 use crate::state::{RelatedAction, Trials};
 
 /// Something the user did in the experiment panel.
@@ -545,18 +545,34 @@ impl Session {
     fn run_trial_read(&mut self, effects: Vec<compare::Effect>, now: Instant) {
         for effect in effects {
             let sent = match effect {
-                compare::Effect::Read(requests) => self.spawn_lab().and_then(|()| {
-                    requests.into_iter().try_for_each(|(id, input)| {
-                        self.send_lab(id, Command::CompareDescribe { input })
+                compare::Effect::Read(requests) => {
+                    let ticket = self.changed_files.start();
+                    if let Some(measuring) = &mut self.lab.measuring {
+                        measuring.compare.read_started(ticket);
+                    }
+                    self.spawn_lab().and_then(|()| {
+                        requests.into_iter().try_for_each(|(id, input)| {
+                            self.send_lab(id, Command::CompareDescribe { input })
+                        })
                     })
-                }),
+                }
                 compare::Effect::Stop => {
                     self.lab_worker = None;
                     Ok(())
                 }
-                // Only a read of a shown session says this. A trial read has
-                // no picture views.
-                compare::Effect::Verified { .. } | compare::Effect::Changed(_) => Ok(()),
+                // A trial read writes to the one record, as a Compare read does.
+                compare::Effect::Verified { inputs, since } => {
+                    for input in &inputs {
+                        self.changed_files.verify(input, since);
+                    }
+                    Ok(())
+                }
+                compare::Effect::Changed(files) => {
+                    for file in &files {
+                        self.changed_files.observe(file);
+                    }
+                    Ok(())
+                }
             };
             if let Err(error) = sent {
                 self.end_measuring(Err(error), now);
@@ -613,6 +629,11 @@ impl Session {
             return;
         };
         self.lab_worker = None;
+        // The scores of a file that changed are not the scores of the trial.
+        let changed = measuring
+            .metrics
+            .measurement()
+            .is_some_and(|m| super::evidence::measurement_end(&mut self.changed_files, m));
         if let Some(trial) = self
             .lab
             .experiment
@@ -620,6 +641,13 @@ impl Session {
             .and_then(|e| e.trials.get_mut(measuring.trial))
         {
             match result {
+                Ok(()) if changed => {
+                    trial.unmeasured = Some(
+                        "A file of the trial changed after Studio read it. Studio did not \
+                         record the scores."
+                            .into(),
+                    );
+                }
                 Ok(()) => {
                     trial.metrics = measuring.metrics.saved().cloned();
                     trial.lowest = measuring
@@ -743,6 +771,7 @@ impl Session {
             return;
         };
         let check = self.lab.source_check;
+        self.lab.source_started = self.changed_files.start();
         let post = Arc::clone(&self.post);
         // A file on a slow or network disk must not stop the window. Without
         // a thread the mark stays as it was, and the next show checks again.
@@ -755,14 +784,41 @@ impl Session {
     }
 
     /// The answer of check `check`: a missing file or another identity
-    /// marks the experiment. Its results stay.
+    /// marks the experiment. Its results stay. A file that Studio cannot
+    /// read changes nothing: it is not a change, and the next check asks
+    /// again.
+    ///
+    /// The mark compares the file with the experiment. The report to the
+    /// record compares it with the file that the last verifying read found,
+    /// or the experiment before one: a new file is a report also while the
+    /// mark shows, and the file that Compare accepted is not. A read that
+    /// verified the file after the check started can have found a later
+    /// file than the check, so the check does not report then.
     pub(super) fn experiment_source_checked(&mut self, check: u64, delivery: Delivery) -> Outcome {
         let (Delivery::Fingerprint(found), Some(experiment)) = (delivery, &self.lab.experiment)
         else {
             return Outcome::nothing();
         };
+        if check != self.lab.source_check {
+            return Outcome::nothing();
+        }
+        let found = match found {
+            FileState::File(fingerprint) => Some(fingerprint),
+            FileState::Gone => None,
+            FileState::Unreadable => return Outcome::nothing(),
+        };
         let changed = found != Some(experiment.source.fingerprint);
-        if check != self.lab.source_check || changed == self.lab.source_changed {
+        let path = experiment.source.path.clone();
+        let verification = self.changed_files.last_verification(&path);
+        let older = verification.is_some_and(|(ended, _)| ended > self.lab.source_started);
+        let accepted = verification.map_or(experiment.source.fingerprint, |(_, found)| found);
+        // A report stands until a read verifies the file again.
+        if !older && found != Some(accepted) && !self.changed_files.reported(&path) {
+            // The record hides the Compare evidence of the file until a read
+            // verifies it again.
+            self.changed_files.observe(&path);
+        }
+        if changed == self.lab.source_changed {
             return Outcome::nothing();
         }
         self.lab.source_changed = changed;
@@ -1053,6 +1109,7 @@ mod tests {
         std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         let (sent, checks) = mpsc::channel();
         let mut session = Session::new(
@@ -1084,14 +1141,18 @@ mod tests {
         // Another file at the source path: the mark, and the results stay.
         std::fs::write(&source, b"another source").unwrap_or_else(|e| unreachable!("{e}"));
         show(&mut session);
+        assert!(!session.reports_changed_file(&source));
         assert!(answer(&mut session).experiment);
         assert!(session.experiment().source_changed());
         assert_eq!(session.experiment().experiment(), Some(&experiment));
+        // Item 11 of #383: the check is a report to the record of changed files.
+        assert!(session.reports_changed_file(&source));
 
         // An older answer does not apply. The original file is back for
         // check 1, then the file goes before check 2.
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment.clone());
         show(&mut session);
@@ -1110,6 +1171,7 @@ mod tests {
         std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
         experiment.source.fingerprint = RealDisk
             .fingerprint(&source)
+            .file()
             .unwrap_or_else(|| unreachable!());
         session.lab.experiment = Some(experiment);
         let failed = Event::Failed {
@@ -1126,6 +1188,235 @@ mod tests {
         let _ = session.deliver(Route::Job(7), Delivery::Event(envelope), Instant::now());
         assert!(answer(&mut session).experiment);
         assert!(!session.experiment().source_changed());
+    }
+
+    /// Review of #383: the Lab reports each new file at the source path to
+    /// the record, also while its warning shows. A check that finds the
+    /// file that Compare accepted again does not report it.
+    #[test]
+    fn a_lab_check_reports_a_new_change_while_its_warning_shows() {
+        use studio_domain::compare::{DescribeInput, InputIdentity};
+        use studio_domain::job::SourceFingerprint;
+
+        use crate::engine::Delivery;
+
+        let scratch = Scratch::new("experiment-new-change");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let path = experiment.source.path.clone();
+        let file = path.to_path_buf().unwrap_or_default();
+        let fingerprint = |len| SourceFingerprint {
+            len,
+            modified: Some((1, 0)),
+        };
+        let mut session = session(Some(experiment.clone()));
+        let check = |session: &mut Session, found: u64| {
+            session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
+            let check = session.lab.source_check;
+            let delivery =
+                Delivery::Fingerprint(crate::recovery::FileState::File(fingerprint(found)));
+            let _ = session.experiment_source_checked(check, delivery);
+        };
+        let accept = |session: &mut Session, len: u64| {
+            let mut source = experiment.source.clone();
+            source.fingerprint = fingerprint(len);
+            let side = InputIdentity {
+                input: DescribeInput::Source { source },
+                fingerprint: fingerprint(len),
+                digest: None,
+            };
+            let since = session.changed_files.start();
+            session.changed_files.verify(&side, since);
+        };
+        // The experiment has A. The Lab finds B, and Compare accepts B.
+        check(&mut session, 1001);
+        assert!(session.experiment().source_changed());
+        assert!(session.reports_changed_file(&file));
+        accept(&mut session, 1001);
+        assert!(!session.reports_changed_file(&file));
+        // The Lab finds B again: no new report.
+        check(&mut session, 1001);
+        assert!(!session.reports_changed_file(&file), "still B");
+        // The file is now C: a new report, with the warning already shown.
+        check(&mut session, 1002);
+        assert!(session.experiment().source_changed());
+        assert!(session.reports_changed_file(&file), "C is not B");
+        // A stale answer does not report.
+        accept(&mut session, 1002);
+        let stale = session.lab.source_check;
+        session.lab.source_check += 1;
+        let delivery = Delivery::Fingerprint(crate::recovery::FileState::File(fingerprint(1003)));
+        let _ = session.experiment_source_checked(stale, delivery);
+        assert!(!session.reports_changed_file(&file), "a stale check");
+    }
+
+    /// Review of #383: a Lab check that started before Compare verified a
+    /// new file B and answers after it found the file before B. It does not
+    /// report B as changed. A check that starts after the verification and
+    /// finds the file before B reports it.
+    #[test]
+    fn a_lab_check_from_before_a_verification_does_not_report() {
+        use studio_domain::compare::{DescribeInput, InputIdentity};
+
+        use crate::engine::Delivery;
+
+        let scratch = Scratch::new("experiment-check-order");
+        let experiment = crate::experiment::tests::sample(&scratch.0);
+        let file = experiment.source.path.to_path_buf().unwrap_or_default();
+        let before = experiment.source.fingerprint;
+        let mut replaced = before;
+        replaced.len += 1;
+        let start = |session: &mut Session| {
+            session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
+            session.lab.source_check
+        };
+        let answer = |session: &mut Session, check| {
+            let delivery = Delivery::Fingerprint(crate::recovery::FileState::File(before));
+            let _ = session.experiment_source_checked(check, delivery);
+        };
+        let accept = |session: &mut Session| {
+            let mut source = experiment.source.clone();
+            source.fingerprint = replaced;
+            let side = InputIdentity {
+                input: DescribeInput::Source { source },
+                fingerprint: replaced,
+                digest: None,
+            };
+            let since = session.changed_files.start();
+            session.changed_files.verify(&side, since);
+        };
+        // The check starts, Compare verifies B, the check answers.
+        let mut session = session(Some(experiment.clone()));
+        let check = start(&mut session);
+        accept(&mut session);
+        answer(&mut session, check);
+        assert!(!session.reports_changed_file(&file), "an older sample");
+        // Compare verifies B, then the check starts and answers.
+        let mut session = self::session(Some(experiment.clone()));
+        accept(&mut session);
+        let check = start(&mut session);
+        answer(&mut session, check);
+        assert!(session.reports_changed_file(&file), "a later sample");
+    }
+
+    /// Review of #383: only a missing path or an object that is not a file
+    /// is a change of the source. A source that Studio cannot read is not
+    /// reported to the record of changed files.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_source_is_not_a_change() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use crate::engine::Delivery;
+        use crate::recovery::{Disk, RealDisk};
+
+        let scratch = Scratch::new("experiment-unreadable");
+        let folder = scratch.0.join("closed");
+        std::fs::create_dir(&folder).unwrap_or_else(|e| unreachable!("{e}"));
+        let source = folder.join("source.y4m");
+        std::fs::write(&source, b"the source").unwrap_or_else(|e| unreachable!("{e}"));
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        experiment.source.path = studio_domain::job::WirePath::from_path(&source);
+        let mut session = session(Some(experiment));
+        let check = |session: &mut Session| {
+            session.lab.source_check += 1;
+            session.lab.source_started = session.changed_files.start();
+            let check = session.lab.source_check;
+            let found = RealDisk.fingerprint(&source);
+            let _ = session.experiment_source_checked(check, Delivery::Fingerprint(found));
+        };
+        let mode = |mode| {
+            std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(mode))
+                .unwrap_or_else(|e| unreachable!("{e}"));
+        };
+        mode(0o000);
+        // The superuser reads the file anyway: nothing to test then.
+        let unreadable = std::fs::metadata(&source).is_err();
+        if unreadable {
+            check(&mut session);
+        }
+        mode(0o755);
+        assert!(!session.reports_changed_file(&source), "an unreadable file");
+        assert!(!session.experiment().source_changed());
+        std::fs::remove_file(&source).unwrap_or_else(|e| unreachable!("{e}"));
+        check(&mut session);
+        assert!(session.reports_changed_file(&source), "a removed file");
+        assert!(session.experiment().source_changed());
+    }
+
+    /// Items 11 and 12 of #383: the read of a trial pair writes to the one
+    /// record of changed files, and the scores of a trial ask it.
+    #[test]
+    fn a_trial_read_writes_to_the_record_and_its_scores_ask_it() {
+        use studio_domain::compare::metrics::MetricEnd;
+
+        use crate::compare::Effect;
+        use crate::compare::tests::imported_reference_pair;
+        use crate::experiment::Measuring;
+        use crate::metrics::tests::{measured, row};
+
+        let scratch = Scratch::new("experiment-record");
+        let pair = imported_reference_pair();
+        let Status::Ready(ready) = pair.status() else {
+            unreachable!("the pair is ready");
+        };
+        let identity = ready.identity().unwrap_or_else(|| unreachable!());
+        let file = identity.b.input.path().clone();
+        let rows: Vec<_> = (0..5).map(|n| row(n, [n, 0, 0])).collect();
+        let measuring = || Measuring {
+            trial: 0,
+            compare: imported_reference_pair(),
+            metrics: measured(&pair, &rows, Some(MetricEnd::Complete)),
+        };
+        let mut experiment = crate::experiment::tests::sample(&scratch.0);
+        experiment.trials[0].metrics = None;
+        let lab = || {
+            let mut session = session(Some(experiment.clone()));
+            session.lab.measuring = Some(measuring());
+            session
+        };
+        let trial = |session: &Session| {
+            session
+                .experiment()
+                .experiment()
+                .unwrap_or_else(|| unreachable!())
+                .trials[0]
+                .clone()
+        };
+        let now = Instant::now();
+
+        // The read finds a changed file, then a later read verifies the files.
+        let mut session = lab();
+        session.run_trial_read(vec![Effect::Changed(vec![file.clone()])], now);
+        assert!(session.changed_files.changed(&identity, 0));
+        session.lab.measuring = Some(measuring());
+        let since = session.changed_files.start();
+        let inputs = vec![identity.a.clone(), identity.b.clone()];
+        session.run_trial_read(vec![Effect::Verified { inputs, since }], now);
+        assert!(!session.changed_files.changed(&identity, 0));
+
+        // A report after the start of the measurement: no scores.
+        let mut session = lab();
+        let _ = (session.changed_files.start(), session.changed_files.start());
+        session.changed_files.observe(&file);
+        session.end_measuring(Ok(()), now);
+        let changed = trial(&session);
+        assert!(changed.metrics.is_none());
+        assert!(
+            changed
+                .unmeasured
+                .as_deref()
+                .is_some_and(|why| why.starts_with("A file of the trial changed")),
+            "{:?}",
+            changed.unmeasured
+        );
+
+        // Without a report the scores are recorded.
+        let mut session = lab();
+        session.end_measuring(Ok(()), now);
+        let recorded = trial(&session);
+        assert!(recorded.metrics.is_some() && recorded.unmeasured.is_none());
     }
 
     #[test]

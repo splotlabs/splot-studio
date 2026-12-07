@@ -267,7 +267,10 @@ impl Rig {
             .session
             .compare_input(compare::Input::Pick(side), Instant::now());
         assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
-        self.session.compare_picked(Some(path.to_path_buf()));
+        self.session.compare_picked_for(
+            self.session.compare_dialog_generation(),
+            Some(path.to_path_buf()),
+        );
     }
 
     fn compared(&mut self, what: &str) {

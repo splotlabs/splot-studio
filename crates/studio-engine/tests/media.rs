@@ -583,6 +583,56 @@ fn a_source_changed_after_the_probe_is_refused() -> TestResult {
     Ok(())
 }
 
+/// A failure to read a source that changed after it opened is the change:
+/// the scan of the media route, and a frame read of the Y4M route.
+#[test]
+fn a_read_failure_does_not_hide_a_changed_source() -> TestResult {
+    let code = |result: Result<(), Stop>| match result {
+        Err(Stop::Failed(failure)) => Some(failure.code),
+        _ => None,
+    };
+    let opened = |path: &Path| {
+        source::open(
+            path,
+            Selection {
+                fingerprint: None,
+                video_stream: None,
+            },
+        )
+        .map_err(|e| e.to_string())
+    };
+    let dir = tempfile::tempdir()?;
+    let mkv = dir.path().join("in.mkv");
+    make(
+        &Clip::new(16, 8, "420", 3),
+        dir.path(),
+        &["-c:v", "ffv1"],
+        &mkv,
+    )?;
+    let mut media = opened(&mkv)?;
+    fs::write(&mkv, b"not a media file")?;
+    assert_eq!(
+        code(media.start(&AtomicBool::new(false))),
+        Some(FailureCode::SourceChanged)
+    );
+
+    // Each frame is larger than the read buffer, so the second frame is
+    // read from the file after the change.
+    let clip = Clip::new(256, 256, "420", 3);
+    let y4m = dir.path().join("in.y4m");
+    clip.write(&y4m)?;
+    let mut frames = opened(&y4m)?;
+    frames.start(&AtomicBool::new(false))?;
+    assert!(frames.read_frame()?.is_some());
+    let bytes = clip.bytes();
+    fs::write(&y4m, &bytes[..bytes.len() / 2])?;
+    assert_eq!(
+        code(frames.read_frame().map(drop)),
+        Some(FailureCode::SourceChanged)
+    );
+    Ok(())
+}
+
 /// Real variable frame rate: one frame of the sequence is missing. Refused
 /// during the scan, before a temporary file or a frame exists.
 #[test]

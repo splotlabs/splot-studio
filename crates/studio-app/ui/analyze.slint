@@ -853,6 +853,8 @@ export component AnalyzeView inherits VerticalLayout {
     property <bool> mismatch-return: FirstDifference.return-available;
     changed mismatch-return => {
         if root.mismatch-return {
+            // The compact layout mounts one pane. The picture shows the sample.
+            root.compact-pane = 0;
             mismatch-back.focus();
         }
     }

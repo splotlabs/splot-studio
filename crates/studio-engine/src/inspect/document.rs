@@ -177,6 +177,7 @@ impl Document {
         Self::open_impl(source, expected, cancelled, true)
     }
 
+    #[allow(clippy::too_many_lines)]
     fn open_impl<'scan>(
         source: &WirePath,
         expected: Option<ExpectedFile>,
@@ -225,8 +226,12 @@ impl Document {
         if cancelled() {
             return Err(super::cancelled_open());
         }
-        let header =
-            probe_ivf_header(&mut reader).map_err(|e| io("Cannot inspect the file header", e))?;
+        // A change of the file wins over an error of a read of it.
+        let change_first = |error: Refusal| {
+            change_before(check_file(&path, &id, fingerprint, &file, stamp), error)
+        };
+        let header = probe_ivf_header(&mut reader)
+            .map_err(|e| change_first(io("Cannot inspect the file header", e)))?;
         let mut index = Index::new()?;
         if let Some(header) = &header {
             index.push(Item::IvfHeader {
@@ -242,7 +247,7 @@ impl Document {
             && let Err(error) = input.fill_buf()
             && !cancelled()
         {
-            return Err(io("Cannot read the file", error));
+            return Err(change_first(io("Cannot read the file", error)));
         }
         let mut scan = Scan::new(input);
         scan.builder.framing = header.map(|_| Framing::Ivf);
@@ -264,7 +269,9 @@ impl Document {
                 )
                 .map(Some)?,
             Some(_) if !cancelled() => None,
-            _ => scan.step(fingerprint.len, &mut index, cancelled.as_ref())?,
+            _ => scan
+                .step(fingerprint.len, &mut index, cancelled.as_ref())
+                .map_err(change_first)?,
         };
         let summary = scan.summary(fingerprint, &index, outcome.as_ref());
         let cache = cached
@@ -359,23 +366,42 @@ impl Document {
 
     /// Whether the path still names the opened file, unchanged.
     fn check(&self) -> Result<(), Refusal> {
-        source::verified_file(
+        check_file(
             &self.path,
             &self.id,
             self.summary.fingerprint,
             &self.file,
             self.stamp,
         )
-        .map_err(|error| match error {
-            source::Accepted::Changed => Refusal::new(
-                AnalysisFailure::SourceChanged,
-                "the file changed or was replaced since it was opened",
-            ),
-            source::Accepted::Unreadable(error) => Refusal::new(
-                AnalysisFailure::Io,
-                format!("Cannot inspect the file. {error}"),
-            ),
-        })
+    }
+}
+
+fn check_file(
+    path: &Path,
+    id: &FileId,
+    fingerprint: SourceFingerprint,
+    file: &File,
+    stamp: FileChangeStamp,
+) -> Result<(), Refusal> {
+    source::verified_file(path, id, fingerprint, file, stamp).map_err(|error| match error {
+        source::Accepted::Changed => Refusal::new(
+            AnalysisFailure::SourceChanged,
+            "the file changed or was replaced since it was opened",
+        ),
+        source::Accepted::Unreadable(error) => Refusal::new(
+            AnalysisFailure::Io,
+            format!("Cannot inspect the file. {error}"),
+        ),
+    })
+}
+
+/// The refusal of a read that failed with `error`: a change that `checked`
+/// shows wins. A file that cannot be inspected does not hide `error`.
+/// [`source::change_first`] is the same rule for a job [`crate::job::Stop`].
+fn change_before(checked: Result<(), Refusal>, error: Refusal) -> Refusal {
+    match checked {
+        Err(changed) if changed.code == AnalysisFailure::SourceChanged => changed,
+        _ => error,
     }
 }
 
@@ -416,7 +442,7 @@ impl OpeningDocument<'_> {
         let mut cache_cancelled = false;
         if has_prefix && let Some(cache) = &mut document.cache {
             match cache.advance(&document.summary, cancelled.as_ref()) {
-                Ok(Progress::Warm(entry)) => {
+                Progress::Warm(entry) => {
                     let (index, summary) = *entry;
                     document.check()?;
                     document.index = index;
@@ -424,13 +450,12 @@ impl OpeningDocument<'_> {
                     self.scan = None;
                     return Ok(true);
                 }
-                Ok(Progress::Reading) => {
+                Progress::Reading => {
                     document.check()?;
                     return Ok(false);
                 }
-                Ok(Progress::Cold) => {}
-                Err(error) if error.code == AnalysisFailure::Cancelled => cache_cancelled = true,
-                Err(error) => return Err(error),
+                Progress::Cold => {}
+                Progress::Cancelled => cache_cancelled = true,
             }
         }
         let Some(scan) = &mut self.scan else {
@@ -441,6 +466,9 @@ impl OpeningDocument<'_> {
         let rows = document.index.len();
         let mut outcome = None;
         for _ in 0..256 {
+            // After the open, a read error or a stop is an outcome, and the
+            // check below runs. A step fails only when a reader invariant
+            // breaks: the open found the framing and any IVF header already.
             outcome = scan.step(fingerprint.len, &mut document.index, &|| {
                 cache_cancelled || cancelled()
             })?;

@@ -27,7 +27,9 @@ use std::time::{Duration, Instant};
 
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Clipboard, Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{AccessibleStringProperty, WindowInner};
+use slint::private_unstable_api::re_exports::{
+    AccessibleStringProperty, ItemRc, WindowInner, vtable,
+};
 use slint::{
     ComponentHandle, LogicalPosition, Model, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
 };
@@ -227,7 +229,8 @@ impl Rig {
                     )
                 }) {
                     let picked = self.picks.pop_front();
-                    self.session.compare_picked(picked);
+                    self.session
+                        .compare_picked_for(self.session.compare_dialog_generation(), picked);
                 }
             }
             let inputs: Vec<PictureInput> = self.picture_inputs.borrow_mut().drain(..).collect();
@@ -1087,10 +1090,27 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
 
     // Two results, chosen one by one. Both keep the settings of their jobs.
     rig.picks.extend([first_ivf.clone(), second_ivf.clone()]);
-    rig.inputs.borrow_mut().push(Input::Pick(Side::A));
-    rig.settle("side A", ANSWER_TIMEOUT, |_| true);
+    // The accepted pair stays until the read of the new side A ends.
+    // The pick and its dialog go to the session directly: no answer of the
+    // engine is delivered before the check.
+    let accepted = rig.session.compare().saved();
+    let outcome = rig
+        .session
+        .compare_input(Input::Pick(Side::A), Instant::now());
+    assert!(outcome.ui.contains(&UiEffect::ShowCompareDialog));
+    let picked = rig.picks.pop_front();
+    rig.session
+        .compare_picked_for(rig.session.compare_dialog_generation(), picked);
+    assert!(rig.session.comparing(), "the read of side A runs");
+    assert_eq!(rig.session.compare().saved(), accepted);
+    rig.compared("side A with the earlier side B");
+    assert_ne!(rig.session.compare().saved(), accepted);
     rig.inputs.borrow_mut().push(Input::Pick(Side::B));
     rig.compared("the result pair");
+    assert_eq!(
+        grain_description(&rig),
+        "Compare the pictures with the film grain that the stream signals. Clear it to compare the pictures before grain."
+    );
     let session = rig.session().clone();
     assert_eq!(session.setup.common_source(), None);
     assert_eq!(session.setup.basis, AlignmentBasis::Timestamps);
@@ -1480,6 +1500,62 @@ fn focused(rig: &Rig, property: AccessibleStringProperty) -> Option<String> {
         .map(|text| text.to_string())
 }
 
+/// The accessible description of the film grain control, found with Tab.
+/// The focus is on an item inside the control that has the label.
+fn grain_description(rig: &Rig) -> String {
+    let window = WindowInner::from_pub(rig.window.window());
+    (0..80)
+        .find_map(|_| {
+            rig.press(Key::Tab);
+            let focus = window.focus_item.borrow().upgrade()?;
+            // Only the focused item and its parents: an earlier item that is
+            // not a parent can be a control that Tab skipped.
+            let tree = vtable::VRc::borrow_pin(focus.item_tree());
+            let nodes = tree.as_ref().get_item_tree();
+            let nodes = nodes.as_slice();
+            let mut parents = std::iter::successors(Some(focus.index()), |&index| {
+                (index != 0).then(|| nodes[index as usize].parent_index())
+            });
+            parents.find_map(|index| {
+                let at = ItemRc::new(focus.item_tree().clone(), index);
+                at.accessible_string_property(AccessibleStringProperty::Label)
+                    .is_some_and(|label| label == "Apply film grain")
+                    .then(|| at.accessible_string_property(AccessibleStringProperty::Description))
+                    .flatten()
+                    .map(|text| text.to_string())
+            })
+        })
+        .unwrap_or_else(|| unreachable!("The film grain control must be available by keyboard."))
+}
+
+/// Review of #383: Read Row Again goes away when the row is read again.
+/// Its activation by keyboard must leave the focus on the picture of the
+/// row, not on a control that no longer exists.
+fn read_row_again_keeps_the_focus(rig: &mut Rig) {
+    rig.area().set_can_retry(true);
+    rig.frame();
+    let found = (0..80).any(|_| {
+        rig.press(Key::Tab);
+        focused_label(rig).as_deref() == Some("Read Row Again")
+    });
+    assert!(found, "Read Row Again must be available by keyboard");
+    rig.press(Key::Return);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Retry]), "{sent:?}");
+    // The view of the read row has no Read Row Again.
+    rig.area().set_can_retry(false);
+    rig.frame();
+    let focus = WindowInner::from_pub(rig.window.window())
+        .focus_item
+        .borrow()
+        .upgrade();
+    assert!(focus.is_some(), "The focus must stay on a control.");
+    // The focus is on the picture area: Right steps one row.
+    rig.press(Key::RightArrow);
+    let sent: Vec<PictureInput> = rig.picture_inputs.borrow_mut().drain(..).collect();
+    assert!(matches!(sent[..], [PictureInput::Step(1)]), "{sent:?}");
+}
+
 /// The accessible label of the control that has the keyboard focus.
 fn focused_label(rig: &Rig) -> Option<String> {
     focused(rig, AccessibleStringProperty::Label)
@@ -1777,12 +1853,51 @@ fn reference_operating_point_evidence(rig: &mut Rig, scratch: &Scratch) {
     assert_ne!(accepted.view.comparison, old.view.comparison);
     assert_eq!(accepted.view.metrics, None);
     assert_eq!(accepted.first_difference, None);
-    assert_eq!(
-        pictures::view(rig.session.compare_pictures()).sample_copy,
-        ""
-    );
+    // The accepted point has no shared sample grid with the reference. The
+    // sample selection and the old values are gone, and a request gives none.
+    let no_sample = |rig: &Rig| {
+        let view = pictures::view(rig.session.compare_pictures());
+        assert!(!view.shared);
+        assert_eq!(view.sample_lines, [""; 0]);
+        assert_eq!(
+            (view.sample_x.as_str(), view.sample_copy.as_str()),
+            ("", "")
+        );
+    };
+    no_sample(rig);
     rig.session.deliver(route, terminal, Instant::now());
     assert!(rig.session.first_difference().is_none());
+    rig.picture_inputs
+        .borrow_mut()
+        .push(PictureInput::Sample(Some(0), Some(0)));
+    rig.settle("the refused sample request", ANSWER_TIMEOUT, |_| true);
+    no_sample(rig);
+    comparable_point_again(rig, &old_sample);
+}
+
+/// Selects the comparable operating point of side B again, after a point
+/// with no shared sample grid.
+fn comparable_point_again(rig: &mut Rig, old_sample: &[String]) {
+    // The comparable point again. No value stays from the earlier pair: the
+    // values come from a new read of the accepted pair. This point gives the
+    // same decoded output as before, so the read gives the same values.
+    rig.session
+        .compare_input(Input::OperatingPoint(Side::B, 2), Instant::now());
+    rig.compared("the comparable operating point again");
+    let accepted = pictures::view(rig.session.compare_pictures());
+    assert!(accepted.shared);
+    assert_eq!(accepted.sample_lines, [""; 0]);
+    assert_eq!(accepted.sample_copy, "");
+    assert_eq!(rig.sample(0, 0), old_sample);
+    assert_eq!(
+        old_sample,
+        [
+            "Y luma (0, 0)",
+            "A = 0 (8 bits), output 0",
+            "B = 36 (8 bits), output 0",
+            "A − B = -36"
+        ]
+    );
 }
 
 /// The AV2 conformance fixture with global and local operating points.
