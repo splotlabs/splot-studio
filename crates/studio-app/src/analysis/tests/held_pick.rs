@@ -37,8 +37,20 @@ const ID: BlockId = BlockId {
     coded: BLOCK,
 };
 
-/// Answers the point capture `request` of output 1 with the block `ID`.
-fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u64) {
+/// The block beside `ID`.
+const OTHER: BlockId = BlockId {
+    tile: 0,
+    tree: BlockTree::Shared,
+    coded: BlockRect {
+        x: 24,
+        y: 8,
+        width: 8,
+        height: 8,
+    },
+};
+
+/// Answers the point capture `request` of output 1 with the block `id`.
+fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u64, id: BlockId) {
     let evidence = BlockEvidence {
         query,
         frame: Some(BlockFrame {
@@ -53,8 +65,8 @@ fn answer(analysis: &mut Analysis, request: u64, query: BlockQuery, document: u6
         replayed_through: 18,
         coverage: BlockCoverage::Complete,
         records: vec![BlockRecord {
-            id: ID,
-            visible: Some(BLOCK),
+            id,
+            visible: Some(id.coded),
             parent: None,
             data: BlockData::Coding {
                 prediction: None,
@@ -194,7 +206,7 @@ fn a_pending_pick_selects_its_block_after_a_stage_resize() {
     let [(request, query)] = point_captures(&effects)[..] else {
         unreachable!("the pick is not sent again: {effects:?}");
     };
-    answer(&mut analysis, request, query, narrow.document);
+    answer(&mut analysis, request, query, narrow.document, ID);
     assert_eq!(analysis.selected_block(), Some((9, ID)));
     // The pick is done. A later picture of the output does not send it again.
     let _ = analysis.sync_overlay(None);
@@ -227,7 +239,7 @@ fn a_stop_or_another_output_discards_a_held_pick() {
     // The user moved to another output before a picture of it came.
     let (mut analysis, wide) = picked();
     let _ = analysis.sync_overlay(None);
-    let _ = analysis.forget_held_pick(wide.document, 1);
+    let _ = analysis.forget_held_pick();
     assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
     assert_eq!(analysis.selected_block(), None);
 }
@@ -238,7 +250,7 @@ fn a_stop_or_another_output_discards_a_held_pick() {
 #[test]
 fn navigation_before_the_sync_discards_a_pending_pick() {
     let (mut analysis, wide) = picked();
-    let _ = analysis.forget_held_pick(wide.document, 1);
+    let _ = analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     assert_eq!(point_captures(&analysis.sync_overlay(Some(wide))), []);
     assert_eq!(analysis.selected_block(), None);
@@ -255,13 +267,48 @@ fn leaving_the_output_removes_the_block_of_an_answered_pick() {
     let [(request, query)] = point_captures(&effects)[..] else {
         unreachable!("the pick sent no capture: {effects:?}");
     };
-    answer(&mut analysis, request, query, wide.document);
+    answer(&mut analysis, request, query, wide.document, ID);
     assert_eq!(analysis.selected_block(), Some((9, ID)));
-    // Another output keeps the selection of this one.
-    let _ = analysis.forget_held_pick(wide.document, 2);
-    assert_eq!(analysis.selected_block(), Some((9, ID)));
-    let _ = analysis.forget_held_pick(wide.document, 1);
+    let _ = analysis.forget_held_pick();
     let _ = analysis.sync_overlay(None);
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), None);
+}
+
+/// Review of #396: a block that the user selected by hand on the output of
+/// the jump stays when the user leaves the output.
+#[test]
+fn leaving_the_output_keeps_a_block_selected_by_hand() {
+    let mut analysis = verified();
+    let wide = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, ID);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    // The user picks a point of the other block.
+    let pick = BlockOverlayInput::Pick {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+    let effects = analysis.change_overlay(pick, Some(wide), Some((25, 9)), None);
+    let [(request, query)] = effects
+        .iter()
+        .filter_map(|effect| match &effect.command {
+            Command::AnalysisBlocks { query, .. } => Some((effect.request_id, *query)),
+            _ => None,
+        })
+        .collect::<Vec<_>>()[..]
+    else {
+        unreachable!("the hand pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, OTHER);
+    assert_eq!(analysis.selected_block(), Some((9, OTHER)));
+    let _ = analysis.forget_held_pick();
+    let _ = analysis.sync_overlay(None);
+    let _ = analysis.sync_overlay(Some(wide));
+    assert_eq!(analysis.selected_block(), Some((9, OTHER)));
 }

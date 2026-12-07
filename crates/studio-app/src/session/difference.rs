@@ -524,7 +524,7 @@ impl Session {
         } else if self.difference.arrived {
             self.difference.jump = None;
             self.difference.sample = None;
-            let effects = self.analysis.forget_held_pick(document, output);
+            let effects = self.analysis.forget_held_pick();
             self.send_inspect(effects);
         }
     }

@@ -226,6 +226,11 @@ pub(crate) struct Overlay {
     /// of the pick. A stage resize replaces the picture of the same output,
     /// with no inspectable picture in between.
     held_pick: Option<(BlockPicture, u32, u32, Option<HistoryView>)>,
+    /// The native point of the last mismatch pick, and the block that the
+    /// pick selected there. A selection that the user made by hand is not
+    /// that block.
+    jump_point: Option<(u32, u32)>,
+    jump_block: Option<History>,
     pub(crate) notice: Option<String>,
 }
 
@@ -410,6 +415,8 @@ impl Overlay {
     pub(super) fn end(&mut self) {
         self.pending = None;
         self.held_pick = None;
+        self.jump_point = None;
+        self.jump_block = None;
         self.selected = None;
         self.clear_picture();
     }
@@ -586,20 +593,19 @@ impl Analysis {
         out
     }
 
-    /// The user moved from `output` of `document` to another output or
-    /// document. A held pick, and a point pick that still waits for its
-    /// capture, are of the output that the user left. The preview sync after
-    /// the navigation must not hold the pick again, so its capture stops now.
-    /// A block that the pick already selected goes too: the preview can
-    /// return to that output before a picture of another output clears it.
+    /// The user moved to another output or document. A held pick, and a
+    /// point pick that still waits for its capture, are of the output that
+    /// the user left. The preview sync after the navigation must not hold
+    /// the pick again, so its capture stops now. A block that the pick
+    /// already selected goes too: the preview can return to that output
+    /// before a picture of another output clears it. A block that the user
+    /// selected by hand stays.
     #[must_use]
-    pub(crate) fn forget_held_pick(&mut self, document: u64, output: u64) -> Vec<Effect> {
+    pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
         self.overlay.held_pick = None;
-        if self
-            .overlay
-            .selected
-            .is_some_and(|selected| selected.document == document && selected.output == output)
-        {
+        self.overlay.jump_point = None;
+        let jump_block = self.overlay.jump_block.take();
+        if jump_block.is_some() && jump_block == self.overlay.selected {
             self.overlay.selected = None;
             self.overlay.details = None;
             self.overlay.clear_coefficients();
@@ -756,7 +762,10 @@ impl Analysis {
             SamplePlane::V => 3,
         };
         out.extend(self.change_overlay(BlockOverlayInput::Plane(plane), picture, None, view));
-        if let Some(coordinate) = picture.and_then(|picture| picture.viewport.native_point(point)) {
+        let coordinate = picture.and_then(|picture| picture.viewport.native_point(point));
+        self.overlay.jump_point = coordinate;
+        self.overlay.jump_block = None;
+        if let Some(coordinate) = coordinate {
             self.pick_overlay(picture, Some(coordinate), view, &mut out);
         } else {
             self.overlay.notice = Some("This output has no block evidence for the sample.".into());
@@ -843,6 +852,13 @@ impl Analysis {
             view,
         };
         self.overlay.selected = Some(selected);
+        // The pick of the mismatch selects the block that its point hits. A
+        // parent at that point, or a block at another point, is a selection
+        // by hand.
+        if self.overlay.jump_point == Some(point) && self.overlay.hit(point.0, point.1) == Some(key)
+        {
+            self.overlay.jump_block = Some(selected);
+        }
         if let Some(doc) = self.documents.get_mut(self.shown) {
             doc.remember_selection();
             doc.history[doc.at].block = Some(selected);
