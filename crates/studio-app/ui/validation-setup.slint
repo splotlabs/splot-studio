@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { Button, CheckBox, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { Button, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, CheckField } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
 export component ValidationSetup inherits Rectangle {
@@ -15,7 +15,7 @@ export component ValidationSetup inherits Rectangle {
     callback pick-context();
     callback clear-context();
 
-    background: Tokens.dark ? #00000080 : #18181d40;
+    background: Tokens.scrim;
     TouchArea { }
 
     FocusScope {
@@ -60,9 +60,9 @@ export component ValidationSetup inherits Rectangle {
                         font-weight: Tokens.weight-semibold;
                     }
 
-                    CheckBox {
+                    CheckField {
                         text: "Treat warnings as failure";
-                        accessible-description: "Strict policy changes the result and preserves the severity of each finding.";
+                        description: "Strict policy changes the result and preserves the severity of each finding.";
                         checked <=> root.strict;
                         enabled: !root.busy;
                     }

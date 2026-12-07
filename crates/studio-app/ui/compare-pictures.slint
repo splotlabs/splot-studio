@@ -7,8 +7,8 @@
 // owns every picture, value and string. Nothing here decodes, aligns or
 // subtracts. Nothing here animates.
 
-import { CheckBox, ComboBox, LineEdit } from "std-widgets.slint";
-import { ActionButton, Caption, SectionTitle } from "controls.slint";
+import { CheckBox, ComboBox } from "std-widgets.slint";
+import { ActionButton, Caption, SectionTitle, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Badge, IconButton, Scrubber, StageState, ToggleChip } from "stage.slint";
 import { Tokens } from "tokens.slint";
@@ -529,8 +529,9 @@ component PictureArea inherits PressFocus {
 
 // A coordinate field. Typing replaces its text. A coordinate from Rust (a
 // click or a key on the picture) replaces what was typed.
-component Coordinate inherits LineEdit {
+component Coordinate inherits TextField {
     in property <string> coordinate;
+    compact: true;
     width: 84px;
     input-type: number;
     text: root.coordinate;
@@ -955,18 +956,18 @@ export component ComparePicturesPanel inherits FocusScope {
             spacing: Tokens.space-2;
 
             x-field := Coordinate {
-                placeholder-text: "X";
+                placeholder: "X";
                 coordinate: ComparePictures.sample-x;
-                accessible-label: "Sample X in the selected plane";
+                label: "Sample X in the selected plane";
                 accepted => {
                     ComparePictures.read-sample(x-field.text, y-field.text);
                 }
             }
 
             y-field := Coordinate {
-                placeholder-text: "Y";
+                placeholder: "Y";
                 coordinate: ComparePictures.sample-y;
-                accessible-label: "Sample Y in the selected plane";
+                label: "Sample Y in the selected plane";
                 accepted => {
                     ComparePictures.read-sample(x-field.text, y-field.text);
                 }

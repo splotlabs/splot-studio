@@ -6,7 +6,7 @@
 
 import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
-import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard } from "controls.slint";
+import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, TextField } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
 import { BlockOverlay, BlockOverlayMenu, BlockOverlayPanel, BlockOverlayToolbar } from "block-overlay.slint";
 import { LayerPanel } from "layers.slint";
@@ -446,16 +446,17 @@ export component InspectInspectorPane inherits VerticalLayout {
                             VerticalLayout {
                                 alignment: center;
 
-                                sample-x := LineEdit {
-                                    width: 52px;
+                                sample-x := TextField {
+                                    compact: true;
+                                    width: 56px;
                                     property <string> selected-coordinate: Playback.sample-x;
                                     text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                     changed selected-coordinate => {
                                         self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                     }
                                     enabled: Playback.can-sample;
-                                    accessible-label: Playback.sample-plane + " column X";
-                                    accessible-description: "Column in the visible plane. The first column is zero.";
+                                    label: Playback.sample-plane + " column X";
+                                    description: "Column in the visible plane. The first column is zero.";
                                     accepted(text) => { Playback.read-sample(text, sample-y.text); }
                                 }
                             }
@@ -469,16 +470,17 @@ export component InspectInspectorPane inherits VerticalLayout {
                             VerticalLayout {
                                 alignment: center;
 
-                                sample-y := LineEdit {
-                                    width: 52px;
+                                sample-y := TextField {
+                                    compact: true;
+                                    width: 56px;
                                     property <string> selected-coordinate: Playback.sample-y;
                                     text: self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                     changed selected-coordinate => {
                                         self.text = self.selected-coordinate == "" ? "0" : self.selected-coordinate;
                                     }
                                     enabled: Playback.can-sample;
-                                    accessible-label: Playback.sample-plane + " row Y";
-                                    accessible-description: "Row in the visible plane. The first row is zero.";
+                                    label: Playback.sample-plane + " row Y";
+                                    description: "Row in the visible plane. The first row is zero.";
                                     accepted(text) => { Playback.read-sample(sample-x.text, text); }
                                 }
                             }

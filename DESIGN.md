@@ -192,8 +192,14 @@ Every workspace and transient must remain usable across all three tested desktop
 | Primitive | When to Use | Do Not Use For |
 | --- | --- | --- |
 | `PrimaryButton` | Single full-width workspace hero CTA (`Convert to AV2`, empty-state `Choose Files…`). | Side-by-side dialog footer buttons (use matched `ActionButton` pairs instead). |
-| `ActionButton` | Default tactile desktop button. Variants: resting secondary, `compact: true` (pane toolbars), `active: true` (toggle pressed on), `primary: true` (affirmative button in dialog/panel footers), `destructive: true` (irreversible discard/remove/stop-loss actions). | Raw `std-widgets` `Button` inside Splot-styled cards or modals. |
+| `ActionButton` | Default tactile desktop button. Variants: resting secondary, `compact: true` (pane toolbars), `active: true` (toggle pressed on), `primary: true` (affirmative button in dialog/panel footers), `destructive: true` (irreversible discard/remove/stop-loss actions), `busy: true` (in-flight operation preventing repeat clicks while keeping readable contrast). | Raw `std-widgets` `Button` inside Splot-styled cards or modals. |
 | `LinkButton` | Quiet inline navigation jumps (`Change…`, `Show Bytes`, breadcrumb returns). | Primary form submission or destructive commands. |
+| `IconButton` | Compact `30×30` transport or toolbar icon control (`16×16` SVG path, explicit `label` and `description`). | Unlabeled decorative icons or primary CTAs. |
+| `ToggleChip` | Compact binary mode toggle (`1:1`, `Grain`) using `Tokens.accent-subtle` when checked (distinct from `Tokens.row-selected`). | Navigation tabs or list selection. |
+| `TextField` | Single-line Splot-styled text input (`compact`, `invalid`, `read-only`, `enabled`, `FocusRing`, native edit context menu, and AccessKit `text-input` actions). | Raw `std-widgets` `LineEdit` inside compact coordinate/form strips. |
+| `CheckField` | Accessible checkbox supporting unchecked, checked, `invalid` (with `error-message`), `compact`, and disabled states with unified `FocusRing`. | Raw `std-widgets` `CheckBox` in Splot-styled dialogs or filter rows. |
+| `FactRow` | Dense key-value technical inspector row (`exact: true` enables `char-wrap` for unspaced hashes/OBU names/paths; single `accessible-label` with no duplicate child announcements). | Multi-column spreadsheet grids or editable forms. |
+| `FormRow` | Responsive labeled form row (`stacked: true` at compact widths) pairing a label, control slot, and optional `hint` or `error` caption. | Unlabeled toolbar strips. |
 | `WorkspaceSwitch` | Top-level Encode / Analyze / Compare switcher (1 Tab stop; Left/Right/Home/End). | In-pane filter toggles (use `Segmented` or `InspectorTabs`). |
 | `Segmented` | Mutually exclusive 2–5 option radio choices (quality preset, container, view mode). | Navigation tabs or >5 choices. |
 | `InspectorTabs` | Horizontal sub-inspector view strip (e.g. Analyze tabs; 1 Tab stop; Left/Right/Home/End). | Top-level app workspaces. |
@@ -202,6 +208,8 @@ Every workspace and transient must remain usable across all three tested desktop
 | `PanelCard` | Standard bordered `Tokens.surface` container (`Tokens.radius-medium`). | Elevated modal dialogs (use `DialogCard`). |
 | `InlineNotice` | Contextual inline status, warning, or refusal surface inside a pane/card (`accessible-live-region: polite`). | Blocking confirmations that require explicit acknowledgement. |
 | `ModalScrim` + `DialogCard` | App-owned blocking modal dialogs (`no-auto-close`, full-window `Tokens.scrim`, `Escape` cancels, trapped Tab order, safe initial focus). | Non-blocking toolbar popovers (`Jobs`, `Investigation`) or OS file pickers. |
+
+**Developer-only component gallery:** Run `cargo run -p studio-app --example gallery -- dark compact dialog` locally (optional arguments: `light` or `dark`, `compact`, `dialog`) to inspect and interact with the real exported production controls across all states without adding code, menus, or models to production binaries.
 
 ### Iconography
 

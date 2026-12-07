@@ -11,7 +11,7 @@ import { Button, ComboBox, ScrollView, SpinBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import {
-    ActionButton, Bar, Caption, InlineNotice, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
+    ActionButton, Bar, Caption, FactRow, FormRow, InlineNotice, Label, LinkButton, MicroText, PanelCard, PrimaryButton,
     SectionTitle, Segmented, StatusBadge, StatusDot, Tone, Tones, Wordmark
 } from "controls.slint";
 import { Playback, PlaybackPanel, StageState } from "stage.slint";
@@ -94,31 +94,6 @@ component ResultReuse inherits VerticalLayout {
 
     if !root.enabled && root.reason != "": Caption {
         text: root.reason;
-    }
-}
-
-component FactRow inherits HorizontalLayout {
-    in property <string> label;
-    in property <string> value;
-    spacing: Tokens.space-2;
-    accessible-role: text;
-    accessible-label: root.label + ": " + root.value;
-
-    Text {
-        width: 96px;
-        text: root.label;
-        color: Tokens.text-secondary;
-        font-size: Tokens.type-caption * 1rem;
-        accessible-role: none;
-    }
-
-    Text {
-        horizontal-stretch: 1;
-        text: root.value;
-        color: Tokens.text;
-        font-size: Tokens.type-caption * 1rem;
-        wrap: word-wrap;
-        accessible-role: none;
     }
 }
 
@@ -853,77 +828,55 @@ component InspectorPane inherits VerticalLayout {
                 text: "ENCODING PRESET";
             }
 
-            HorizontalLayout {
-                spacing: Tokens.space-3;
+            FormRow {
+                label: "Quality";
+                label-width: 68px;
+                label-height: Tokens.control-height + 4px;
 
-                Label {
-                    width: 68px;
-                    height: Tokens.control-height + 4px;
-                    text: "Quality";
-                    vertical-alignment: center;
-                    accessible-role: none;
+                Segmented {
+                    options: root.quality-labels;
+                    selected: root.quality-index;
+                    enabled: !root.locked;
+                    label: root.rate-overridden ? "Quality: custom rate control" : root.quality-index < 0 ? "Quality: custom, rate factor " + root.crf : "Quality";
+                    chosen(i) => { root.quality-selected(i); }
                 }
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: Tokens.space-1;
+                if root.quality-index < 0: Caption {
+                    text: root.rate-overridden ? "Custom rate control (set in Advanced)" : "Custom · rate factor " + root.crf + " (set in Advanced)";
+                    wrap: no-wrap;
+                }
 
-                    Segmented {
-                        options: root.quality-labels;
-                        selected: root.quality-index;
-                        enabled: !root.locked;
-                        label: root.rate-overridden ? "Quality: custom rate control" : root.quality-index < 0 ? "Quality: custom, rate factor " + root.crf : "Quality";
-                        chosen(i) => { root.quality-selected(i); }
-                    }
-
-                    if root.quality-index < 0: Caption {
-                        text: root.rate-overridden ? "Custom rate control (set in Advanced)" : "Custom · rate factor " + root.crf + " (set in Advanced)";
+                if root.quality-index >= 0: HorizontalLayout {
+                    MicroText {
+                        text: "Smaller file";
+                        horizontal-stretch: 1;
                         wrap: no-wrap;
                     }
 
-                    if root.quality-index >= 0: HorizontalLayout {
-                        MicroText {
-                            text: "Smaller file";
-                            horizontal-stretch: 1;
-                            wrap: no-wrap;
-                        }
-
-                        MicroText {
-                            text: "Closer to the source";
-                            horizontal-alignment: right;
-                            wrap: no-wrap;
-                        }
+                    MicroText {
+                        text: "Closer to the source";
+                        horizontal-alignment: right;
+                        wrap: no-wrap;
                     }
                 }
             }
 
-            HorizontalLayout {
-                spacing: Tokens.space-3;
+            FormRow {
+                label: "Priority";
+                label-width: 68px;
+                label-height: Tokens.control-height + 4px;
 
-                Label {
-                    width: 68px;
-                    height: Tokens.control-height + 4px;
-                    text: "Priority";
-                    vertical-alignment: center;
-                    accessible-role: none;
+                Segmented {
+                    options: root.priority-labels;
+                    selected: root.priority-index;
+                    enabled: !root.locked;
+                    label: root.priority-index < 0 ? "Priority: custom, speed preset " + root.preset : "Priority";
+                    accessible-description: root.priority-caption;
+                    chosen(i) => { root.priority-selected(i); }
                 }
 
-                VerticalLayout {
-                    horizontal-stretch: 1;
-                    spacing: Tokens.space-1;
-
-                    Segmented {
-                        options: root.priority-labels;
-                        selected: root.priority-index;
-                        enabled: !root.locked;
-                        label: root.priority-index < 0 ? "Priority: custom, speed preset " + root.preset : "Priority";
-                        accessible-description: root.priority-caption;
-                        chosen(i) => { root.priority-selected(i); }
-                    }
-
-                    MicroText {
-                        text: root.priority-index < 0 ? "Custom · speed preset " + root.preset + ". " + root.priority-caption : root.priority-caption;
-                    }
+                MicroText {
+                    text: root.priority-index < 0 ? "Custom · speed preset " + root.preset + ". " + root.priority-caption : root.priority-caption;
                 }
             }
         }
@@ -1459,6 +1412,7 @@ component InspectorPane inherits VerticalLayout {
             for fact in root.source-facts: FactRow {
                 label: fact.label;
                 value: fact.value;
+                label-width: 96px;
             }
             for disclosure in root.source-disclosures: Text {
                 text: disclosure;
