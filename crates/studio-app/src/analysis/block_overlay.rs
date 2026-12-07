@@ -806,10 +806,10 @@ impl Analysis {
 
     /// Marks the current selection as the block of the mismatch jump when a
     /// pick of that jump made it.
+    /// A hand pick removes the mark, also when it selects the same block
+    /// again, so leaving the output keeps that selection.
     fn note_jump_block(&mut self, jump: bool) {
-        if jump {
-            self.overlay.jump_block = self.overlay.selected;
-        }
+        self.overlay.jump_block = if jump { self.overlay.selected } else { None };
     }
 
     fn select_overlay_index(

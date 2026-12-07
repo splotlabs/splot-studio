@@ -346,3 +346,36 @@ fn leaving_the_output_keeps_a_hand_pick_at_the_point_of_the_jump() {
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.saved_block("test"), hand);
 }
+
+/// Review of #395: a change from the Tools map and back keeps the mark of the
+/// jump.
+/// A hand pick of the same block then makes the selection the user's, so
+/// leaving the output keeps it.
+#[test]
+fn leaving_the_output_keeps_a_hand_pick_of_the_jump_block() {
+    let mut analysis = verified();
+    let wide = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, ID);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(5), Some(wide), None, None);
+    let pick = BlockOverlayInput::Pick {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+    let effects = analysis.change_overlay(pick, Some(wide), Some((POINT.x, POINT.y)), None);
+    if let [(request, query)] = point_captures(&effects)[..] {
+        answer(&mut analysis, request, query, wide.document, ID);
+    }
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let _ = analysis.forget_held_pick();
+    let _ = analysis.sync_overlay(None);
+    let _ = analysis.sync_overlay(Some(wide));
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+}
