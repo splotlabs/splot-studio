@@ -67,8 +67,14 @@ impl Platform for Headless {
     }
 }
 
+/// The value of `result`. An error panics at the line of the caller; a
+/// closure in this body would report its own line.
+#[track_caller]
 fn ok<T, E: std::fmt::Display>(result: Result<T, E>) -> T {
-    result.unwrap_or_else(|error| unreachable!("{error}"))
+    match result {
+        Ok(value) => value,
+        Err(error) => unreachable!("{error}"),
+    }
 }
 
 fn run(command: &mut Command, code: i32) -> Output {
