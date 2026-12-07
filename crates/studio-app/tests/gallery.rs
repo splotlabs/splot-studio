@@ -11,8 +11,10 @@ use std::rc::Rc;
 
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
-use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
+use slint::platform::{Key, Platform, PointerEventButton, WindowAdapter, WindowEvent};
+use slint::{
+    ComponentHandle, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel, SharedString,
+};
 
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
 mod gallery_ui {
@@ -164,8 +166,15 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
     press(window, Key::Home);
     assert_eq!(window.get_quality_index(), 0);
 
-    // TextField editing/accepted, read-only immutability, disabled immutability.
+    // TextField: explicit keyboard focus shows FocusRing, typing/accepted works,
+    // pointer click focuses for typing WITHOUT showing FocusRing, and
+    // read-only/disabled ignore input.
     window.invoke_focus_default_field();
+    let field_kb_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&field_kb_frame, LIGHT_RING) > 0,
+        "keyboard-focused TextField must show FocusRing"
+    );
     press(window, "2");
     press(window, Key::Return);
     assert_eq!(window.get_last_accepted(), window.get_field_default());
@@ -173,6 +182,38 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
         window.get_field_default().contains('2'),
         "editable TextField did not accept typed character"
     );
+
+    window.invoke_focus_action();
+    let _ = render(platform, window, 1180, 1080);
+    let field_pos = LogicalPosition::new(
+        window.get_default_field_center_x(),
+        window.get_default_field_center_y(),
+    );
+    let native = window.window();
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: field_pos,
+    });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: field_pos,
+        button: PointerEventButton::Left,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: field_pos,
+        button: PointerEventButton::Left,
+    });
+    let field_click_frame = render(platform, window, 1180, 1080);
+    assert_eq!(
+        count_color(&field_click_frame, LIGHT_RING),
+        0,
+        "pointer-clicked TextField must not show FocusRing"
+    );
+    press(window, "7");
+    assert!(
+        window.get_field_default().contains('7'),
+        "pointer-clicked TextField did not receive typing focus"
+    );
+    // Move pointer away so hover state does not linger into subsequent checks.
+    native.dispatch_event(WindowEvent::PointerExited);
 
     let readonly_before = window.get_field_readonly();
     window.invoke_focus_readonly_field();
@@ -192,19 +233,19 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
         "disabled TextField must ignore typed input"
     );
 
-    // CheckField mixed -> checked -> unchecked transitions via Space.
-    assert!(window.get_check_mixed_state());
-    assert!(!window.get_check_mixed());
-    window.invoke_focus_mixed_check();
+    // CheckField unchecked -> checked -> unchecked transitions via Space.
+    assert!(!window.get_check_unchecked());
+    window.invoke_focus_check();
     press(window, " ");
-    assert!(!window.get_check_mixed_state());
-    assert!(window.get_check_mixed());
+    assert!(window.get_check_unchecked());
     press(window, " ");
-    assert!(!window.get_check_mixed_state());
-    assert!(!window.get_check_mixed());
+    assert!(!window.get_check_unchecked());
+}
 
+fn verify_dialog_containment(platform: &MinimalSoftwareWindow, window: &GalleryWindow) {
     // Destructive modal dialog: safe Cancel initial focus, Return -> Cancel,
-    // Escape -> Cancel, Tab + Space -> Confirm.
+    // Escape -> Cancel, Tab + Space -> Confirm, Tab containment past Confirm,
+    // and focus restoration to Open Dialog on close.
     window.invoke_open_dialog();
     let dialog_frame = render(platform, window, 1180, 1080);
     assert!(window.get_dialog_open());
@@ -231,6 +272,28 @@ fn verify_keyboard_invariants(platform: &MinimalSoftwareWindow, window: &Gallery
     assert!(!window.get_dialog_open());
     assert_eq!(window.get_dialog_cancels(), 2);
     assert_eq!(window.get_dialog_confirms(), 1);
+
+    // Tabbing past Confirm stays trapped inside PopupWindow so Escape still
+    // cancels and returns focus to the Open Dialog trigger button.
+    window.invoke_open_dialog();
+    let _ = render(platform, window, 1180, 1080);
+    press(window, Key::Tab);
+    press(window, Key::Tab);
+    press(window, Key::Escape);
+    assert!(!window.get_dialog_open());
+    assert_eq!(window.get_dialog_cancels(), 3);
+    let restored_frame = render(platform, window, 1180, 1080);
+    assert!(
+        count_color(&restored_frame, LIGHT_RING) > 0,
+        "Closing the dialog must restore keyboard focus ring to Open Dialog"
+    );
+    press(window, Key::Return);
+    assert!(
+        window.get_dialog_open(),
+        "Restored focus on Open Dialog should re-open the dialog on Return"
+    );
+    window.invoke_close_dialog();
+    assert!(!window.get_dialog_open());
 }
 
 #[test]
@@ -246,4 +309,5 @@ fn gallery_primitives_themes_viewports_and_keyboard_invariants() {
 
     verify_themes_and_viewports(&platform, &window);
     verify_keyboard_invariants(&platform, &window);
+    verify_dialog_containment(&platform, &window);
 }

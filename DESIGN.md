@@ -197,7 +197,7 @@ Every workspace and transient must remain usable across all three tested desktop
 | `IconButton` | Compact `30×30` transport or toolbar icon control (`16×16` SVG path, explicit `label` and `description`). | Unlabeled decorative icons or primary CTAs. |
 | `ToggleChip` | Compact binary mode toggle (`1:1`, `Grain`) using `Tokens.accent-subtle` when checked (distinct from `Tokens.row-selected`). | Navigation tabs or list selection. |
 | `TextField` | Single-line Splot-styled text input (`compact`, `invalid`, `read-only`, `enabled`, `FocusRing`, native edit context menu, and AccessKit `text-input` actions). | Raw `std-widgets` `LineEdit` inside compact coordinate/form strips. |
-| `CheckField` | Accessible checkbox supporting unchecked, checked, `mixed` (indeterminate), `invalid`, `compact`, and disabled states with unified `FocusRing`. | Raw `std-widgets` `CheckBox` in Splot-styled dialogs or filter rows. |
+| `CheckField` | Accessible checkbox supporting unchecked, checked, `invalid` (with `error-message`), `compact`, and disabled states with unified `FocusRing`. | Raw `std-widgets` `CheckBox` in Splot-styled dialogs or filter rows. |
 | `FactRow` | Dense key-value technical inspector row (`exact: true` enables `char-wrap` for unspaced hashes/OBU names/paths; single `accessible-label` with no duplicate child announcements). | Multi-column spreadsheet grids or editable forms. |
 | `FormRow` | Responsive labeled form row (`stacked: true` at compact widths) pairing a label, control slot, and optional `hint` or `error` caption. | Unlabeled toolbar strips. |
 | `WorkspaceSwitch` | Top-level Encode / Analyze / Compare switcher (1 Tab stop; Left/Right/Home/End). | In-pane filter toggles (use `Segmented` or `InspectorTabs`). |

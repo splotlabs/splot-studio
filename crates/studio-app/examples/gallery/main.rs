@@ -52,6 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if compact {
         window.window().set_size(LogicalSize::new(460.0, 540.0));
     }
+    window.show()?;
     if dialog {
         window.invoke_open_dialog();
     } else {

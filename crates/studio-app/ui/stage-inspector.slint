@@ -178,11 +178,12 @@ export component StageControls inherits ScrollView {
             ActionButton {
                 compact: true;
                 primary: !StageInspector.busy;
+                busy: StageInspector.busy && StageInspector.stopping;
                 text: StageInspector.busy ? "Stop" : "Capture";
                 description: StageInspector.busy
                     ? "Stop the stage replay."
                     : "Decode the selected frame and capture up to 32 by 32 samples.";
-                enabled: StageInspector.busy ? !StageInspector.stopping : StageInspector.can-capture;
+                enabled: StageInspector.busy || StageInspector.can-capture;
                 clicked => {
                     if StageInspector.busy {
                         StageInspector.stop();

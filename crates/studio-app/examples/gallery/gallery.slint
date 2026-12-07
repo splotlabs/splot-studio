@@ -47,7 +47,7 @@ export component GalleryWindow inherits Window {
     property <bool> compact: root.width < 680px;
 
     in property <bool> freeze-motion: false;
-    in-out property <bool> dialog-open: false;
+    out property <bool> dialog-open: false;
 
     out property <int> action-clicks: 0;
     out property <int> busy-clicks: 0;
@@ -67,12 +67,21 @@ export component GalleryWindow inherits Window {
 
     in-out property <bool> check-unchecked: false;
     in-out property <bool> check-checked: true;
-    in-out property <bool> check-mixed: false;
-    in-out property <bool> check-mixed-state: true;
     in-out property <bool> check-invalid: false;
 
     out property <int> dialog-cancels: 0;
     out property <int> dialog-confirms: 0;
+
+    out property <float> default-field-center-x: (default-field.absolute-position.x + default-field.width / 2) / 1px;
+    out property <float> default-field-center-y: (default-field.absolute-position.y + default-field.height / 2) / 1px;
+
+    function finish-dialog() {
+        if root.dialog-open {
+            root.dialog-open = false;
+            dialog-popup.close();
+            open-dialog-button.focus-visible();
+        }
+    }
 
     public function focus-action() {
         focused-action.focus-visible();
@@ -103,16 +112,19 @@ export component GalleryWindow inherits Window {
         disabled-field.focus-input();
     }
 
-    public function focus-mixed-check() {
-        mixed-check.focus-visible();
+    public function focus-check() {
+        film-grain-check.focus-visible();
     }
 
     public function open-dialog() {
-        root.dialog-open = true;
+        if !root.dialog-open {
+            root.dialog-open = true;
+            dialog-popup.show();
+        }
     }
 
     public function close-dialog() {
-        root.dialog-open = false;
+        root.finish-dialog();
     }
 
     // Positioned explicitly at (0, 0) so `root.compact` (derived from
@@ -153,7 +165,7 @@ export component GalleryWindow inherits Window {
                 VerticalLayout {
                     alignment: center;
 
-                    ActionButton {
+                    open-dialog-button := ActionButton {
                         compact: true;
                         text: "Open Dialog";
                         description: "Open the destructive confirmation modal";
@@ -491,7 +503,7 @@ export component GalleryWindow inherits Window {
                         VerticalLayout {
                             spacing: 2px;
 
-                            CheckField {
+                            film-grain-check := CheckField {
                                 compact: true;
                                 text: "Keep film grain synthesis";
                                 checked <=> root.check-unchecked;
@@ -501,13 +513,6 @@ export component GalleryWindow inherits Window {
                                 compact: true;
                                 text: "Verify decoded output against Splot";
                                 checked <=> root.check-checked;
-                            }
-
-                            mixed-check := CheckField {
-                                compact: true;
-                                text: "Include partition and mode trials (partial selection)";
-                                checked <=> root.check-mixed;
-                                mixed <=> root.check-mixed-state;
                             }
 
                             CheckField {
@@ -645,52 +650,61 @@ export component GalleryWindow inherits Window {
         }
     }
 
-    // Interactive destructive confirmation modal dialog.
-    if root.dialog-open: ModalScrim {
-        dismissed => {
-            root.dialog-cancels += 1;
-            root.dialog-open = false;
-        }
+    // Interactive destructive confirmation modal dialog using the production
+    // PopupWindow containment pattern (`close-policy: no-auto-close`).
+    dialog-popup := PopupWindow {
+        close-policy: no-auto-close;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
 
-        DialogCard {
-            title: "Remove 3 queued files?";
-            description: "Removes the selected waiting items from the queue. Source files on disk are not deleted.";
-
-            Label {
-                text: "Remove 3 queued files?";
+        ModalScrim {
+            dismissed => {
+                root.dialog-cancels += 1;
+                root.finish-dialog();
             }
 
-            Caption {
-                text: "Removes the selected waiting items from the queue. Source files on disk are not deleted.";
-            }
+            DialogCard {
+                title: "Remove 3 queued files?";
+                description: "Removes the selected waiting items from the queue. Source files on disk are not deleted.";
 
-            HorizontalLayout {
-                padding-top: Tokens.space-2;
-                spacing: Tokens.space-2;
-
-                Rectangle {
-                    horizontal-stretch: 1;
+                Label {
+                    text: "Remove 3 queued files?";
                 }
 
-                dialog-cancel := ActionButton {
-                    text: "Cancel";
-                    description: "Keep the queued files";
-                    init => {
-                        self.focus-visible();
-                    }
-                    clicked => {
-                        root.dialog-cancels += 1;
-                        root.dialog-open = false;
-                    }
+                Caption {
+                    text: "Removes the selected waiting items from the queue. Source files on disk are not deleted.";
                 }
 
-                dialog-confirm := ActionButton {
-                    text: "Remove items";
-                    destructive: true;
-                    description: "Remove the selected waiting items from the queue";
-                    clicked => {
-                        root.dialog-confirms += 1;
-                        root.dialog-open = false;
+                HorizontalLayout {
+                    padding-top: Tokens.space-2;
+                    spacing: Tokens.space-2;
+
+                    Rectangle {
+                        horizontal-stretch: 1;
+                    }
+
+                    dialog-cancel := ActionButton {
+                        text: "Cancel";
+                        description: "Keep the queued files";
+                        init => {
+                            self.focus-visible();
+                        }
+                        clicked => {
+                            root.dialog-cancels += 1;
+                            root.finish-dialog();
+                        }
+                    }
+
+                    dialog-confirm := ActionButton {
+                        text: "Remove items";
+                        destructive: true;
+                        description: "Remove the selected waiting items from the queue";
+                        clicked => {
+                            root.dialog-confirms += 1;
+                            root.finish-dialog();
+                        }
                     }
                 }
             }

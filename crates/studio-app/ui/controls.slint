@@ -1049,10 +1049,13 @@ export component TextField inherits Rectangle {
     in property <InputType> input-type: InputType.text;
     in property <TextHorizontalAlignment> horizontal-alignment: left;
     out property <bool> has-focus: input.has-focus;
+    property <bool> from-keyboard: false;
+    property <bool> show-on-focus: false;
     callback accepted(string);
     callback edited(string);
 
     public function focus-input() {
+        root.show-on-focus = true;
         input.focus();
     }
 
@@ -1087,7 +1090,7 @@ export component TextField inherits Rectangle {
     }
 
     FocusRing {
-        shown: input.has-focus;
+        shown: input.has-focus && root.from-keyboard;
         x: -3px;
         y: -3px;
         width: root.width + 6px;
@@ -1109,94 +1112,119 @@ export component TextField inherits Rectangle {
             : root.read-only ? Tokens.border-subtle
             : Tokens.border;
 
-        HorizontalLayout {
-            padding-left: Tokens.space-2;
-            padding-right: Tokens.space-2;
-
-            viewport := Rectangle {
-                horizontal-stretch: 1;
-                clip: true;
-
-                if root.text == "" && input.preedit-text == "": Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.placeholder;
-                    color: Tokens.text-secondary;
-                    font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                    horizontal-alignment: root.horizontal-alignment;
-                    vertical-alignment: center;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-
-                ContextMenuArea {
-                    width: 100%;
-                    height: 100%;
-                    enabled: root.enabled;
-
-                    Menu {
-                        if !root.read-only: MenuItem {
-                            title: "Undo";
-                            activated => { input.undo(); }
-                        }
-                        if !root.read-only: MenuItem {
-                            title: "Redo";
-                            activated => { input.redo(); }
-                        }
-                        if !root.read-only: MenuSeparator { }
-                        if !root.read-only: MenuItem {
-                            title: "Cut";
-                            enabled: input.has-selection && root.input-type != InputType.password;
-                            activated => { input.cut(); }
-                        }
-                        MenuItem {
-                            title: "Copy";
-                            enabled: input.has-selection && root.input-type != InputType.password;
-                            activated => { input.copy(); }
-                        }
-                        if !root.read-only: MenuItem {
-                            title: "Paste";
-                            activated => { input.paste(); }
-                        }
-                        MenuItem {
-                            title: "Select All";
-                            enabled: root.text != "";
-                            activated => { input.select-all(); }
-                        }
+        pointer-probe := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled;
+            mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down {
+                    root.from-keyboard = false;
+                    root.show-on-focus = false;
+                    if !input.has-focus {
+                        input.focus();
                     }
+                }
+            }
 
-                    input := TextInput {
-                        property <length> computed-x: 0px;
+            HorizontalLayout {
+                padding-left: Tokens.space-2;
+                padding-right: Tokens.space-2;
 
-                        x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
-                        width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                viewport := Rectangle {
+                    horizontal-stretch: 1;
+                    clip: true;
+
+                    if root.text == "" && input.preedit-text == "": Text {
+                        width: 100%;
                         height: 100%;
-                        single-line: true;
-                        enabled: root.enabled;
-                        read-only: root.read-only;
-                        input-type: root.input-type;
+                        text: root.placeholder;
+                        color: Tokens.text-secondary;
+                        font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
                         horizontal-alignment: root.horizontal-alignment;
                         vertical-alignment: center;
-                        font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                        color: !root.enabled ? Tokens.text-disabled
-                            : root.read-only ? Tokens.text-secondary
-                            : Tokens.text;
-                        selection-background-color: Tokens.accent;
-                        selection-foreground-color: Tokens.on-accent;
+                        overflow: elide;
                         accessible-role: none;
+                    }
 
-                        cursor-position-changed(cursor-position) => {
-                            if cursor-position.x + self.computed-x < 2px {
-                                self.computed-x = -cursor-position.x + 2px;
-                            } else if cursor-position.x + self.computed-x > parent.width - 2px - self.text-cursor-width {
-                                self.computed-x = parent.width - cursor-position.x - 2px - self.text-cursor-width;
+                    ContextMenuArea {
+                        width: 100%;
+                        height: 100%;
+                        enabled: root.enabled;
+
+                        Menu {
+                            if !root.read-only: MenuItem {
+                                title: "Undo";
+                                activated => { input.undo(); }
+                            }
+                            if !root.read-only: MenuItem {
+                                title: "Redo";
+                                activated => { input.redo(); }
+                            }
+                            if !root.read-only: MenuSeparator { }
+                            if !root.read-only: MenuItem {
+                                title: "Cut";
+                                enabled: input.has-selection && root.input-type != InputType.password;
+                                activated => { input.cut(); }
+                            }
+                            MenuItem {
+                                title: "Copy";
+                                enabled: input.has-selection && root.input-type != InputType.password;
+                                activated => { input.copy(); }
+                            }
+                            if !root.read-only: MenuItem {
+                                title: "Paste";
+                                activated => { input.paste(); }
+                            }
+                            MenuItem {
+                                title: "Select All";
+                                enabled: root.text != "";
+                                activated => { input.select-all(); }
                             }
                         }
-                        accepted => {
-                            root.accepted(self.text);
-                        }
-                        edited => {
-                            root.edited(self.text);
+
+                        input := TextInput {
+                            property <length> computed-x: 0px;
+
+                            x: min(0px, max(parent.width - self.width - self.text-cursor-width, self.computed-x));
+                            width: max(parent.width - self.text-cursor-width, self.preferred-width);
+                            height: 100%;
+                            single-line: true;
+                            enabled: root.enabled;
+                            read-only: root.read-only;
+                            input-type: root.input-type;
+                            horizontal-alignment: root.horizontal-alignment;
+                            vertical-alignment: center;
+                            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+                            color: !root.enabled ? Tokens.text-disabled
+                                : root.read-only ? Tokens.text-secondary
+                                : Tokens.text;
+                            selection-background-color: Tokens.accent;
+                            selection-foreground-color: Tokens.on-accent;
+                            accessible-role: none;
+
+                            changed has-focus => {
+                                if self.has-focus {
+                                    root.from-keyboard = root.show-on-focus || !pointer-probe.has-hover;
+                                    root.show-on-focus = false;
+                                } else {
+                                    root.from-keyboard = false;
+                                    root.show-on-focus = false;
+                                }
+                            }
+                            cursor-position-changed(cursor-position) => {
+                                if cursor-position.x + self.computed-x < 2px {
+                                    self.computed-x = -cursor-position.x + 2px;
+                                } else if cursor-position.x + self.computed-x > parent.width - 2px - self.text-cursor-width {
+                                    self.computed-x = parent.width - cursor-position.x - 2px - self.text-cursor-width;
+                                }
+                            }
+                            accepted => {
+                                root.accepted(self.text);
+                            }
+                            edited => {
+                                root.edited(self.text);
+                            }
                         }
                     }
                 }
@@ -1205,13 +1233,12 @@ export component TextField inherits Rectangle {
     }
 }
 
-// Accessible Splot checkbox supporting unchecked, checked, mixed (indeterminate),
-// invalid, and disabled states with a single focus stop and unified FocusRing.
+// Accessible Splot checkbox supporting unchecked, checked, invalid, compact,
+// and disabled states with a single focus stop and unified FocusRing.
 export component CheckField inherits KeyboardFocus {
     in property <string> text;
     in property <string> description;
     in-out property <bool> checked: false;
-    in-out property <bool> mixed: false;
     in property <bool> compact: false;
     in property <bool> invalid: false;
     in property <string> error-message;
@@ -1221,12 +1248,7 @@ export component CheckField inherits KeyboardFocus {
         if !root.enabled {
             return;
         }
-        if root.mixed {
-            root.mixed = false;
-            root.checked = true;
-        } else {
-            root.checked = !root.checked;
-        }
+        root.checked = !root.checked;
         root.toggled(root.checked);
     }
 
@@ -1240,7 +1262,6 @@ export component CheckField inherits KeyboardFocus {
         : root.description;
     accessible-checkable: true;
     accessible-checked: root.checked;
-    accessible-value: root.mixed ? "mixed" : "";
     accessible-enabled: root.enabled;
     accessible-action-default => {
         root.activate();
@@ -1278,17 +1299,17 @@ export component CheckField inherits KeyboardFocus {
                 y: max(1px, (parent.height - self.height) / 2);
                 border-radius: 4px;
                 background: !root.enabled ? Tokens.track
-                    : root.checked || root.mixed ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
+                    : root.checked ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
                     : root.invalid ? Tokens.error-subtle
                     : touch.has-hover ? Tokens.control-hover
                     : Tokens.surface;
                 border-width: 1.5px;
                 border-color: !root.enabled ? Tokens.border-subtle
                     : root.invalid ? Tokens.error
-                    : root.checked || root.mixed ? Tokens.accent
+                    : root.checked ? Tokens.accent
                     : Tokens.border-strong;
 
-                if root.checked && !root.mixed: Path {
+                if root.checked: Path {
                     width: 12px;
                     height: 12px;
                     x: 2px;
@@ -1297,16 +1318,6 @@ export component CheckField inherits KeyboardFocus {
                     viewbox-height: 16;
                     commands: "M2.5 8.5 L6.2 12.2 L13.5 4.2 L12.0 2.8 L6.2 9.2 L4.0 7.0 Z";
                     fill: root.enabled ? Tokens.on-accent : Tokens.text-disabled;
-                    accessible-role: none;
-                }
-
-                if root.mixed: Rectangle {
-                    width: 8px;
-                    height: 2px;
-                    x: 4px;
-                    y: 7px;
-                    border-radius: 1px;
-                    background: root.enabled ? Tokens.on-accent : Tokens.text-disabled;
                     accessible-role: none;
                 }
             }
