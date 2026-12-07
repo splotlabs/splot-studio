@@ -231,10 +231,14 @@ export component ActionButton inherits KeyboardFocus {
         radius: Tokens.radius-small + 1px;
     }
 
-    Rectangle {
+    // Separate destructive and non-destructive background layers so toggling
+    // `destructive` (in either direction) or inverting on hover/press swaps the
+    // background in the exact same frame as the foreground with zero contrast dip.
+    if !root.destructive: Rectangle {
+        width: 100%;
+        height: 100%;
         border-radius: Tokens.radius-small + 1px;
         background: !root.enabled ? Tokens.track
-            : root.destructive ? (touch.pressed ? Tokens.error.darker(0.1) : touch.has-hover ? Tokens.error : Tokens.error-subtle)
             : root.primary ? (touch.pressed ? Tokens.accent.darker(0.1) : touch.has-hover ? Tokens.accent-hover : Tokens.accent)
             : root.active ? Tokens.accent-subtle
             : touch.pressed ? Tokens.control-pressed
@@ -242,49 +246,60 @@ export component ActionButton inherits KeyboardFocus {
             : Tokens.control-bg;
         border-width: 1px;
         border-color: !root.enabled ? Tokens.border-subtle
-            : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.error : Tokens.error.transparentize(0.45))
             : root.primary ? Tokens.accent
             : root.active ? Tokens.accent.transparentize(0.3)
             : touch.has-hover ? Tokens.border-strong
             : Tokens.border;
-        // Switch destructive backgrounds without interpolation so foreground
-        // inversion never flashes low contrast mid-transition.
-        animate background { duration: root.destructive ? 0ms : Tokens.motion-short; }
+        animate background { duration: Tokens.motion-short; }
         animate border-color { duration: Tokens.motion-short; }
+    }
 
-        content-row := HorizontalLayout {
-            padding-left: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
-            padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
-            spacing: Tokens.space-1 + 2px;
+    if root.destructive: Rectangle {
+        width: 100%;
+        height: 100%;
+        border-radius: Tokens.radius-small + 1px;
+        background: !root.enabled ? Tokens.track
+            : touch.pressed ? Tokens.error.darker(0.1)
+            : touch.has-hover ? Tokens.error
+            : Tokens.error-subtle;
+        border-width: 1px;
+        border-color: !root.enabled ? Tokens.border-subtle
+            : touch.pressed || touch.has-hover ? Tokens.error
+            : Tokens.error.transparentize(0.45);
+    }
 
-            if root.icon != "": Path {
-                width: 14px;
-                height: 14px;
-                y: (parent.height - self.height) / 2;
-                viewbox-width: 16;
-                viewbox-height: 16;
-                commands: root.icon;
-                fill: !root.enabled ? Tokens.text-disabled
-                    : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
-                    : root.primary ? Tokens.on-accent
-                    : root.active ? Tokens.accent
-                    : Tokens.text;
-                accessible-role: none;
-            }
+    content-row := HorizontalLayout {
+        padding-left: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+        padding-right: root.compact ? Tokens.space-2 + 2px : Tokens.space-3;
+        spacing: Tokens.space-1 + 2px;
 
-            Text {
-                text: root.text;
-                color: !root.enabled ? Tokens.text-disabled
-                    : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
-                    : root.primary ? Tokens.on-accent
-                    : root.active ? Tokens.accent
-                    : Tokens.text;
-                font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                font-weight: Tokens.weight-semibold;
-                vertical-alignment: center;
-                horizontal-alignment: center;
-                accessible-role: none;
-            }
+        if root.icon != "": Path {
+            width: 14px;
+            height: 14px;
+            y: (parent.height - self.height) / 2;
+            viewbox-width: 16;
+            viewbox-height: 16;
+            commands: root.icon;
+            fill: !root.enabled ? Tokens.text-disabled
+                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.primary ? Tokens.on-accent
+                : root.active ? Tokens.accent
+                : Tokens.text;
+            accessible-role: none;
+        }
+
+        Text {
+            text: root.text;
+            color: !root.enabled ? Tokens.text-disabled
+                : root.destructive ? (touch.pressed || touch.has-hover ? Tokens.on-accent : Tokens.error)
+                : root.primary ? Tokens.on-accent
+                : root.active ? Tokens.accent
+                : Tokens.text;
+            font-size: (root.compact ? Tokens.type-caption : Tokens.type-body) * 1rem;
+            font-weight: Tokens.weight-semibold;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+            accessible-role: none;
         }
     }
 
