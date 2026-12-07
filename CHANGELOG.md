@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- *(analysis)* drop the block of a jump pick when its output is left ([#395](https://github.com/splotlabs/splot-studio/pull/395)) ([#396](https://github.com/splotlabs/splot-studio/pull/396))
 - *(compare)* key changed files by the canonical path ([#387](https://github.com/splotlabs/splot-studio/pull/387)) ([#390](https://github.com/splotlabs/splot-studio/pull/390))
 - *(test)* import the job values that every platform uses ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#388](https://github.com/splotlabs/splot-studio/pull/388))
 - close the deferred evidence and handoff items ([#386](https://github.com/splotlabs/splot-studio/pull/386))

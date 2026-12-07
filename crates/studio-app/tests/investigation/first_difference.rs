@@ -766,8 +766,11 @@ fn stopped_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &
     selected_sample(rig, vector);
 }
 
-/// Does `act` while the block capture of a jump waits: the first block
-/// evidence answers that capture, and `act` runs before it is delivered.
+/// Does `act` while the block capture of a jump waits. The pick sends its
+/// capture together with the region capture that it stops, so the first
+/// block evidence comes while the capture waits. That evidence answers the
+/// stopped region capture or the capture, and `act` runs before it is
+/// delivered.
 fn at_block_capture(rig: &mut Rig, act: impl FnOnce(&mut Rig)) {
     let mut act = Some(act);
     let deadline = Instant::now() + ANSWER_TIMEOUT;
@@ -835,6 +838,11 @@ fn left_block_capture(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vec
 /// jump at `output` that way while its block capture waits, and comes back
 /// the same way before the picture of output 2 comes. The pick goes, and
 /// the return does not replay it.
+///
+/// Issue #395: the capture answers before the locate request. The test
+/// holds the locate answer to get this order, which a slow runner showed.
+/// The pick selects its block on the output of the jump before the output
+/// moves. The block goes with the output too.
 fn left_by_timeline(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
     use studio_app::analysis::Input as AnalysisInput;
     use studio_domain::timeline::TimelineTarget;
@@ -845,8 +853,24 @@ fn left_by_timeline(rig: &mut Rig, inputs: &Cell<Option<Action>>, output: u64) {
                 index: 2,
             }));
     });
-    // The preview goes to output 2 before its picture comes.
     let deadline = Instant::now() + ANSWER_TIMEOUT;
+    let mut located = Vec::new();
+    while rig.session.analysis().selected_block().is_none() {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
+        if matches!(&delivery, Delivery::Event(envelope)
+            if matches!(envelope.body, Event::AnalysisTimelineLocated { .. }))
+        {
+            located.push((route, delivery));
+        } else {
+            rig.session.deliver(route, delivery, Instant::now());
+        }
+    }
+    assert_eq!(rig.output(), Some(output));
+    for (route, delivery) in located {
+        rig.session.deliver(route, delivery, Instant::now());
+    }
+    // The preview goes to output 2 before its picture comes.
     while rig.session.preview().view().position != 2 {
         let remaining = deadline.saturating_duration_since(Instant::now());
         let (route, delivery) = ok(rig.rx.recv_timeout(remaining));
