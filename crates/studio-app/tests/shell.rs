@@ -402,12 +402,13 @@ fn transients_dismiss_on_escape_and_restore_invoker(
     );
     studio_app::render(window, &state, now);
     // Move keyboard focus onto the chrome bar: Investigation toolbar button.
+    // Account for in-window MenuBar height across native styles (cupertino ~24px, fluent ~32-40px).
     let mut inv_box = None;
     for _ in 0..30 {
         press(window, Key::Tab);
         let frame = pixels(platform, window);
         if let Some(box_pos) = try_spot_in(&frame, SIZE.0 as usize, RING)
-            && box_pos.1 < 46
+            && box_pos.1 < 96
             && box_pos.0 > 450
         {
             inv_box = Some(box_pos);
@@ -437,7 +438,7 @@ fn transients_dismiss_on_escape_and_restore_invoker(
     press(window, Key::Tab);
     let jobs_box = spot(platform, window, RING);
     assert!(
-        jobs_box.0 > inv_box.0 && jobs_box.1 < 46,
+        jobs_box.0 > inv_box.0 && jobs_box.1 == inv_box.1,
         "Tab after Investigation should land on Jobs: inv={inv_box:?} jobs={jobs_box:?}"
     );
     let before_jobs = pixels(platform, window);
@@ -621,7 +622,7 @@ fn live_progress_keeps_focus_and_dark_contrast(
         press(window, Key::Tab);
         let frame = pixels(platform, window);
         if let Some(ring) = try_spot_in(&frame, SIZE.0 as usize, RING)
-            && ring.1 < 46
+            && ring.1 < 96
             && ring.0 > 450
         {
             focused_before = Some(ring);
