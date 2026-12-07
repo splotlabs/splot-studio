@@ -312,3 +312,37 @@ fn leaving_the_output_keeps_a_block_selected_by_hand() {
     let _ = analysis.sync_overlay(Some(wide));
     assert_eq!(analysis.selected_block(), Some((9, OTHER)));
 }
+
+/// Review of #396: after a map change, the user picks the point of the jump
+/// by hand. That selection is not the block of the jump, and it stays when
+/// the user leaves the output.
+#[test]
+fn leaving_the_output_keeps_a_hand_pick_at_the_point_of_the_jump() {
+    let mut analysis = verified();
+    let wide = picture(&analysis, 1, 64);
+    let effects = analysis.select_mismatch_block(Some(wide), POINT, None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, ID);
+    assert_eq!(analysis.selected_block(), Some((9, ID)));
+    let _ = analysis.change_overlay(BlockOverlayInput::Mode(1), Some(wide), None, None);
+    assert_eq!(analysis.selected_block(), None);
+    let pick = BlockOverlayInput::Pick {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+    };
+    let effects = analysis.change_overlay(pick, Some(wide), Some((POINT.x, POINT.y)), None);
+    let [(request, query)] = point_captures(&effects)[..] else {
+        unreachable!("the hand pick sent no capture: {effects:?}");
+    };
+    answer(&mut analysis, request, query, wide.document, ID);
+    let hand = analysis.saved_block("test");
+    assert!(hand.is_some());
+    let _ = analysis.forget_held_pick();
+    let _ = analysis.sync_overlay(None);
+    let _ = analysis.sync_overlay(Some(wide));
+    assert_eq!(analysis.saved_block("test"), hand);
+}

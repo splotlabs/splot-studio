@@ -202,7 +202,8 @@ impl SavedBlock {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Capture {
     Region(BlockRect),
-    Point(u32, u32, Option<HistoryView>),
+    /// A point pick. The flag is set for the pick of a mismatch jump.
+    Point(u32, u32, Option<HistoryView>, bool),
     Details(BlockTransformId),
     Coefficients(BlockTransformId),
     Motion(BlockId, u32, u32),
@@ -225,11 +226,9 @@ pub(crate) struct Overlay {
     /// A point pick whose capture a picture change stopped, with the picture
     /// of the pick. A stage resize replaces the picture of the same output,
     /// with no inspectable picture in between.
-    held_pick: Option<(BlockPicture, u32, u32, Option<HistoryView>)>,
-    /// The native point of the last mismatch pick, and the block that the
-    /// pick selected there. A selection that the user made by hand is not
-    /// that block.
-    jump_point: Option<(u32, u32)>,
+    held_pick: Option<(BlockPicture, u32, u32, Option<HistoryView>, bool)>,
+    /// The block that the pick of a mismatch jump selected. A selection that
+    /// the user made by hand never is.
     jump_block: Option<History>,
     pub(crate) notice: Option<String>,
 }
@@ -415,7 +414,6 @@ impl Overlay {
     pub(super) fn end(&mut self) {
         self.pending = None;
         self.held_pick = None;
-        self.jump_point = None;
         self.jump_block = None;
         self.selected = None;
         self.clear_picture();
@@ -533,10 +531,10 @@ impl Analysis {
             return out;
         }
         // A pick with a selection is a restore. The region captures do it again.
-        if let (Some(old), Some((_, Capture::Point(x, y, view))), None) =
+        if let (Some(old), Some((_, Capture::Point(x, y, view, jump))), None) =
             (overlay.picture, overlay.pending, overlay.selected)
         {
-            self.overlay.held_pick = Some((old, x, y, view));
+            self.overlay.held_pick = Some((old, x, y, view, jump));
         }
         self.cancel_overlay(&mut out);
         self.overlay.refinement_queue.clear();
@@ -580,12 +578,12 @@ impl Analysis {
             {
                 self.request_overlay(Capture::Details(id), &mut out);
             }
-            if let Some((old, x, y, view)) = self.overlay.held_pick.take()
+            if let Some((old, x, y, view, jump)) = self.overlay.held_pick.take()
                 && old.document == picture.document
                 && old.output == picture.output
                 && old.selection == picture.selection
             {
-                self.pick_overlay(Some(picture), Some((x, y)), view, &mut out);
+                self.pick_overlay(Some(picture), Some((x, y)), view, jump, &mut out);
             }
         } else {
             self.overlay.clear_coefficients();
@@ -603,7 +601,6 @@ impl Analysis {
     #[must_use]
     pub(crate) fn forget_held_pick(&mut self) -> Vec<Effect> {
         self.overlay.held_pick = None;
-        self.overlay.jump_point = None;
         let jump_block = self.overlay.jump_block.take();
         if jump_block.is_some() && jump_block == self.overlay.selected {
             self.overlay.selected = None;
@@ -678,7 +675,9 @@ impl Analysis {
                 }
             }
             BlockOverlayInput::Tool(index) => self.overlay.tool = index.clamp(0, 3),
-            BlockOverlayInput::Pick { .. } => self.pick_overlay(picture, point, view, &mut out),
+            BlockOverlayInput::Pick { .. } => {
+                self.pick_overlay(picture, point, view, false, &mut out);
+            }
             BlockOverlayInput::Select(index) => {
                 if let Ok(index) = usize::try_from(index) {
                     self.select_overlay_index(index, view, &mut out);
@@ -762,11 +761,9 @@ impl Analysis {
             SamplePlane::V => 3,
         };
         out.extend(self.change_overlay(BlockOverlayInput::Plane(plane), picture, None, view));
-        let coordinate = picture.and_then(|picture| picture.viewport.native_point(point));
-        self.overlay.jump_point = coordinate;
         self.overlay.jump_block = None;
-        if let Some(coordinate) = coordinate {
-            self.pick_overlay(picture, Some(coordinate), view, &mut out);
+        if let Some(coordinate) = picture.and_then(|picture| picture.viewport.native_point(point)) {
+            self.pick_overlay(picture, Some(coordinate), view, true, &mut out);
         } else {
             self.overlay.notice = Some("This output has no block evidence for the sample.".into());
         }
@@ -778,6 +775,7 @@ impl Analysis {
         picture: Option<BlockPicture>,
         point: Option<(u32, u32)>,
         view: Option<HistoryView>,
+        jump: bool,
         out: &mut Vec<Effect>,
     ) {
         // The point belongs to `picture`. The overlay can still hold an older
@@ -791,15 +789,26 @@ impl Analysis {
                 self.overlay.selected = None;
                 self.overlay.details = None;
                 self.overlay.clear_coefficients();
-                self.request_overlay(Capture::Point(x, y, view), out);
+                self.request_overlay(Capture::Point(x, y, view, jump), out);
             }
-            (Some(point), Some(key)) => self.select_overlay(key, point, view, out),
+            (Some(point), Some(key)) => {
+                self.select_overlay(key, point, view, out);
+                self.note_jump_block(jump);
+            }
             _ => {
                 self.overlay.selected = None;
                 self.overlay.details = None;
                 self.overlay.clear_coefficients();
                 self.overlay.notice = Some("No decoded region at this point.".to_owned());
             }
+        }
+    }
+
+    /// Marks the current selection as the block of the mismatch jump when a
+    /// pick of that jump made it.
+    fn note_jump_block(&mut self, jump: bool) {
+        if jump {
+            self.overlay.jump_block = self.overlay.selected;
         }
     }
 
@@ -852,13 +861,6 @@ impl Analysis {
             view,
         };
         self.overlay.selected = Some(selected);
-        // The pick of the mismatch selects the block that its point hits. A
-        // parent at that point, or a block at another point, is a selection
-        // by hand.
-        if self.overlay.jump_point == Some(point) && self.overlay.hit(point.0, point.1) == Some(key)
-        {
-            self.overlay.jump_block = Some(selected);
-        }
         if let Some(doc) = self.documents.get_mut(self.shown) {
             doc.remember_selection();
             doc.history[doc.at].block = Some(selected);
@@ -940,7 +942,7 @@ impl Analysis {
         };
         let region = match capture {
             Capture::Region(rect) => Some(rect),
-            Capture::Point(x, y, _) | Capture::Motion(_, x, y) => Some(BlockRect {
+            Capture::Point(x, y, ..) | Capture::Motion(_, x, y) => Some(BlockRect {
                 x,
                 y,
                 width: 1,
@@ -1066,14 +1068,14 @@ impl Analysis {
                                 .and_then(|p| p.viewport.region())
                                 .is_some_and(|region| rect_contains_point(block_rect(region), x, y))
                         {
-                            self.request_overlay(Capture::Point(x, y, selected.view), out);
+                            self.request_overlay(Capture::Point(x, y, selected.view, false), out);
                         }
                     } else {
                         self.request_selected_details(out);
                     }
                 }
             }
-            Capture::Point(x, y, view) => {
+            Capture::Point(x, y, view, jump) => {
                 self.overlay.cache.insert(
                     BlockRect {
                         x,
@@ -1089,6 +1091,7 @@ impl Analysis {
                     }
                 } else if let Some(key) = self.overlay.hit(x, y) {
                     self.select_overlay(key, (x, y), view, out);
+                    self.note_jump_block(jump);
                 } else {
                     self.overlay.notice =
                         Some("This capture returned no decoder record for the point.".to_owned());
