@@ -1162,7 +1162,7 @@ export component TextField inherits Rectangle {
                 enabled: root.enabled;
                 mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
                 pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle) {
+                    if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle || event.button == PointerEventButton.right) {
                         root.pointer-focused = !input.has-focus;
                         root.from-keyboard = false;
                         root.show-on-focus = false;
@@ -1240,23 +1240,26 @@ export component TextField inherits Rectangle {
                     }
                 }
             }
+        }
 
-            // Frontmost pass-through press observer: enabled only while unfocused
-            // or holding keyboard focus. On left/middle `PointerEventKind.down`,
-            // updating `pointer-focused` and clearing `from-keyboard` disables
-            // `press-observer` synchronously inside `TouchArea::input_event`, so
-            // Slint returns `EventIgnored` and forwards the same press directly
-            // to `TextInput` (or `padding-touch`) behind it.
-            press-observer := TouchArea {
-                width: 100%;
-                height: 100%;
-                enabled: root.enabled && !root.pointer-focused && (!input.has-focus || root.from-keyboard);
-                mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
-                pointer-event(event) => {
-                    if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle) {
-                        root.pointer-focused = !input.has-focus;
-                        root.from-keyboard = false;
-                        root.show-on-focus = false;
+        // Frontmost pass-through press observer: enabled only while unfocused
+        // or holding keyboard focus. Placed in front of `ContextMenuArea` so
+        // right-clicking an unfocused field (including its padding) focuses
+        // `input` before `ContextMenuArea` opens the menu, while left/middle
+        // presses pass straight through (`EventIgnored`) to `TextInput` or
+        // `padding-touch`.
+        press-observer := TouchArea {
+            width: 100%;
+            height: 100%;
+            enabled: root.enabled && !root.pointer-focused && (!input.has-focus || root.from-keyboard);
+            mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+            pointer-event(event) => {
+                if event.kind == PointerEventKind.down && (event.button == PointerEventButton.left || event.button == PointerEventButton.middle || event.button == PointerEventButton.right) {
+                    root.pointer-focused = !input.has-focus;
+                    root.from-keyboard = false;
+                    root.show-on-focus = false;
+                    if event.button == PointerEventButton.right && !input.has-focus {
+                        input.focus();
                     }
                 }
             }

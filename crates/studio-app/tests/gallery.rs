@@ -284,6 +284,39 @@ fn verify_hovered_text_field_focus_and_click(
         format!("8{before_click}"),
         "Tab-then-click must collapse selection, place caret at start, and insert without replacing"
     );
+    // Right-clicking an unfocused TextField's padding must transfer focus to
+    // that field (without showing FocusRing) before opening its context menu.
+    window.invoke_focus_action();
+    let _ = render(platform, window, 1180, 1080);
+    let field_padding = LogicalPosition::new(
+        window.get_default_field_left_x() + 3.0,
+        window.get_default_field_center_y(),
+    );
+    native.dispatch_event(WindowEvent::PointerMoved {
+        position: field_padding,
+    });
+    native.dispatch_event(WindowEvent::PointerPressed {
+        position: field_padding,
+        button: PointerEventButton::Right,
+    });
+    native.dispatch_event(WindowEvent::PointerReleased {
+        position: field_padding,
+        button: PointerEventButton::Right,
+    });
+    let _ = render(platform, window, 1180, 1080);
+    // Dismiss the opened context menu popup so focus returns to its parent focus target.
+    press(window, Key::Escape);
+    let right_click_frame = render(platform, window, 1180, 1080);
+    assert_eq!(
+        count_color(&right_click_frame, LIGHT_RING),
+        0,
+        "Right-clicking TextField padding must not show FocusRing"
+    );
+    press(window, "9");
+    assert!(
+        window.get_field_default().contains('9'),
+        "Right-clicking unfocused TextField padding must transfer editing focus to the field"
+    );
     // Move pointer away so hover state does not linger into subsequent checks.
     native.dispatch_event(WindowEvent::PointerExited);
 }
