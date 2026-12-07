@@ -25,7 +25,7 @@ use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, ComparisonSetup, DescribeInput, EvidenceIdentity,
     ExternalReference, InputIdentity, PairingRefusal, Position, Reference, ReferenceFormat, Side,
-    SideFacts, SideFiles, StreamInput,
+    SideFacts, StreamInput,
 };
 use studio_domain::job::WirePath;
 use studio_domain::layers::LayerDecodeSelection;
@@ -294,12 +294,15 @@ impl Compare {
         self.pair.as_ref()
     }
 
-    /// The canonical paths of the files of the accepted pair.
-    fn accepted_files(&self) -> SideFiles {
-        match self.accepted() {
-            Some(Pair::Ready(session)) => session.files(),
-            _ => SideFiles::default(),
-        }
+    /// The canonical path of the file of `side` of the accepted pair, when
+    /// the running read reads the same input on that side. A read of
+    /// another input, such as a new side B, expects no file of the pair.
+    fn accepted_file(&self, side: Side) -> Option<WirePath> {
+        let (Some(Pair::Ready(session)), Some(running)) = (self.accepted(), &self.running) else {
+            return None;
+        };
+        let same = running.setup.describe(side).ok()? == session.setup.describe(side).ok()?;
+        same.then(|| session.facts(side).file.clone()).flatten()
     }
 
     /// The running read, if any.
@@ -844,17 +847,19 @@ impl Compare {
     /// One answer from the inspect process. An answer to a request of an
     /// older read or round changes nothing.
     pub(crate) fn event(&mut self, request: u64, event: Event) -> Vec<Effect> {
-        let accepted_files = self.accepted_files();
+        let Some(at) = self.running.as_ref().and_then(|operation| {
+            let requests = operation.rounds.current().requests;
+            requests.iter().position(|id| *id == request)
+        }) else {
+            return Vec::new();
+        };
+        let side = [Side::A, Side::B][at];
+        let expected = self.accepted_file(side);
         let Some(operation) = &mut self.running else {
             return Vec::new();
         };
         let round = operation.rounds.current_mut();
-        let Some(at) = round.requests.iter().position(|id| *id == request) else {
-            return Vec::new();
-        };
-        let side = [Side::A, Side::B][at];
         let since = operation.since;
-        let expected = accepted_files[at].clone();
         match event {
             Event::CompareDescribed {
                 codec_revision,

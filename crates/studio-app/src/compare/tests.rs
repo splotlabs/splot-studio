@@ -1593,6 +1593,48 @@ fn an_ended_side_b_replacement_names_the_new_side_b() {
     );
 }
 
+/// A changed file that a read of another input finds is not compared with
+/// the file of the accepted pair on that side. A read of the same input is.
+#[test]
+fn a_changed_new_side_b_expects_no_file_of_the_accepted_pair() {
+    let found = |effects: &[Effect]| -> Vec<Found> {
+        effects
+            .iter()
+            .flat_map(|effect| match effect {
+                Effect::Changed { files, .. } => files.clone(),
+                _ => Vec::new(),
+            })
+            .collect()
+    };
+    let changed = |file: &str| Event::CompareFailed {
+        file: Some(WirePath::Utf8(file.into())),
+        code: AnalysisFailure::SourceChanged,
+        message: "the file changed".into(),
+    };
+    let mut compare = imported_reference_pair();
+    let [_, b] = requests(&compare.pick(Side::B, stream("new.obu", None)));
+    assert_eq!(
+        found(&compare.reply(b, changed("/real/new.obu"))),
+        [Found {
+            asked: WirePath::Utf8("/media/new.obu".into()),
+            file: Some(WirePath::Utf8("/real/new.obu".into())),
+            expected: None,
+        }]
+    );
+
+    // A read of side A again expects the file of side A of the pair.
+    let reference = WirePath::Utf8("/media/reference.y4m".into());
+    let [a, _] = requests(&compare.pick(Side::B, stream("other.obu", None)));
+    assert_eq!(
+        found(&compare.reply(a, changed("/real/reference.y4m"))),
+        [Found {
+            asked: reference.clone(),
+            file: Some(WirePath::Utf8("/real/reference.y4m".into())),
+            expected: Some(reference),
+        }]
+    );
+}
+
 /// The import of a new reference finds a changed side B. A new pick of side B
 /// keeps the reference draft, and the draft needs its own Import.
 #[test]
