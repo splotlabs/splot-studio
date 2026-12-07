@@ -28,7 +28,9 @@ use crate::analysis::{
 use crate::blocks::{BlockEvidence, BlockQuery};
 use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
 use crate::compare::scan::{ScanEnd, ScanRequest};
-use crate::compare::{DescribeInput, PairContent, PairHeader, PairedOutput, SideFacts};
+use crate::compare::{
+    DescribeInput, PairContent, PairHeader, PairedOutput, Side, SideFacts, SideFiles,
+};
 use crate::export::{
     ExportArtifact, ExportOutcome, ExportProgress, ExportRequest, ExportStage, ExportTemp,
 };
@@ -53,7 +55,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 47;
+pub const PROTOCOL_VERSION: u32 = 48;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -801,7 +803,7 @@ pub enum Event {
     /// Answers [`Command::Probe`].
     Probed {
         /// What the source's header says.
-        facts: SourceFacts,
+        facts: Box<SourceFacts>,
     },
     /// The engine resolved this policy against the actual job source.
     JobPolicy {
@@ -933,6 +935,14 @@ pub enum Event {
         code: PictureFailure,
         /// A human-readable explanation.
         message: String,
+        /// For [`PictureFailure::SourceChanged`]: the canonical path of the
+        /// file that changed, as [`SideFacts::file`]. `None` when the engine
+        /// did not resolve the path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
+        /// For a comparison request: the side of the file that changed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        side: Option<Side>,
     },
     /// Playback stopped, at the end of the stream or on request.
     PlaybackEnded {
@@ -953,20 +963,35 @@ pub enum Event {
     Failed {
         /// Why.
         failure: Failure,
+        /// The canonical path of the source that the job or the probe
+        /// opened, as [`SideFacts::file`]. `None` when it failed before it
+        /// resolved the path to open it. When it ends because the path
+        /// names another file, the canonical path of that file, or `None`
+        /// when the path names no file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// An interim reply to [`Command::AnalysisOpenProgressive`].
     AnalysisOpenProgress {
         /// The document.
         document: u64,
         /// Facts found so far.
-        summary: DocumentSummary,
+        summary: Box<DocumentSummary>,
+        /// The canonical path of the file that the engine opened, as
+        /// [`SideFacts::file`]. `None` when the engine did not resolve the path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// Answers [`Command::AnalysisOpen`]: the document is open.
     AnalysisOpened {
         /// The document.
         document: u64,
         /// What reading the file found.
-        summary: DocumentSummary,
+        summary: Box<DocumentSummary>,
+        /// The canonical path of the file that the engine opened, as
+        /// [`SideFacts::file`]. `None` when the engine did not resolve the path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// Answers [`Command::AnalysisOpen`]: the file at the path is not the
     /// expected file. Nothing was read and the document is not open.
@@ -975,6 +1000,11 @@ pub enum Event {
         document: u64,
         /// The file that is at the path.
         found: SourceFingerprint,
+        /// The canonical path of the file that is at the path, as
+        /// [`SideFacts::file`]. `None` when the engine did not resolve the
+        /// path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// Answers [`Command::AnalysisClearCache`].
     AnalysisCacheCleared,
@@ -1190,6 +1220,13 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
+        /// The canonical path of the file that the path named when the
+        /// read resolved it, as [`SideFacts::file`]. The read opens only
+        /// that file. `None` when the engine did not resolve the path. When
+        /// the read ends because the path names another file, the canonical
+        /// path of that file, or `None` when the path names no file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
     /// Progress of a running [`Command::CompareScan`]. The worker still
     /// needs to check both inputs before the result is valid.
@@ -1203,6 +1240,13 @@ pub enum Event {
     CompareScanned {
         /// The scan outcome.
         end: ScanEnd,
+        /// The canonical paths of the files that the paths named when the
+        /// read resolved them, as [`SideFacts::file`]. The read opens only
+        /// those files. When the read ends because a path names another
+        /// file, the canonical path of that file, or `None` when the path
+        /// names no file.
+        #[serde(default, skip_serializing_if = "no_files")]
+        files: SideFiles,
     },
     /// Rows of a running [`Command::CompareMeasure`], in request order.
     CompareMetricRows {
@@ -1217,6 +1261,13 @@ pub enum Event {
         measured: u64,
         /// How the measurement ended.
         end: MetricEnd,
+        /// The canonical paths of the files that the paths named when the
+        /// read resolved them, as [`SideFacts::file`]. The read opens only
+        /// those files. When the read ends because a path names another
+        /// file, the canonical path of that file, or `None` when the path
+        /// names no file.
+        #[serde(default, skip_serializing_if = "no_files")]
+        files: SideFiles,
     },
     /// A metric report has a temporary file in the destination directory.
     /// The process writes nothing to the file before
@@ -1262,7 +1313,20 @@ pub enum Event {
         code: AnalysisFailure,
         /// A human-readable explanation.
         message: String,
+        /// For a failed open: the canonical path of the file that the path
+        /// named when the open resolved it, as [`SideFacts::file`]. The
+        /// open reads only that file. When the open ends because the path
+        /// names another file, the canonical path of that file, or `None`
+        /// when the path names no file. `None` for a later request, or when
+        /// the engine did not resolve the path.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        file: Option<WirePath>,
     },
+}
+
+/// Whether a read resolved neither file, so its message leaves them out.
+fn no_files(files: &SideFiles) -> bool {
+    files.iter().all(Option::is_none)
 }
 
 /// One framed message: a [`Command`] or [`Event`] with its version and the
@@ -1865,5 +1929,182 @@ mod tests {
             decode::<Command>(b"not json"),
             Err(ProtocolError::Malformed(_))
         ));
+    }
+
+    /// The facts of a probe, without the canonical path.
+    fn probed(fingerprint: SourceFingerprint) -> SourceFacts {
+        use crate::job::{ChromaLayout, Omissions, Rational, SourceReader};
+
+        SourceFacts {
+            reader: SourceReader::Y4m,
+            fingerprint,
+            video_stream: 0,
+            video_tracks: Vec::new(),
+            omissions: Omissions::default(),
+            width: 2,
+            height: 2,
+            frame_rate: Rational { num: 1, den: 1 },
+            pixel_aspect: None,
+            bit_depth: 8,
+            chroma: ChromaLayout::Monochrome,
+            color: crate::job::SourceColor::default(),
+            frame_count: None,
+            disclosures: Vec::new(),
+            file: None,
+        }
+    }
+
+    /// One message of each kind that carries a canonical path, without the
+    /// path.
+    fn messages_with_canonical_paths() -> [Event; 11] {
+        use crate::analysis::{Framing, ScanOutcome};
+        use crate::compare::Clock;
+        use crate::job::FailureCode;
+
+        let fingerprint = SourceFingerprint {
+            len: 4,
+            modified: None,
+        };
+        let summary = DocumentSummary {
+            fingerprint,
+            digest: None,
+            framing: Framing::Ivf,
+            ivf_header: None,
+            elements: 0,
+            packets: 0,
+            obus: 0,
+            unparsed: 0,
+            obu_types: Vec::new(),
+            layers: Vec::new(),
+            outcome: ScanOutcome::Scanning,
+        };
+        let facts = SideFacts {
+            y4m_header_proof: None,
+            file: None,
+            fingerprint,
+            digest: None,
+            outputs: None,
+            domain: None,
+            clock: Clock::Absent,
+            operating_points: Vec::new(),
+        };
+        let failure = Failure {
+            code: FailureCode::SourceChanged,
+            message: "m".into(),
+        };
+        [
+            Event::CompareDescribed {
+                codec_revision: "r".into(),
+                facts: Box::new(facts),
+            },
+            Event::CompareFailed {
+                code: AnalysisFailure::SourceChanged,
+                message: "m".into(),
+                file: None,
+            },
+            Event::CompareScanned {
+                end: ScanEnd::Cancelled,
+                files: [None, None],
+            },
+            Event::CompareMeasured {
+                measured: 0,
+                end: MetricEnd::Complete,
+                files: [None, None],
+            },
+            Event::PictureUnavailable {
+                generation: 1,
+                code: PictureFailure::SourceChanged,
+                message: "m".into(),
+                file: None,
+                side: None,
+            },
+            Event::Failed {
+                failure,
+                file: None,
+            },
+            Event::Probed {
+                facts: Box::new(probed(fingerprint)),
+            },
+            Event::AnalysisOpenProgress {
+                document: 1,
+                summary: Box::new(summary.clone()),
+                file: None,
+            },
+            Event::AnalysisOpened {
+                document: 1,
+                summary: Box::new(summary),
+                file: None,
+            },
+            Event::AnalysisFailed {
+                document: 1,
+                code: AnalysisFailure::SourceChanged,
+                message: "m".into(),
+                file: None,
+            },
+            Event::AnalysisChanged {
+                document: 1,
+                found: SourceFingerprint {
+                    len: 1,
+                    modified: None,
+                },
+                file: None,
+            },
+        ]
+    }
+
+    /// Item of #387: the messages of an engine that does not report the
+    /// canonical paths still parse. The paths are then unknown.
+    #[test]
+    fn messages_without_canonical_paths_parse() -> Result<(), serde_json::Error> {
+        let events = messages_with_canonical_paths();
+        let file = WirePath::Utf8("/media/a.ivf".into());
+        for event in events {
+            // Without a path, the message is the message of an older engine.
+            let old = serde_json::to_value(&event)?;
+            assert!(
+                old.as_object()
+                    .is_some_and(|fields| !fields.contains_key("file")
+                        && !fields.contains_key("files")
+                        && fields
+                            .get("facts")
+                            .is_none_or(|facts| facts.get("file").is_none())),
+                "{old}"
+            );
+            assert_eq!(serde_json::from_value::<Event>(old)?, event);
+            // A path that the engine reports comes through.
+            let mut reported = event;
+            match &mut reported {
+                Event::CompareDescribed { facts, .. } => facts.file = Some(file.clone()),
+                Event::Probed { facts } => facts.file = Some(file.clone()),
+                Event::CompareScanned { files, .. } | Event::CompareMeasured { files, .. } => {
+                    files[1] = Some(file.clone());
+                }
+                Event::PictureUnavailable {
+                    file: path, side, ..
+                } => {
+                    *path = Some(file.clone());
+                    *side = Some(Side::B);
+                }
+                Event::CompareFailed { file: path, .. }
+                | Event::Failed { file: path, .. }
+                | Event::AnalysisOpenProgress { file: path, .. }
+                | Event::AnalysisOpened { file: path, .. }
+                | Event::AnalysisFailed { file: path, .. }
+                | Event::AnalysisChanged { file: path, .. } => *path = Some(file.clone()),
+                _ => unreachable!(),
+            }
+            let json = serde_json::to_string(&reported)?;
+            assert_eq!(serde_json::from_str::<Event>(&json)?, reported);
+        }
+        let old = r#"{"type":"compare_failed","code":"source_changed","message":"m"}"#;
+        assert_eq!(
+            serde_json::from_str::<Event>(old)?,
+            Event::CompareFailed {
+                code: AnalysisFailure::SourceChanged,
+                message: "m".into(),
+                file: None,
+            }
+        );
+        Ok(())
     }
 }

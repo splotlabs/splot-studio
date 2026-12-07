@@ -48,7 +48,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use studio_domain::compare::{PairContent, PairHeader};
+use studio_domain::compare::{PairContent, PairHeader, Side, SideFiles};
 use studio_domain::preview::{
     ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
     MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
@@ -272,6 +272,24 @@ enum Request {
 }
 
 impl Request {
+    /// Rewrites the paths of this request to the files that they name now,
+    /// as [`crate::source::resolve`] does, and returns those files, side A first.
+    /// A single target is side A.
+    fn resolve(&mut self) -> SideFiles {
+        match self {
+            Self::Picture { target, .. }
+            | Self::Play { target, .. }
+            | Self::Sample { target, .. } => [crate::source::resolve(target.path_mut()), None],
+            Self::Pair { sides, .. } | Self::PairSample { sides, .. } => {
+                sides.each_mut().map(|side| {
+                    side.as_mut()
+                        .and_then(|side| crate::source::resolve(side.target.path_mut()))
+                })
+            }
+            Self::Stop => [None, None],
+        }
+    }
+
     /// The document whose close drops this request. A comparison row names
     /// the first document of its sides. The other one closes after the row.
     fn document(&self) -> Option<u64> {
@@ -1105,6 +1123,8 @@ struct Previews {
     recent: Recent,
     /// The decoded outputs of the comparison row last asked for.
     pair: compare::Pair,
+    /// The side of the current comparison row whose file changed.
+    changed_side: Option<Side>,
 }
 
 /// The open entry for `target`, opened or checked now.
@@ -1179,7 +1199,9 @@ fn open_for<'a>(
 
 impl Previews {
     /// Serves one request and sends its refusal, if it has one.
-    fn serve(&mut self, context: &Context<'_>, request: Request) {
+    fn serve(&mut self, context: &Context<'_>, mut request: Request) {
+        let files = request.resolve();
+        self.changed_side = None;
         // A comparison row and a single picture do not keep decoded
         // pictures for each other.
         let target = match &request {
@@ -1246,11 +1268,27 @@ impl Previews {
             None => self.pair = compare::Pair::default(),
             Some(_) => {}
         }
+        // The answer names the file of a side. A single target has no side.
+        let side = match &target {
+            Some(_) => None,
+            None => self.changed_side.or(match files {
+                [Some(_), None] => Some(Side::A),
+                [None, Some(_)] => Some(Side::B),
+                _ => None,
+            }),
+        };
+        let file = match side {
+            Some(side) => files[side as usize].clone(),
+            None if target.is_some() => files[0].clone(),
+            None => None,
+        };
         let generation = context.generation;
         let refused = context.event(Event::PictureUnavailable {
             generation,
             code,
             message,
+            file,
+            side,
         });
         // A newer request drops the refusal. The playback that it replaced
         // still ends, also when the refusal and the request arrive together.

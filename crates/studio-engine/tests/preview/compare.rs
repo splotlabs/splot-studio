@@ -10,7 +10,10 @@
 
 use std::fs;
 
-use studio_domain::compare::{DifferenceDisplay, PairContent, PairHeader, PairedOutput};
+use studio_domain::compare::{
+    DifferenceDisplay, PairContent, PairHeader, PairedOutput, Side as PairSide,
+};
+use studio_domain::job::WirePath;
 use studio_domain::preview::{
     GrainPolicy, PictureFailure, PictureOrigin, PictureSurface, PictureTarget, PictureView,
     SamplePlane, SamplePoint,
@@ -40,6 +43,9 @@ type Values = (Option<u16>, Option<u16>, Option<i32>);
 struct Rows {
     worker: Preview,
     generation: u64,
+    /// The side and the canonical path of the file that the last refusal
+    /// named.
+    refused: (Option<PairSide>, Option<WirePath>),
 }
 
 fn output(side: Side<'_>) -> Option<PairedOutput> {
@@ -54,6 +60,7 @@ impl Rows {
         Ok(Self {
             worker: Preview::spawn()?,
             generation: 0,
+            refused: (None, None),
         })
     }
 
@@ -93,9 +100,12 @@ impl Rows {
                 generation,
                 code,
                 message,
+                side,
+                file,
             } => {
                 assert_eq!(generation, self.generation);
                 assert!(pixels.is_none());
+                self.refused = (side, file);
                 Ok(Err((code, message)))
             }
             other => Err(format!("unexpected answer {other:?}").into()),
@@ -133,8 +143,11 @@ impl Rows {
                 generation,
                 code,
                 message,
+                side,
+                file,
             } => {
                 assert_eq!(generation, self.generation);
+                self.refused = (side, file);
                 Ok(Err((code, message)))
             }
             other => Err(format!("unexpected answer {other:?}").into()),
@@ -544,17 +557,20 @@ fn a_changed_side_is_refused_even_when_its_picture_is_cached() -> TestResult {
     );
 
     corrupt(&copy)?;
+    let changed_b = (Some(PairSide::B), super::super::common::key(&copy));
     // The picture of side B is in the cache and its samples are decoded.
     for _ in 0..2 {
         let refused = rows.pictures(ra, rb, PictureSurface::Rgb, sides, NATIVE)?;
         let (failure, message) = refused.err().ok_or("a changed file was shown")?;
         assert_eq!(failure, PictureFailure::SourceChanged);
         assert!(message.starts_with("Side B: "), "{message}");
+        assert_eq!(rows.refused, changed_b);
         let refused = rows.sample(ra, rb, point(SamplePlane::Y, 0, 0), true)?;
         assert_eq!(
             refused.err().map(|e| e.0),
             Some(PictureFailure::SourceChanged)
         );
+        assert_eq!(rows.refused, changed_b);
         let refused = rows.pictures(ra, rb, PictureSurface::Y, ABSOLUTE, NATIVE)?;
         assert_eq!(
             refused.err().map(|e| e.0),
@@ -599,6 +615,10 @@ fn a_changed_side_ends_the_row_after_the_other_side_rendered() -> TestResult {
     let (failure, message) = refused.err().ok_or("a changed file was shown")?;
     assert_eq!(failure, PictureFailure::SourceChanged);
     assert!(message.starts_with("Side B: "), "{message}");
+    assert_eq!(
+        rows.refused,
+        (Some(PairSide::B), super::super::common::key(&copy))
+    );
     rows.worker.finish()
 }
 

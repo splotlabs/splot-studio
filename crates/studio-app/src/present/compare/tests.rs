@@ -13,6 +13,7 @@ use studio_domain::protocol::{Event, OptionsIdentity};
 
 use super::*;
 use crate::compare::Effect;
+use crate::compare::tests::Reply;
 use crate::state::INITIAL_SETTINGS;
 
 fn fingerprint(len: u64) -> SourceFingerprint {
@@ -85,6 +86,7 @@ fn facts(len: u64, outputs: u64, clock: Clock) -> Event {
     Event::CompareDescribed {
         codec_revision: "658ace723b4a6c98".into(),
         facts: Box::new(SideFacts {
+            file: None,
             y4m_header_proof: None,
             fingerprint: fingerprint(len),
             digest: Some(SourceDigest {
@@ -121,8 +123,8 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
     let Some(Effect::Read(requests)) = effects.last() else {
         unreachable!("{effects:?}")
     };
-    compare.event(requests[0].0, a.clone());
-    let after_b = compare.event(requests[1].0, b);
+    compare.reply(requests[0].0, a.clone());
+    let after_b = compare.reply(requests[1].0, b);
     // A new reference or a new side B reads side A again.
     if let [Effect::Read(confirm)] = after_b.as_slice() {
         let [(request, input)] = confirm.as_slice() else {
@@ -133,7 +135,7 @@ fn read(compare: &mut Compare, effects: &[Effect], a: Event, b: Event) -> View {
             "the second read describes side A again"
         );
         assert!(matches!(
-            compare.event(*request, a).as_slice(),
+            compare.reply(*request, a).as_slice(),
             [Effect::Stop, Effect::Verified { .. }]
         ));
     }

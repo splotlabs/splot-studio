@@ -76,7 +76,7 @@ impl Session {
     /// comes back on [`Route::SourceSize`]. The engine reads the rest.
     pub(super) fn read_source_size(&self, id: u64, path: PathBuf, pending: &mut VecDeque<Intent>) {
         let read = self.on_disk_thread("source-size", Route::SourceSize(id), move |disk| {
-            Delivery::Fingerprint(disk.fingerprint(&path))
+            Delivery::Fingerprint(disk.fingerprint(&path), None)
         });
         if read.is_err() {
             // The row shows no size, as for a size that cannot be read.
@@ -91,7 +91,7 @@ impl Session {
         delivery: &Delivery,
         now: Instant,
     ) -> Outcome {
-        let Delivery::Fingerprint(found) = delivery else {
+        let Delivery::Fingerprint(found, _) = delivery else {
             return Outcome::nothing();
         };
         let size = found.file().map(|fingerprint| fingerprint.len);
@@ -357,10 +357,13 @@ mod tests {
         assert_eq!(session.state().items()[0].size(), Some(4096));
         // An answer that no longer counts changes nothing.
         let before = session.state().clone();
-        let stale = Delivery::Fingerprint(FileState::File(SourceFingerprint {
-            len: 1,
-            modified: None,
-        }));
+        let stale = Delivery::Fingerprint(
+            FileState::File(SourceFingerprint {
+                len: 1,
+                modified: None,
+            }),
+            None,
+        );
         let outcome = session.deliver(route, stale, Instant::now());
         assert_eq!(outcome.changed, Changed::Nothing);
         assert_eq!(session.state(), &before);

@@ -77,7 +77,7 @@ fn completed(end: Event) -> Result<JobReport, Box<dyn Error>> {
 
 fn failed(end: &Event, code: FailureCode) {
     assert!(
-        matches!(end, Event::Failed { failure } if failure.code == code),
+        matches!(end, Event::Failed { failure, .. } if failure.code == code),
         "{end:?}"
     );
 }
@@ -236,7 +236,7 @@ fn refused(job: JobSpec, code: FailureCode, field: Option<&str>) {
     failed(&end, code);
     if let Some(field) = field {
         assert!(
-            matches!(&end, Event::Failed { failure } if failure.message.starts_with(field)),
+            matches!(&end, Event::Failed { failure, .. } if failure.message.starts_with(field)),
             "{end:?}"
         );
     }

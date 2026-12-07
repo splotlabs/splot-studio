@@ -444,7 +444,7 @@ fn playback_without_timing_says_why() {
     let Command::Play { generation, .. } = only(&play).command else {
         unreachable!()
     };
-    preview.unavailable(generation, PictureFailure::NoTiming, "no timing");
+    preview.unavailable(generation, PictureFailure::NoTiming, "no timing", None);
     let view = preview.view();
     assert!(!view.playing && !view.can_play);
     assert_eq!(view.play_note, text::NO_TIMING);
@@ -686,7 +686,7 @@ fn thumbnails_go_one_at_a_time_after_the_stage_and_failures_are_not_retried() {
     let Command::Picture { generation, .. } = only(&next).command else {
         unreachable!()
     };
-    let last = preview.unavailable(generation, PictureFailure::Unreadable, "gone");
+    let last = preview.unavailable(generation, PictureFailure::Unreadable, "gone", None);
     preview.picture(answer(only(&last)));
     assert!(preview.thumbnail(3).is_some());
     none(preview.sync(scene));
@@ -709,7 +709,7 @@ fn a_frame_past_the_end_teaches_the_frame_count() {
     let Command::Picture { generation, .. } = only(&ask).command else {
         unreachable!()
     };
-    let next = preview.unavailable(generation, PictureFailure::OutOfRange, "no frame 500");
+    let next = preview.unavailable(generation, PictureFailure::OutOfRange, "no frame 500", None);
     assert_eq!(requested(only(&next)).1, PictureFrame::Index { index: 499 });
     assert_eq!(preview.view().frames, 500);
 }
@@ -747,7 +747,7 @@ fn an_unavailable_picture_says_why_inside_the_area() {
     let Command::Picture { generation, .. } = only(&effects).command else {
         unreachable!()
     };
-    none(preview.unavailable(generation, PictureFailure::Unreadable, "No such file"));
+    none(preview.unavailable(generation, PictureFailure::Unreadable, "No such file", None));
     let view = preview.view();
     assert_eq!(view.state, StageState::Unavailable);
     assert!(view.message.contains("converted file cannot be read"));
@@ -765,6 +765,7 @@ impl Disk for NoFiles {
 
 fn facts() -> SourceFacts {
     SourceFacts {
+        file: None,
         reader: SourceReader::Y4m,
         fingerprint: source("a.y4m").fingerprint,
         video_stream: 0,
@@ -931,12 +932,18 @@ fn operating_point_feedback_matches_the_active_document_generation() {
         preview.take_layer_decode_feedback(),
         Some((7, policy, LayerDecodeStatus::Pending))
     );
-    none(preview.unavailable(open.request_id, PictureFailure::Unreadable, "old error"));
+    none(preview.unavailable(
+        open.request_id,
+        PictureFailure::Unreadable,
+        "old error",
+        None,
+    ));
     assert!(preview.take_layer_decode_feedback().is_none());
     none(preview.unavailable(
         only(&grain).request_id,
         PictureFailure::Unsupported,
         "Cannot decode this operating point.",
+        None,
     ));
     assert_eq!(
         preview.take_layer_decode_feedback(),
@@ -1138,7 +1145,12 @@ fn next_at_a_partial_boundary_preserves_the_picture_with_no_frame_count() {
     let (mut preview, opening) = shown(document_subject(7));
     preview.picture(output_picture(only(&opening).request_id, 0, None));
     let next = only(&preview.input(Input::Step(1))).request_id;
-    none(preview.unavailable(next, PictureFailure::PartialCoverage, "Partial index."));
+    none(preview.unavailable(
+        next,
+        PictureFailure::PartialCoverage,
+        "Partial index.",
+        None,
+    ));
     let view = preview.view();
     assert_eq!(view.frame_text, "Output 1");
     assert!(view.picture.is_some());
@@ -1232,7 +1244,7 @@ fn document_timing_and_output_count_use_only_decoder_evidence() {
     assert_eq!(view.time_text, "");
     assert!(view.play_note.contains("assumes 30 fps"));
     let seek = only(&preview.input(Input::SeekOutput(99))).request_id;
-    none(preview.unavailable(seek, PictureFailure::OutOfRange, "output absent"));
+    none(preview.unavailable(seek, PictureFailure::OutOfRange, "output absent", None));
     assert_eq!(preview.view().frames, 0);
     assert!(preview.view().picture.is_none());
 
@@ -1279,7 +1291,7 @@ fn next_at_the_end_restores_the_last_output_and_confirms_the_count() {
     assert_eq!(view.frame_text, "Output 2");
     assert!(view.picture.is_none());
 
-    none(preview.unavailable(next, PictureFailure::OutOfRange, "end of file"));
+    none(preview.unavailable(next, PictureFailure::OutOfRange, "end of file", None));
     let view = preview.view();
     assert_eq!(view.frame_text, "Output 1 / 1");
     assert_eq!(view.picture.map(|picture| picture.header.frame), Some(0));
@@ -1515,7 +1527,12 @@ fn filmstrip_decodes_visible_outputs_in_ascending_order_and_reuses_cache() {
             ..
         }
     ));
-    let next2 = preview.unavailable(req1.request_id, PictureFailure::Unreadable, "bad frame");
+    let next2 = preview.unavailable(
+        req1.request_id,
+        PictureFailure::Unreadable,
+        "bad frame",
+        None,
+    );
     let req2 = only(&next2);
     assert!(matches!(
         req2.command,
@@ -1572,7 +1589,7 @@ fn filmstrip_yields_to_stage_seeks_and_invalidates_on_policy_or_close() {
     let resumed_id = only(&resumed).request_id;
 
     // Fail the resumed filmstrip decode and verify cell 0 becomes Unavailable.
-    let next = preview.unavailable(resumed_id, PictureFailure::Unreadable, "bad grain");
+    let next = preview.unavailable(resumed_id, PictureFailure::Unreadable, "bad grain", None);
     assert_eq!(next.len(), 1);
     assert_eq!(
         preview.filmstrip().items[0].state,
@@ -1879,6 +1896,7 @@ fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflat
         only(&bad_seek).request_id,
         PictureFailure::OutOfRange,
         "past end",
+        None,
     );
     assert_eq!(preview.filmstrip_total(), 5);
     let jumped = preview.filmstrip_input(FilmstripInput::JumpEnd(true));
@@ -1896,15 +1914,23 @@ fn filmstrip_timeline_sync_merges_metadata_and_out_of_range_seek_does_not_inflat
 #[test]
 fn a_changed_document_file_names_its_path_once() {
     let subject = document_subject(7);
-    let Subject::Document { path, .. } = &subject else {
+    let Subject::Document { document, path, .. } = &subject else {
         unreachable!("a document subject");
     };
-    let path = path.clone();
+    let (document, path) = (*document, path.clone());
     let (mut preview, opening) = shown(subject);
     let generation = only(&opening).request_id;
-    let _ = preview.unavailable(generation + 100, PictureFailure::SourceChanged, "old");
+    let _ = preview.unavailable(generation + 100, PictureFailure::SourceChanged, "old", None);
     assert_eq!(preview.take_changed_file(), None);
-    let _ = preview.unavailable(generation, PictureFailure::SourceChanged, "changed");
-    assert_eq!(preview.take_changed_file(), Some(path));
+    let _ = preview.unavailable(
+        generation,
+        PictureFailure::SourceChanged,
+        "changed",
+        Some(path.clone()),
+    );
+    assert_eq!(
+        preview.take_changed_file(),
+        Some((document, path.clone(), Some(path)))
+    );
     assert_eq!(preview.take_changed_file(), None);
 }

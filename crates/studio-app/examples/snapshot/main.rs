@@ -88,6 +88,7 @@ const MP4: &str = "/home/user/Videos/harbour at dusk.mp4";
 
 fn facts(frame_count: Option<u64>) -> SourceFacts {
     SourceFacts {
+        file: None,
         reader: SourceReader::Y4m,
         fingerprint: SourceFingerprint {
             len: 1_866_247_800,
@@ -375,6 +376,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
             d.job(
                 b,
                 Input::Event(Event::Failed {
+                    file: None,
                     failure: Failure {
                         code: FailureCode::Output,
                         message: "Writing the temporary file failed: No space left on device \
@@ -413,6 +415,7 @@ fn list_scenario(name: &str, now: Instant) -> Result<AppState, String> {
                     d.job(
                         job,
                         Input::Event(Event::Failed {
+                            file: None,
                             failure: Failure {
                                 code: FailureCode::UnsupportedSource,
                                 message: "The video has a variable frame rate".into(),
@@ -653,6 +656,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
                 d.job(
                     id,
                     Input::Event(Event::Failed {
+                        file: None,
                         failure: Failure {
                             code: FailureCode::UnsupportedSource,
                             message: "The video has a variable frame rate: frame 412 lasts \
@@ -664,6 +668,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             }
             "changed" => {
                 let failed = Input::Event(Event::Failed {
+                    file: None,
                     failure: Failure {
                         code: FailureCode::SourceChanged,
                         message: "harbour at dusk.mp4 changed since it was read".into(),
@@ -697,6 +702,7 @@ fn scenario(name: &str, long: bool, now: Instant) -> Result<AppState, String> {
             d.job(
                 id,
                 Input::Event(Event::Failed {
+file: None,
                     failure: Failure {
                         code: FailureCode::Output,
                         message: if long {
@@ -1195,6 +1201,7 @@ fn picture_area(window: &studio_app::AppWindow, state: &AppState, name: &str) ->
                         generation,
                         PictureFailure::Unreadable,
                         "No such file or directory (os error 2)",
+                        None,
                     );
                 }
             }

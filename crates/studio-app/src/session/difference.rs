@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use studio_domain::analysis::{AnalysisFailure, SourceDigest};
 use studio_domain::compare::scan::{ScanEnd, ScanOutcome, ScanRequest, ScanResult};
-use studio_domain::compare::{EvidenceIdentity, Position, Side};
+use studio_domain::compare::{EvidenceIdentity, Position, Side, SideFiles};
 use studio_domain::layers::LayerDecodeSelection;
 use studio_domain::preview::{GrainPolicy, SamplePlane, SamplePoint};
 use studio_domain::protocol::{Command, Event};
@@ -35,6 +35,8 @@ pub(super) struct Difference {
     arrived: bool,
     /// The tick of the record of changed files when the scan started.
     since: u64,
+    /// The canonical paths of the files of the comparison that it scans.
+    files: SideFiles,
     dirty: bool,
 }
 
@@ -55,8 +57,11 @@ impl Session {
         let Status::Ready(compared) = self.compare.status() else {
             return None;
         };
-        (!self.changed_files.changed(&result.identity, 0)
-            && compared.identity().as_ref() == Some(&result.identity))
+        // The result checks the files that its scan read.
+        (compared.identity().as_ref() == Some(&result.identity)
+            && !self
+                .changed_files
+                .changed(&result.identity, &self.difference.files, 0))
         .then_some(result)
     }
 
@@ -114,6 +119,10 @@ impl Session {
     fn start_difference(&mut self, request: ScanRequest) -> Outcome {
         self.difference.result = None;
         self.difference.since = self.changed_files.start();
+        self.difference.files = match self.compare.status() {
+            Status::Ready(compared) => compared.files(),
+            _ => SideFiles::default(),
+        };
         self.difference.identity = Some(request.metrics.identity.clone());
         let message = if self.difference.rechecking.is_some() {
             "Studio checks the saved result."
@@ -177,7 +186,9 @@ impl Session {
                     self.difference.message =
                         format!("Compared {scanned_pairs} pairs and {scanned_samples} samples.");
                 }
-                Event::CompareScanned { end } => return self.finish_difference(end),
+                Event::CompareScanned { end, files } => {
+                    return self.finish_difference(end, &files);
+                }
                 Event::Error { message, .. } => {
                     self.difference_worker = None;
                     self.set_difference_state(State::Failed, message);
@@ -194,8 +205,9 @@ impl Session {
     }
 
     /// The scan ended. A scan that found a changed input is a report about
-    /// its files, also when the user stopped it before the end came.
-    pub(super) fn finish_difference(&mut self, end: ScanEnd) -> Outcome {
+    /// its files, also when the user stopped it before the end came. `read`
+    /// are the canonical paths of the files that the scan read.
+    pub(super) fn finish_difference(&mut self, end: ScanEnd, read: &SideFiles) -> Outcome {
         let changed = matches!(
             end,
             ScanEnd::Failed {
@@ -205,24 +217,29 @@ impl Session {
         )
         .then(|| self.difference.identity.clone())
         .flatten();
-        let mut outcome = self.end_difference(end);
+        let mut outcome = self.end_difference(end, read);
         if let Some(identity) = changed {
-            outcome.merge(self.files_changed(&identity));
+            let files = self.difference.files.clone();
+            let since = self.difference.since;
+            outcome.merge(self.files_changed(&identity, (&files, read), since));
         }
         outcome
     }
 
-    fn end_difference(&mut self, end: ScanEnd) -> Outcome {
+    fn end_difference(&mut self, end: ScanEnd, read: &SideFiles) -> Outcome {
         self.difference_worker = None;
         let rechecking = self.difference.rechecking.take();
         let applies =
             matches!(&end, ScanEnd::Verified { result } if self.first_difference_applies(result));
+        // A path named another file when the scan read it than when the
+        // scan started. The result is of that file, not of the comparison.
+        let moved = *read != self.difference.files;
         let mut outcome = Outcome::nothing();
         if let (true, ScanEnd::Verified { result }) = (applies, &end) {
             // The scan verified its files, also when a saved result differs
             // or the user stopped the scan before its end came.
             self.changed_files
-                .verify_identity(&result.identity, self.difference.since);
+                .verify_identity(&result.identity, read, self.difference.since);
             outcome = self.sync_evidence();
         }
         if self.difference.state == Some(State::Cancelling) {
@@ -231,6 +248,14 @@ impl Session {
             return outcome;
         }
         match end {
+            ScanEnd::Verified { .. } if moved => {
+                self.set_difference_state(
+                    State::Failed,
+                    "A file of the comparison is not the file that the scan read. Read the comparison again, then scan again.".into(),
+                );
+                outcome.merge(difference_update());
+                outcome
+            }
             ScanEnd::Verified { result } if applies => {
                 if rechecking.as_ref().is_some_and(|saved| **saved != *result) {
                     self.set_difference_state(
@@ -319,7 +344,9 @@ impl Session {
             _ => None,
         };
         // A running scan verifies its files at its end. Only a report after
-        // its start stops it.
+        // its start stops it. The scan and its result check the files that
+        // the scan reads.
+        let files = &self.difference.files;
         let since = if self.difference.result.is_some() {
             0
         } else {
@@ -327,7 +354,7 @@ impl Session {
         };
         let identity = compared
             .clone()
-            .filter(|identity| !self.changed_files.changed(identity, since));
+            .filter(|identity| !self.changed_files.changed(identity, files, since));
         let mut outcome = Outcome::nothing();
         if self.difference.identity.is_some() && self.difference.identity != identity {
             // A changed file keeps the way back from Analyze to the same
@@ -595,13 +622,18 @@ mod tests {
         let identity = pair
             .identity()
             .unwrap_or_else(|| unreachable!("no identity"));
+        let files = pair.files();
         let _ = session.find_first_difference();
         session.set_difference_state(State::Cancelling, "Studio stops the scan.".into());
-        let _ = session.finish_difference(ScanEnd::Failed {
-            code: AnalysisFailure::SourceChanged,
-            message: "Side B: The file changed.".into(),
-        });
-        assert!(session.changed_files.changed(&identity, 0));
+        assert!(!session.changed_files.changed(&identity, &files, 0));
+        let _ = session.finish_difference(
+            ScanEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                message: "Side B: The file changed.".into(),
+            },
+            &files,
+        );
+        assert!(session.changed_files.changed(&identity, &files, 0));
         assert_eq!(
             session.difference_message(),
             "A file changed after Studio read it. Read the comparison again."
