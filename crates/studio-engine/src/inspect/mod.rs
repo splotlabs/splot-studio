@@ -1296,14 +1296,15 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
             Document::open_complete(source, expected, cancelled)
         };
         let (opened, file) = match opened {
-            // A whole read ends here: the path must still name its file.
-            Ok(doc) if doc.summary().outcome != ScanOutcome::Scanning => {
-                match source::still_names(&asked, file.as_ref()) {
-                    Ok(()) => (Ok(doc), file),
-                    Err(now) => (Err(retargeted()), now),
-                }
-            }
-            opened => (opened, file),
+            // A progressive open checks the path at the end of its scan.
+            Ok(doc) if doc.summary().outcome == ScanOutcome::Scanning => (Ok(doc), file),
+            Err(error) if error.code == AnalysisFailure::Cancelled => (Err(error), file),
+            // A whole read or a failure ends here: the path must still name
+            // its file.
+            opened => match source::still_names(&asked, file.as_ref()) {
+                Ok(()) => (opened, file),
+                Err(now) => (Err(retargeted()), now),
+            },
         };
         let answer = match opened {
             Ok(doc) => {
@@ -1390,6 +1391,11 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
                 self.scans.push_back(scan);
             }
             Err(error) => {
+                // A failure can be about a file that the path no longer names.
+                let (error, file) = match source::still_names(&scan.asked, file.as_ref()) {
+                    Err(now) if error.code != AnalysisFailure::Cancelled => (retargeted(), now),
+                    _ => (error, file),
+                };
                 self.remove_document(at, document, &error);
                 settle_open(shared, request, document, failed(document, error, file));
             }

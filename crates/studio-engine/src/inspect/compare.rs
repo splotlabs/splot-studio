@@ -51,7 +51,10 @@ pub(super) fn describe(
     let asked = input.path();
     let (input, file) = resolved(input);
     let read = read_facts(&input, DecodeLimits::DEFAULT, cancelled, progress);
-    if read.is_ok()
+    // Also a failure: it can be about a file that the path no longer names.
+    if !read
+        .as_ref()
+        .is_err_and(|refusal| refusal.code == AnalysisFailure::Cancelled)
         && let Err(now) = source::still_names(asked, file.as_ref())
     {
         return Event::CompareFailed {
@@ -704,6 +707,53 @@ mod tests {
                 .transpose()?;
             assert_eq!(file_of(&answer), now);
         }
+        Ok(())
+    }
+
+    /// #387: a read that fails while its link moves to another file names
+    /// the file that the path names at the end.
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_read_of_a_moved_link_names_the_file_at_the_path_now() -> TestResult {
+        let (directory, first) = fixture(Y4M)?;
+        let second = directory.path().join("second");
+        std::fs::write(&second, Y4M)?;
+        let link = directory.path().join("link");
+        std::os::unix::fs::symlink(&first, &link)?;
+        let input = DescribeInput::Source {
+            source: SourceRef {
+                path: WirePath::from_path(&link),
+                fingerprint: SourceFingerprint::of(&std::fs::metadata(&first)?),
+                video_stream: 0,
+            },
+        };
+        // The third check is in the read: the first file changes, so the
+        // read fails, and the link moves to the second file.
+        let checks = std::cell::Cell::new(0);
+        let cancelled = || {
+            checks.set(checks.get() + 1);
+            if checks.get() == 3 {
+                assert!(std::fs::write(&first, b"another file").is_ok());
+                assert!(std::fs::remove_file(&link).is_ok());
+                assert!(std::os::unix::fs::symlink(&second, &link).is_ok());
+            }
+            false
+        };
+        let answer = describe(&input, &cancelled, &mut |_, _| {});
+        assert!(
+            matches!(
+                answer,
+                Event::CompareFailed {
+                    code: AnalysisFailure::SourceChanged,
+                    ..
+                }
+            ),
+            "{answer:?}"
+        );
+        assert_eq!(
+            file_of(&answer),
+            Some(WirePath::from_path(&std::fs::canonicalize(&second)?))
+        );
         Ok(())
     }
 

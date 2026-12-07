@@ -148,11 +148,14 @@ pub fn run(job: &JobSpec, control: &dyn Control, report: &mut (dyn FnMut(Event) 
     match end {
         Ok(report) => Event::Completed { report },
         Err(Stop::Cancelled) => Event::Cancelled,
-        Err(Stop::Failed(failure)) => {
-            // A change can be another file at the path: name that file.
-            if failure.code == FailureCode::SourceChanged
-                && let Err(now) = source::still_names(&job.source, file.as_ref())
-            {
+        Err(Stop::Failed(mut failure)) => {
+            // A failure can be about a file that the path no longer names:
+            // then the path names another file, and the failure names it.
+            if let Err(now) = source::still_names(&job.source, file.as_ref()) {
+                failure = Failure {
+                    code: FailureCode::SourceChanged,
+                    message: source::RETARGETED.into(),
+                };
                 file = now;
             }
             Event::Failed { failure, file }
