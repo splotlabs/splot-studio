@@ -1048,24 +1048,47 @@ fn verify_complete_focus_outline(
     if span_w < 16 || span_h < 16 {
         return Err(format!("focus ring outline too small: {span_w}x{span_h}"));
     }
-    let top_edge = spots.iter().filter(|&&(_, y)| y <= top + 1).count();
-    let bottom_edge = spots.iter().filter(|&&(_, y)| y + 1 >= bottom).count();
-    let left_edge = spots.iter().filter(|&&(x, _)| x <= left + 1).count();
-    let right_edge = spots.iter().filter(|&&(x, _)| x + 1 >= right).count();
-    if top_edge * 2 < span_w
-        || bottom_edge * 2 < span_w
-        || left_edge * 2 < span_h
-        || right_edge * 2 < span_h
+    let inset_x = (span_w / 4).min(16);
+    let inset_y = (span_h / 4).min(16);
+    let top_cols: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(_, y)| y <= top + 2)
+        .map(|&(x, _)| x)
+        .collect();
+    let bottom_cols: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(_, y)| y + 2 >= bottom)
+        .map(|&(x, _)| x)
+        .collect();
+    let left_rows: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(x, _)| x <= left + 2)
+        .map(|&(_, y)| y)
+        .collect();
+    let right_rows: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(x, _)| x + 2 >= right)
+        .map(|&(_, y)| y)
+        .collect();
+
+    let top_missing = (left + inset_x..=right - inset_x).find(|x| !top_cols.contains(x));
+    let bottom_missing = (left + inset_x..=right - inset_x).find(|x| !bottom_cols.contains(x));
+    let left_missing = (top + inset_y..=bottom - inset_y).find(|y| !left_rows.contains(y));
+    let right_missing = (top + inset_y..=bottom - inset_y).find(|y| !right_rows.contains(y));
+    if top_missing.is_some()
+        || bottom_missing.is_some()
+        || left_missing.is_some()
+        || right_missing.is_some()
     {
         return Err(format!(
-            "incomplete/clipped focus ring edges (top={top_edge}, bottom={bottom_edge}, left={left_edge}, right={right_edge} for {span_w}x{span_h})"
+            "discontinuous or clipped focus ring border (missing top={top_missing:?}, bottom={bottom_missing:?}, left={left_missing:?}, right={right_missing:?} for ({left},{top})..=({right},{bottom}))"
         ));
     }
     Ok((left, top, right, bottom))
 }
 
-fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window: &AppWindow) {
-    // Negative self-check: a focus outline clipped on its right edge must be rejected.
+fn assert_focus_outline_negative_checks() {
+    // Negative self-check 1: a focus outline clipped on its right edge must be rejected.
     let mut clipped_frame = vec![Rgb8Pixel::new(255, 255, 255); 100 * 60];
     for x in 60..100 {
         clipped_frame[10 * 100 + x] = RING;
@@ -1078,6 +1101,32 @@ fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window
         verify_complete_focus_outline(&clipped_frame, 100, 60, RING, 0).is_err(),
         "verify_complete_focus_outline must reject a right-edge-clipped outline"
     );
+
+    // Negative self-check 2: a 2px-thick interior outline with only the left half
+    // of its top edge drawn (still > span_w/2 raw pixels) must be rejected.
+    let mut partial_top = vec![Rgb8Pixel::new(255, 255, 255); 100 * 60];
+    for x in 10..=50 {
+        partial_top[10 * 100 + x] = RING;
+        partial_top[11 * 100 + x] = RING;
+    }
+    for x in 10..=80 {
+        partial_top[40 * 100 + x] = RING;
+        partial_top[41 * 100 + x] = RING;
+    }
+    for y in 10..=41 {
+        partial_top[y * 100 + 10] = RING;
+        partial_top[y * 100 + 11] = RING;
+        partial_top[y * 100 + 79] = RING;
+        partial_top[y * 100 + 80] = RING;
+    }
+    assert!(
+        verify_complete_focus_outline(&partial_top, 100, 60, RING, 0).is_err(),
+        "verify_complete_focus_outline must reject a partly drawn top border"
+    );
+}
+
+fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    assert_focus_outline_negative_checks();
 
     let now = Instant::now();
     let long_path = PathBuf::from(

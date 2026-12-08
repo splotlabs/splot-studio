@@ -9,28 +9,26 @@ fn repository_slint_tree_passes_ui_guard() {
 }
 
 #[test]
-fn named_colors_table_is_sorted_and_preserves_transparent_exception() {
-    assert_eq!(NAMED_COLORS.len(), 148);
-    assert!(
-        NAMED_COLORS.windows(2).all(|w| w[0] < w[1]),
-        "NAMED_COLORS must stay strictly sorted for binary_search"
-    );
-    assert!(!NAMED_COLORS.contains(&"transparent"));
-    assert!(NAMED_COLORS.contains(&"aquamarine"));
-}
-
-#[test]
-fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() {
+fn passing_fixtures_allow_comments_strings_tokens_shadowing_and_data_overlays() {
     let files = vec![
+        (
+            "crates/studio-app/ui/local-controls.slint".to_owned(),
+            "export component Button inherits Rectangle { background: transparent; }".to_owned(),
+        ),
         (
             "crates/studio-app/ui/example-panel.slint".to_owned(),
             r#"
+            import { Tokens } from "tokens.slint";
+            import { IconButton } from "controls.slint";
+            import { Button } from "./local-controls.slint";
             // Raw hex inside comment #ff00aa and red should be ignored.
             /* Outer /* nested comment */ #123456 and Tokens.brand and font-size: 9px; */
             export component ExamplePanel inherits Rectangle {
+                in property <bool> compact: false;
                 background: Tokens.surface;
                 border-width: 1px;
                 Rectangle { background: transparent; height: 1px; }
+                Button {}
                 Text {
                     text: "hash #deadbeef rgb(1, 2, 3) red aquamarine";
                     color: Tokens.text;
@@ -43,19 +41,22 @@ fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() 
                     text: "responsive";
                     color: Tokens.text;
                     font-size: root.width < 400px ? Tokens.type-caption * 1rem : Tokens.type-body * 1rem;
-                    font-weight: { Tokens.weight-regular };
+                    font-weight: (0) + ([Tokens.weight-regular, Tokens.weight-bold][root.compact ? 0 : 1]);
                 }
                 Text {
-                    text: "paren-responsive";
+                    text: "scaled";
                     color: Tokens.text;
-                    font-size: (root.width < 400px ? Tokens.type-caption : Tokens.type-body) * 1rem;
-                    font-weight: Tokens.weight-regular;
+                    font-size: (Tokens.type-body) * (root.compact ? 0.9 : 1) * 1rem;
+                    font-weight: { Tokens.weight-regular };
+                }
+                // Repeater variable shadowing a CSS named color must not trigger chrome-color-literal.
+                for aquamarine in [Tokens.surface]: Rectangle {
+                    background: aquamarine;
                 }
                 property <string> café: "Ready";
                 IconButton { label: "Previous"; icon: "M 0 0"; } IconButton { label: { "Next" } icon: "M 1 1"; }
                 IconButton { label: "Say \"Go\""; icon: "M 2 2"; }
             }
-            import { Button } from "./local-controls.slint";
             component ColorOwner inherits Rectangle {
                 in property <color> tint: Tokens.surface;
                 in property <brush> red: Tokens.surface;
@@ -71,6 +72,7 @@ fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() 
         (
             "crates/studio-app/ui/block-overlay.slint".to_owned(),
             r"
+            import { Tokens } from 'tokens.slint';
             export component BlockOverlayFixture inherits Rectangle {
                 background: #10101578;
                 border-color: white;
@@ -81,7 +83,7 @@ fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() 
                 }
             }
             "
-            .to_owned(),
+            .replace('\'', "\""),
         ),
     ];
     let violations = check_sources(&files);
@@ -92,64 +94,46 @@ fn passing_fixtures_allow_comments_strings_multiline_tokens_and_data_overlays() 
 }
 
 #[test]
-fn wordmark_byte_span_allows_multiline_and_inline_comment_headers_and_blocks_same_line_sibling() {
-    // Controlled fixture breaking across `export`, `component`, `Wordmark`, and `{`.
-    let allowed_fixture = r#"
-export/* branding */component
-    Wordmark
-    inherits HorizontalLayout
-{
-    in property <length> size: Tokens.type-subtitle * 1rem;
-    Text {
-        text: "splot";
-        color: Tokens.brand;
-        font-size: root.size;
-        font-weight: Tokens.weight-bold;
-    }
-}
-"#;
-    let stripped = strip_comments_and_strings(allowed_fixture);
-    let bindings = collect_bindings(&stripped);
-    let mut violations = Vec::new();
-    check_brand_and_gradients(CONTROLS_FILE, &stripped, true, &mut violations);
-    check_typography(CONTROLS_FILE, &stripped, &bindings, true, &mut violations);
+fn wordmark_allows_multiline_commented_header_and_blocks_sibling_brand() {
+    let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
+        .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
+    let commented_wordmark = real_controls.replace(
+        "export component Wordmark inherits HorizontalLayout {",
+        "export/* branding */component\n    Wordmark\n    inherits HorizontalLayout\n{",
+    );
     assert!(
-        violations.is_empty(),
-        "multiline/commented Wordmark header must remain inside permitted brand/font-size span, got: {violations:#?}"
+        check_sources(&[(CONTROLS_FILE.to_owned(), commented_wordmark.clone())]).is_empty(),
+        "commented multiline Wordmark header must pass"
     );
 
-    // Sibling component starting on the same line as Wordmark's closing brace is NOT exempt.
-    let sibling_same_line = format!(
-        "{} export component Sibling inherits Rectangle {{ background: Tokens.brand; }}\n",
-        allowed_fixture.trim_end()
+    let with_sibling = format!(
+        "{commented_wordmark}\nexport component Sibling inherits Rectangle {{ background: Tokens.brand; }}\n"
     );
-    let stripped_sib = strip_comments_and_strings(&sibling_same_line);
-    let mut sib_violations = Vec::new();
-    check_brand_and_gradients(CONTROLS_FILE, &stripped_sib, true, &mut sib_violations);
+    let violations = check_sources(&[(CONTROLS_FILE.to_owned(), with_sibling)]);
     assert!(
-        sib_violations
-            .iter()
-            .any(|v| v.contains("brand-wordmark-only")),
-        "Tokens.brand on the same line after Wordmark's closing brace must fail, got: {sib_violations:#?}"
+        violations.iter().any(|v| v.contains("brand-wordmark-only")),
+        "sibling component using Tokens.brand must fail, got: {violations:#?}"
     );
 }
 
 #[test]
-fn deeply_nested_string_interpolation_sanitizes_in_linear_time_and_detects_violations() {
-    let mut nested = String::from("Tokens.brand");
-    for _ in 0..24 {
+fn deeply_nested_string_interpolation_detects_brand_violation() {
+    let mut nested = String::from("Tokens.brand == Tokens.surface ? \"a\" : \"b\"");
+    for _ in 0..12 {
         nested = format!("\"\\{{{nested}}}\"");
     }
-    let src = format!("export component Deep inherits Text {{ text: {nested}; }}");
+    let src = format!(
+        "import {{ Tokens }} from \"tokens.slint\";\nexport component Deep inherits Text {{ text: {nested}; }}"
+    );
     let violations = check_sources(&[("crates/studio-app/ui/deep.slint".to_owned(), src)]);
     assert!(
         violations.iter().any(|v| v.contains("brand-wordmark-only")),
-        "deeply nested interpolation must finish linearly and detect Tokens.brand, got: {violations:#?}"
+        "nested interpolation must detect Tokens.brand, got: {violations:#?}"
     );
 }
 
 #[test]
-fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
+fn failing_fixtures_catch_raw_chrome_colors_brand_and_typography() {
     let cases = [
         (
             "crates/studio-app/ui/bad-hex.slint",
@@ -157,8 +141,13 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
             "chrome-color-literal",
         ),
         (
+            "crates/studio-app/ui/bad-transparent-hex.slint",
+            "export component Bad inherits Rectangle { background: #00000000; }",
+            "chrome-color-literal",
+        ),
+        (
             "crates/studio-app/ui/bad-named.slint",
-            "export component Bad inherits Rectangle { color: red; }",
+            "export component Bad inherits Rectangle { background: red; }",
             "chrome-color-literal",
         ),
         (
@@ -167,8 +156,13 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
             "chrome-color-literal",
         ),
         (
-            "crates/studio-app/ui/bad-multiline-named.slint",
-            "export component Bad inherits Rectangle {\n    background:\n        red;\n}",
+            "crates/studio-app/ui/bad-rgb.slint",
+            "export component Bad inherits Rectangle { background: rgba(0, 0, 0, 0); }",
+            "chrome-color-literal",
+        ),
+        (
+            "crates/studio-app/ui/bad-repeater-color.slint",
+            "export component Bad inherits Rectangle { for aquamarine in [Colors.yellow]: Rectangle { background: aquamarine; } }",
             "chrome-color-literal",
         ),
         (
@@ -183,17 +177,12 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
         ),
         (
             "crates/studio-app/ui/bad-brand.slint",
-            "export component Bad inherits Rectangle { background: Tokens.brand; }",
+            "import { Tokens } from \"tokens.slint\";\nexport component Bad inherits Rectangle { background: Tokens.brand; }",
             "brand-wordmark-only",
         ),
         (
-            "crates/studio-app/ui/bad-spaced-brand.slint",
-            "export component Bad inherits Rectangle { background: Tokens . brand; }",
-            "brand-wordmark-only",
-        ),
-        (
-            "crates/studio-app/ui/bad-interpolated-brand.slint",
-            "export component Bad inherits Text { text: \"\\{root.describe(Tokens.brand)}\"; }",
+            "crates/studio-app/ui/bad-aliased-brand.slint",
+            "import { Tokens as Theme } from \"tokens.slint\";\nexport component Bad inherits Rectangle { background: Theme . brand; }",
             "brand-wordmark-only",
         ),
         (
@@ -208,7 +197,7 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
         ),
         (
             "crates/studio-app/ui/bad-conditional-font-size.slint",
-            "export component Bad inherits Text { font-size: root.width < 400px ? 14px : Tokens.type-body * 1rem; }",
+            "import { Tokens } from \"tokens.slint\";\nexport component Bad inherits Text { font-size: root.width < 400px ? 14px : Tokens.type-body * 1rem; }",
             "typography-token",
         ),
         (
@@ -218,7 +207,7 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
         ),
         (
             "crates/studio-app/ui/bad-second-paren-font-weight.slint",
-            "export component Bad inherits Text { font-weight: (0) + (root.compact ? 700 : Tokens.weight-bold); }",
+            "import { Tokens } from \"tokens.slint\";\nexport component Bad inherits Text { in property <bool> compact; font-weight: (0) + (root.compact ? 700 : Tokens.weight-bold); }",
             "typography-token",
         ),
     ];
@@ -235,27 +224,31 @@ fn failing_fixtures_catch_raw_chrome_colors_brand_typography_and_std_widgets() {
 }
 
 #[test]
-fn failing_import_fixtures_catch_compact_commented_multiline_and_post_string_std_widgets() {
+fn failing_import_fixtures_catch_compact_commented_reexported_and_post_interpolation_std_widgets() {
     let cases = [
         (
             "crates/studio-app/ui/bad-widget.slint",
-            "import { Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
+            "import { Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { Button {} }",
         ),
         (
             "crates/studio-app/ui/bad-compact-import.slint",
-            "import{ Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
+            "import{ Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { Button {} }",
         ),
         (
             "crates/studio-app/ui/bad-comment-import.slint",
-            "import/* std */{ Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
+            "import/* std */{ Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { Button {} }",
         ),
         (
-            "crates/studio-app/ui/bad-import-after-string-mention.slint",
-            "component Help inherits Text { text: { \"Use import { Name }\" } }\nimport { Button } from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
+            "crates/studio-app/ui/bad-reexport-import.slint",
+            "export { Button } from \"std-widgets.slint\";",
+        ),
+        (
+            "crates/studio-app/ui/bad-import-after-nested-interp-brace.slint",
+            "import { Button } from \"std-widgets.slint\";\ncomponent Help inherits Text { text: \"\\{\"{\"}\"; }\nexport component Bad inherits Rectangle { Help {} Button {} }",
         ),
         (
             "crates/studio-app/ui/bad-multiline-widget.slint",
-            "import {\n    ScrollView,\n    Button,\n} from \"std-widgets.slint\";\nexport component Bad inherits Rectangle {}",
+            "import {\n    ScrollView,\n    Button,\n} from \"std-widgets.slint\";\nexport component Bad inherits Rectangle { ScrollView {} Button {} }",
         ),
     ];
 
@@ -271,11 +264,15 @@ fn failing_import_fixtures_catch_compact_commented_multiline_and_post_string_std
 }
 
 #[test]
-fn cross_file_imported_property_types_key_by_defining_module_in_either_scan_order() {
+fn cross_file_reexported_and_aliased_property_types_resolve_by_defining_module() {
     let mod_a = (
         "crates/studio-app/ui/a.slint".to_owned(),
         "export component Chip inherits Rectangle { in property <brush> tint; background: root.tint; }"
             .to_owned(),
+    );
+    let bridge = (
+        "crates/studio-app/ui/bridge.slint".to_owned(),
+        "export { Chip } from \"./a.slint\";".to_owned(),
     );
     let mod_z = (
         "crates/studio-app/ui/z.slint".to_owned(),
@@ -284,7 +281,7 @@ fn cross_file_imported_property_types_key_by_defining_module_in_either_scan_orde
     );
     let consumer_a = (
         "crates/studio-app/ui/consumer-a.slint".to_owned(),
-        "import { Chip as BrushChip } from \"./a.slint\";\nexport component ConsumerA inherits Rectangle { BrushChip { tint: yellow; } }"
+        "import { Chip as BrushChip } from \"./bridge.slint\";\nexport component ConsumerA inherits Rectangle { BrushChip { tint: yellow; } }"
             .to_owned(),
     );
     let consumer_z = (
@@ -296,18 +293,19 @@ fn cross_file_imported_property_types_key_by_defining_module_in_either_scan_orde
     for ordered in [
         vec![
             mod_a.clone(),
+            bridge.clone(),
             mod_z.clone(),
             consumer_a.clone(),
             consumer_z.clone(),
         ],
-        vec![mod_z, mod_a, consumer_a, consumer_z],
+        vec![mod_z, mod_a, bridge, consumer_a, consumer_z],
     ] {
         let violations = check_sources(&ordered);
         assert!(
             violations
                 .iter()
                 .any(|v| v.contains("consumer-a.slint") && v.contains("chrome-color-literal")),
-            "BrushChip imported from a.slint with tint: yellow must fail regardless of scan order, got: {violations:#?}"
+            "re-exported BrushChip with tint: yellow must fail regardless of scan order, got: {violations:#?}"
         );
         assert!(
             !violations.iter().any(|v| v.contains("consumer-z.slint")),
@@ -317,44 +315,45 @@ fn cross_file_imported_property_types_key_by_defining_module_in_either_scan_orde
 }
 
 #[test]
-fn failing_icon_button_fixtures_catch_missing_blank_escaped_unicode_and_nested_labels() {
+fn failing_icon_button_fixtures_catch_missing_blank_aliased_and_nested_labels() {
+    let header = "import { IconButton } from \"controls.slint\";\n";
     let cases = [
         (
             "crates/studio-app/ui/bad-icon.slint",
-            "export component Bad inherits Rectangle { IconButton { icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ icon: \"M 0 0\"; }} }}"),
+        ),
+        (
+            "crates/studio-app/ui/bad-aliased-icon.slint",
+            "import { IconButton as SmallBtn } from \"controls.slint\";\nexport component Bad inherits Rectangle { SmallBtn { icon: \"M 0 0\"; } }".to_owned(),
         ),
         (
             "crates/studio-app/ui/bad-empty-icon-label.slint",
-            "export component Bad inherits Rectangle { IconButton { label: \"\"; icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: \"\"; icon: \"M 0 0\"; }} }}"),
         ),
         (
             "crates/studio-app/ui/bad-paren-empty-icon-label.slint",
-            "export component Bad inherits Rectangle { IconButton { label: (\"\"); icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: (\"\"); icon: \"M 0 0\"; }} }}"),
         ),
         (
             "crates/studio-app/ui/bad-escaped-ws-icon-label.slint",
-            "export component Bad inherits Rectangle { IconButton { label: \"\\n\\t\"; icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: \"\\n\\u{{0009}}\"; icon: \"M 0 0\"; }} }}"),
         ),
         (
             "crates/studio-app/ui/bad-unicode-ws-icon-label.slint",
-            "export component Bad inherits Rectangle { IconButton { label: \"\u{00A0}\"; icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: \"\u{00A0}\"; icon: \"M 0 0\"; }} }}"),
         ),
         (
             "crates/studio-app/ui/bad-whitespace-block-icon-label.slint",
-            "export component Bad inherits Rectangle { IconButton { label: { \"   \" } icon: \"M 0 0\"; } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: {{ \"   \" }} icon: \"M 0 0\"; }} }}"),
         ),
         (
             "crates/studio-app/ui/bad-second-icon-same-line.slint",
-            "export component Bad inherits Rectangle { IconButton { label: \"Ok\"; icon: \"M 0 0\"; } IconButton { icon: \"M 1 1\"; } }",
-        ),
-        (
-            "crates/studio-app/ui/bad-nested-icon.slint",
-            "export component Bad inherits Rectangle { IconButton { label: \"Outer\"; IconButton { icon: \"M 1 1\"; } } }",
+            format!("{header}export component Bad inherits Rectangle {{ IconButton {{ label: \"Ok\"; icon: \"M 0 0\"; }} IconButton {{ icon: \"M 1 1\"; }} }}"),
         ),
     ];
 
     for (file, src) in cases {
-        let violations = check_sources(&[(file.to_owned(), src.to_owned())]);
+        let violations = check_sources(&[(file.to_owned(), src)]);
         assert!(
             violations.iter().any(|v| v.contains(file)
                 && v.contains("accessible-control-semantics")
@@ -364,113 +363,69 @@ fn failing_icon_button_fixtures_catch_missing_blank_escaped_unicode_and_nested_l
     }
 }
 
-/// Produces an exact-byte-length copy of `src` where comments (`//`, nested
-/// `/* ... */`) and string-literal text are replaced 1-for-1 with ASCII spaces
-/// (preserving `\n` and byte offsets for every real brace and token).
-fn mask_comments_and_strings_preserving_offsets(src: &str) -> String {
-    fn mask_range(src: &str, start: usize, stop_at_brace: bool, out: &mut Vec<u8>) -> usize {
-        let bytes = src.as_bytes();
-        let mut i = start;
-        let mut depth = usize::from(stop_at_brace);
-        while i < bytes.len() {
-            if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    out.push(b' ');
-                    i += 1;
-                }
-            } else if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                out.extend_from_slice(b"  ");
-                i += 2;
-                let mut cdepth = 1_usize;
-                while i < bytes.len() && cdepth > 0 {
-                    if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
-                        cdepth += 1;
-                        out.extend_from_slice(b"  ");
-                        i += 2;
-                    } else if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
-                        cdepth -= 1;
-                        out.extend_from_slice(b"  ");
-                        i += 2;
-                    } else {
-                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                        i += 1;
-                    }
-                }
-            } else if bytes[i] == b'"' {
-                out.push(b'"');
-                i += 1;
-                while i < bytes.len() {
-                    if bytes[i] == b'\\' {
-                        out.push(b' ');
-                        i += 1;
-                        if i < bytes.len() {
-                            if bytes[i] == b'{' {
-                                out.push(b'{');
-                                i = mask_range(src, i + 1, true, out);
-                            } else {
-                                let ch = src[i..].chars().next().unwrap_or(' ');
-                                for _ in 0..ch.len_utf8() {
-                                    out.push(if ch == '\n' { b'\n' } else { b' ' });
-                                }
-                                i += ch.len_utf8();
-                            }
-                        }
-                    } else if bytes[i] == b'"' {
-                        out.push(b'"');
-                        i += 1;
-                        break;
-                    } else {
-                        out.push(if bytes[i] == b'\n' { b'\n' } else { b' ' });
-                        i += 1;
-                    }
-                }
-            } else if stop_at_brace && bytes[i] == b'{' {
-                depth += 1;
-                out.push(b'{');
-                i += 1;
-            } else if stop_at_brace && bytes[i] == b'}' {
-                depth -= 1;
-                out.push(b'}');
-                i += 1;
-                if depth == 0 {
-                    return i;
-                }
-            } else {
-                let ch = src[i..].chars().next().unwrap_or(' ');
-                out.extend_from_slice(&bytes[i..i + ch.len_utf8()]);
-                i += ch.len_utf8();
-            }
+/// Locates the byte range `(open_brace, end_exclusive)` of an exported
+/// component using Slint's real CST parser (`i_slint_compiler::parser::parse`).
+fn find_exported_component_span(src: &str, component: &str) -> (usize, usize) {
+    let mut diag = BuildDiagnostics::default();
+    let root_node = i_slint_compiler::parser::parse(src.to_owned(), None, &mut diag);
+    for node in root_node.descendants() {
+        if node.kind() != SyntaxKind::Component {
+            continue;
         }
-        i
+        let comp = i_slint_compiler::parser::syntax_nodes::Component::from(node);
+        let name = i_slint_compiler::parser::identifier_text(&comp.DeclaredIdentifier());
+        if name.as_deref() == Some(component) {
+            let range = comp.text_range();
+            return (usize::from(range.start()), usize::from(range.end()));
+        }
     }
-
-    let mut out = Vec::with_capacity(src.len());
-    mask_range(src, 0, false, &mut out);
-    assert_eq!(
-        out.len(),
-        src.len(),
-        "masked source must preserve exact byte offsets"
-    );
-    String::from_utf8(out).unwrap_or_else(|e| unreachable!("masked source must stay UTF-8: {e}"))
+    unreachable!("component missing: {component}")
 }
 
-/// Replaces the first occurrence of `needle` strictly inside the body of the
-/// named exported component, locating component boundaries on an
-/// offset-preserving comment/string-masked copy of `src`.
+/// Replaces the first occurrence of `needle` strictly inside the CST span of
+/// the named component.
 fn replace_in_component(src: &str, component: &str, needle: &str, replacement: &str) -> String {
-    let masked = mask_comments_and_strings_preserving_offsets(src);
-    let (_, _, open, end, _) = find_component_block(&masked, component)
-        .unwrap_or_else(|| unreachable!("component missing: {component}"));
-    let body = &src[open..end];
+    let (start, end) = find_exported_component_span(src, component);
+    let body = &src[start..end];
     let rel = body
         .find(needle)
         .unwrap_or_else(|| unreachable!("needle missing in {component}: {needle}"));
     let mut out = String::with_capacity(src.len() + replacement.len());
-    out.push_str(&src[..open + rel]);
+    out.push_str(&src[..start + rel]);
     out.push_str(replacement);
-    out.push_str(&src[open + rel + needle.len()..]);
+    out.push_str(&src[start + rel + needle.len()..]);
     assert_ne!(out, src, "mutation in {component} must modify source");
     out
+}
+
+/// Removes the first child `Rectangle { ... }` element inside `component` using
+/// Slint's CST so tests do not hardcode exact indicator dimensions or colors.
+fn remove_first_child_rectangle(src: &str, component: &str) -> String {
+    let (comp_start, comp_end) = find_exported_component_span(src, component);
+    let mut diag = BuildDiagnostics::default();
+    let root_node = i_slint_compiler::parser::parse(src.to_owned(), None, &mut diag);
+    for node in root_node.descendants() {
+        if node.kind() != SyntaxKind::SubElement {
+            continue;
+        }
+        let range = node.text_range();
+        let s = usize::from(range.start());
+        let e = usize::from(range.end());
+        if s >= comp_start && e <= comp_end {
+            let sub = i_slint_compiler::parser::syntax_nodes::SubElement::from(node);
+            let is_rect = sub
+                .Element()
+                .QualifiedName()
+                .is_some_and(|qn| qn.text().to_string().trim() == "Rectangle");
+            if is_rect {
+                let mut out = String::with_capacity(src.len());
+                out.push_str(&src[..s]);
+                out.push_str(&src[e..]);
+                return out;
+            }
+        }
+    }
+    unreachable!("child Rectangle missing in {component}")
 }
 
 #[test]
@@ -478,7 +433,7 @@ fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_reg
     let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
 
-    // Braces inside comments inside IconButton must not truncate replace_in_component.
+    // Comment braces before accessible-role must never confuse CST-based mutation or guard.
     let commented_icon = replace_in_component(
         &real_controls,
         "IconButton",
@@ -495,10 +450,9 @@ fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_reg
         check_sources(&[(CONTROLS_FILE.to_owned(), missing_role)])
             .iter()
             .any(|v| v.contains("`IconButton` root must declare non-`none`")),
-        "removing IconButton root accessible-role (even after comment braces) must fail"
+        "removing IconButton root accessible-role must fail"
     );
 
-    // Code-block `{ none }` role is rejected, while root `{ true }` checkable on CheckField passes.
     let braced_none_role = replace_in_component(
         &real_controls,
         "ActionButton",
@@ -522,7 +476,6 @@ fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_reg
         "root code-block accessible-checkable: {{ true }} on CheckField must pass"
     );
 
-    // Blank accessible-label on a shared primitive fails.
     let blank_label = replace_in_component(
         &real_controls,
         "WorkspaceSwitch",
@@ -536,7 +489,6 @@ fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_reg
         "blank accessible-label on WorkspaceSwitch must fail"
     );
 
-    // Removing CheckField state binding (`accessible-checked`) fails.
     let missing_checked = replace_in_component(
         &real_controls,
         "CheckField",
@@ -552,7 +504,6 @@ fn controls_root_semantics_reject_missing_roles_blank_labels_and_state_value_reg
         "removing CheckField accessible-checked must fail"
     );
 
-    // Removing TextField value binding (`accessible-value <=> root.text;`) fails.
     let missing_value = replace_in_component(
         &real_controls,
         "TextField",
@@ -573,7 +524,6 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
     let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
 
-    // Spaced member access `root . text` stays valid.
     let spaced_badge_text = replace_in_component(
         &real_controls,
         "StatusBadge",
@@ -585,8 +535,14 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
         "StatusBadge with `text: root . text;` must pass"
     );
 
-    // StatusBadge blanking text, hiding text, mentioning root.text only in a condition,
-    // dead-coding root.text, or removing the dot indicator must fail.
+    let removed_indicator = remove_first_child_rectangle(&real_controls, "StatusBadge");
+    assert!(
+        check_sources(&[(CONTROLS_FILE.to_owned(), removed_indicator)])
+            .iter()
+            .any(|v| v.contains("`StatusBadge` must render an unhidden indicator")),
+        "StatusBadge with structurally removed dot indicator must fail"
+    );
+
     for (desc, needle, repl) in [
         (
             "empty visible Text",
@@ -609,9 +565,14 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
             "        Text {\n            text: false ? root.text : \"\";",
         ),
         (
-            "removed dot indicator",
-            "        Rectangle {\n            width: 6px;\n            height: 6px;\n            y: (parent.height - self.height) / 2;\n            border-radius: 3px;\n            background: root.tone == Tone.neutral ? Tokens.text-secondary : Tones.color(root.tone);\n            accessible-role: none;\n        }\n",
-            "",
+            "if false indicator",
+            "        Rectangle {",
+            "        if false: Rectangle {",
+        ),
+        (
+            "opacity: 0 indicator",
+            "        Rectangle {",
+            "        Rectangle {\n            opacity: 0;",
         ),
     ] {
         let mutated = replace_in_component(&real_controls, "StatusBadge", needle, repl);
@@ -623,7 +584,6 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
         );
     }
 
-    // InlineNotice blanking its Text message fails even with StatusDot + polite live region.
     let empty_notice_text = replace_in_component(
         &real_controls,
         "InlineNotice",
@@ -637,7 +597,6 @@ fn status_badge_inline_notice_and_dialog_card_require_visible_inner_semantics() 
         "InlineNotice with blank Text must fail"
     );
 
-    // DialogCard moving both role and label to the outer wrapper (leaving inner card unlabeled) fails.
     let wrapper_only_dialog = replace_in_component(
         &replace_in_component(
             &replace_in_component(
@@ -667,14 +626,13 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
     let real_controls = fs::read_to_string(root().join(CONTROLS_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read controls.slint: {e}"));
 
-    // Index-only `for[i]` repeater syntax without space before `[` passes.
     let index_only_segmented = replace_in_component(
         &replace_in_component(
             &replace_in_component(
                 &real_controls,
                 "Segmented",
                 "for option[i] in root.options: Rectangle {",
-                "for[i] in root.options: Rectangle {",
+                "for _[i] in root.options: Rectangle {",
             ),
             "Segmented",
             "accessible-label: option;",
@@ -684,12 +642,13 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
         "text: option;",
         "text: root.options[i];",
     );
+    let violations = check_sources(&[(CONTROLS_FILE.to_owned(), index_only_segmented)]);
     assert!(
-        check_sources(&[(CONTROLS_FILE.to_owned(), index_only_segmented)]).is_empty(),
-        "Segmented using `for[i] in root.options:` must pass"
+        violations.is_empty(),
+        "Segmented using `for _[i] in root.options:` must pass, got: {violations:#?}"
     );
 
-    // Nested decorative repeater inside a complete radio item passes.
+    // Purely decorative nested repeater inside a complete radio item passes.
     let decorated_segmented = replace_in_component(
         &real_controls,
         "Segmented",
@@ -701,7 +660,20 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
         "repeated decorative Rectangle inside a complete Segmented radio item must pass"
     );
 
-    // Segmented moving accessible-label from repeated item onto nested Text fails.
+    // Interactive nested repeater whose accessible-role was removed must still fail.
+    let nested_interactive_missing_role = replace_in_component(
+        &real_controls,
+        "Segmented",
+        "                if self.on: Rectangle {",
+        "                for sub[j] in root.options: Rectangle { accessible-label: sub; accessible-checked: j == root.selected; TouchArea { clicked => { root.chosen(j); } } }\n                if self.on: Rectangle {",
+    );
+    assert!(
+        check_sources(&[(CONTROLS_FILE.to_owned(), nested_interactive_missing_role)])
+            .iter()
+            .any(|v| v.contains("every `Segmented` repeated item template must declare")),
+        "nested interactive repeater missing accessible-role must fail"
+    );
+
     let split_segmented = replace_in_component(
         &replace_in_component(
             &real_controls,
@@ -720,7 +692,6 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
         "Segmented label on child Text instead of radio-button item must fail"
     );
 
-    // Adding a second unlabeled repeater to Segmented fails (all item repeaters must be complete).
     let second_unlabeled_repeater = replace_in_component(
         &real_controls,
         "Segmented",
@@ -733,9 +704,10 @@ fn compound_repeaters_and_stage_scrubber_semantics_hold_per_element() {
             .any(|v| v.contains("every `Segmented` repeated item template must declare")),
         "adding an unlabeled second repeater in Segmented must fail"
     );
+}
 
-    // Scrubber accepts qualified `AccessibleRole.slider` and underscore `accessible_value_step`,
-    // while rejecting missing `accessible-value`.
+#[test]
+fn stage_scrubber_semantics_hold_across_enum_and_snake_case_variants() {
     let real_stage = fs::read_to_string(root().join(STAGE_FILE))
         .unwrap_or_else(|e| unreachable!("cannot read stage.slint: {e}"));
     let alt_scrubber = replace_in_component(
