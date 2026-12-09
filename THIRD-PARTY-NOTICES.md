@@ -21,7 +21,7 @@ is missing or not among the reviewed identifiers in `xtask/src/notices.rs`.
 | `slint` | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app |
 | `slint-build` | 1.19.1 | GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0 | studio-app (build) |
 | `velopack` | 1.2.161 | MIT | studio-app |
-| `ureq` | 3.5.2 | MIT OR Apache-2.0 | studio-app |
+| `ureq` | 3.6.0 | MIT OR Apache-2.0 | studio-app |
 | `ring` | 0.17.14 | Apache-2.0 AND ISC | studio-app |
 | `rfd` | 0.18.0 | MIT | studio-app |
 | `rustix` | 1.1.6 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | studio-engine (Unix), studio-app (Unix) |
