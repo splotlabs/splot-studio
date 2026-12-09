@@ -7,9 +7,9 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use splot_encode::config::options::{OPTIONS, OptionClass, OptionDescription, ValueShape};
 use splot_encode::y4m::Y4mHeader;
 use splot_encode::{
-    BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error, FrameHash,
-    FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat, Preset, PresetError, ProfileIdc,
-    RateControlMode, ThreadCount, Tier, TileLayout, Tune,
+    BitDepth, ChromaSamplePosition, Config, ContentDescription, CroppingWindow, Error,
+    FilmGrainBlockSize, FrameHash, FrameMetadata, KeyFrameMetadata, LevelIdx, PixelFormat, Preset,
+    PresetError, ProfileIdc, RateControlMode, ThreadCount, Tier, TileLayout, Tune,
 };
 use studio_domain::job::{ChromaLayout, ChromaSiting, SourceFacts};
 use studio_domain::options::{FieldError, OptionValue};
@@ -123,7 +123,32 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             config.key_frame_metadata = metadata(&Record::new(key, value)?)?;
         }
         "frame_metadata" => config.frame_metadata = frame_metadata(&Record::new(key, value)?)?,
+        "resize_schedule" => {
+            let OptionValue::List(denominators) = value else {
+                return Err(FieldError::new(key, "Use a list of denominators."));
+            };
+            config.resize_schedule = denominators
+                .iter()
+                .map(|denominator| integer(key, denominator))
+                .collect::<Result<_, _>>()?;
+        }
+        "bridge_frames" => config.bridge_frames = boolean(key, value)?,
         "film_grain" => config.film_grain = boolean(key, value)?,
+        "denoise_noise_level" => config.denoise_noise_level = integer(key, value)?,
+        "film_grain_block_size" => {
+            config.film_grain_block_size = match value {
+                OptionValue::Choice(choice) if choice == "16" => FilmGrainBlockSize::Size16,
+                OptionValue::Choice(choice) if choice == "32" => FilmGrainBlockSize::Size32,
+                _ => return Err(FieldError::new(key, "Select 16 or 32.")),
+            };
+        }
+        "film_grain_overlap" => config.film_grain_overlap = boolean(key, value)?,
+        "film_grain_update" => config.film_grain_update = boolean(key, value)?,
+        "decoder_model" => config.decoder_model = boolean(key, value)?,
+        "embedded_layers" => config.embedded_layers = integer(key, value)?,
+        "extended_layer" => config.extended_layer = integer(key, value)?,
+        "atlas" => config.atlas = boolean(key, value)?,
+        "bru" => config.bru = boolean(key, value)?,
         "cbr_padding" => config.cbr_padding = boolean(key, value)?,
         "fast_decode" => config.fast_decode = boolean(key, value)?,
         "multi_frame_header" => config.multi_frame_header = boolean(key, value)?,
@@ -426,43 +451,8 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
         "chroma" => choice(config.chroma.as_str()),
         "frame_rate" => ratio(config.frame_rate),
         "content" => content_value(&config.content),
-        "key_frame_metadata" => record([
-            (
-                "icc_profile",
-                byte_value(config.key_frame_metadata.icc_profile.as_deref()),
-            ),
-            (
-                "itut_t35",
-                byte_value(config.key_frame_metadata.itut_t35.as_deref()),
-            ),
-            (
-                "user_data_unregistered",
-                byte_value(config.key_frame_metadata.user_data_unregistered.as_deref()),
-            ),
-        ]),
-        "frame_metadata" => {
-            let metadata = &config.frame_metadata;
-            record([
-                ("timecode", Bool(metadata.timecode)),
-                ("temporal_point_info", Bool(metadata.temporal_point_info)),
-                ("scan_type", Bool(metadata.scan_type)),
-                (
-                    "banding_hints",
-                    byte_value(metadata.banding_hints.as_deref()),
-                ),
-                (
-                    "decoded_frame_hash",
-                    metadata
-                        .decoded_frame_hash
-                        .map_or(OptionValue::None, |hash| {
-                            choice(match hash {
-                                FrameHash::Frame => "frame",
-                                FrameHash::PerPlane => "per_plane",
-                            })
-                        }),
-                ),
-            ])
-        }
+        "key_frame_metadata" => key_frame_metadata_value(&config.key_frame_metadata),
+        "frame_metadata" => frame_metadata_value(&config.frame_metadata),
         "preset" => number(config.preset.get()),
         "rate_control" => rate_control_value(config.rate_control)?,
         "tiles" => tile_value(&config.tiles),
@@ -484,7 +474,23 @@ pub(super) fn value(config: &Config, key: &str) -> Option<OptionValue> {
                 ("count", number(i64::try_from(count.get()).ok()?)),
             ]),
         },
+        "resize_schedule" => {
+            OptionValue::List(config.resize_schedule.iter().copied().map(number).collect())
+        }
+        "bridge_frames" => Bool(config.bridge_frames),
         "film_grain" => Bool(config.film_grain),
+        "denoise_noise_level" => number(config.denoise_noise_level),
+        "film_grain_block_size" => choice(match config.film_grain_block_size {
+            FilmGrainBlockSize::Size16 => "16",
+            FilmGrainBlockSize::Size32 => "32",
+        }),
+        "film_grain_overlap" => Bool(config.film_grain_overlap),
+        "film_grain_update" => Bool(config.film_grain_update),
+        "decoder_model" => Bool(config.decoder_model),
+        "embedded_layers" => number(config.embedded_layers),
+        "extended_layer" => number(config.extended_layer),
+        "atlas" => Bool(config.atlas),
+        "bru" => Bool(config.bru),
         "cbr_padding" => Bool(config.cbr_padding),
         "fast_decode" => Bool(config.fast_decode),
         "multi_frame_header" => Bool(config.multi_frame_header),
@@ -610,6 +616,43 @@ fn rate_control_value(mode: RateControlMode) -> Option<OptionValue> {
     })
 }
 
+fn key_frame_metadata_value(metadata: &KeyFrameMetadata) -> OptionValue {
+    record([
+        ("icc_profile", byte_value(metadata.icc_profile.as_deref())),
+        ("itut_t35", byte_value(metadata.itut_t35.as_deref())),
+        (
+            "user_data_unregistered",
+            byte_value(metadata.user_data_unregistered.as_deref()),
+        ),
+    ])
+}
+
+fn frame_metadata_value(metadata: &FrameMetadata) -> OptionValue {
+    record([
+        ("timecode", OptionValue::Bool(metadata.timecode)),
+        (
+            "temporal_point_info",
+            OptionValue::Bool(metadata.temporal_point_info),
+        ),
+        ("scan_type", OptionValue::Bool(metadata.scan_type)),
+        (
+            "banding_hints",
+            byte_value(metadata.banding_hints.as_deref()),
+        ),
+        (
+            "decoded_frame_hash",
+            metadata
+                .decoded_frame_hash
+                .map_or(OptionValue::None, |hash| {
+                    choice(match hash {
+                        FrameHash::Frame => "frame",
+                        FrameHash::PerPlane => "per_plane",
+                    })
+                }),
+        ),
+    ])
+}
+
 fn tile_value(layout: &TileLayout) -> OptionValue {
     let list = |items: &[u32]| OptionValue::List(items.iter().copied().map(number).collect());
     match layout {
@@ -682,6 +725,27 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
         Error::InvalidInitialBuffer { .. } => "rate_control.initial_ms".into(),
         Error::LosslessWith { what } if what == "film grain" => "film_grain".into(),
         Error::LosslessWith { what } if what == "resize" => "resize_denominator".into(),
+        Error::LosslessWith { what }
+            if matches!(
+                what.as_str(),
+                "denoise_noise_level" | "resize_schedule" | "bridge_frames"
+            ) =>
+        {
+            what.clone()
+        }
+        Error::InvalidResizeSchedule { .. } | Error::ResizeScheduleWith { .. } => {
+            "resize_schedule".into()
+        }
+        Error::BridgeFramesWith { .. } => "bridge_frames".into(),
+        Error::InvalidDenoiseNoiseLevel { .. } => "denoise_noise_level".into(),
+        Error::FilmGrainOptionWithoutFilmGrain { what } => (*what).into(),
+        Error::DecoderModelWith { .. } => "decoder_model".into(),
+        Error::InvalidEmbeddedLayers { .. } | Error::EmbeddedLayersWith { .. } => {
+            "embedded_layers".into()
+        }
+        Error::InvalidExtendedLayer { .. } => "extended_layer".into(),
+        Error::AtlasWith { .. } => "atlas".into(),
+        Error::BruWith { .. } => "bru".into(),
         Error::LosslessWith { what } => format!("preset.{what}"),
         Error::PaddingWithoutCbr => "cbr_padding".into(),
         Error::InvalidContentDescription { .. } | Error::InvalidMasteringDisplay { .. } => {
@@ -801,6 +865,31 @@ mod tests {
         }
         apply(&mut config, "profile", &OptionValue::None)?;
         assert_eq!(config.profile, None);
+        Ok(())
+    }
+
+    #[test]
+    fn layer_resize_and_grain_refusals_name_the_refused_option() -> Result<(), FieldError> {
+        let cases = [
+            ("film_grain_overlap", OptionValue::Bool(true)),
+            ("film_grain_update", OptionValue::Bool(true)),
+            ("film_grain_block_size", choice("32")),
+            ("denoise_noise_level", number(51)),
+            ("resize_schedule", OptionValue::List(vec![number(17)])),
+            ("bridge_frames", OptionValue::Bool(true)),
+            ("embedded_layers", number(3)),
+            ("extended_layer", number(31)),
+            ("bru", OptionValue::Bool(true)),
+        ];
+        for (key, request) in cases {
+            let mut config = Config::new(64, 64);
+            apply(&mut config, key, &request)?;
+            assert_eq!(value(&config, key), Some(request), "{key}");
+            let field = config
+                .validate()
+                .map_err(|cause| error(&config, &cause).field);
+            assert_eq!(field.err().as_deref(), Some(key), "{key}");
+        }
         Ok(())
     }
 
