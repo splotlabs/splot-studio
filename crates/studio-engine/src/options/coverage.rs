@@ -207,14 +207,11 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "level":16,
         "tier":"high",
         "single_picture":true,
-        "resize_schedule":[8,12],
-        "bridge_frames":true,
         "denoise_noise_level":10,
         "film_grain_block_size":"32",
         "film_grain_overlap":true,
         "film_grain_update":true,
         "decoder_model":true,
-        "embedded_layers":2,
         "extended_layer":1,
         "atlas":true,
         "bru":true
@@ -226,7 +223,6 @@ fn prerequisites(key: &str) -> serde_json::Result<BTreeMap<String, OptionValue>>
     let cbr = json!({"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300});
     serde_json::from_value(match key {
         "cbr_padding" => json!({"rate_control":cbr}),
-        "bridge_frames" => json!({"resize_schedule":[8,20]}),
         "film_grain_block_size" | "film_grain_overlap" | "film_grain_update" => {
             json!({"film_grain":true})
         }
@@ -349,6 +345,9 @@ fn source_and_workflow_fields_refuse_direct_overrides() -> TestResult {
         "preset_overrides",
         "preset",
         "output",
+        "resize_schedule",
+        "bridge_frames",
+        "embedded_layers",
     ] {
         let mut edited = request.clone();
         edited.values.insert(key.to_owned(), OptionValue::None);

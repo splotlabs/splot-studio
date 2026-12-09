@@ -123,16 +123,6 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             config.key_frame_metadata = metadata(&Record::new(key, value)?)?;
         }
         "frame_metadata" => config.frame_metadata = frame_metadata(&Record::new(key, value)?)?,
-        "resize_schedule" => {
-            let OptionValue::List(denominators) = value else {
-                return Err(FieldError::new(key, "Use a list of denominators."));
-            };
-            config.resize_schedule = denominators
-                .iter()
-                .map(|denominator| integer(key, denominator))
-                .collect::<Result<_, _>>()?;
-        }
-        "bridge_frames" => config.bridge_frames = boolean(key, value)?,
         "film_grain" => config.film_grain = boolean(key, value)?,
         "denoise_noise_level" => config.denoise_noise_level = integer(key, value)?,
         "film_grain_block_size" => {
@@ -145,7 +135,6 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
         "film_grain_overlap" => config.film_grain_overlap = boolean(key, value)?,
         "film_grain_update" => config.film_grain_update = boolean(key, value)?,
         "decoder_model" => config.decoder_model = boolean(key, value)?,
-        "embedded_layers" => config.embedded_layers = integer(key, value)?,
         "extended_layer" => config.extended_layer = integer(key, value)?,
         "atlas" => config.atlas = boolean(key, value)?,
         "bru" => config.bru = boolean(key, value)?,
@@ -181,7 +170,8 @@ pub(super) fn apply(config: &mut Config, key: &str, value: &OptionValue) -> Resu
             };
         }
         "width" | "height" | "bit_depth" | "chroma" | "frame_rate" | "first_pass"
-        | "preset_overrides" | "preset" | "output" => {
+        | "preset_overrides" | "preset" | "output" | "resize_schedule" | "bridge_frames"
+        | "embedded_layers" => {
             return Err(FieldError::new(key, "This option is read-only here."));
         }
         _ => return Err(FieldError::new(key, "The encoder option is unknown.")),
@@ -725,24 +715,10 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
         Error::InvalidInitialBuffer { .. } => "rate_control.initial_ms".into(),
         Error::LosslessWith { what } if what == "film grain" => "film_grain".into(),
         Error::LosslessWith { what } if what == "resize" => "resize_denominator".into(),
-        Error::LosslessWith { what }
-            if matches!(
-                what.as_str(),
-                "denoise_noise_level" | "resize_schedule" | "bridge_frames"
-            ) =>
-        {
-            what.clone()
-        }
-        Error::InvalidResizeSchedule { .. } | Error::ResizeScheduleWith { .. } => {
-            "resize_schedule".into()
-        }
-        Error::BridgeFramesWith { .. } => "bridge_frames".into(),
+        Error::LosslessWith { what } if what == "denoise_noise_level" => what.clone(),
         Error::InvalidDenoiseNoiseLevel { .. } => "denoise_noise_level".into(),
         Error::FilmGrainOptionWithoutFilmGrain { what } => (*what).into(),
         Error::DecoderModelWith { .. } => "decoder_model".into(),
-        Error::InvalidEmbeddedLayers { .. } | Error::EmbeddedLayersWith { .. } => {
-            "embedded_layers".into()
-        }
         Error::InvalidExtendedLayer { .. } => "extended_layer".into(),
         Error::AtlasWith { .. } => "atlas".into(),
         Error::BruWith { .. } => "bru".into(),
@@ -869,15 +845,12 @@ mod tests {
     }
 
     #[test]
-    fn layer_resize_and_grain_refusals_name_the_refused_option() -> Result<(), FieldError> {
+    fn grain_layer_and_bru_refusals_name_the_refused_option() -> Result<(), FieldError> {
         let cases = [
             ("film_grain_overlap", OptionValue::Bool(true)),
             ("film_grain_update", OptionValue::Bool(true)),
             ("film_grain_block_size", choice("32")),
             ("denoise_noise_level", number(51)),
-            ("resize_schedule", OptionValue::List(vec![number(17)])),
-            ("bridge_frames", OptionValue::Bool(true)),
-            ("embedded_layers", number(3)),
             ("extended_layer", number(31)),
             ("bru", OptionValue::Bool(true)),
         ];
