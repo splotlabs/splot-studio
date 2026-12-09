@@ -693,10 +693,12 @@ pub(crate) fn error(config: &Config, error: &Error) -> FieldError {
         Error::SinglePictureWith { .. } | Error::SecondSinglePicture => "single_picture".into(),
         Error::InvalidTiles { reason, .. } => return FieldError::new("tiles", *reason),
         Error::InvalidPreset { .. } => "preset".into(),
-        Error::Preset(PresetError::UnknownField { name }) => format!("preset.{name}"),
-        Error::Preset(
-            PresetError::InvalidValue { field, .. } | PresetError::OutOfRange { field, .. },
-        ) => format!("preset.{field}"),
+        Error::Preset(preset) => match preset.as_ref() {
+            PresetError::UnknownField { name } => format!("preset.{name}"),
+            PresetError::InvalidValue { field, .. } | PresetError::OutOfRange { field, .. } => {
+                format!("preset.{field}")
+            }
+        },
         Error::BitDepthMismatch { .. } => "bit_depth".into(),
         _ => "config".into(),
     };
@@ -711,10 +713,10 @@ mod tests {
     fn tile_error_uses_codec_reason_without_copying_the_request() {
         let config = Config::new(64, 64);
         let cause = Error::InvalidTiles {
-            tiles: TileLayout::Explicit {
+            tiles: Box::new(TileLayout::Explicit {
                 widths: vec![1; 22_000],
                 heights: vec![],
-            },
+            }),
             reason: "tiles beyond the frame edge",
         };
         assert_eq!(
