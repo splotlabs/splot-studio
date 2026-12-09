@@ -108,6 +108,9 @@ pub(super) fn check_catalog(rig: &Rig) -> TestResult {
         "first_pass",
         "preset",
         "preset_overrides",
+        "resize_schedule",
+        "bridge_frames",
+        "embedded_layers",
     ]
     .into();
     for row in window.get_advanced_options().iter() {

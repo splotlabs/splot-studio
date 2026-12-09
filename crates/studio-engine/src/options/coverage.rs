@@ -206,8 +206,30 @@ fn top_level_examples() -> serde_json::Result<BTreeMap<String, OptionValue>> {
         "profile":"0",
         "level":16,
         "tier":"high",
-        "single_picture":true
+        "single_picture":true,
+        "denoise_noise_level":10,
+        "film_grain_block_size":"32",
+        "film_grain_overlap":true,
+        "film_grain_update":true,
+        "decoder_model":true,
+        "extended_layer":1,
+        "atlas":true,
+        "bru":true
     }))
+}
+
+/// The other values that each example needs to pass the codec's validation.
+fn prerequisites(key: &str) -> serde_json::Result<BTreeMap<String, OptionValue>> {
+    let cbr = json!({"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300});
+    serde_json::from_value(match key {
+        "cbr_padding" => json!({"rate_control":cbr}),
+        "film_grain_block_size" | "film_grain_overlap" | "film_grain_update" => {
+            json!({"film_grain":true})
+        }
+        "decoder_model" => json!({"rate_control":cbr,"level":0,"content":{"timing_info":true}}),
+        "bru" => json!({"preset.mini_gop_size":1}),
+        _ => json!({}),
+    })
 }
 
 #[test]
@@ -216,14 +238,7 @@ fn every_editable_top_level_field_survives_the_job_policy_path() -> TestResult {
     let source = fixture(&dir)?;
     for (key, expected) in top_level_examples()?.into_iter().chain(variant_examples()?) {
         let mut request = request()?;
-        if key == "cbr_padding" {
-            request.values.insert(
-                "rate_control".into(),
-                serde_json::from_value(
-                    json!({"mode":"cbr","bitrate_kbps":40,"buffer_ms":600,"initial_ms":300}),
-                )?,
-            );
-        }
+        request.values.extend(prerequisites(&key)?);
         request.values.insert(key.clone(), expected.clone());
         let rows = policy(&source, &request)?;
         let row = &rows[&key];
@@ -330,6 +345,9 @@ fn source_and_workflow_fields_refuse_direct_overrides() -> TestResult {
         "preset_overrides",
         "preset",
         "output",
+        "resize_schedule",
+        "bridge_frames",
+        "embedded_layers",
     ] {
         let mut edited = request.clone();
         edited.values.insert(key.to_owned(), OptionValue::None);
