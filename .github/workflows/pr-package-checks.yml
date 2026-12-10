@@ -9,6 +9,8 @@ on:
       - "**/Cargo.toml"
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
+      - "native/vmaf/**"
+      - "xtask/**"
       - ".github/workflows/pr-package-checks.yml"
 
 permissions:
@@ -39,6 +41,14 @@ jobs:
           key: ffmpeg-linux-x86_64-ubuntu-24.04-${{ hashFiles('native/ffmpeg/versions.env', 'native/ffmpeg/build.sh') }}
       - if: steps.ffmpeg.outputs.cache-hit != 'true'
         run: native/ffmpeg/build.sh linux-x86_64
+      - name: Cache the VMAF build
+        id: vmaf
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: native/vmaf/out/linux-x86_64
+          key: vmaf-linux-x86_64-ubuntu-24.04-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh') }}
+      - if: steps.vmaf.outputs.cache-hit != 'true'
+        run: native/vmaf/build.sh linux-x86_64
       - name: Cache Cargo
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
