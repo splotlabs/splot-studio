@@ -1,0 +1,1060 @@
+{
+  "vector": "c04-vmaf-reference",
+  "recipe_version": 1,
+  "provenance": {
+    "source": "Generated synthetic 4:2:0 planar samples. No third-party media or decoder output is used.",
+    "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
+    "generator": "generate.py, Python 3 standard library",
+    "generator_sha256": "e6355ea2a248c4542d9253014ec17c26e6e14f05c6fff3a87724abef4168e278",
+    "oracle": {
+      "repository": "https://github.com/Netflix/vmaf",
+      "tag": "v3.2.1",
+      "archive_url": "https://github.com/Netflix/vmaf/archive/refs/tags/v3.2.1.tar.gz",
+      "archive_sha256": "5df7386911bc15fd1ca783132528748d219768ae4fc5f8e0b61184f041648092",
+      "reported_version": "3.2.0",
+      "license": "BSD-2-Clause-Patent",
+      "embedded_third_party_licenses": [
+        "libsvm (src/svm.cpp): BSD-3-Clause",
+        "iqa (src/feature/iqa/): BSD-3-Clause",
+        "xiph psnr_hvs (src/feature/third_party/xiph/psnr_hvs.c): BSD-2-Clause",
+        "pdjson (src/pdjson.c): Unlicense / Public Domain"
+      ],
+      "build_options": [
+        "--buildtype=release",
+        "--default-library=static",
+        "-Dbuilt_in_models=false",
+        "-Denable_float=false",
+        "-Denable_cuda=false",
+        "-Denable_tests=false",
+        "-Denable_docs=false",
+        "-Denable_tools=true",
+        "-Denable_asm=true"
+      ],
+      "host": "Darwin arm64"
+    },
+    "parameters": {
+      "width": 64,
+      "height": 48,
+      "frames": 4,
+      "fps": "24/1",
+      "chroma": "yuv420",
+      "seed": null
+    },
+    "sample_rule": "Reference pans by (dx=output, dy=output//2) over 16x16 textured blocks plus a vertical bar at sx in [24, 32). Chroma is U=V=128 (8-bit) or 512 (10-bit). Ten-bit reference samples equal eight-bit samples multiplied by 4. blurred-edge applies a 5x5 integer box filter. ringing adds damped overshoot at horizontal edges with |delta| > 50 (8-bit) or 200 (10-bit). one-bad-frame replaces frame 2 luma with flat mid-grey."
+  },
+  "measurement_policy": {
+    "preprocessing": "None. Use the native visible luma plane with no crop, scale, depth conversion, colour conversion or tone mapping.",
+    "supported_bit_depths": [
+      8,
+      10
+    ],
+    "supported_chroma": [
+      "monochrome",
+      "yuv420",
+      "yuv422",
+      "yuv444"
+    ],
+    "minimum_luma_size": [
+      34,
+      34
+    ],
+    "hdr_policy": "Refuse H.273 transfer 16 (PQ), 18 (HLG), 8 (linear), 9 and 10 (log) and 17 (SMPTE 428). SDR models never claim HDR validity.",
+    "grain_policy": "Match C03: film grain must be applied on both outputs or signaled on neither.",
+    "pooling_methods": [
+      "mean",
+      "harmonic_mean",
+      "min",
+      "max"
+    ],
+    "subsample": 1,
+    "gpu_enabled": false,
+    "model_asset_policy": "Local SHA-256-verified JSON model files only. Never download models or load unpinned paths."
+  },
+  "tolerances": {
+    "same_cpumask_abs_max": 1e-06,
+    "cross_isa_simd_8bit_abs_max": 0.15,
+    "cross_isa_simd_10bit_abs_max": 1e-06,
+    "observed_max_thread_delta": 0.0,
+    "observed_max_simd_delta_8bit": 0.081186,
+    "observed_max_simd_delta_10bit": 0.0,
+    "rationale": "libvmaf v3.2.1 is exact across thread counts (1 vs 4: 0.000000). ARM64 NEON 8-bit integer_adm2 differs from scalar C (cpumask=1) by up to 0.081186 on 8-bit blurred-edge. 10-bit NEON matches scalar C exactly (0.000000). Pin exact scalar outputs (<= 1e-6) for cpumask=1 and allow <= 0.15 on 8-bit when hardware SIMD (cpumask=0) is active."
+  },
+  "pinned_models": {
+    "vmaf_v0.6.1": {
+      "file": "vmaf_v0.6.1.json",
+      "sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "bytes": 19101,
+      "viewing_condition": "1080p HDTV at 3H",
+      "score_range": [
+        0.0,
+        100.0
+      ],
+      "enhancement_gain": "enabled",
+      "flags": "VMAF_MODEL_FLAGS_DEFAULT (transform disabled, clip [0, 100])",
+      "features": [
+        "VMAF_integer_feature_adm2_score",
+        "VMAF_integer_feature_motion2_score",
+        "VMAF_integer_feature_vif_scale0_score",
+        "VMAF_integer_feature_vif_scale1_score",
+        "VMAF_integer_feature_vif_scale2_score",
+        "VMAF_integer_feature_vif_scale3_score"
+      ],
+      "evaluates_planes": [
+        "y"
+      ],
+      "sdr_only": true
+    },
+    "vmaf_v0.6.1neg": {
+      "file": "vmaf_v0.6.1neg.json",
+      "sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "bytes": 19519,
+      "viewing_condition": "1080p HDTV at 3H (No Enhancement Gain)",
+      "score_range": [
+        0.0,
+        100.0
+      ],
+      "enhancement_gain": "disabled (adm_enhn_gain_limit=1.0, vif_enhn_gain_limit=1.0)",
+      "flags": "VMAF_MODEL_FLAGS_DEFAULT (transform disabled, clip [0, 100])",
+      "features": [
+        "VMAF_integer_feature_adm2_score",
+        "VMAF_integer_feature_motion2_score",
+        "VMAF_integer_feature_vif_scale0_score",
+        "VMAF_integer_feature_vif_scale1_score",
+        "VMAF_integer_feature_vif_scale2_score",
+        "VMAF_integer_feature_vif_scale3_score"
+      ],
+      "evaluates_planes": [
+        "y"
+      ],
+      "sdr_only": true
+    },
+    "vmaf_4k_v0.6.1": {
+      "file": "vmaf_4k_v0.6.1.json",
+      "sha256": "73b187001309703c89d57cf58baab01660bd11e4ea6fac62bc064c5f5da6dac8",
+      "bytes": 22910,
+      "viewing_condition": "2160p 4KTV at 1.5H",
+      "score_range": [
+        0.0,
+        100.0
+      ],
+      "enhancement_gain": "enabled",
+      "flags": "VMAF_MODEL_FLAGS_DEFAULT (clip [0, 100])",
+      "features": [
+        "VMAF_integer_feature_adm2_score",
+        "VMAF_integer_feature_motion2_score",
+        "VMAF_integer_feature_vif_scale0_score",
+        "VMAF_integer_feature_vif_scale1_score",
+        "VMAF_integer_feature_vif_scale2_score",
+        "VMAF_integer_feature_vif_scale3_score"
+      ],
+      "evaluates_planes": [
+        "y"
+      ],
+      "sdr_only": true
+    },
+    "vmaf_4k_v0.6.1neg": {
+      "file": "vmaf_4k_v0.6.1neg.json",
+      "sha256": "f92048bf94401a5b915f551eb248709275c61df5f20d062a3ae010dcf4d4e8fc",
+      "bytes": 23328,
+      "viewing_condition": "2160p 4KTV at 1.5H (No Enhancement Gain)",
+      "score_range": [
+        0.0,
+        100.0
+      ],
+      "enhancement_gain": "disabled (adm_enhn_gain_limit=1.0, vif_enhn_gain_limit=1.0)",
+      "flags": "VMAF_MODEL_FLAGS_DEFAULT (clip [0, 100])",
+      "features": [
+        "VMAF_integer_feature_adm2_score",
+        "VMAF_integer_feature_motion2_score",
+        "VMAF_integer_feature_vif_scale0_score",
+        "VMAF_integer_feature_vif_scale1_score",
+        "VMAF_integer_feature_vif_scale2_score",
+        "VMAF_integer_feature_vif_scale3_score"
+      ],
+      "evaluates_planes": [
+        "y"
+      ],
+      "sdr_only": true
+    }
+  },
+  "reference_cases": [
+    {
+      "id": "identity-8bit-vmaf_v0.6.1",
+      "case": "identity",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-8bit.yuv",
+      "distorted": "ref-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.428443,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.428443,
+          "max": 100.0,
+          "mean": 99.357111,
+          "harmonic_mean": 99.344595
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.428442,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.428442,
+          "max": 100.0,
+          "mean": 99.357111,
+          "harmonic_mean": 99.344595
+        },
+        "max_abs_delta_vs_scalar": 1e-06
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "identity-8bit-vmaf_v0.6.1neg",
+      "case": "identity",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-8bit.yuv",
+      "distorted": "ref-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.42579,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.42579,
+          "max": 100.0,
+          "mean": 99.356447,
+          "harmonic_mean": 99.343906
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.425904,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.425904,
+          "max": 100.0,
+          "mean": 99.356476,
+          "harmonic_mean": 99.343936
+        },
+        "max_abs_delta_vs_scalar": 0.000114
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "blurred-edge-8bit-vmaf_v0.6.1",
+      "case": "blurred-edge",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-8bit.yuv",
+      "distorted": "blurred-edge-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          51.31715,
+          56.889911,
+          53.103129,
+          49.85735
+        ],
+        "pooled": {
+          "min": 49.85735,
+          "max": 56.889911,
+          "mean": 52.791885,
+          "harmonic_mean": 52.666481
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          51.376062,
+          56.969743,
+          53.154911,
+          49.930112
+        ],
+        "pooled": {
+          "min": 49.930112,
+          "max": 56.969743,
+          "mean": 52.857707,
+          "harmonic_mean": 52.732122
+        },
+        "max_abs_delta_vs_scalar": 0.079832
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "blurred-edge-8bit-vmaf_v0.6.1neg",
+      "case": "blurred-edge",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-8bit.yuv",
+      "distorted": "blurred-edge-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          51.130704,
+          56.463381,
+          52.532283,
+          48.678984
+        ],
+        "pooled": {
+          "min": 48.678984,
+          "max": 56.463381,
+          "mean": 52.201338,
+          "harmonic_mean": 52.054273
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          51.189972,
+          56.544567,
+          52.580428,
+          48.756699
+        ],
+        "pooled": {
+          "min": 48.756699,
+          "max": 56.544567,
+          "mean": 52.267917,
+          "harmonic_mean": 52.120898
+        },
+        "max_abs_delta_vs_scalar": 0.081186
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "ringing-8bit-vmaf_v0.6.1",
+      "case": "ringing",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-8bit.yuv",
+      "distorted": "ringing-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          98.079657,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 98.079657,
+          "max": 100.0,
+          "mean": 99.519914,
+          "harmonic_mean": 99.512969
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          98.079243,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 98.079243,
+          "max": 100.0,
+          "mean": 99.519811,
+          "harmonic_mean": 99.512863
+        },
+        "max_abs_delta_vs_scalar": 0.000414
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "ringing-8bit-vmaf_v0.6.1neg",
+      "case": "ringing",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-8bit.yuv",
+      "distorted": "ringing-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          94.340217,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 94.340217,
+          "max": 100.0,
+          "mean": 98.585054,
+          "harmonic_mean": 98.522978
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          94.349981,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 94.349981,
+          "max": 100.0,
+          "mean": 98.587495,
+          "harmonic_mean": 98.525638
+        },
+        "max_abs_delta_vs_scalar": 0.009764
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "one-bad-frame-8bit-vmaf_v0.6.1",
+      "case": "one-bad-frame",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-8bit.yuv",
+      "distorted": "one-bad-frame-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.428443,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.981813,
+          "harmonic_mean": 23.492372
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.428442,
+          100.0,
+          6.498844,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498844,
+          "max": 100.0,
+          "mean": 75.981822,
+          "harmonic_mean": 23.492465
+        },
+        "max_abs_delta_vs_scalar": 3.5e-05
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "one-bad-frame-8bit-vmaf_v0.6.1neg",
+      "case": "one-bad-frame",
+      "bit_depth": 8,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-8bit.yuv",
+      "distorted": "one-bad-frame-8bit.yuv",
+      "layout": "layout-8bit.json",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.42579,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.98115,
+          "harmonic_mean": 23.492331
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.425904,
+          100.0,
+          6.498844,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498844,
+          "max": 100.0,
+          "mean": 75.981187,
+          "harmonic_mean": 23.492426
+        },
+        "max_abs_delta_vs_scalar": 0.000114
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "identity-10bit-vmaf_v0.6.1",
+      "case": "identity",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "ref-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.428443,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.428443,
+          "max": 100.0,
+          "mean": 99.357111,
+          "harmonic_mean": 99.344595
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.428443,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.428443,
+          "max": 100.0,
+          "mean": 99.357111,
+          "harmonic_mean": 99.344595
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "identity-10bit-vmaf_v0.6.1neg",
+      "case": "identity",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "ref-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.42579,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.42579,
+          "max": 100.0,
+          "mean": 99.356447,
+          "harmonic_mean": 99.343906
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.42579,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 97.42579,
+          "max": 100.0,
+          "mean": 99.356447,
+          "harmonic_mean": 99.343906
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "blurred-edge-10bit-vmaf_v0.6.1",
+      "case": "blurred-edge",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "blurred-edge-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          51.335124,
+          56.909276,
+          53.118612,
+          49.867564
+        ],
+        "pooled": {
+          "min": 49.867564,
+          "max": 56.909276,
+          "mean": 52.807644,
+          "harmonic_mean": 52.682022
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          51.335124,
+          56.909276,
+          53.118612,
+          49.867564
+        ],
+        "pooled": {
+          "min": 49.867564,
+          "max": 56.909276,
+          "mean": 52.807644,
+          "harmonic_mean": 52.682022
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "blurred-edge-10bit-vmaf_v0.6.1neg",
+      "case": "blurred-edge",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "blurred-edge-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          51.147117,
+          56.464289,
+          52.550462,
+          48.676616
+        ],
+        "pooled": {
+          "min": 48.676616,
+          "max": 56.464289,
+          "mean": 52.209621,
+          "harmonic_mean": 52.062504
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          51.147117,
+          56.464289,
+          52.550462,
+          48.676616
+        ],
+        "pooled": {
+          "min": 48.676616,
+          "max": 56.464289,
+          "mean": 52.209621,
+          "harmonic_mean": 52.062504
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "ringing-10bit-vmaf_v0.6.1",
+      "case": "ringing",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "ringing-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          98.148972,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 98.148972,
+          "max": 100.0,
+          "mean": 99.537243,
+          "harmonic_mean": 99.530794
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          98.148972,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 98.148972,
+          "max": 100.0,
+          "mean": 99.537243,
+          "harmonic_mean": 99.530794
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "ringing-10bit-vmaf_v0.6.1neg",
+      "case": "ringing",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "ringing-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          94.381728,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 94.381728,
+          "max": 100.0,
+          "mean": 98.595432,
+          "harmonic_mean": 98.534282
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          94.381728,
+          100.0,
+          100.0,
+          100.0
+        ],
+        "pooled": {
+          "min": 94.381728,
+          "max": 100.0,
+          "mean": 98.595432,
+          "harmonic_mean": 98.534282
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "one-bad-frame-10bit-vmaf_v0.6.1",
+      "case": "one-bad-frame",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1",
+      "model_sha256": "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "one-bad-frame-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.428443,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.981813,
+          "harmonic_mean": 23.492372
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.428443,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.981813,
+          "harmonic_mean": 23.492372
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    },
+    {
+      "id": "one-bad-frame-10bit-vmaf_v0.6.1neg",
+      "case": "one-bad-frame",
+      "bit_depth": 10,
+      "model": "vmaf_v0.6.1neg",
+      "model_sha256": "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+      "reference": "ref-10bit-le.yuv",
+      "distorted": "one-bad-frame-10bit-le.yuv",
+      "layout": "layout-10bit.json",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "scalar_reference": {
+        "cpumask": 1,
+        "per_frame": [
+          97.42579,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.98115,
+          "harmonic_mean": 23.492331
+        }
+      },
+      "host_simd_observation": {
+        "cpumask": 0,
+        "per_frame": [
+          97.42579,
+          100.0,
+          6.498809,
+          100.0
+        ],
+        "pooled": {
+          "min": 6.498809,
+          "max": 100.0,
+          "mean": 75.98115,
+          "harmonic_mean": 23.492331
+        },
+        "max_abs_delta_vs_scalar": 0.0
+      },
+      "max_abs_delta_threads_1_vs_4": 0.0
+    }
+  ],
+  "distinct_model_check": {
+    "id": "blurred-edge-8bit-vmaf_4k_v0.6.1",
+    "model": "vmaf_4k_v0.6.1",
+    "model_sha256": "73b187001309703c89d57cf58baab01660bd11e4ea6fac62bc064c5f5da6dac8",
+    "scalar_reference": {
+      "cpumask": 1,
+      "per_frame": [
+        66.86446,
+        72.107397,
+        69.579637,
+        66.710575
+      ],
+      "pooled": {
+        "min": 66.710575,
+        "max": 72.107397,
+        "mean": 68.815517,
+        "harmonic_mean": 68.746079
+      }
+    },
+    "purpose": "Confirms that 4K and 1080p models yield distinct scores and must never be compared as one metric."
+  },
+  "failure_cases": [
+    {
+      "id": "missing-model",
+      "category": "model_missing",
+      "model_file": "missing-model.json",
+      "expected": "Refuse before pixel processing. Leave MSE, PSNR, SSIM and MS-SSIM usable.",
+      "oracle_probe": {
+        "exit_code": 255,
+        "stderr_first_line": "libvmaf ERROR could not read model from path: \"missing-model.json\"",
+        "output_created": false
+      }
+    },
+    {
+      "id": "corrupt-model",
+      "category": "model_corrupt",
+      "model_file": "corrupt-model.json",
+      "expected": "Refuse on SHA-256 check before calling libvmaf. libvmaf also rejects the truncated JSON.",
+      "oracle_probe": {
+        "exit_code": 255,
+        "stderr_first_line": "libvmaf ERROR could not read model from path: \"corrupt-model.json\"",
+        "output_created": false
+      }
+    },
+    {
+      "id": "wrong-model",
+      "category": "model_identity_mismatch",
+      "model_file": "wrong-model.json",
+      "expected": "Refuse any file whose SHA-256 does not match the selected pinned model (including substituting vmaf_v0.6.1neg.json for vmaf_v0.6.1.json).",
+      "oracle_probe": {
+        "exit_code": 255,
+        "stderr_first_line": "libvmaf ERROR could not read model from path: \"wrong-model.json\"",
+        "output_created": false
+      }
+    },
+    {
+      "id": "wrong-bit-depth",
+      "category": "incompatible_domain",
+      "a": {
+        "file": "ref-8bit.yuv",
+        "layout": "layout-8bit.json"
+      },
+      "b": {
+        "file": "ref-10bit-le.yuv",
+        "layout": "layout-10bit.json"
+      },
+      "expected": "Refuse mismatched 8-bit and 10-bit sample domains. Never convert bit depth silently."
+    },
+    {
+      "id": "geometry-mismatch",
+      "category": "incompatible_domain",
+      "a": {
+        "width": 64,
+        "height": 48
+      },
+      "b": {
+        "width": 62,
+        "height": 48
+      },
+      "expected": "Refuse mismatched display geometry. Never crop or scale silently."
+    },
+    {
+      "id": "too-small-geometry",
+      "category": "unsupported_geometry",
+      "tested_sizes": [
+        {
+          "width": 16,
+          "height": 16,
+          "oracle_result": "SIGBUS crash (exit -10) in libvmaf integer_vif"
+        },
+        {
+          "width": 26,
+          "height": 26,
+          "oracle_result": "Unstable identity score 19.741606"
+        },
+        {
+          "width": 34,
+          "height": 34,
+          "oracle_result": "Stable identity score 97.428043"
+        }
+      ],
+      "expected": "Refuse any picture with visible width < 34 or height < 34 before calling libvmaf."
+    },
+    {
+      "id": "hdr-pq-domain",
+      "category": "unsupported_hdr",
+      "layout": "layout-hdr-pq-10bit.json",
+      "transfer": 16,
+      "expected": "Refuse HDR10/PQ (H.273 transfer 16) for SDR VMAF models. Never tone-map silently."
+    },
+    {
+      "id": "hdr-hlg-domain",
+      "category": "unsupported_hdr",
+      "layout": "layout-hdr-hlg-10bit.json",
+      "transfer": 18,
+      "expected": "Refuse HLG (H.273 transfer 18) for SDR VMAF models. Never tone-map silently."
+    }
+  ],
+  "files": [
+    {
+      "file": "ref-8bit.yuv",
+      "bytes": 18432,
+      "sha256": "ad56ebb5f1ff41b163109fc76ce2f9c9ed2ad1421e1bdb408de169eac5f73f7c"
+    },
+    {
+      "file": "blurred-edge-8bit.yuv",
+      "bytes": 18432,
+      "sha256": "06f04e57023b4c9afc2b7153bddaa23823307c355eeb3939915dd4bdbf71250a"
+    },
+    {
+      "file": "ringing-8bit.yuv",
+      "bytes": 18432,
+      "sha256": "882b1b9caba04b10a37ba4f6ad994dcf890918b27c677b5808584fa29e78c0e4"
+    },
+    {
+      "file": "one-bad-frame-8bit.yuv",
+      "bytes": 18432,
+      "sha256": "711debb922e0cb3bc2a0cbf114dbb1582fe1bb50333cf4839714a03456564bcb"
+    },
+    {
+      "file": "ref-10bit-le.yuv",
+      "bytes": 36864,
+      "sha256": "c6a28fd5eaadd2858a2edda693f1979a1a2650f88c8a6fb7c8bad45f22c5248f"
+    },
+    {
+      "file": "blurred-edge-10bit-le.yuv",
+      "bytes": 36864,
+      "sha256": "aac01ec214ddbbc3d3b46c2a0f03aa36355b5a28d2d63c80ac0a65b890965aac"
+    },
+    {
+      "file": "ringing-10bit-le.yuv",
+      "bytes": 36864,
+      "sha256": "da14fbab6a4fc0a195e6b8af66bcd801518a5a112f065c3f43f1a8a763474cb2"
+    },
+    {
+      "file": "one-bad-frame-10bit-le.yuv",
+      "bytes": 36864,
+      "sha256": "5fefea2d4119ce90853ca7a6951a1e2fecb27b09d41a782f488fe47343200f0b"
+    },
+    {
+      "file": "layout-8bit.json",
+      "bytes": 648,
+      "sha256": "a403f10fdbc6695725294d5c111d36537ffffb1ced1402cbefe199c2cb951083"
+    },
+    {
+      "file": "layout-10bit.json",
+      "bytes": 653,
+      "sha256": "d8e22b988c3bf006abb3b1181962806acb97da08716d3c8c430e2b4dfdde68a4"
+    },
+    {
+      "file": "layout-hdr-pq-10bit.json",
+      "bytes": 654,
+      "sha256": "f149f00458cf1417e67feccf72bca0c14e65fff9facb593bb9ea98e1c8a5bdfd"
+    },
+    {
+      "file": "layout-hdr-hlg-10bit.json",
+      "bytes": 654,
+      "sha256": "06d3dc6de675f69e562cf60853e0c74249b84e923826eca21d83a063a94485c5"
+    },
+    {
+      "file": "corrupt-model.json",
+      "bytes": 26,
+      "sha256": "90d6dea84ae4a6fd1ce5b85f96d76efcf53c723d8ae23e43daa538f490ebfedd"
+    },
+    {
+      "file": "wrong-model.json",
+      "bytes": 83,
+      "sha256": "c368871c2ebe97ddb08a58aff3091863b8faa4181c6281b268112e0133ba93b8"
+    }
+  ]
+}
