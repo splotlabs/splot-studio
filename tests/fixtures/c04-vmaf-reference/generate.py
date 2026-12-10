@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import platform
 import struct
 import subprocess
@@ -25,6 +26,13 @@ ROOT = Path(__file__).resolve().parent
 WIDTH = 64
 HEIGHT = 48
 FRAMES = 4
+
+# Disable every SIMD instruction-set bit defined in libvmaf v3.2.1 (bits 0..5:
+# SSE2/NEON, SSE3/SSSE3, SSE4.1, AVX2, AVX512, AVX512ICL).
+SCALAR_CPUMASK = 63
+SAME_CPUMASK_TOLERANCE = 1e-6
+SIMD_8BIT_TOLERANCE = 0.15
+SIMD_10BIT_TOLERANCE = 1e-6
 
 UPSTREAM_RELEASE = {
     "repository": "https://github.com/Netflix/vmaf",
@@ -238,15 +246,14 @@ def layout_descriptor(
     }
 
 
-def write_file(name: str, data: bytes) -> dict[str, object]:
-    path = ROOT / name
-    path.write_bytes(data)
+def stage_file(stage_dir: Path, name: str, data: bytes) -> dict[str, object]:
+    (stage_dir / name).write_bytes(data)
     return {"file": name, "bytes": len(data), "sha256": sha256(data)}
 
 
-def write_json_file(name: str, payload: object) -> dict[str, object]:
+def stage_json_file(stage_dir: Path, name: str, payload: object) -> dict[str, object]:
     text = json.dumps(payload, indent=2) + "\n"
-    return write_file(name, text.encode("utf-8"))
+    return stage_file(stage_dir, name, text.encode("utf-8"))
 
 
 def run_vmaf(
@@ -307,7 +314,7 @@ def run_vmaf(
 
 
 def run_expected_failure(
-    vmaf_bin: Path, ref_name: str, model_name: str
+    vmaf_bin: Path, work_dir: Path, ref_name: str, model_name: str
 ) -> dict[str, object]:
     with tempfile.TemporaryDirectory() as tmp:
         out_path = Path(tmp) / "out.json"
@@ -333,42 +340,59 @@ def run_expected_failure(
             "--threads",
             "1",
             "--cpumask",
-            "1",
+            str(SCALAR_CPUMASK),
             "--quiet",
         ]
-        proc = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, check=False)
+        proc = subprocess.run(
+            cmd, cwd=work_dir, capture_output=True, text=True, check=False
+        )
         if proc.returncode == 0:
             raise RuntimeError(f"Expected failure for model {model_name}, got exit 0")
+        if out_path.exists():
+            raise RuntimeError(
+                f"Expected no output file for failed model {model_name}, found {out_path}"
+            )
         first_line = (
             proc.stderr.strip().splitlines()[0] if proc.stderr.strip() else ""
         )
+        if "could not read model" not in first_line:
+            raise RuntimeError(
+                f"Unexpected diagnostic for failed model {model_name}: {first_line!r}"
+            )
         return {
             "exit_code": proc.returncode,
             "stderr_first_line": first_line,
-            "output_created": out_path.exists(),
+            "output_created": False,
         }
 
 
-def verify_pinned_models(models_dir: Path) -> dict[str, Path]:
+def snapshot_pinned_models(models_dir: Path, snapshot_dir: Path) -> dict[str, Path]:
+    """Hash each pinned model and write a private verified copy to prevent TOCTOU swaps."""
     paths: dict[str, Path] = {}
     for model_id, info in PINNED_MODELS.items():
-        path = models_dir / str(info["file"])
-        if not path.is_file():
-            raise FileNotFoundError(f"Missing pinned model file: {path}")
-        raw = path.read_bytes()
+        source_path = models_dir / str(info["file"])
+        if not source_path.is_file():
+            raise FileNotFoundError(f"Missing pinned model file: {source_path}")
+        raw = source_path.read_bytes()
         digest = sha256(raw)
         if digest != info["sha256"]:
             raise ValueError(
                 f"Model {model_id} SHA-256 is {digest}, expected {info['sha256']}"
             )
-        paths[model_id] = path
+        copy_path = snapshot_dir / str(info["file"])
+        copy_path.write_bytes(raw)
+        paths[model_id] = copy_path
     return paths
 
 
 def generate(vmaf_bin: Path, models_dir: Path) -> None:
-    model_paths = verify_pinned_models(models_dir)
+    resolved_vmaf = vmaf_bin.resolve()
+    if not resolved_vmaf.is_file():
+        raise FileNotFoundError(f"Missing vmaf executable: {resolved_vmaf}")
+    resolved_models_dir = models_dir.resolve()
+
     version_proc = subprocess.run(
-        [str(vmaf_bin), "--version"], capture_output=True, text=True, check=True
+        [str(resolved_vmaf), "--version"], capture_output=True, text=True, check=True
     )
     vmaf_reported_version = (version_proc.stdout or version_proc.stderr).strip()
     if vmaf_reported_version != UPSTREAM_RELEASE["reported_version"]:
@@ -377,97 +401,143 @@ def generate(vmaf_bin: Path, models_dir: Path) -> None:
             f"got {vmaf_reported_version!r}"
         )
 
-    files: list[dict[str, object]] = []
-    stream_names: dict[tuple[int, str], str] = {}
+    with tempfile.TemporaryDirectory(dir=ROOT) as staging_tmp:
+        stage = Path(staging_tmp)
+        model_snapshot = stage / "_models"
+        model_snapshot.mkdir()
+        model_paths = snapshot_pinned_models(resolved_models_dir, model_snapshot)
 
-    for depth in (8, 10):
-        suffix = "8bit" if depth == 8 else "10bit-le"
-        ref = [reference_luma(output, depth) for output in range(FRAMES)]
-        blur = [box_blur_5x5(plane) for plane in ref]
-        ring = [edge_ringing(plane, depth) for plane in ref]
-        bad_frame = [ref[0], ref[1], [1 << (depth - 1)] * (WIDTH * HEIGHT), ref[3]]
+        files: list[dict[str, object]] = []
+        stream_names: dict[tuple[int, str], str] = {}
 
-        variants = [
-            ("ref", ref),
-            ("blurred-edge", blur),
-            ("ringing", ring),
-            ("one-bad-frame", bad_frame),
-        ]
-        for variant, frames in variants:
-            name = f"{variant}-{suffix}.yuv"
-            files.append(write_file(name, pack_stream(frames, depth)))
-            stream_names[(depth, variant)] = name
+        for depth in (8, 10):
+            suffix = "8bit" if depth == 8 else "10bit-le"
+            ref = [reference_luma(output, depth) for output in range(FRAMES)]
+            blur = [box_blur_5x5(plane) for plane in ref]
+            ring = [edge_ringing(plane, depth) for plane in ref]
+            bad_frame = [ref[0], ref[1], [1 << (depth - 1)] * (WIDTH * HEIGHT), ref[3]]
 
-    files.append(write_json_file("layout-8bit.json", layout_descriptor(8)))
-    files.append(write_json_file("layout-10bit.json", layout_descriptor(10)))
-    files.append(
-        write_json_file(
-            "layout-hdr-pq-10bit.json",
-            layout_descriptor(10, primaries=9, transfer=16, matrix=9),
+            variants = [
+                ("ref", ref),
+                ("blurred-edge", blur),
+                ("ringing", ring),
+                ("one-bad-frame", bad_frame),
+            ]
+            for variant, frames in variants:
+                name = f"{variant}-{suffix}.yuv"
+                files.append(stage_file(stage, name, pack_stream(frames, depth)))
+                stream_names[(depth, variant)] = name
+
+        files.append(stage_json_file(stage, "layout-8bit.json", layout_descriptor(8)))
+        files.append(stage_json_file(stage, "layout-10bit.json", layout_descriptor(10)))
+        files.append(
+            stage_json_file(
+                stage,
+                "layout-hdr-pq-10bit.json",
+                layout_descriptor(10, primaries=9, transfer=16, matrix=9),
+            )
         )
-    )
-    files.append(
-        write_json_file(
-            "layout-hdr-hlg-10bit.json",
-            layout_descriptor(10, primaries=9, transfer=18, matrix=9),
+        files.append(
+            stage_json_file(
+                stage,
+                "layout-hdr-hlg-10bit.json",
+                layout_descriptor(10, primaries=9, transfer=18, matrix=9),
+            )
         )
-    )
-    files.append(write_file("corrupt-model.json", b'{"model_dict": [truncated\n'))
-    files.append(
-        write_json_file(
-            "wrong-model.json",
-            {"not_a_vmaf_model": True, "purpose": "c04-vmaf-reference negative fixture"},
+        files.append(stage_file(stage, "corrupt-model.json", b'{"model_dict": [truncated\n'))
+        files.append(
+            stage_json_file(
+                stage,
+                "wrong-model.json",
+                {"not_a_vmaf_model": True, "purpose": "c04-vmaf-reference negative fixture"},
+            )
         )
-    )
 
-    reference_cases: list[dict[str, object]] = []
-    max_thread_delta = 0.0
-    max_simd_delta = {8: 0.0, 10: 0.0}
+        reference_cases: list[dict[str, object]] = []
+        by_id: dict[str, dict[str, object]] = {}
+        max_thread_delta = 0.0
+        max_simd_delta = {8: 0.0, 10: 0.0}
 
-    for depth in (8, 10):
-        ref_file = stream_names[(depth, "ref")]
-        ref_path = ROOT / ref_file
-        layout_file = f"layout-{depth}bit.json"
-        for case_kind, dist_variant in (
-            ("identity", "ref"),
-            ("blurred-edge", "blurred-edge"),
-            ("ringing", "ringing"),
-            ("one-bad-frame", "one-bad-frame"),
-        ):
-            dist_file = stream_names[(depth, dist_variant)]
-            dist_path = ROOT / dist_file
-            for model_id in PRIMARY_MODELS:
-                model_path = model_paths[model_id]
-                scalar_t1 = run_vmaf(
-                    vmaf_bin, ref_path, dist_path, depth, model_path, threads=1, cpumask=1
-                )
-                scalar_t4 = run_vmaf(
-                    vmaf_bin, ref_path, dist_path, depth, model_path, threads=4, cpumask=1
-                )
-                simd_t1 = run_vmaf(
-                    vmaf_bin, ref_path, dist_path, depth, model_path, threads=1, cpumask=0
-                )
-                simd_t4 = run_vmaf(
-                    vmaf_bin, ref_path, dist_path, depth, model_path, threads=4, cpumask=0
-                )
-                dt_scalar = max(
-                    abs(a - b)
-                    for a, b in zip(scalar_t1["per_frame"], scalar_t4["per_frame"])
-                )
-                dt_simd = max(
-                    abs(a - b)
-                    for a, b in zip(simd_t1["per_frame"], simd_t4["per_frame"])
-                )
-                d_simd = max(
-                    abs(a - b)
-                    for a, b in zip(scalar_t1["per_frame"], simd_t1["per_frame"])
-                )
-                max_thread_delta = max(max_thread_delta, dt_scalar, dt_simd)
-                max_simd_delta[depth] = max(max_simd_delta[depth], d_simd)
+        for depth in (8, 10):
+            ref_file = stream_names[(depth, "ref")]
+            ref_path = stage / ref_file
+            layout_file = f"layout-{depth}bit.json"
+            for case_kind, dist_variant in (
+                ("identity", "ref"),
+                ("blurred-edge", "blurred-edge"),
+                ("ringing", "ringing"),
+                ("one-bad-frame", "one-bad-frame"),
+            ):
+                dist_file = stream_names[(depth, dist_variant)]
+                dist_path = stage / dist_file
+                for model_id in PRIMARY_MODELS:
+                    model_path = model_paths[model_id]
+                    scalar_t1 = run_vmaf(
+                        resolved_vmaf,
+                        ref_path,
+                        dist_path,
+                        depth,
+                        model_path,
+                        threads=1,
+                        cpumask=SCALAR_CPUMASK,
+                    )
+                    scalar_t4 = run_vmaf(
+                        resolved_vmaf,
+                        ref_path,
+                        dist_path,
+                        depth,
+                        model_path,
+                        threads=4,
+                        cpumask=SCALAR_CPUMASK,
+                    )
+                    simd_t1 = run_vmaf(
+                        resolved_vmaf,
+                        ref_path,
+                        dist_path,
+                        depth,
+                        model_path,
+                        threads=1,
+                        cpumask=0,
+                    )
+                    simd_t4 = run_vmaf(
+                        resolved_vmaf,
+                        ref_path,
+                        dist_path,
+                        depth,
+                        model_path,
+                        threads=4,
+                        cpumask=0,
+                    )
+                    dt_scalar = max(
+                        abs(a - b)
+                        for a, b in zip(scalar_t1["per_frame"], scalar_t4["per_frame"])
+                    )
+                    dt_simd = max(
+                        abs(a - b)
+                        for a, b in zip(simd_t1["per_frame"], simd_t4["per_frame"])
+                    )
+                    d_simd = max(
+                        abs(a - b)
+                        for a, b in zip(scalar_t1["per_frame"], simd_t1["per_frame"])
+                    )
+                    thread_delta = max(dt_scalar, dt_simd)
+                    if thread_delta > SAME_CPUMASK_TOLERANCE:
+                        raise RuntimeError(
+                            f"{case_kind}-{depth}bit-{model_id} thread delta {thread_delta} "
+                            f"exceeded tolerance {SAME_CPUMASK_TOLERANCE}"
+                        )
+                    simd_limit = SIMD_8BIT_TOLERANCE if depth == 8 else SIMD_10BIT_TOLERANCE
+                    if d_simd > simd_limit:
+                        raise RuntimeError(
+                            f"{case_kind}-{depth}bit-{model_id} SIMD delta {d_simd} "
+                            f"exceeded tolerance {simd_limit}"
+                        )
+                    max_thread_delta = max(max_thread_delta, thread_delta)
+                    max_simd_delta[depth] = max(max_simd_delta[depth], d_simd)
 
-                reference_cases.append(
-                    {
-                        "id": f"{case_kind}-{depth}bit-{model_id}",
+                    case_id = f"{case_kind}-{depth}bit-{model_id}"
+                    entry = {
+                        "id": case_id,
                         "case": case_kind,
                         "bit_depth": depth,
                         "model": model_id,
@@ -479,10 +549,10 @@ def generate(vmaf_bin: Path, models_dir: Path) -> None:
                             f"vmaf --reference {ref_file} --distorted {dist_file} "
                             f"--width {WIDTH} --height {HEIGHT} --pixel_format 420 "
                             f"--bitdepth {depth} --model path=<models_dir>/{PINNED_MODELS[model_id]['file']} "
-                            f"--json --output <out.json> --threads 1 --cpumask 1 --quiet"
+                            f"--json --output <out.json> --threads 1 --cpumask {SCALAR_CPUMASK} --quiet"
                         ),
                         "scalar_reference": {
-                            "cpumask": 1,
+                            "cpumask": SCALAR_CPUMASK,
                             "per_frame": scalar_t1["per_frame"],
                             "pooled": scalar_t1["pooled"],
                         },
@@ -492,179 +562,205 @@ def generate(vmaf_bin: Path, models_dir: Path) -> None:
                             "pooled": simd_t1["pooled"],
                             "max_abs_delta_vs_scalar": round(d_simd, 9),
                         },
-                        "max_abs_delta_threads_1_vs_4": round(max(dt_scalar, dt_simd), 9),
+                        "max_abs_delta_threads_1_vs_4": round(thread_delta, 9),
                     }
-                )
+                    reference_cases.append(entry)
+                    by_id[case_id] = entry
 
-    # Verify a distinct pinned model (4K) yields distinct scores on the same clip.
-    distinct_4k = run_vmaf(
-        vmaf_bin,
-        ROOT / stream_names[(8, "ref")],
-        ROOT / stream_names[(8, "blurred-edge")],
-        8,
-        model_paths["vmaf_4k_v0.6.1"],
-        threads=1,
-        cpumask=1,
-    )
+        # Enforce distinct model behavior between standard and NEG models.
+        ring_std = by_id["ringing-8bit-vmaf_v0.6.1"]["scalar_reference"]["per_frame"][0]
+        ring_neg = by_id["ringing-8bit-vmaf_v0.6.1neg"]["scalar_reference"]["per_frame"][0]
+        if not (ring_neg + 2.0 < ring_std):
+            raise RuntimeError(
+                f"Expected NEG model to score >2 points below standard on ringing ({ring_neg} vs {ring_std})"
+            )
 
-    missing_probe = run_expected_failure(
-        vmaf_bin, stream_names[(8, "ref")], "missing-model.json"
-    )
-    corrupt_probe = run_expected_failure(
-        vmaf_bin, stream_names[(8, "ref")], "corrupt-model.json"
-    )
-    wrong_probe = run_expected_failure(
-        vmaf_bin, stream_names[(8, "ref")], "wrong-model.json"
-    )
+        # Verify a distinct pinned model (4K) yields distinct scores on the same clip.
+        distinct_4k = run_vmaf(
+            resolved_vmaf,
+            stage / stream_names[(8, "ref")],
+            stage / stream_names[(8, "blurred-edge")],
+            8,
+            model_paths["vmaf_4k_v0.6.1"],
+            threads=1,
+            cpumask=SCALAR_CPUMASK,
+        )
+        blur_1080 = by_id["blurred-edge-8bit-vmaf_v0.6.1"]["scalar_reference"]["pooled"]["mean"]
+        blur_4k = distinct_4k["pooled"]["mean"]
+        if abs(blur_4k - blur_1080) < 5.0:
+            raise RuntimeError(
+                f"Expected 4K and 1080p models to diverge on blurred-edge ({blur_4k} vs {blur_1080})"
+            )
 
-    generator_bytes = Path(__file__).read_bytes()
-    manifest = {
-        "vector": "c04-vmaf-reference",
-        "recipe_version": 1,
-        "provenance": {
-            "source": "Generated synthetic 4:2:0 planar samples. No third-party media or decoder output is used.",
-            "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
-            "generator": "generate.py, Python 3 standard library",
-            "generator_sha256": sha256(generator_bytes),
-            "oracle": {
-                **UPSTREAM_RELEASE,
-                "build_options": [
-                    "--buildtype=release",
-                    "--default-library=static",
-                    "-Dbuilt_in_models=false",
-                    "-Denable_float=false",
-                    "-Denable_cuda=false",
-                    "-Denable_tests=false",
-                    "-Denable_docs=false",
-                    "-Denable_tools=true",
-                    "-Denable_asm=true",
-                ],
-                "host": f"{platform.system()} {platform.machine()}",
-            },
-            "parameters": {
-                "width": WIDTH,
-                "height": HEIGHT,
-                "frames": FRAMES,
-                "fps": "24/1",
-                "chroma": "yuv420",
-                "seed": None,
-            },
-            "sample_rule": (
-                "Reference pans by (dx=output, dy=output//2) over 16x16 textured blocks plus a "
-                "vertical bar at sx in [24, 32). Chroma is U=V=128 (8-bit) or 512 (10-bit). "
-                "Ten-bit reference samples equal eight-bit samples multiplied by 4. "
-                "blurred-edge applies a 5x5 integer box filter. "
-                "ringing adds damped overshoot at horizontal edges with |delta| > 50 (8-bit) or 200 (10-bit). "
-                "one-bad-frame replaces frame 2 luma with flat mid-grey."
-            ),
-        },
-        "measurement_policy": {
-            "preprocessing": "None. Use the native visible luma plane with no crop, scale, depth conversion, colour conversion or tone mapping.",
-            "supported_bit_depths": [8, 10],
-            "supported_chroma": ["monochrome", "yuv420", "yuv422", "yuv444"],
-            "minimum_luma_size": [34, 34],
-            "hdr_policy": "Refuse H.273 transfer 16 (PQ), 18 (HLG), 8 (linear), 9 and 10 (log) and 17 (SMPTE 428). SDR models never claim HDR validity.",
-            "grain_policy": "Match C03: film grain must be applied on both outputs or signaled on neither.",
-            "pooling_methods": ["mean", "harmonic_mean", "min", "max"],
-            "subsample": 1,
-            "gpu_enabled": False,
-            "model_asset_policy": "Local SHA-256-verified JSON model files only. Never download models or load unpinned paths.",
-        },
-        "tolerances": {
-            "same_cpumask_abs_max": 1e-6,
-            "cross_isa_simd_8bit_abs_max": 0.15,
-            "cross_isa_simd_10bit_abs_max": 1e-6,
-            "observed_max_thread_delta": round(max_thread_delta, 9),
-            "observed_max_simd_delta_8bit": round(max_simd_delta[8], 9),
-            "observed_max_simd_delta_10bit": round(max_simd_delta[10], 9),
-            "rationale": (
-                "libvmaf v3.2.1 is exact across thread counts (1 vs 4: 0.000000). "
-                "ARM64 NEON 8-bit integer_adm2 differs from scalar C (cpumask=1) by up to "
-                "0.081186 on 8-bit blurred-edge. 10-bit NEON matches scalar C exactly (0.000000). "
-                "Pin exact scalar outputs (<= 1e-6) for cpumask=1 and allow <= 0.15 on 8-bit "
-                "when hardware SIMD (cpumask=0) is active."
-            ),
-        },
-        "pinned_models": PINNED_MODELS,
-        "reference_cases": reference_cases,
-        "distinct_model_check": {
-            "id": "blurred-edge-8bit-vmaf_4k_v0.6.1",
-            "model": "vmaf_4k_v0.6.1",
-            "model_sha256": PINNED_MODELS["vmaf_4k_v0.6.1"]["sha256"],
-            "scalar_reference": {
-                "cpumask": 1,
-                "per_frame": distinct_4k["per_frame"],
-                "pooled": distinct_4k["pooled"],
-            },
-            "purpose": "Confirms that 4K and 1080p models yield distinct scores and must never be compared as one metric.",
-        },
-        "failure_cases": [
-            {
-                "id": "missing-model",
-                "category": "model_missing",
-                "model_file": "missing-model.json",
-                "expected": "Refuse before pixel processing. Leave MSE, PSNR, SSIM and MS-SSIM usable.",
-                "oracle_probe": missing_probe,
-            },
-            {
-                "id": "corrupt-model",
-                "category": "model_corrupt",
-                "model_file": "corrupt-model.json",
-                "expected": "Refuse on SHA-256 check before calling libvmaf. libvmaf also rejects the truncated JSON.",
-                "oracle_probe": corrupt_probe,
-            },
-            {
-                "id": "wrong-model",
-                "category": "model_identity_mismatch",
-                "model_file": "wrong-model.json",
-                "expected": "Refuse any file whose SHA-256 does not match the selected pinned model (including substituting vmaf_v0.6.1neg.json for vmaf_v0.6.1.json).",
-                "oracle_probe": wrong_probe,
-            },
-            {
-                "id": "wrong-bit-depth",
-                "category": "incompatible_domain",
-                "a": {"file": "ref-8bit.yuv", "layout": "layout-8bit.json"},
-                "b": {"file": "ref-10bit-le.yuv", "layout": "layout-10bit.json"},
-                "expected": "Refuse mismatched 8-bit and 10-bit sample domains. Never convert bit depth silently.",
-            },
-            {
-                "id": "geometry-mismatch",
-                "category": "incompatible_domain",
-                "a": {"width": 64, "height": 48},
-                "b": {"width": 62, "height": 48},
-                "expected": "Refuse mismatched display geometry. Never crop or scale silently.",
-            },
-            {
-                "id": "too-small-geometry",
-                "category": "unsupported_geometry",
-                "tested_sizes": [
-                    {"width": 16, "height": 16, "oracle_result": "SIGBUS crash (exit -10) in libvmaf integer_vif"},
-                    {"width": 26, "height": 26, "oracle_result": "Unstable identity score 19.741606"},
-                    {"width": 34, "height": 34, "oracle_result": "Stable identity score 97.428043"},
-                ],
-                "expected": "Refuse any picture with visible width < 34 or height < 34 before calling libvmaf.",
-            },
-            {
-                "id": "hdr-pq-domain",
-                "category": "unsupported_hdr",
-                "layout": "layout-hdr-pq-10bit.json",
-                "transfer": 16,
-                "expected": "Refuse HDR10/PQ (H.273 transfer 16) for SDR VMAF models. Never tone-map silently.",
-            },
-            {
-                "id": "hdr-hlg-domain",
-                "category": "unsupported_hdr",
-                "layout": "layout-hdr-hlg-10bit.json",
-                "transfer": 18,
-                "expected": "Refuse HLG (H.273 transfer 18) for SDR VMAF models. Never tone-map silently.",
-            },
-        ],
-        "files": files,
-    }
+        missing_probe = run_expected_failure(
+            resolved_vmaf, stage, stream_names[(8, "ref")], "missing-model.json"
+        )
+        corrupt_probe = run_expected_failure(
+            resolved_vmaf, stage, stream_names[(8, "ref")], "corrupt-model.json"
+        )
+        wrong_probe = run_expected_failure(
+            resolved_vmaf, stage, stream_names[(8, "ref")], "wrong-model.json"
+        )
 
-    manifest_path = ROOT / "manifest.json"
-    manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"Wrote {manifest_path} ({len(files)} fixture files, {len(reference_cases)} reference cases)")
+        generator_bytes = Path(__file__).read_bytes()
+        manifest = {
+            "vector": "c04-vmaf-reference",
+            "recipe_version": 1,
+            "provenance": {
+                "source": "Generated synthetic 4:2:0 planar samples. No third-party media or decoder output is used.",
+                "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
+                "generator": "generate.py, Python 3 standard library",
+                "generator_sha256": sha256(generator_bytes),
+                "oracle": {
+                    **UPSTREAM_RELEASE,
+                    "build_options": [
+                        "--buildtype=release",
+                        "--default-library=static",
+                        "-Dbuilt_in_models=false",
+                        "-Denable_float=false",
+                        "-Denable_cuda=false",
+                        "-Denable_tests=false",
+                        "-Denable_docs=false",
+                        "-Denable_tools=true",
+                        "-Denable_asm=true",
+                    ],
+                    "host": f"{platform.system()} {platform.machine()}",
+                },
+                "parameters": {
+                    "width": WIDTH,
+                    "height": HEIGHT,
+                    "frames": FRAMES,
+                    "fps": "24/1",
+                    "chroma": "yuv420",
+                    "seed": None,
+                },
+                "sample_rule": (
+                    "Reference pans by (dx=output, dy=output//2) over 16x16 textured blocks plus a "
+                    "vertical bar at sx in [24, 32). Chroma is U=V=128 (8-bit) or 512 (10-bit). "
+                    "Ten-bit reference samples equal eight-bit samples multiplied by 4. "
+                    "blurred-edge applies a 5x5 integer box filter. "
+                    "ringing adds damped overshoot at horizontal edges with |delta| > 50 (8-bit) or 200 (10-bit). "
+                    "one-bad-frame replaces frame 2 luma with flat mid-grey."
+                ),
+            },
+            "measurement_policy": {
+                "preprocessing": "None. Use the native visible luma plane with no crop, scale, depth conversion, colour conversion or tone mapping.",
+                "supported_bit_depths": [8, 10],
+                "supported_chroma": ["monochrome", "yuv420", "yuv422", "yuv444"],
+                "minimum_luma_size": [34, 34],
+                "hdr_policy": "Refuse H.273 transfer 16 (PQ), 18 (HLG), 8 (linear), 9 and 10 (log) and 17 (SMPTE 428). SDR models never claim HDR validity.",
+                "grain_policy": "Match C03: film grain must be applied on both outputs or signaled on neither.",
+                "pooling_methods": ["mean", "harmonic_mean", "min", "max"],
+                "subsample": 1,
+                "gpu_enabled": False,
+                "model_asset_policy": "Local SHA-256-verified JSON model files only. Never download models or load unpinned paths.",
+            },
+            "tolerances": {
+                "scalar_cpumask": SCALAR_CPUMASK,
+                "same_cpumask_abs_max": SAME_CPUMASK_TOLERANCE,
+                "cross_isa_simd_8bit_abs_max": SIMD_8BIT_TOLERANCE,
+                "cross_isa_simd_10bit_abs_max": SIMD_10BIT_TOLERANCE,
+                "observed_max_thread_delta": round(max_thread_delta, 9),
+                "observed_max_simd_delta_8bit": round(max_simd_delta[8], 9),
+                "observed_max_simd_delta_10bit": round(max_simd_delta[10], 9),
+                "rationale": (
+                    "libvmaf v3.2.1 is exact across thread counts (1 vs 4: 0.000000). "
+                    "ARM64 NEON 8-bit integer_adm2 differs from scalar C (cpumask=63) by up to "
+                    "0.081186 on 8-bit blurred-edge. 10-bit NEON matches scalar C exactly (0.000000). "
+                    "Pin exact scalar outputs (<= 1e-6) for cpumask=63 and allow <= 0.15 on 8-bit "
+                    "when hardware SIMD (cpumask=0) is active."
+                ),
+            },
+            "pinned_models": PINNED_MODELS,
+            "reference_cases": reference_cases,
+            "distinct_model_check": {
+                "id": "blurred-edge-8bit-vmaf_4k_v0.6.1",
+                "model": "vmaf_4k_v0.6.1",
+                "model_sha256": PINNED_MODELS["vmaf_4k_v0.6.1"]["sha256"],
+                "scalar_reference": {
+                    "cpumask": SCALAR_CPUMASK,
+                    "per_frame": distinct_4k["per_frame"],
+                    "pooled": distinct_4k["pooled"],
+                },
+                "purpose": "Confirms that 4K and 1080p models yield distinct scores and must never be compared as one metric.",
+            },
+            "failure_cases": [
+                {
+                    "id": "missing-model",
+                    "category": "model_missing",
+                    "model_file": "missing-model.json",
+                    "expected": "Refuse before pixel processing. Leave MSE, PSNR, SSIM and MS-SSIM usable.",
+                    "oracle_probe": missing_probe,
+                },
+                {
+                    "id": "corrupt-model",
+                    "category": "model_corrupt",
+                    "model_file": "corrupt-model.json",
+                    "expected": "Refuse on SHA-256 check before calling libvmaf. libvmaf also rejects the truncated JSON.",
+                    "oracle_probe": corrupt_probe,
+                },
+                {
+                    "id": "wrong-model",
+                    "category": "model_identity_mismatch",
+                    "model_file": "wrong-model.json",
+                    "substituted_valid_model": "vmaf_v0.6.1neg.json",
+                    "expected": "Refuse any file whose SHA-256 does not match the selected pinned model. libvmaf accepts any structurally valid model file, so Studio enforces SHA-256 identity before loading.",
+                    "oracle_probe": wrong_probe,
+                },
+                {
+                    "id": "wrong-bit-depth",
+                    "category": "incompatible_domain",
+                    "a": {"file": "ref-8bit.yuv", "layout": "layout-8bit.json"},
+                    "b": {"file": "ref-10bit-le.yuv", "layout": "layout-10bit.json"},
+                    "expected": "Refuse mismatched 8-bit and 10-bit sample domains. Never convert bit depth silently.",
+                },
+                {
+                    "id": "geometry-mismatch",
+                    "category": "incompatible_domain",
+                    "a": {"width": 64, "height": 48},
+                    "b": {"width": 62, "height": 48},
+                    "expected": "Refuse mismatched display geometry. Never crop or scale silently.",
+                },
+                {
+                    "id": "too-small-geometry",
+                    "category": "unsupported_geometry",
+                    "tested_sizes": [
+                        {"width": 16, "height": 16, "oracle_result": "SIGBUS crash (exit -10) in libvmaf integer_vif"},
+                        {"width": 26, "height": 26, "oracle_result": "Unstable identity score 19.741606"},
+                        {"width": 34, "height": 34, "oracle_result": "Stable identity score 97.428043"},
+                    ],
+                    "expected": "Refuse any picture with visible width < 34 or height < 34 before calling libvmaf.",
+                },
+                {
+                    "id": "hdr-pq-domain",
+                    "category": "unsupported_hdr",
+                    "layout": "layout-hdr-pq-10bit.json",
+                    "transfer": 16,
+                    "expected": "Refuse HDR10/PQ (H.273 transfer 16) for SDR VMAF models. Never tone-map silently.",
+                },
+                {
+                    "id": "hdr-hlg-domain",
+                    "category": "unsupported_hdr",
+                    "layout": "layout-hdr-hlg-10bit.json",
+                    "transfer": 18,
+                    "expected": "Refuse HLG (H.273 transfer 18) for SDR VMAF models. Never tone-map silently.",
+                },
+            ],
+            "files": files,
+        }
+
+        staged_manifest = stage / "manifest.json"
+        staged_manifest.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+
+        # Publish all staged files only after every oracle and invariant check passes.
+        for entry in files:
+            name = str(entry["file"])
+            os.replace(stage / name, ROOT / name)
+        os.replace(staged_manifest, ROOT / "manifest.json")
+
+    print(
+        f"Wrote {ROOT / 'manifest.json'} ({len(files)} fixture files, {len(reference_cases)} reference cases)"
+    )
 
 
 def verify() -> None:

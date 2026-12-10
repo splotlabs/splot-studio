@@ -25,7 +25,7 @@ The script checks the SHA-256 of each pinned upstream JSON model file before run
 - Four pairs per bit depth: `identity`, `blurred-edge` (5 × 5 box blur), `ringing` (damped edge overshoot), and `one-bad-frame` (flat mid-grey frame 2).
 - Layout descriptors (`layout-8bit.json`, `layout-10bit.json`, `layout-hdr-pq-10bit.json`, `layout-hdr-hlg-10bit.json`) matching Studio's raw reference schema.
 - Negative model stubs (`corrupt-model.json`, `wrong-model.json`) for failure-mode checks.
-- `manifest.json`: upstream source and model hashes, scalar (`--cpumask 1`) and host-SIMD (`--cpumask 0`) reference scores for `vmaf_v0.6.1.json` and `vmaf_v0.6.1neg.json`, a distinct-model check for `vmaf_4k_v0.6.1.json`, measured tolerances, and documented refusal cases.
+- `manifest.json`: upstream source and model hashes, scalar (`--cpumask 63`) and host-SIMD (`--cpumask 0`) reference scores for `vmaf_v0.6.1.json` and `vmaf_v0.6.1neg.json`, a distinct-model check for `vmaf_4k_v0.6.1.json`, measured tolerances, and documented refusal cases.
 
 ## Key oracle properties
 

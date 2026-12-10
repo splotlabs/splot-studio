@@ -5,7 +5,7 @@
     "source": "Generated synthetic 4:2:0 planar samples. No third-party media or decoder output is used.",
     "license": "PolyForm Noncommercial 1.0.0, same as the Splot Studio project.",
     "generator": "generate.py, Python 3 standard library",
-    "generator_sha256": "e6355ea2a248c4542d9253014ec17c26e6e14f05c6fff3a87724abef4168e278",
+    "generator_sha256": "fb636d202339e9890d17bc882589ebda1b70f3c0b03785cc80992588a5a7e8fb",
     "oracle": {
       "repository": "https://github.com/Netflix/vmaf",
       "tag": "v3.2.1",
@@ -71,13 +71,14 @@
     "model_asset_policy": "Local SHA-256-verified JSON model files only. Never download models or load unpinned paths."
   },
   "tolerances": {
+    "scalar_cpumask": 63,
     "same_cpumask_abs_max": 1e-06,
     "cross_isa_simd_8bit_abs_max": 0.15,
     "cross_isa_simd_10bit_abs_max": 1e-06,
     "observed_max_thread_delta": 0.0,
     "observed_max_simd_delta_8bit": 0.081186,
     "observed_max_simd_delta_10bit": 0.0,
-    "rationale": "libvmaf v3.2.1 is exact across thread counts (1 vs 4: 0.000000). ARM64 NEON 8-bit integer_adm2 differs from scalar C (cpumask=1) by up to 0.081186 on 8-bit blurred-edge. 10-bit NEON matches scalar C exactly (0.000000). Pin exact scalar outputs (<= 1e-6) for cpumask=1 and allow <= 0.15 on 8-bit when hardware SIMD (cpumask=0) is active."
+    "rationale": "libvmaf v3.2.1 is exact across thread counts (1 vs 4: 0.000000). ARM64 NEON 8-bit integer_adm2 differs from scalar C (cpumask=63) by up to 0.081186 on 8-bit blurred-edge. 10-bit NEON matches scalar C exactly (0.000000). Pin exact scalar outputs (<= 1e-6) for cpumask=63 and allow <= 0.15 on 8-bit when hardware SIMD (cpumask=0) is active."
   },
   "pinned_models": {
     "vmaf_v0.6.1": {
@@ -187,9 +188,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "ref-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.428443,
           100.0,
@@ -230,9 +231,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "ref-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ref-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.42579,
           100.0,
@@ -273,9 +274,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "blurred-edge-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           51.31715,
           56.889911,
@@ -316,9 +317,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "blurred-edge-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted blurred-edge-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           51.130704,
           56.463381,
@@ -359,9 +360,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "ringing-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           98.079657,
           100.0,
@@ -402,9 +403,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "ringing-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted ringing-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           94.340217,
           100.0,
@@ -445,9 +446,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "one-bad-frame-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.428443,
           100.0,
@@ -488,9 +489,9 @@
       "reference": "ref-8bit.yuv",
       "distorted": "one-bad-frame-8bit.yuv",
       "layout": "layout-8bit.json",
-      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-8bit.yuv --distorted one-bad-frame-8bit.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 8 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.42579,
           100.0,
@@ -531,9 +532,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "ref-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.428443,
           100.0,
@@ -574,9 +575,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "ref-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ref-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.42579,
           100.0,
@@ -617,9 +618,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "blurred-edge-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           51.335124,
           56.909276,
@@ -660,9 +661,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "blurred-edge-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted blurred-edge-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           51.147117,
           56.464289,
@@ -703,9 +704,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "ringing-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           98.148972,
           100.0,
@@ -746,9 +747,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "ringing-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted ringing-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           94.381728,
           100.0,
@@ -789,9 +790,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "one-bad-frame-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.428443,
           100.0,
@@ -832,9 +833,9 @@
       "reference": "ref-10bit-le.yuv",
       "distorted": "one-bad-frame-10bit-le.yuv",
       "layout": "layout-10bit.json",
-      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 1 --quiet",
+      "command_template": "vmaf --reference ref-10bit-le.yuv --distorted one-bad-frame-10bit-le.yuv --width 64 --height 48 --pixel_format 420 --bitdepth 10 --model path=<models_dir>/vmaf_v0.6.1neg.json --json --output <out.json> --threads 1 --cpumask 63 --quiet",
       "scalar_reference": {
-        "cpumask": 1,
+        "cpumask": 63,
         "per_frame": [
           97.42579,
           100.0,
@@ -872,7 +873,7 @@
     "model": "vmaf_4k_v0.6.1",
     "model_sha256": "73b187001309703c89d57cf58baab01660bd11e4ea6fac62bc064c5f5da6dac8",
     "scalar_reference": {
-      "cpumask": 1,
+      "cpumask": 63,
       "per_frame": [
         66.86446,
         72.107397,
@@ -915,7 +916,8 @@
       "id": "wrong-model",
       "category": "model_identity_mismatch",
       "model_file": "wrong-model.json",
-      "expected": "Refuse any file whose SHA-256 does not match the selected pinned model (including substituting vmaf_v0.6.1neg.json for vmaf_v0.6.1.json).",
+      "substituted_valid_model": "vmaf_v0.6.1neg.json",
+      "expected": "Refuse any file whose SHA-256 does not match the selected pinned model. libvmaf accepts any structurally valid model file, so Studio enforces SHA-256 identity before loading.",
       "oracle_probe": {
         "exit_code": 255,
         "stderr_first_line": "libvmaf ERROR could not read model from path: \"wrong-model.json\"",
