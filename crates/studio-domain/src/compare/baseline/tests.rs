@@ -288,3 +288,127 @@ fn malformed_and_incomplete_records_cannot_pass() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vmaf_baseline_enforces_identity_and_loss_threshold() -> TestResult {
+    use crate::compare::SampleDomain;
+    use crate::compare::metrics::{
+        VMAF_METRICS_SCHEMA, VmafBuildIdentity, VmafModel, VmafRequest, VmafRuntimeIdentity,
+        VmafScore,
+    };
+
+    let mut req = request(8);
+    req.schema = VMAF_METRICS_SCHEMA;
+    req.format = PictureFormat {
+        width: 64,
+        height: 48,
+        bit_depth: 8,
+        chroma: ChromaLayout::Yuv420,
+    };
+    req.vmaf = Some(VmafRequest::new(VmafModel::VmafV061));
+    let domain = SampleDomain {
+        width: 64,
+        height: 48,
+        bit_depth: 8,
+        chroma: ChromaLayout::Yuv420,
+        full_range: Some(false),
+        primaries: Some(1),
+        transfer: Some(1),
+        matrix: Some(1),
+        chroma_position: None,
+        film_grain: false,
+    };
+    req.native_domains = Some([domain, domain]);
+
+    let runtime = |model: VmafModel, threads: u32| VmafRuntimeIdentity {
+        build: VmafBuildIdentity {
+            source_tag: "v3.2.1".into(),
+            source_archive_sha256: "a".repeat(64),
+            library_sha256: "b".repeat(64),
+            library_version: "3.2.0".into(),
+        },
+        model,
+        model_sha256: model.sha256().into(),
+        cpumask: 0,
+        threads,
+    };
+
+    let vmaf_rows = |a: f64, b: f64| -> Result<Vec<MetricRow>, Box<dyn Error>> {
+        let mut list = rows(10);
+        list[0].vmaf = Some(VmafScore::try_from(a)?);
+        list[1].vmaf = Some(VmafScore::try_from(b)?);
+        Ok(list.to_vec())
+    };
+
+    let rt = runtime(VmafModel::VmafV061, 1);
+    let expected = Measurement::from_rows_with_vmaf(
+        &req,
+        &vmaf_rows(90.0, 92.0)?,
+        MetricEnd::Complete,
+        Some(rt.clone()),
+    )?;
+    assert!(expected.vmaf.is_some());
+    assert_eq!(expected.vmaf.map(|v| v.mean.value()), Some(91.0));
+
+    let baseline = Baseline::new(
+        &expected,
+        Threshold::MaxVmafLoss { points: 1.0 },
+        CoveragePolicy::WholeStreams,
+    )?;
+    assert_eq!(baseline.evaluate(&expected), Regression::Pass);
+
+    let within = Measurement::from_rows_with_vmaf(
+        &req,
+        &vmaf_rows(89.0, 91.0)?,
+        MetricEnd::Complete,
+        Some(rt.clone()),
+    )?;
+    assert_eq!(baseline.evaluate(&within), Regression::Pass);
+
+    let regressed = Measurement::from_rows_with_vmaf(
+        &req,
+        &vmaf_rows(88.5, 90.5)?,
+        MetricEnd::Complete,
+        Some(rt),
+    )?;
+    assert_eq!(baseline.evaluate(&regressed), Regression::MetricRegression);
+
+    // Different model is Incomparable.
+    let mut neg_req = req.clone();
+    neg_req.vmaf = Some(VmafRequest::new(VmafModel::VmafV061Neg));
+    let neg = Measurement::from_rows_with_vmaf(
+        &neg_req,
+        &vmaf_rows(95.0, 96.0)?,
+        MetricEnd::Complete,
+        Some(runtime(VmafModel::VmafV061Neg, 1)),
+    )?;
+    assert_eq!(baseline.evaluate(&neg), Regression::Incomparable);
+
+    // MaxVmafLoss on a non-VMAF measurement is rejected.
+    let plain = Measurement::from_rows(&request(8), &rows(0), MetricEnd::Complete)?;
+    assert_eq!(
+        Baseline::new(
+            &plain,
+            Threshold::MaxVmafLoss { points: 0.5 },
+            CoveragePolicy::WholeStreams
+        ),
+        Err(BaselineError::Threshold)
+    );
+
+    // Inconsistent pooled VMAF values (min > max) are rejected in Measurement and Baseline.
+    let mut bad_measurement = expected.clone();
+    if let Some(ref mut vmaf) = bad_measurement.vmaf {
+        vmaf.min = VmafScore::try_from(99.0)?;
+        vmaf.max = VmafScore::try_from(1.0)?;
+    }
+    assert_eq!(bad_measurement.validate(), Err(BaselineError::Scores));
+    let mut bad_baseline_json = serde_json::to_value(&baseline)?;
+    bad_baseline_json["reference_vmaf"]["min"] = serde_json::json!(99.0);
+    bad_baseline_json["reference_vmaf"]["max"] = serde_json::json!(1.0);
+    assert_eq!(
+        serde_json::from_value::<Baseline>(bad_baseline_json)?.validate(),
+        Err(BaselineError::Identity)
+    );
+    Ok(())
+}

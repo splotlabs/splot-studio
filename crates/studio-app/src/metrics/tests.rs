@@ -545,6 +545,8 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
     };
     SavedMetrics {
         structural: None,
+        vmaf: None,
+        vmaf_runtime: None,
         request: MetricRequest {
             schema: METRICS_SCHEMA,
             identity: EvidenceIdentity {

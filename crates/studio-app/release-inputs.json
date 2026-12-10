@@ -38,9 +38,9 @@
     "packaging/windows/splot-studio.ico": "251db4d6471f9280d1deeeac5f1db65923bc0964056c1bd91ec7aa345b2ce991",
     "rust-toolchain.toml": "cc6e55c02ff2406f76ac09f073ebfad055bdfca3dc6ce0e77ef4922f9e466735",
     "xtask/src/inspect.rs": "0f3e45add6833df04bad5d37a73126bdfbada7ed0aacce42ebdd41a5ae3b3998",
-    "xtask/src/managed_package.rs": "51fe6b6ded286e582244d53da7e36d8238071a1704c18afaafb8810a6cd6c500",
+    "xtask/src/managed_package.rs": "594ab51cc49046ef8fcdaf2f7f0c8ae4106e8a7dd916cff9fd31354a6dbffc44",
     "xtask/src/notices.rs": "72cfad0ce0883dbae7e7ad58ee87926b91b5c210c8701cbcf63c731a2a0868bd",
-    "xtask/src/package.rs": "388961c70abe300e9a7793e9554d5235b24962c097353c597a8010bfe09fcca8"
+    "xtask/src/package.rs": "412046d6f86b508ea821ce17e328def1484e5e5bfb74ed112152d95c3bf71c0e"
   },
   "splot_revision": "f0481eb702e8ad7ceb354927b671687b8f5d3c46"
 }

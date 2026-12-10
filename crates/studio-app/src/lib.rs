@@ -505,7 +505,6 @@ pub fn bind_experiment(
     send: impl Fn(session::ExperimentInput) + Clone + 'static,
 ) {
     use experiment::Sort;
-    use metrics::STRUCTURAL_CHOICES;
     use session::ExperimentInput as Input;
     let global = window.global::<Experiment>();
     let plain = |input: Input| {
@@ -527,14 +526,11 @@ pub fn bind_experiment(
         let send = send.clone();
         move |crfs, presets| send(Input::Typed(crfs.into(), presets.into()))
     });
-    global.on_choose_structural({
+    global.on_choose_metric({
         let send = send.clone();
         move |index| {
-            if let Some(&structural) = usize::try_from(index)
-                .ok()
-                .and_then(|i| STRUCTURAL_CHOICES.get(i))
-            {
-                send(Input::ChooseStructural(structural));
+            if let Ok(i) = usize::try_from(index) {
+                send(Input::ChooseMetricIndex(i));
             }
         }
     });
@@ -562,17 +558,14 @@ pub fn bind_experiment(
 /// Wires the callbacks of the metrics section to `send`, as the app does.
 /// UI tests use it to drive a session the way the window does.
 pub fn bind_metrics(window: &AppWindow, send: impl Fn(metrics::Input) + Clone + 'static) {
-    use metrics::{Input, STRUCTURAL_CHOICES, Step};
+    use metrics::{Input, Step};
     use studio_domain::compare::metrics::MetricReportFormat;
     let global = window.global::<QualityMetrics>();
-    global.on_choose_structural({
+    global.on_choose_metric({
         let send = send.clone();
         move |index| {
-            if let Some(metric) = usize::try_from(index)
-                .ok()
-                .and_then(|at| STRUCTURAL_CHOICES.get(at))
-            {
-                send(Input::ChooseStructural(*metric));
+            if let Ok(at) = usize::try_from(index) {
+                send(Input::ChooseIndex(at));
             }
         }
     });

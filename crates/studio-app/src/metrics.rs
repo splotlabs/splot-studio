@@ -26,7 +26,8 @@ use serde::{Deserialize, Serialize};
 use studio_domain::analysis::AnalysisFailure;
 use studio_domain::compare::metrics::{
     MetricEnd, MetricRange, MetricRefusal, MetricReportFormat, MetricRequest, MetricRow,
-    SampleError, Scores, StructuralMetric, StructuralScores,
+    SampleError, Scores, StructuralMetric, StructuralScores, VmafCapability, VmafModel,
+    VmafPooledScores, VmafRequest, VmafRuntimeIdentity,
 };
 use studio_domain::compare::{ComparisonSession, EvidenceIdentity, Position, SideFiles};
 use studio_domain::job::WirePath;
@@ -37,11 +38,115 @@ use crate::changed_files::ChangedFiles;
 /// The rows the table shows at one time.
 pub const TABLE_ROWS: usize = 8;
 
-pub(crate) const STRUCTURAL_CHOICES: [Option<StructuralMetric>; 3] = [
-    None,
-    Some(StructuralMetric::SsimWang2004Gaussian11V1),
-    Some(StructuralMetric::MsSsimWang2003Gaussian11V1),
-];
+/// A selectable quality metric policy in Compare and Experiment.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MetricChoice {
+    /// Native sample error (MSE and PSNR) only.
+    #[default]
+    SampleError,
+    /// Native sample error plus a deterministic structural metric.
+    Structural(StructuralMetric),
+    /// Native sample error plus a pinned local VMAF request on SDR luma.
+    Vmaf(VmafRequest),
+}
+
+impl MetricChoice {
+    /// All built-in default choices in deterministic display order.
+    pub const ALL: [Self; 7] = [
+        Self::SampleError,
+        Self::Structural(StructuralMetric::SsimWang2004Gaussian11V1),
+        Self::Structural(StructuralMetric::MsSsimWang2003Gaussian11V1),
+        Self::Vmaf(VmafRequest::new(VmafModel::VmafV061)),
+        Self::Vmaf(VmafRequest::new(VmafModel::VmafV061Neg)),
+        Self::Vmaf(VmafRequest::new(VmafModel::Vmaf4kV061)),
+        Self::Vmaf(VmafRequest::new(VmafModel::Vmaf4kV061Neg)),
+    ];
+
+    /// Choices that are currently executable under `vmaf_capability`.
+    /// Never includes an unavailable VMAF model.
+    #[must_use]
+    pub fn available(vmaf: Option<&VmafCapability>) -> Vec<Self> {
+        let mut choices = vec![
+            Self::SampleError,
+            Self::Structural(StructuralMetric::SsimWang2004Gaussian11V1),
+            Self::Structural(StructuralMetric::MsSsimWang2003Gaussian11V1),
+        ];
+        if let Some(cap) = vmaf
+            && cap.available
+        {
+            for &model in &cap.available_models {
+                choices.push(Self::Vmaf(VmafRequest::new(model)));
+            }
+        }
+        choices
+    }
+
+    /// Reconstructs the exact choice (including VMAF `cpumask` and `threads`)
+    /// from a measurement request.
+    #[must_use]
+    pub const fn from_request(request: &MetricRequest) -> Self {
+        if let Some(vmaf) = request.vmaf {
+            Self::Vmaf(vmaf)
+        } else if let Some(structural) = request.structural {
+            Self::Structural(structural)
+        } else {
+            Self::SampleError
+        }
+    }
+
+    /// The structural metric, if selected.
+    #[must_use]
+    pub const fn structural(self) -> Option<StructuralMetric> {
+        match self {
+            Self::Structural(metric) => Some(metric),
+            Self::SampleError | Self::Vmaf(_) => None,
+        }
+    }
+
+    /// The VMAF model, if selected.
+    #[must_use]
+    pub const fn vmaf(self) -> Option<VmafModel> {
+        match self {
+            Self::Vmaf(req) => Some(req.model),
+            Self::SampleError | Self::Structural(_) => None,
+        }
+    }
+
+    /// The complete VMAF request (model, `cpumask`, `threads`), if selected.
+    #[must_use]
+    pub const fn vmaf_request(self) -> Option<VmafRequest> {
+        match self {
+            Self::Vmaf(req) => Some(req),
+            Self::SampleError | Self::Structural(_) => None,
+        }
+    }
+
+    /// Short display label for selectors.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SampleError => "MSE and PSNR",
+            Self::Structural(StructuralMetric::SsimWang2004Gaussian11V1) => "SSIM",
+            Self::Structural(StructuralMetric::MsSsimWang2003Gaussian11V1) => "MS-SSIM",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::VmafV061,
+                ..
+            }) => "VMAF v0.6.1",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::VmafV061Neg,
+                ..
+            }) => "VMAF v0.6.1 NEG",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::Vmaf4kV061,
+                ..
+            }) => "VMAF 4K v0.6.1",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::Vmaf4kV061Neg,
+                ..
+            }) => "VMAF 4K v0.6.1 NEG",
+        }
+    }
+}
 
 /// The notice when a file of the shown measurement changed after Studio read it.
 const CHANGED: &str = "A file changed after Studio read it. The measurement does not apply. \
@@ -71,8 +176,10 @@ pub enum Step {
 /// Something the user did in the metrics section.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Input {
-    /// Select the structural metric for the next measurement.
-    ChooseStructural(Option<StructuralMetric>),
+    /// Select the metric policy for the next measurement.
+    Choose(MetricChoice),
+    /// Select the metric policy at `index` of the available choices list.
+    ChooseIndex(usize),
     /// Measure all matched pairs of the comparison.
     Measure,
     /// Stop the measurement. The rows before the stop are kept.
@@ -121,6 +228,8 @@ pub struct Measurement {
     request: MetricRequest,
     rows: Vec<MetricRow>,
     phase: Phase,
+    /// Verified VMAF runtime and model digest, when a VMAF run completed.
+    vmaf_runtime: Option<VmafRuntimeIdentity>,
     /// The engine process lives: it measures, or it holds the rows for a report.
     held: bool,
     /// The tick of the record of changed files when the measurement started.
@@ -176,6 +285,22 @@ impl Measurement {
         StructuralScores::of(self.request.structural?, &self.rows, &self.request.format)
     }
 
+    /// The pooled VMAF aggregate of the completed measurement, when requested.
+    #[must_use]
+    pub fn vmaf_scores(&self) -> Option<VmafPooledScores> {
+        if self.request.vmaf.is_some() && self.end() == Some(&MetricEnd::Complete) {
+            VmafPooledScores::of(&self.rows)
+        } else {
+            None
+        }
+    }
+
+    /// The verified VMAF runtime and model digest, when a VMAF run completed.
+    #[must_use]
+    pub const fn vmaf_runtime(&self) -> Option<&VmafRuntimeIdentity> {
+        self.vmaf_runtime.as_ref()
+    }
+
     /// Where the measurement is.
     #[must_use]
     pub const fn phase(&self) -> &Phase {
@@ -214,6 +339,12 @@ pub struct SavedMetrics {
     /// The structural aggregate of the measured pairs, when requested and available.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural: Option<StructuralScores>,
+    /// The pooled VMAF aggregate of the completed measurement, when requested and available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafPooledScores>,
+    /// The verified VMAF runtime and model digest, when a VMAF run completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf_runtime: Option<VmafRuntimeIdentity>,
 }
 
 impl SavedMetrics {
@@ -225,6 +356,8 @@ impl SavedMetrics {
             end: measurement.end()?.clone(),
             sse: scores.planes.map(|plane| plane.sse),
             structural: measurement.structural_scores(),
+            vmaf: measurement.vmaf_scores(),
+            vmaf_runtime: measurement.vmaf_runtime.clone(),
         })
     }
 
@@ -288,6 +421,20 @@ impl SavedMetrics {
             (_, None) if self.measured == 0 || self.request.structural.is_none() => {}
             _ => return Err("The structural scores do not fit the request."),
         }
+        match (self.request.vmaf, self.vmaf, &self.vmaf_runtime) {
+            (Some(req), Some(scores), Some(runtime))
+                if self.end == MetricEnd::Complete
+                    && self.measured > 0
+                    && scores.is_consistent()
+                    && runtime.model == req.model
+                    && runtime.model_sha256 == req.model.sha256()
+                    && runtime.cpumask == req.cpumask
+                    && runtime.threads > 0
+                    && runtime.threads <= req.threads => {}
+            (Some(_), None, None) if self.end != MetricEnd::Complete && self.measured == 0 => {}
+            (None, None, None) => {}
+            _ => return Err("The VMAF scores or runtime identity do not fit the request."),
+        }
         Ok(())
     }
 
@@ -310,7 +457,8 @@ struct Export {
 /// The model of the metrics section.
 #[derive(Debug, Default)]
 pub struct Metrics {
-    structural: Option<StructuralMetric>,
+    choice: MetricChoice,
+    vmaf_capability: Option<VmafCapability>,
     measurement: Option<Measurement>,
     /// The last ended measurement, or the one the journal or an
     /// investigation file kept.
@@ -351,7 +499,9 @@ impl Metrics {
     #[must_use]
     pub fn restored(saved: Option<SavedMetrics>, earlier: Vec<SavedMetrics>) -> Self {
         let mut metrics = Self {
-            structural: saved.as_ref().and_then(|saved| saved.request.structural),
+            choice: saved.as_ref().map_or(MetricChoice::SampleError, |saved| {
+                MetricChoice::from_request(&saved.request)
+            }),
             saved,
             ..Self::default()
         };
@@ -392,7 +542,9 @@ impl Metrics {
         if let Some(earlier) = self.saved.take() {
             self.keep(earlier);
         }
-        self.structural = saved.as_ref().and_then(|saved| saved.request.structural);
+        self.choice = saved.as_ref().map_or(MetricChoice::SampleError, |saved| {
+            MetricChoice::from_request(&saved.request)
+        });
         self.saved = saved;
         self.selected = None;
         self.asking = None;
@@ -453,17 +605,83 @@ impl Metrics {
         self.next_id
     }
 
+    /// The selected metric policy for the next measurement.
+    #[must_use]
+    pub const fn choice(&self) -> MetricChoice {
+        self.choice
+    }
+
     /// The structural metric selected for the next measurement.
     #[must_use]
     pub const fn structural(&self) -> Option<StructuralMetric> {
-        self.structural
+        self.choice.structural()
     }
 
-    /// Selects the structural metric for the next measurement.
-    pub(crate) fn choose_structural(&mut self, metric: Option<StructuralMetric>) {
-        if !self.measurement.as_ref().is_some_and(Measurement::active) && self.structural != metric
+    /// The VMAF model selected for the next measurement.
+    #[must_use]
+    pub const fn vmaf(&self) -> Option<VmafModel> {
+        self.choice.vmaf()
+    }
+
+    /// The VMAF capability reported by the engine handshake.
+    #[must_use]
+    pub const fn vmaf_capability(&self) -> Option<&VmafCapability> {
+        self.vmaf_capability.as_ref()
+    }
+
+    /// Updates the reported engine VMAF capability without silently altering
+    /// any restored or user-selected metric policy.
+    pub fn set_vmaf_capability(&mut self, capability: Option<VmafCapability>) {
+        if self.vmaf_capability != capability {
+            self.vmaf_capability = capability;
+            self.dirty = true;
+        }
+    }
+
+    /// Returns an actionable reason when `model` cannot run in this build or installation.
+    #[must_use]
+    pub fn vmaf_unavailable_reason(&self, model: VmafModel) -> Option<String> {
+        let Some(cap) = &self.vmaf_capability else {
+            return Some(
+                "VMAF availability has not been reported by the engine yet. MSE, PSNR, SSIM and MS-SSIM remain available."
+                    .to_owned(),
+            );
+        };
+        if !cap.available {
+            return Some(cap.unavailable_reason.clone().unwrap_or_else(|| {
+                "VMAF is unavailable in this build. MSE, PSNR, SSIM and MS-SSIM remain available."
+                    .to_owned()
+            }));
+        }
+        if !cap.available_models.contains(&model) {
+            return Some(format!(
+                "Pinned VMAF model {} ({}) is missing or failed SHA-256 verification. MSE, PSNR, SSIM and MS-SSIM remain available.",
+                model.id(),
+                model.filename()
+            ));
+        }
+        None
+    }
+
+    /// Selects the metric policy for the next measurement.
+    pub(crate) fn choose(&mut self, choice: MetricChoice) {
+        if self.measurement.as_ref().is_some_and(Measurement::active) || self.choice == choice {
+            return;
+        }
+        if let MetricChoice::Vmaf(req) = choice
+            && self.vmaf_unavailable_reason(req.model).is_some()
         {
-            self.structural = metric;
+            return;
+        }
+        self.choice = choice;
+        self.dirty = true;
+    }
+
+    /// Forces the metric policy (for example when reproducing an experiment's
+    /// recorded policy without silently substituting another model or execution parameter).
+    pub(crate) fn set_policy(&mut self, choice: MetricChoice) {
+        if !self.measurement.as_ref().is_some_and(Measurement::active) && self.choice != choice {
+            self.choice = choice;
             self.dirty = true;
         }
     }
@@ -473,7 +691,12 @@ impl Metrics {
         &self,
         session: &ComparisonSession,
     ) -> Result<MetricRequest, MetricRefusal> {
-        MetricRequest::of_with_structural(session, MetricRange::All, self.structural)
+        MetricRequest::of_with_metrics(
+            session,
+            MetricRange::All,
+            self.choice.structural(),
+            self.choice.vmaf_request(),
+        )
     }
 
     /// Starts a measurement of all matched pairs of `session`. The
@@ -498,6 +721,11 @@ impl Metrics {
         if self.measurement.as_ref().is_some_and(Measurement::active) {
             return Ok(Vec::new());
         }
+        if let Some(model) = self.choice.vmaf()
+            && self.vmaf_unavailable_reason(model).is_some()
+        {
+            return Err(MetricRefusal::Unsupported);
+        }
         let request = self.request(session)?;
         // Its end verifies the files and clears only the reports before this tick.
         let since = files.start();
@@ -511,6 +739,7 @@ impl Metrics {
             request: request.clone(),
             rows: Vec::new(),
             phase: Phase::Running,
+            vmaf_runtime: None,
             held: true,
             since,
             files: session.files(),
@@ -816,15 +1045,42 @@ impl Metrics {
                 measured,
                 end,
                 files,
-                ..
+                vmaf_runtime,
             } => {
                 let kept = usize::try_from(measured).unwrap_or(usize::MAX);
                 let complete = measured == measurement.request.coverage.pairs;
                 if kept > measurement.rows.len() || (end == MetricEnd::Complete && !complete) {
                     return self.fail("The engine ended with a row count that does not fit.");
                 }
+                let vmaf_runtime = vmaf_runtime.map(|rt| *rt);
+                if let Some(req) = measurement.request.vmaf {
+                    if end == MetricEnd::Complete {
+                        let valid_runtime = vmaf_runtime.as_ref().is_some_and(|rt| {
+                            rt.model == req.model
+                                && rt.model_sha256 == req.model.sha256()
+                                && rt.cpumask == req.cpumask
+                                && rt.threads > 0
+                                && rt.threads <= req.threads
+                        });
+                        let valid_rows = measurement.rows[..kept]
+                            .iter()
+                            .all(|row| row.vmaf.is_some());
+                        if !valid_runtime || !valid_rows {
+                            return self.fail(
+                                "The engine ended a VMAF measurement without valid scores or runtime identity.",
+                            );
+                        }
+                    } else if vmaf_runtime.is_some() || kept != 0 {
+                        return self.fail(
+                            "The engine returned partial VMAF scores for an incomplete measurement.",
+                        );
+                    }
+                } else if vmaf_runtime.is_some() {
+                    return self.fail("The engine returned VMAF identity for a non-VMAF request.");
+                }
                 measurement.rows.truncate(kept);
                 measurement.phase = Phase::Ended(end);
+                measurement.vmaf_runtime = vmaf_runtime;
                 measurement.read = files;
                 self.saved = SavedMetrics::of(measurement);
                 if self.selected.is_some_and(|at| at >= kept) {
