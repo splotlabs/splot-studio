@@ -4,13 +4,14 @@
 //! Safe VMAF model verification, capability reporting and measurement driver.
 //!
 //! Model files are always local, pinned by exact filename and SHA-256 digest,
-//! read under a strict byte ceiling, and never downloaded from the network.
+//! opened nonblocking without following symlinks, validated on the opened file
+//! descriptor under a strict byte ceiling, and never downloaded from the network.
 
 #[cfg(vmaf_linked)]
 mod ffi;
 
 use std::fmt::Write as _;
-use std::fs::{self, File};
+use std::fs::{File, OpenOptions};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
@@ -40,6 +41,7 @@ pub fn build_identity() -> Option<VmafBuildIdentity> {
         Some(VmafBuildIdentity {
             source_tag: env!("SPLOT_VMAF_SOURCE_TAG").to_owned(),
             source_archive_sha256: env!("SPLOT_VMAF_ARCHIVE_SHA256").to_owned(),
+            library_sha256: env!("SPLOT_VMAF_LIBRARY_SHA256").to_owned(),
             library_version: ffi::library_version(),
         })
     }
@@ -138,11 +140,25 @@ fn resolve_models_dir() -> Result<PathBuf, Refusal> {
     ))
 }
 
-/// Reads the pinned local file for `model` and verifies its exact SHA-256 digest.
+fn open_regular_model(path: &Path) -> std::io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let flags = rustix::fs::OFlags::NONBLOCK | rustix::fs::OFlags::NOFOLLOW;
+        options.custom_flags(i32::from_ne_bytes(flags.bits().to_ne_bytes()));
+    }
+    options.open(path)
+}
+
+/// Opens the pinned local file for `model` without following symlinks or
+/// blocking on FIFOs, validates the opened descriptor, and verifies SHA-256.
 pub(super) fn load_verified_model_bytes(model: VmafModel) -> Result<Vec<u8>, Refusal> {
     let dir = resolve_models_dir()?;
     let path = dir.join(model.filename());
-    let meta = fs::symlink_metadata(&path).map_err(|error| {
+    let file = open_regular_model(&path).map_err(|error| {
         if error.kind() == std::io::ErrorKind::NotFound {
             Refusal::new(
                 AnalysisFailure::Missing,
@@ -154,10 +170,17 @@ pub(super) fn load_verified_model_bytes(model: VmafModel) -> Result<Vec<u8>, Ref
             )
         } else {
             Refusal::new(
-                AnalysisFailure::Io,
-                format!("Cannot inspect VMAF model {}: {error}", model.filename()),
+                AnalysisFailure::Unsupported,
+                format!("Cannot open VMAF model {}: {error}", model.filename()),
             )
         }
+    })?;
+
+    let meta = file.metadata().map_err(|error| {
+        Refusal::new(
+            AnalysisFailure::Io,
+            format!("Cannot inspect VMAF model {}: {error}", model.filename()),
+        )
     })?;
     if !meta.file_type().is_file() {
         return Err(Refusal::new(
@@ -178,12 +201,6 @@ pub(super) fn load_verified_model_bytes(model: VmafModel) -> Result<Vec<u8>, Ref
         ));
     }
 
-    let file = File::open(&path).map_err(|error| {
-        Refusal::new(
-            AnalysisFailure::Io,
-            format!("Cannot open VMAF model {}: {error}", model.filename()),
-        )
-    })?;
     let mut bytes = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
     file.take(VMAF_MAX_MODEL_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -294,7 +311,7 @@ impl Runner {
         }
         #[cfg(not(vmaf_linked))]
         {
-            let _ = (ref_luma, dist_luma);
+            let _ = (self, ref_luma, dist_luma);
             Err(Refusal::new(
                 AnalysisFailure::Unsupported,
                 "VMAF runtime is not linked into this engine build.",
@@ -304,15 +321,16 @@ impl Runner {
 
     pub(super) fn finish(
         self,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(Vec<VmafScore>, VmafPooledScores, VmafRuntimeIdentity), Refusal> {
         #[cfg(vmaf_linked)]
         {
-            let (scores, pooled) = self.session.finish().map_err(map_ffi_error)?;
+            let (scores, pooled) = self.session.finish(cancelled).map_err(map_ffi_error)?;
             Ok((scores, pooled, self.runtime))
         }
         #[cfg(not(vmaf_linked))]
         {
-            let _ = self.runtime;
+            let _ = (self.runtime, cancelled);
             Err(Refusal::new(
                 AnalysisFailure::Unsupported,
                 "VMAF runtime is not linked into this engine build.",
@@ -324,6 +342,9 @@ impl Runner {
 #[cfg(vmaf_linked)]
 fn map_ffi_error(error: ffi::FfiError) -> Refusal {
     match error {
+        ffi::FfiError::Cancelled => {
+            Refusal::new(AnalysisFailure::Cancelled, "The measurement was stopped.")
+        }
         ffi::FfiError::Limit(message) => Refusal::new(AnalysisFailure::LimitReached, message),
         ffi::FfiError::Runtime(message) => Refusal::new(AnalysisFailure::Unsupported, message),
     }

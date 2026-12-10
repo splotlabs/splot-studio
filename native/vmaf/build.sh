@@ -8,8 +8,8 @@
 #   native/vmaf/build.sh linux-x86_64|windows-x86_64|macos-arm64
 #   native/vmaf/build.sh --fetch-sources DESTINATION
 #
-# Runs natively on the target OS (Windows: a Visual Studio x64 Native Tools
-# environment with bash, meson, ninja and nasm). Writes out/<target>/:
+# Runs natively on the target OS (Windows: Bash launched from a Visual Studio
+# x64 Native Tools environment with meson, ninja and nasm). Writes out/<target>/:
 # lib/, include/, models/, MANIFEST.json and licenses/.
 #
 # Written for bash 3.2 as well (macOS /bin/bash): no mapfile, no associative
@@ -46,7 +46,7 @@ windows-x86_64)
     [[ $# -eq 1 ]] || usage
     case $(uname -s) in
     MINGW* | MSYS* | CYGWIN*) ;;
-    *) die "$target is built on Windows x86_64 with Visual Studio MSVC tools" ;;
+    *) die "$target is built in Bash from a Visual Studio x64 Native Tools environment" ;;
     esac
     ;;
 macos-arm64)
@@ -70,22 +70,23 @@ sha256() {
 }
 
 fetch() {
-    local url=$1 want=$2 file
+    local url=$1 want=$2 file part
     file=$downloads/vmaf-${VMAF_VERSION}.tar.gz
     if [[ -f $file && $(sha256 "$file") == "$want" ]]; then
         return
     fi
-    rm -f "$file" "$file.part"
+    part=$downloads/vmaf-${VMAF_VERSION}.tar.gz.part.$$
+    rm -f "$part"
     curl --fail --location --proto '=https' --tlsv1.2 --retry 3 \
         --connect-timeout 10 --max-time 120 \
-        --silent --show-error --output "$file.part" "$url"
+        --silent --show-error --output "$part" "$url"
     local got
-    got=$(sha256 "$file.part")
+    got=$(sha256 "$part")
     if [[ $got != "$want" ]]; then
-        rm -f "$file.part"
+        rm -f "$part"
         die "SHA-256 of $url is $got, versions.env pins $want"
     fi
-    mv "$file.part" "$file"
+    mv -f "$part" "$file"
 }
 
 first_line() {
@@ -126,11 +127,16 @@ if [[ $target == --fetch-sources ]]; then
     exit 0
 fi
 
-work=$here/work/$target
+work=$here/work/$target-$$
+stage=$here/out/.stage-$target-$$
 out=$here/out/$target
 
-rm -rf "$work" "$out"
-mkdir -p "$work/src" "$out/lib" "$out/include" "$out/models" "$out/licenses/vmaf"
+cleanup() {
+    rm -rf "$work" "$stage"
+}
+trap cleanup EXIT
+
+mkdir -p "$work/src" "$here/out" "$stage/lib" "$stage/include" "$stage/models" "$stage/licenses/vmaf"
 tar -xzf "$downloads/vmaf-${VMAF_VERSION}.tar.gz" -C "$work/src"
 vmaf_src=$work/src/vmaf-$VMAF_VERSION
 [[ -f $vmaf_src/libvmaf/meson.build ]] ||
@@ -166,36 +172,49 @@ case $target in
 linux-x86_64)
     export CC=${CC:-gcc}
     export CXX=${CXX:-g++}
-    build_variant static -Dc_args=-fPIC -Dcpp_args=-fPIC
-    cp "$work/prefix-static/lib/libvmaf.a" "$out/lib/libvmaf.a"
-    cp -R "$work/prefix-static/include/libvmaf" "$out/include/"
-    lib_entries="    \"libvmaf.a\": {\"sha256\": $(json_str "$(sha256 "$out/lib/libvmaf.a")"), \"bytes\": $(wc -c <"$out/lib/libvmaf.a" | tr -d ' ')}"
+    variant_args=(-Dc_args=-fPIC -Dcpp_args=-fPIC)
+    build_variant static "${variant_args[@]}"
+    cp "$work/prefix-static/lib/libvmaf.a" "$stage/lib/libvmaf.a"
+    cp -R "$work/prefix-static/include/libvmaf" "$stage/include/"
+    lib_entries=$(printf '    "libvmaf.a": {"sha256": %s, "bytes": %s, "meson": %s}' \
+        "$(json_str "$(sha256 "$stage/lib/libvmaf.a")")" \
+        "$(wc -c <"$stage/lib/libvmaf.a" | tr -d ' ')" \
+        "$(json_array "${common_meson[@]}" "${variant_args[@]}")")
     ;;
 macos-arm64)
     export CC=${CC:-clang}
     export CXX=${CXX:-clang++}
     build_variant static
-    cp "$work/prefix-static/lib/libvmaf.a" "$out/lib/libvmaf.a"
-    cp -R "$work/prefix-static/include/libvmaf" "$out/include/"
-    lib_entries="    \"libvmaf.a\": {\"sha256\": $(json_str "$(sha256 "$out/lib/libvmaf.a")"), \"bytes\": $(wc -c <"$out/lib/libvmaf.a" | tr -d ' ')}"
+    cp "$work/prefix-static/lib/libvmaf.a" "$stage/lib/libvmaf.a"
+    cp -R "$work/prefix-static/include/libvmaf" "$stage/include/"
+    lib_entries=$(printf '    "libvmaf.a": {"sha256": %s, "bytes": %s, "meson": %s}' \
+        "$(json_str "$(sha256 "$stage/lib/libvmaf.a")")" \
+        "$(wc -c <"$stage/lib/libvmaf.a" | tr -d ' ')" \
+        "$(json_array "${common_meson[@]}")")
     ;;
 windows-x86_64)
     # Build both /MT (for packaged +crt-static builds) and /MD (for dev cargo test).
     export CC=cl
     export CXX=cl
-    build_variant mt -Db_vscrt=mt
-    build_variant md -Db_vscrt=md
+    mt_args=(-Db_vscrt=mt)
+    md_args=(-Db_vscrt=md)
+    build_variant mt "${mt_args[@]}"
+    build_variant md "${md_args[@]}"
     mt_lib=$work/prefix-mt/lib/libvmaf.a
     [[ -f $mt_lib ]] || mt_lib=$work/prefix-mt/lib/vmaf.lib
     md_lib=$work/prefix-md/lib/libvmaf.a
     [[ -f $md_lib ]] || md_lib=$work/prefix-md/lib/vmaf.lib
     [[ -f $mt_lib && -f $md_lib ]] || die "cannot locate built MSVC static libvmaf archives"
-    cp "$mt_lib" "$out/lib/vmaf-mt.lib"
-    cp "$md_lib" "$out/lib/vmaf-md.lib"
-    cp -R "$work/prefix-mt/include/libvmaf" "$out/include/"
-    lib_entries=$(printf '    "vmaf-mt.lib": {"sha256": %s, "bytes": %s},\n    "vmaf-md.lib": {"sha256": %s, "bytes": %s}' \
-        "$(json_str "$(sha256 "$out/lib/vmaf-mt.lib")")" "$(wc -c <"$out/lib/vmaf-mt.lib" | tr -d ' ')" \
-        "$(json_str "$(sha256 "$out/lib/vmaf-md.lib")")" "$(wc -c <"$out/lib/vmaf-md.lib" | tr -d ' ')")
+    cp "$mt_lib" "$stage/lib/vmaf-mt.lib"
+    cp "$md_lib" "$stage/lib/vmaf-md.lib"
+    cp -R "$work/prefix-mt/include/libvmaf" "$stage/include/"
+    lib_entries=$(printf '    "vmaf-mt.lib": {"sha256": %s, "bytes": %s, "meson": %s},\n    "vmaf-md.lib": {"sha256": %s, "bytes": %s, "meson": %s}' \
+        "$(json_str "$(sha256 "$stage/lib/vmaf-mt.lib")")" \
+        "$(wc -c <"$stage/lib/vmaf-mt.lib" | tr -d ' ')" \
+        "$(json_array "${common_meson[@]}" "${mt_args[@]}")" \
+        "$(json_str "$(sha256 "$stage/lib/vmaf-md.lib")")" \
+        "$(wc -c <"$stage/lib/vmaf-md.lib" | tr -d ' ')" \
+        "$(json_array "${common_meson[@]}" "${md_args[@]}")")
     ;;
 esac
 
@@ -206,7 +225,7 @@ verify_model() {
     [[ -f $src ]] || die "missing pinned model in source archive: $file"
     got=$(sha256 "$src")
     [[ $got == "$want" ]] || die "model $file SHA-256 is $got, versions.env pins $want"
-    cp "$src" "$out/models/$file"
+    cp "$src" "$stage/models/$file"
 }
 
 verify_model "$MODEL_VMAF_V061_FILE" "$MODEL_VMAF_V061_SHA256"
@@ -214,35 +233,71 @@ verify_model "$MODEL_VMAF_V061NEG_FILE" "$MODEL_VMAF_V061NEG_SHA256"
 verify_model "$MODEL_VMAF_4K_V061_FILE" "$MODEL_VMAF_4K_V061_SHA256"
 verify_model "$MODEL_VMAF_4K_V061NEG_FILE" "$MODEL_VMAF_4K_V061NEG_SHA256"
 
-# Collect upstream licence and embedded third-party notices.
-cp "$vmaf_src/LICENSE" "$out/licenses/vmaf/LICENSE"
+# Collect upstream licence and full embedded third-party licence texts.
+cp "$vmaf_src/LICENSE" "$stage/licenses/vmaf/LICENSE"
 studio_commit=$(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)
-cat >"$out/licenses/vmaf/THIRD-PARTY.txt" <<'EOF'
-Embedded third-party components in libvmaf:
+{
+    cat <<'EOF'
+Embedded third-party components in libvmaf
+==========================================
 
 1. libsvm (libvmaf/src/svm.cpp, libvmaf/src/svm.h)
-   Copyright (c) 2000-2023 Chih-Chung Chang and Chih-Jen Lin
-   Licence: BSD-3-Clause
+Copyright (c) 2000-2023 Chih-Chung Chang and Chih-Jen Lin
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1. Redistributions of source code must retain the above copyright
+notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+notice, this list of conditions and the following disclaimer in the
+documentation and/or other materials provided with the distribution.
+
+3. Neither name of copyright holders nor the names of its contributors
+may be used to endorse or promote products derived from this software
+without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+``AS IS'' AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE REGENTS OR
+CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL,
+EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO,
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR
+PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF
+LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING
+NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 2. Image Quality Assessment (libvmaf/src/feature/iqa/)
-   Copyright (c) 2011, Tom Distler (http://tdistler.com)
-   Licence: BSD-3-Clause
-
-3. Xiph.Org PSNR-HVS (libvmaf/src/feature/third_party/xiph/psnr_hvs.c)
-   Copyright 2001-2012 Xiph.Org and contributors
-   Licence: BSD-2-Clause
+EOF
+    sed -n '1,30p' "$vmaf_src/libvmaf/src/feature/iqa/ssim_tools.c"
+    printf '\n3. Xiph.Org PSNR-HVS (libvmaf/src/feature/third_party/xiph/psnr_hvs.c)\n'
+    sed -n '1,27p' "$vmaf_src/libvmaf/src/feature/third_party/xiph/psnr_hvs.c"
+    cat <<'EOF'
 
 4. pdjson (libvmaf/src/pdjson.c, libvmaf/src/pdjson.h)
-   Licence: Unlicense / Public Domain
+This is free and unencumbered software released into the public domain (Unlicense).
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute this
+software, either in source code form or as a compiled binary, for any purpose,
+commercial or non-commercial, and by any means.
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
 EOF
+} >"$stage/licenses/vmaf/THIRD-PARTY.txt"
 
-cat >"$out/licenses/SOURCE.md" <<EOF
+cat >"$stage/licenses/SOURCE.md" <<EOF
 # libvmaf in Splot Studio
 
 Splot Studio links static \`libvmaf\` from Netflix VMAF ${VMAF_TAG}, licensed
 under the BSD+Patent licence (\`BSD-2-Clause-Patent\`, \`vmaf/LICENSE\`).
 The pinned model JSON files under \`models/\` come from the same release under
-the same licence. Embedded third-party notices are in \`vmaf/THIRD-PARTY.txt\`.
+the same licence. Full embedded third-party licence texts are in
+\`vmaf/THIRD-PARTY.txt\`.
 
 ## Source
 
@@ -286,6 +341,15 @@ EOF
     printf '%s\n' "$lib_entries"
     printf '  }\n'
     printf '}\n'
-} >"$out/MANIFEST.json"
+} >"$stage/MANIFEST.json"
+
+# Replace the installed output only after every staged file is complete.
+old=$here/out/.old-$target-$$
+rm -rf "$old"
+if [[ -d $out ]]; then
+    mv "$out" "$old"
+fi
+mv "$stage" "$out"
+rm -rf "$old"
 
 echo "built $out (Netflix/vmaf $VMAF_TAG)"

@@ -32,6 +32,10 @@ pub const VMAF_MAX_THREADS: u32 = 8;
 /// Maximum byte length of a local pinned JSON model file.
 pub const VMAF_MAX_MODEL_BYTES: usize = 256 * 1024;
 
+/// Maximum pairs one VMAF measurement covers, bounding `libvmaf` internal
+/// feature-collector storage and pending engine rows.
+pub const VMAF_MAX_PAIRS: u64 = 65_536;
+
 /// Maximum total byte budget for a `libvmaf` preallocated luma picture pool.
 pub const VMAF_MAX_POOL_BYTES: usize = 256 * 1024 * 1024;
 
@@ -155,7 +159,7 @@ impl VmafModel {
             evaluated_planes: "y",
             preprocessing: "None. Use the native visible luma plane with no crop, scale, depth conversion, colour conversion or tone mapping.",
             hdr_policy: "SDR models only. Refuse HDR (PQ/HLG), linear, log and SMPTE 428 transfers.",
-            grain_policy: "Film grain must be applied on both outputs or signaled on neither.",
+            grain_policy: "Under Skip, decoder film grain is omitted. Under Apply, film grain must be applied on both outputs or signaled on neither.",
             pooling: "mean, harmonic_mean (N / sum(1/(s+1)) - 1), min, max",
             subsample: 1,
             cpumask,
@@ -258,6 +262,8 @@ pub struct VmafBuildIdentity {
     pub source_tag: String,
     /// SHA-256 hex digest of the upstream source archive.
     pub source_archive_sha256: String,
+    /// SHA-256 hex digest of the linked static `libvmaf` archive verified at build time.
+    pub library_sha256: String,
     /// Version string returned by `vmaf_version()` (for example `3.2.0`).
     pub library_version: String,
 }
@@ -396,6 +402,9 @@ pub const fn check_vmaf_domain(
     model: VmafModel,
     domain: &SampleDomain,
 ) -> Result<(), MetricRefusal> {
+    if !matches!(domain.bit_depth, 8 | 10) {
+        return Err(MetricRefusal::Unsupported);
+    }
     let format = PictureFormat::of(domain);
     if !model.supports(&format) {
         return Err(MetricRefusal::VmafSize {

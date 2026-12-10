@@ -137,6 +137,8 @@ unsafe extern "C" {
 /// Errors returned by the `libvmaf` FFI boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum FfiError {
+    /// The caller stopped the measurement.
+    Cancelled,
     /// A frame geometry or picture-pool byte budget exceeds supported limits.
     Limit(String),
     /// A model file or runtime call failed.
@@ -457,12 +459,18 @@ impl Session {
     }
 
     /// Flushes `libvmaf`, reads every per-frame score and cross-checks all four
-    /// pooled aggregates.
-    pub(super) fn finish(mut self) -> Result<(Vec<VmafScore>, VmafPooledScores), FfiError> {
+    /// pooled aggregates, stopping promptly if `cancelled()` becomes true.
+    pub(super) fn finish(
+        mut self,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(Vec<VmafScore>, VmafPooledScores), FfiError> {
         if self.pushed == 0 {
             return Err(FfiError::Runtime(
                 "No pairs were submitted to VMAF.".to_owned(),
             ));
+        }
+        if cancelled() {
+            return Err(FfiError::Cancelled);
         }
         self.flushed = true;
         // SAFETY: Passing NULL for both `ref` and `dist` flushes feature extractors.
@@ -472,10 +480,16 @@ impl Session {
                 "libvmaf flush failed (code {err})."
             )));
         }
+        if cancelled() {
+            return Err(FfiError::Cancelled);
+        }
 
         let count = self.pushed;
         let mut scores = Vec::with_capacity(count as usize);
         for idx in 0..count {
+            if cancelled() {
+                return Err(FfiError::Cancelled);
+            }
             let mut raw = 0.0_f64;
             // SAFETY: `self.ctx.ptr` is flushed and `self.model.ptr` is live.
             let err =
@@ -494,11 +508,17 @@ impl Session {
         }
 
         let last = count - 1;
+        let pool = |method| {
+            if cancelled() {
+                return Err(FfiError::Cancelled);
+            }
+            self.pooled_score(method, last)
+        };
         let pooled = VmafPooledScores {
-            min: self.pooled_score(VMAF_POOL_METHOD_MIN, last)?,
-            max: self.pooled_score(VMAF_POOL_METHOD_MAX, last)?,
-            mean: self.pooled_score(VMAF_POOL_METHOD_MEAN, last)?,
-            harmonic_mean: self.pooled_score(VMAF_POOL_METHOD_HARMONIC_MEAN, last)?,
+            min: pool(VMAF_POOL_METHOD_MIN)?,
+            max: pool(VMAF_POOL_METHOD_MAX)?,
+            mean: pool(VMAF_POOL_METHOD_MEAN)?,
+            harmonic_mean: pool(VMAF_POOL_METHOD_HARMONIC_MEAN)?,
         };
         Ok((scores, pooled))
     }

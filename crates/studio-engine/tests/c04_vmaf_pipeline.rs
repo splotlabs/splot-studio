@@ -17,7 +17,10 @@ use std::error::Error;
 use std::fs;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, ChildStdout, Command as Process, Stdio};
+use std::process::{Child, ChildStdin, Command as Process, Stdio};
+use std::sync::mpsc::{self, Receiver};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use serde_json::Value;
 use studio_domain::analysis::AnalysisFailure;
@@ -53,10 +56,13 @@ fn preview_fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+const REPLY_TIMEOUT: Duration = Duration::from_secs(30);
+
 struct InspectProcess {
     child: Child,
     stdin: Option<ChildStdin>,
-    stdout: ChildStdout,
+    events: Receiver<Result<Option<Envelope<Event>>, String>>,
+    reader: Option<JoinHandle<()>>,
     next_id: u64,
     capabilities: Capabilities,
 }
@@ -77,11 +83,32 @@ impl InspectProcess {
         }
         let mut child = cmd.spawn()?;
         let stdin = child.stdin.take().ok_or("missing stdin")?;
-        let stdout = child.stdout.take().ok_or("missing stdout")?;
+        let mut stdout = child.stdout.take().ok_or("missing stdout")?;
+        let (tx, events) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            loop {
+                match read_event(&mut stdout) {
+                    Ok(Some((env, _))) => {
+                        if tx.send(Ok(Some(env))).is_err() {
+                            break;
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = tx.send(Ok(None));
+                        break;
+                    }
+                    Err(error) => {
+                        let _ = tx.send(Err(error.to_string()));
+                        break;
+                    }
+                }
+            }
+        });
         let mut proc = Self {
             child,
             stdin: Some(stdin),
-            stdout,
+            events,
+            reader: Some(reader),
             next_id: 1,
             capabilities: Capabilities::default(),
         };
@@ -110,9 +137,26 @@ impl InspectProcess {
     }
 
     fn next_event(&mut self) -> Result<Envelope<Event>, Box<dyn Error>> {
-        read_event(&mut self.stdout)?
-            .map(|(env, _)| env)
-            .ok_or_else(|| "inspect process closed stdout unexpectedly".into())
+        match self.next_event_or_eof()? {
+            Some(env) => Ok(env),
+            None => Err("inspect process closed stdout unexpectedly".into()),
+        }
+    }
+
+    fn next_event_or_eof(&mut self) -> Result<Option<Envelope<Event>>, Box<dyn Error>> {
+        match self.events.recv_timeout(REPLY_TIMEOUT) {
+            Ok(Ok(item)) => Ok(item),
+            Ok(Err(error)) => Err(format!("inspect read error: {error}").into()),
+            Err(_) => {
+                let _ = self.child.kill();
+                Err(format!(
+                    "inspect process timed out after {}s waiting for reply (next_id={})",
+                    REPLY_TIMEOUT.as_secs(),
+                    self.next_id
+                )
+                .into())
+            }
+        }
     }
 
     fn describe(&mut self, input: DescribeInput) -> Result<(String, SideFacts), Box<dyn Error>> {
@@ -201,6 +245,9 @@ impl Drop for InspectProcess {
         drop(self.stdin.take());
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
     }
 }
 
@@ -388,6 +435,7 @@ fn c04_reference_vector_matches_pinned_outputs_and_exports_reports() -> TestResu
         build.source_archive_sha256,
         "5df7386911bc15fd1ca783132528748d219768ae4fc5f8e0b61184f041648092"
     );
+    assert_eq!(build.library_sha256.len(), 64);
 
     let dir = tempfile::tempdir()?;
     let fixtures = fixture_dir();
@@ -697,9 +745,17 @@ fn missing_corrupt_and_wrong_identity_models_fail_cleanly_while_mse_psnr_ssim_st
     // 3. Structurally valid wrong-identity model (vmaf_v0.6.1neg.json placed at vmaf_v0.6.1.json).
     let wrong_models = dir.path().join("wrong-models");
     fs::create_dir(&wrong_models)?;
-    let dev_neg = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../native/vmaf/out")
-        .join(option_env!("SPLOT_VMAF_TARGET").unwrap_or("macos-arm64"))
+    let models_root = std::env::var_os("SPLOT_STUDIO_VMAF_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../native/vmaf/out")
+                    .join(option_env!("SPLOT_VMAF_TARGET").unwrap_or("macos-arm64"))
+            },
+            PathBuf::from,
+        );
+    let dev_neg = models_root
         .join("models")
         .join(VmafModel::VmafV061Neg.filename());
     fs::copy(&dev_neg, wrong_models.join(VmafModel::VmafV061.filename()))?;
@@ -896,7 +952,70 @@ fn source_replacement_cancellation_and_worker_death_yield_no_complete_result() -
     assert_eq!(ok_rows.len(), 4);
     assert!(ok_runtime.is_some());
 
-    // 3. Worker death mid-measurement yields EOF and no complete result.
+    // 3. Service-level pool exhaustion: 8192 x 8192 8-bit requires 5 * 64 MiB = 320 MiB > 256 MiB cap.
+    let mut huge_req = small_req.clone();
+    huge_req.format.width = 8192;
+    huge_req.format.height = 8192;
+    if let Some([a, b]) = huge_req.native_domains.as_mut() {
+        a.width = 8192;
+        a.height = 8192;
+        b.width = 8192;
+        b.height = 8192;
+    }
+    let (_, huge_rows, huge_end, huge_runtime) = inspect.measure(&huge_req)?;
+    assert_eq!(huge_rows, []);
+    assert!(huge_runtime.is_none());
+    assert!(
+        matches!(
+            huge_end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::LimitReached,
+                ..
+            }
+        ),
+        "expected LimitReached for pool exhaustion, got {huge_end:?}"
+    );
+    // Worker stays healthy after pool exhaustion refusal.
+    let (_, after_rows, after_end, after_runtime) = inspect.measure(&small_req)?;
+    assert_eq!(after_end, MetricEnd::Complete);
+    assert_eq!(after_rows.len(), 4);
+    assert!(after_runtime.is_some());
+
+    // 4. SourceChanged takes precedence over missing VMAF models.
+    let empty_dir = dir.path().join("precedence-empty-models");
+    fs::create_dir(&empty_dir)?;
+    let mut inspect_precedence = InspectProcess::spawn(Some(&empty_dir))?;
+    let ivf_prec = encode_lossless_ivf_from_yuv(
+        &fixtures.join("blurred-edge-8bit.yuv"),
+        64,
+        48,
+        8,
+        4,
+        dir.path(),
+        "prec-b",
+    )?;
+    let prec_session = stream_pair_session(&mut inspect_precedence, &ivf_a, &ivf_prec)?;
+    let prec_req = MetricRequest::of_with_vmaf(
+        &prec_session,
+        MetricRange::All,
+        Some(VmafRequest::new(VmafModel::VmafV061)),
+    )?;
+    fs::copy(&ivf_a, &ivf_prec)?;
+    let (_, prec_rows, prec_end, prec_runtime) = inspect_precedence.measure(&prec_req)?;
+    assert_eq!(prec_rows, []);
+    assert!(prec_runtime.is_none());
+    assert!(
+        matches!(
+            prec_end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::SourceChanged,
+                ..
+            }
+        ),
+        "SourceChanged must beat Missing model, got {prec_end:?}"
+    );
+
+    // 5. Worker death mid-measurement yields EOF and no complete result.
     let mut doomed = InspectProcess::spawn(None)?;
     let doomed_session = stream_pair_session(&mut doomed, &big, &big)?;
     let doomed_req = MetricRequest::of_with_vmaf(
@@ -915,7 +1034,7 @@ fn source_replacement_cancellation_and_worker_death_yield_no_complete_result() -
     doomed.child.kill()?;
     let _ = doomed.child.wait()?;
     let mut saw_complete = false;
-    while let Some((env, _)) = read_event(&mut doomed.stdout)? {
+    while let Some(env) = doomed.next_event_or_eof()? {
         if matches!(
             env.body,
             Event::CompareMeasured {

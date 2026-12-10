@@ -41,10 +41,10 @@ pub use structural::{
     StructuralMetric, StructuralPolicy, StructuralScore, StructuralScoreError, StructuralScores,
 };
 pub use vmaf::{
-    MAX_VMAF_ROWS_PER_MESSAGE, VMAF_MAX_MODEL_BYTES, VMAF_MAX_POOL_BYTES, VMAF_MAX_THREADS,
-    VMAF_METRICS_SCHEMA, VMAF_MINIMUM_LUMA_SIDE, VMAF_SCALAR_CPUMASK, VmafBuildIdentity,
-    VmafCapability, VmafModel, VmafPolicy, VmafPooledScores, VmafRequest, VmafRuntimeIdentity,
-    VmafScore, VmafScoreError, check_vmaf_domain, is_supported_vmaf_transfer,
+    MAX_VMAF_ROWS_PER_MESSAGE, VMAF_MAX_MODEL_BYTES, VMAF_MAX_PAIRS, VMAF_MAX_POOL_BYTES,
+    VMAF_MAX_THREADS, VMAF_METRICS_SCHEMA, VMAF_MINIMUM_LUMA_SIDE, VMAF_SCALAR_CPUMASK,
+    VmafBuildIdentity, VmafCapability, VmafModel, VmafPolicy, VmafPooledScores, VmafRequest,
+    VmafRuntimeIdentity, VmafScore, VmafScoreError, check_vmaf_domain, is_supported_vmaf_transfer,
 };
 
 /// The request and result schema for sample error alone.
@@ -386,7 +386,8 @@ impl MetricRequest {
                 Segment::OnlyB { .. } => coverage.only_b += taken,
             }
         }
-        if coverage.pairs > MAX_METRIC_PAIRS {
+        if coverage.pairs > MAX_METRIC_PAIRS || (vmaf.is_some() && coverage.pairs > VMAF_MAX_PAIRS)
+        {
             return Err(MetricRefusal::TooManyPairs);
         }
         let format = PictureFormat::of(&a);
@@ -453,6 +454,9 @@ impl MetricRequest {
             return Err("Side B must be an AV2 stream.");
         }
         validate_mapping_shape(&self.format, &self.runs, self.coverage.pairs)?;
+        if self.vmaf.is_some() && self.coverage.pairs > VMAF_MAX_PAIRS {
+            return Err("A VMAF measurement covers at most 65536 pairs.");
+        }
         let reference_grain = match &self.identity.a.input {
             DescribeInput::Reference { .. } if self.identity.a.digest.is_none() => {
                 return Err("The comparison has no reference digest.");

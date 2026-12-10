@@ -386,25 +386,31 @@ fn run(
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     request.validate().map_err(invalid)?;
     let mut ms_ssim = structural::MsSsim::default();
-    let mut vmaf_runner = request
-        .vmaf
-        .map(|vmaf_req| {
-            vmaf::Runner::start(
-                vmaf_req,
-                request.format.width,
-                request.format.height,
-                request.format.bit_depth,
-            )
-        })
-        .transpose()?;
+    let mut vmaf_runner: Option<vmaf::Runner> = None;
     let mut pending_vmaf_rows: Vec<MetricRow> = Vec::new();
-    let read_outcome = read_pairs(
+    let read_outcome = read_pairs_with_setup(
         request,
         y4m_header_proof,
         cancelled,
         ended,
         stop,
-        &mut |(a, b), frame_a, frame_b| {
+        || {
+            if let Some(vmaf_req) = request.vmaf {
+                if cancelled() {
+                    return Err(cancelled_read());
+                }
+                return vmaf::Runner::start(
+                    vmaf_req,
+                    request.format.width,
+                    request.format.height,
+                    request.format.bit_depth,
+                )
+                .map(Some)
+                .map_err(|error| if cancelled() { cancelled_read() } else { error });
+            }
+            Ok(None)
+        },
+        &mut |runner_slot: &mut Option<vmaf::Runner>, (a, b), frame_a, frame_b| {
             let sse = pair_error(frame_a, frame_b)?;
             let structural = request
                 .structural
@@ -419,7 +425,7 @@ fn run(
                     )
                 })
                 .transpose()?;
-            if let Some(runner) = vmaf_runner.as_mut() {
+            if let Some(runner) = runner_slot.as_mut() {
                 runner.push_pair(&frame_a.luma, &frame_b.luma)?;
                 pending_vmaf_rows.push(MetricRow {
                     a,
@@ -439,54 +445,61 @@ fn run(
             }
             Ok(true)
         },
+        &mut vmaf_runner,
     )?;
 
     match (read_outcome, vmaf_runner) {
         (Err(error), _) => Ok(Err(error)),
         (Ok(()), None) => Ok(Ok(None)),
-        (Ok(()), Some(runner)) => {
-            if cancelled() {
-                drop(runner);
-                return Ok(Err(cancelled_read()));
-            }
-            let (scores, pooled, runtime) = match runner.finish() {
-                Ok(done) => done,
-                Err(error) => return Ok(Err(error)),
-            };
-            if scores.len() != pending_vmaf_rows.len() {
-                return Ok(Err(Refusal::new(
-                    AnalysisFailure::Unsupported,
-                    "VMAF score count did not match the measured pairs.",
-                )));
-            }
-            for (row, score) in pending_vmaf_rows.iter_mut().zip(scores) {
-                row.vmaf = Some(score);
-            }
-            let computed = VmafPooledScores::of(&pending_vmaf_rows).ok_or_else(|| {
-                Refusal::new(
-                    AnalysisFailure::Unsupported,
-                    "Cannot aggregate VMAF scores.",
-                )
-            })?;
-            let agrees = (computed.min.value() - pooled.min.value()).abs() <= 1e-6
-                && (computed.max.value() - pooled.max.value()).abs() <= 1e-6
-                && (computed.mean.value() - pooled.mean.value()).abs() <= 1e-6
-                && (computed.harmonic_mean.value() - pooled.harmonic_mean.value()).abs() <= 1e-6;
-            if !agrees {
-                return Ok(Err(Refusal::new(
-                    AnalysisFailure::Unsupported,
-                    "Pooled VMAF scores disagreed with per-frame values.",
-                )));
-            }
-            for row in pending_vmaf_rows {
-                on_row(row);
-            }
-            Ok(Ok(Some(runtime)))
-        }
+        (Ok(()), Some(runner)) => Ok(finish_vmaf(runner, pending_vmaf_rows, cancelled, on_row)),
     }
 }
 
+fn finish_vmaf(
+    runner: vmaf::Runner,
+    mut pending: Vec<MetricRow>,
+    cancelled: &dyn Fn() -> bool,
+    on_row: &mut dyn FnMut(MetricRow),
+) -> Result<Option<VmafRuntimeIdentity>, Refusal> {
+    if cancelled() {
+        drop(runner);
+        return Err(cancelled_read());
+    }
+    let (scores, pooled, runtime) = runner.finish(cancelled)?;
+    if scores.len() != pending.len() {
+        return Err(Refusal::new(
+            AnalysisFailure::Unsupported,
+            "VMAF score count did not match the measured pairs.",
+        ));
+    }
+    for (row, score) in pending.iter_mut().zip(scores) {
+        row.vmaf = Some(score);
+    }
+    let computed = VmafPooledScores::of(&pending).ok_or_else(|| {
+        Refusal::new(
+            AnalysisFailure::Unsupported,
+            "Cannot aggregate VMAF scores.",
+        )
+    })?;
+    let agrees = (computed.min.value() - pooled.min.value()).abs() <= 1e-6
+        && (computed.max.value() - pooled.max.value()).abs() <= 1e-6
+        && (computed.mean.value() - pooled.mean.value()).abs() <= 1e-6
+        && (computed.harmonic_mean.value() - pooled.harmonic_mean.value()).abs() <= 1e-6;
+    if !agrees {
+        return Err(Refusal::new(
+            AnalysisFailure::Unsupported,
+            "Pooled VMAF scores disagreed with per-frame values.",
+        ));
+    }
+    for row in pending {
+        on_row(row);
+    }
+    Ok(Some(runtime))
+}
+
 type ReadPair<'a> = dyn FnMut((u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
+type ReadPairWith<'a, S> =
+    dyn FnMut(&mut Option<S>, (u64, u64), &Frame<'_>, &Frame<'_>) -> Result<bool, Refusal> + 'a;
 
 /// Reads the matched pictures and checks the full identities of the inputs.
 /// Returning false from `on_pair` stops sample work, but still verifies both inputs.
@@ -497,6 +510,30 @@ fn read_pairs(
     ended: &dyn Fn() -> bool,
     stop: &AtomicBool,
     on_pair: &mut ReadPair<'_>,
+) -> Result<Result<(), Refusal>, Refusal> {
+    let mut state = None;
+    read_pairs_with_setup(
+        request,
+        y4m_header_proof,
+        cancelled,
+        ended,
+        stop,
+        || Ok(None),
+        &mut |_: &mut Option<()>, pair, a, b| on_pair(pair, a, b),
+        &mut state,
+    )
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn read_pairs_with_setup<S>(
+    request: &MetricRequest,
+    y4m_header_proof: Option<[u8; 32]>,
+    cancelled: &dyn Fn() -> bool,
+    ended: &dyn Fn() -> bool,
+    stop: &AtomicBool,
+    before_pairs: impl FnOnce() -> Result<Option<S>, Refusal>,
+    on_pair: &mut ReadPairWith<'_, S>,
+    state_out: &mut Option<S>,
 ) -> Result<Result<(), Refusal>, Refusal> {
     let invalid = |message: &str| Refusal::new(AnalysisFailure::InvalidRequest, message);
     let identity = &request.identity;
@@ -520,15 +557,23 @@ fn read_pairs(
     };
     let mut hashed_b = file_b.hashed(ended);
     let outcome = match (&mut reference_a, &mut source_a) {
-        (Ok(reader), Ok(source_a)) => pairs(
-            request,
-            hashed_a.as_mut(),
-            &mut hashed_b,
-            reader.as_mut(),
-            cancelled,
-            source_a.as_mut(),
-            on_pair,
-        ),
+        (Ok(reader), Ok(source_a)) => match before_pairs() {
+            Ok(state) => {
+                *state_out = state;
+                let mut pair_fn =
+                    |pair, a: &Frame<'_>, b: &Frame<'_>| on_pair(state_out, pair, a, b);
+                pairs(
+                    request,
+                    hashed_a.as_mut(),
+                    &mut hashed_b,
+                    reader.as_mut(),
+                    cancelled,
+                    source_a.as_mut(),
+                    &mut pair_fn,
+                )
+            }
+            Err(error) => Err(error),
+        },
         (Ok(_), Err(error)) => Err(error.clone()),
         (Err((error, _)), _) => Err(reference_refusal(error)),
     };
