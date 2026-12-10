@@ -259,7 +259,9 @@ fn inspect(worker: &mut Worker, options: &MetricCommand) -> Result<Evidence, Met
             MetricRefusal::StructuralSize { minimum } => {
                 MetricDiagnostic::StructuralSize { minimum }
             }
-            MetricRefusal::TooManyPairs => MetricDiagnostic::MeasurementLimit,
+            MetricRefusal::TooManyPairs | MetricRefusal::VmafTooManyPairs => {
+                MetricDiagnostic::MeasurementLimit
+            }
             MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
                 MetricDiagnostic::RangeIncomplete
             }

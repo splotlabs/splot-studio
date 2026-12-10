@@ -872,6 +872,7 @@ fn analysis_hello() -> Event {
                 validation_schema: VALIDATION_SCHEMA,
                 codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             }),
+            vmaf: Some(Box::new(metrics::vmaf::capability())),
             ..capabilities()
         },
     }

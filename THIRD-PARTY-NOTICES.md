@@ -72,3 +72,13 @@ Studio's licence. Each package carries the build's `MANIFEST.json` (source URLs 
 SHA-256, configuration, toolchain) and the licence texts under `ffmpeg/`. The source
 repository contains no FFmpeg binaries or sources.
 
+## libvmaf (optional static native metric runtime)
+
+When built with `native/vmaf/build.sh`, `splot-studio-engine` links static `libvmaf`
+from the unmodified Netflix VMAF release pinned in `native/vmaf/versions.env` under
+the **BSD-2-Clause-Patent** licence and loads local SHA-256-verified JSON model files
+from the same release. Embedded third-party code in `libvmaf` includes `libsvm`
+(BSD-3-Clause), `iqa` (BSD-3-Clause), Xiph.Org `psnr_hvs` (BSD-2-Clause), and
+`pdjson` (Unlicense / Public Domain). The source repository contains no `libvmaf`
+binaries, sources, or model JSON files.
+
