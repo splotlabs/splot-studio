@@ -297,7 +297,7 @@ fn vmaf_offline_available(
     if let Some(layout) = layout {
         verify_staged_vmaf_assets(layout)?;
     }
-    let (ok, text) = env.output(
+    let (ok, text) = env.output_offline(
         engine,
         &[
             "measure".as_ref(),
@@ -345,25 +345,32 @@ fn encode_reference_yuv(
     base: &Path,
     fixtures: &Path,
     yuv: &str,
+    bit_depth: u64,
     stem: &str,
 ) -> Result<PathBuf, String> {
     let raw =
         fs::read(fixtures.join(yuv)).map_err(|e| format!("cannot read fixture {yuv}: {e}"))?;
-    let frame_bytes = 64 * 48 * 3 / 2;
+    let sample_bytes = if bit_depth == 10 { 2 } else { 1 };
+    let frame_bytes = 64 * 48 * 3 / 2 * sample_bytes;
     if raw.len() != 4 * frame_bytes {
         return Err(format!("unexpected byte length for {yuv}"));
     }
     let media = base.join("media ä");
     let y4m = media.join(format!("{stem}.y4m"));
+    let colour = if bit_depth == 10 {
+        "C420p10"
+    } else {
+        "C420jpeg"
+    };
     let mut buf = Vec::with_capacity(64 + raw.len() + 24);
-    buf.extend_from_slice(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n");
+    buf.extend_from_slice(format!("YUV4MPEG2 W64 H48 F24:1 Ip A1:1 {colour}\n").as_bytes());
     for chunk in raw.chunks_exact(frame_bytes) {
         buf.extend_from_slice(b"FRAME\n");
         buf.extend_from_slice(chunk);
     }
     fs::write(&y4m, buf).map_err(|e| format!("cannot write {}: {e}", y4m.display()))?;
     let ivf = media.join(format!("{stem}.ivf"));
-    let (ok, out) = env.output(
+    let (ok, out) = env.output_offline(
         engine,
         &[
             "encode".as_ref(),
@@ -389,87 +396,137 @@ fn verify_reference_vector_vmaf(env: &CleanEnv, engine: &Path, base: &Path) -> R
         .map_err(|e| format!("cannot read c04-vmaf-reference manifest: {e}"))?;
     let manifest: Value = serde_json::from_slice(&manifest_bytes)
         .map_err(|e| format!("cannot parse c04-vmaf-reference manifest: {e}"))?;
-    let tol = manifest
+    let tol_8 = manifest
         .pointer("/tolerances/cross_isa_simd_8bit_abs_max")
         .and_then(Value::as_f64)
         .ok_or("missing cross_isa_simd_8bit_abs_max in c04-vmaf-reference manifest")?;
-    let ref_case = manifest["reference_cases"]
+    let tol_10 = manifest
+        .pointer("/tolerances/cross_isa_simd_10bit_abs_max")
+        .and_then(Value::as_f64)
+        .ok_or("missing cross_isa_simd_10bit_abs_max in c04-vmaf-reference manifest")?;
+    let cases = manifest["reference_cases"]
         .as_array()
-        .and_then(|cases| {
-            cases
-                .iter()
-                .find(|case| case["id"] == "blurred-edge-8bit-vmaf_v0.6.1")
-        })
-        .ok_or("missing blurred-edge-8bit-vmaf_v0.6.1 in c04-vmaf-reference manifest")?;
+        .ok_or("missing reference_cases in c04-vmaf-reference manifest")?;
 
-    let ref_ivf = encode_reference_yuv(env, engine, base, &fixtures, "ref-8bit.yuv", "c04-ref8")?;
-    let blur_ivf = encode_reference_yuv(
-        env,
-        engine,
-        base,
-        &fixtures,
-        "blurred-edge-8bit.yuv",
-        "c04-blur8",
-    )?;
-    let (ok, text) = env.output(
+    let mut encoded: std::collections::BTreeMap<String, PathBuf> =
+        std::collections::BTreeMap::new();
+    for case in cases {
+        let id = case["id"].as_str().ok_or("missing case id")?;
+        let bit_depth = case["bit_depth"].as_u64().ok_or("missing bit_depth")?;
+        let model = case["model"].as_str().ok_or("missing model")?;
+        let expected_sha = case["model_sha256"]
+            .as_str()
+            .ok_or("missing model_sha256")?;
+        let ref_yuv = case["reference"].as_str().ok_or("missing reference")?;
+        let dist_yuv = case["distorted"].as_str().ok_or("missing distorted")?;
+        for yuv in [ref_yuv, dist_yuv] {
+            if !encoded.contains_key(yuv) {
+                let stem = format!("c04-{}", yuv.trim_end_matches(".yuv"));
+                let ivf =
+                    encode_reference_yuv(env, engine, base, &fixtures, yuv, bit_depth, &stem)?;
+                encoded.insert(yuv.to_owned(), ivf);
+            }
+        }
+        let tol = if bit_depth == 10 { tol_10 } else { tol_8 };
+        verify_reference_case(
+            env,
+            engine,
+            base,
+            id,
+            model,
+            expected_sha,
+            (&encoded[ref_yuv], &encoded[dist_yuv]),
+            case,
+            tol,
+        )?;
+    }
+    println!(
+        "ok: offline packaged #290 reference suite passed all {} cases (8-bit and 10-bit)",
+        cases.len()
+    );
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_reference_case(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    id: &str,
+    model: &str,
+    expected_sha: &str,
+    (ref_ivf, dist_ivf): (&Path, &Path),
+    case: &Value,
+    tol: f64,
+) -> Result<(), String> {
+    let (ok, text) = env.output_offline(
         engine,
         &[
             "measure".as_ref(),
             ref_ivf.as_os_str(),
-            blur_ivf.as_os_str(),
+            dist_ivf.as_os_str(),
             "--metric".as_ref(),
-            "vmaf".as_ref(),
+            model.as_ref(),
             "--json".as_ref(),
         ],
         base,
     )?;
     if !ok {
-        return Err(format!(
-            "offline #290 reference VMAF measure failed:\n{text}"
-        ));
+        return Err(format!("offline #290 case {id} failed:\n{text}"));
     }
     let parsed: Value = serde_json::from_str(&text)
-        .map_err(|e| format!("offline #290 VMAF JSON parse failed: {e}\n{text}"))?;
-    let got_mean = parsed
-        .pointer("/result/measurement/vmaf/mean")
-        .and_then(Value::as_f64)
-        .ok_or("missing #290 pooled VMAF mean")?;
-    let want_mean = ref_case
-        .pointer("/scalar_reference/pooled/mean")
-        .and_then(Value::as_f64)
-        .ok_or("missing expected #290 mean")?;
-    if (got_mean - want_mean).abs() > tol {
+        .map_err(|e| format!("offline #290 case {id} JSON parse failed: {e}\n{text}"))?;
+    let got_sha = parsed
+        .pointer("/result/measurement/identity/vmaf_runtime/model_sha256")
+        .and_then(Value::as_str);
+    if got_sha != Some(expected_sha) {
         return Err(format!(
-            "offline #290 VMAF mean {got_mean} diverged from reference {want_mean} (tol {tol})"
+            "offline #290 case {id} model_sha256 {got_sha:?} != {expected_sha}"
         ));
+    }
+    for pool in ["mean", "harmonic_mean", "min", "max"] {
+        let got = parsed
+            .pointer(&format!("/result/measurement/vmaf/{pool}"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("missing {pool} in case {id}"))?;
+        let want = case
+            .pointer(&format!("/scalar_reference/pooled/{pool}"))
+            .and_then(Value::as_f64)
+            .ok_or_else(|| format!("missing expected {pool} in case {id}"))?;
+        if (got - want).abs() > tol {
+            return Err(format!(
+                "offline #290 case {id} {pool} {got} diverged from {want} (tol {tol})"
+            ));
+        }
     }
     let got_rows = parsed
         .pointer("/result/rows")
         .and_then(Value::as_array)
-        .ok_or("missing #290 per-frame rows")?;
-    let want_frames = ref_case
+        .ok_or_else(|| format!("missing rows in case {id}"))?;
+    let want_frames = case
         .pointer("/scalar_reference/per_frame")
         .and_then(Value::as_array)
-        .ok_or("missing expected #290 per_frame")?;
+        .ok_or_else(|| format!("missing per_frame in case {id}"))?;
     if got_rows.len() != want_frames.len() {
         return Err(format!(
-            "offline #290 frame count {} != {}",
+            "offline #290 case {id} frame count {} != {}",
             got_rows.len(),
             want_frames.len()
         ));
     }
     for (row, exp) in got_rows.iter().zip(want_frames) {
-        let got = row["vmaf"].as_f64().ok_or("missing per-frame VMAF")?;
-        let want = exp.as_f64().ok_or("missing expected frame VMAF")?;
+        let got = row["vmaf"]
+            .as_f64()
+            .ok_or_else(|| format!("missing frame vmaf in case {id}"))?;
+        let want = exp
+            .as_f64()
+            .ok_or_else(|| format!("missing expected frame vmaf in case {id}"))?;
         if (got - want).abs() > tol {
             return Err(format!(
-                "offline #290 frame VMAF {got} diverged from {want} (tol {tol})"
+                "offline #290 case {id} frame VMAF {got} diverged from {want} (tol {tol})"
             ));
         }
     }
-    println!(
-        "ok: offline packaged #290 reference pair matched expected VMAF ({got_mean:.4} vs {want_mean:.4})"
-    );
     Ok(())
 }
 
@@ -494,53 +551,23 @@ fn verify_staged_vmaf_assets(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_moved_and_corrupt_vmaf_models(
+#[allow(clippy::too_many_arguments)]
+fn verify_vmaf_override_refusal(
     env: &CleanEnv,
     engine: &Path,
     base: &Path,
     clip_a: &Path,
+    models_dir: &Path,
+    expected_code: &str,
+    expected_diagnostic: &str,
+    label: &str,
 ) -> Result<(), String> {
-    // 1. Moved/missing model directory must refuse VMAF while MSE/PSNR and SSIM still pass.
-    let moved_dir = base.join("moved-vmaf-models");
-    fs::create_dir_all(&moved_dir)
-        .map_err(|e| format!("cannot create {}: {e}", moved_dir.display()))?;
-    let mut moved_env = CleanEnv {
-        vars: env.vars.clone(),
-    };
-    moved_env.vars.push((
+    let mut override_env = env.clone();
+    override_env.vars.push((
         "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
-        moved_dir.display().to_string(),
+        models_dir.display().to_string(),
     ));
-    let (moved_ok, moved_out) = moved_env.output(
-        engine,
-        &[
-            "measure".as_ref(),
-            clip_a.as_os_str(),
-            clip_a.as_os_str(),
-            "--metric".as_ref(),
-            "vmaf".as_ref(),
-            "--json".as_ref(),
-        ],
-        base,
-    )?;
-    if moved_ok {
-        return Err(format!("moved VMAF model was not refused:\n{moved_out}"));
-    }
-
-    // 2. Corrupt model file must refuse VMAF while MSE/PSNR and SSIM still pass.
-    let corrupt_dir = base.join("corrupt-vmaf-models");
-    fs::create_dir_all(&corrupt_dir)
-        .map_err(|e| format!("cannot create {}: {e}", corrupt_dir.display()))?;
-    fs::write(corrupt_dir.join("vmaf_v0.6.1.json"), b"{\"corrupt\":true}")
-        .map_err(|e| format!("cannot write corrupt model: {e}"))?;
-    let mut corrupt_env = CleanEnv {
-        vars: env.vars.clone(),
-    };
-    corrupt_env.vars.push((
-        "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
-        corrupt_dir.display().to_string(),
-    ));
-    let (vmaf_ok, vmaf_out) = corrupt_env.output(
+    let (vmaf_ok, vmaf_out) = override_env.output_offline(
         engine,
         &[
             "measure".as_ref(),
@@ -553,26 +580,86 @@ fn verify_moved_and_corrupt_vmaf_models(
         base,
     )?;
     if vmaf_ok {
-        return Err(format!("corrupt VMAF model was not refused:\n{vmaf_out}"));
+        return Err(format!("{label} VMAF model was not refused:\n{vmaf_out}"));
     }
-    let (ssim_ok, ssim_out) = corrupt_env.output(
-        engine,
-        &[
+    let json_start = vmaf_out
+        .find('{')
+        .ok_or_else(|| format!("{label} VMAF refusal produced no JSON:\n{vmaf_out}"))?;
+    let json_end = vmaf_out
+        .rfind('}')
+        .ok_or_else(|| format!("{label} VMAF refusal produced incomplete JSON:\n{vmaf_out}"))?;
+    let parsed: Value = serde_json::from_str(&vmaf_out[json_start..=json_end])
+        .map_err(|e| format!("{label} VMAF refusal JSON parse failed: {e}\n{vmaf_out}"))?;
+    let got_code = parsed
+        .pointer("/result/measurement/end/code")
+        .and_then(Value::as_str);
+    let measured = parsed
+        .pointer("/result/measurement/measured")
+        .and_then(Value::as_u64);
+    if got_code != Some(expected_code)
+        || measured != Some(0)
+        || !vmaf_out.contains(expected_diagnostic)
+    {
+        return Err(format!(
+            "{label} VMAF refusal had code={got_code:?} measured={measured:?}, want {expected_code:?}/0 with {expected_diagnostic:?}:\n{vmaf_out}"
+        ));
+    }
+    for (name, extra_args) in [("MSE/PSNR", &[][..]), ("SSIM", &["--metric", "ssim"][..])] {
+        let mut args: Vec<&std::ffi::OsStr> = vec![
             "measure".as_ref(),
             clip_a.as_os_str(),
             clip_a.as_os_str(),
-            "--metric".as_ref(),
-            "ssim".as_ref(),
             "--json".as_ref(),
-        ],
-        base,
-    )?;
-    if !ssim_ok {
-        return Err(format!(
-            "SSIM failed when VMAF models were corrupt:\n{ssim_out}"
-        ));
+        ];
+        args.extend(extra_args.iter().map(std::ffi::OsStr::new));
+        let (ok, out) = override_env.output_offline(engine, &args, base)?;
+        if !ok {
+            return Err(format!(
+                "{name} failed under {label} VMAF model override:\n{out}"
+            ));
+        }
     }
-    println!("ok: moved and corrupt VMAF models refused while MSE/PSNR and SSIM remained usable");
+    Ok(())
+}
+
+fn verify_moved_and_corrupt_vmaf_models(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    clip_a: &Path,
+) -> Result<(), String> {
+    let moved_dir = base.join("moved-vmaf-models");
+    fs::create_dir_all(&moved_dir)
+        .map_err(|e| format!("cannot create {}: {e}", moved_dir.display()))?;
+    verify_vmaf_override_refusal(
+        env,
+        engine,
+        base,
+        clip_a,
+        &moved_dir,
+        "missing",
+        "is missing.",
+        "moved",
+    )?;
+
+    let corrupt_dir = base.join("corrupt-vmaf-models");
+    fs::create_dir_all(&corrupt_dir)
+        .map_err(|e| format!("cannot create {}: {e}", corrupt_dir.display()))?;
+    fs::write(corrupt_dir.join("vmaf_v0.6.1.json"), b"{\"corrupt\":true}")
+        .map_err(|e| format!("cannot write corrupt model: {e}"))?;
+    verify_vmaf_override_refusal(
+        env,
+        engine,
+        base,
+        clip_a,
+        &corrupt_dir,
+        "unsupported",
+        "failed SHA-256 verification",
+        "corrupt",
+    )?;
+    println!(
+        "ok: moved and corrupt VMAF models refused with typed diagnostics while MSE/PSNR and SSIM remained usable"
+    );
     Ok(())
 }
 
@@ -909,7 +996,9 @@ pub fn check_files(folder: &Path) -> Result<Value, String> {
 
 /// An environment with nothing from the developer's: the OS's own `PATH`
 /// directories, a fresh home and temporary directory, nothing else.
+#[derive(Clone)]
 pub struct CleanEnv {
+    os: Os,
     vars: Vec<(String, String)>,
 }
 
@@ -949,7 +1038,40 @@ impl CleanEnv {
                 vars.push(("APPDATA".into(), format!("{home_text}\\AppData\\Roaming")));
             }
         }
-        Self { vars }
+        Self { os, vars }
+    }
+
+    /// Runs `program` with kernel networking denied on macOS (`sandbox-exec`),
+    /// and under `CleanEnv` on all targets.
+    fn output_offline(
+        &self,
+        program: &Path,
+        args: &[&std::ffi::OsStr],
+        cwd: &Path,
+    ) -> Result<(bool, String), String> {
+        let mut command = if self.os == Os::Macos && Path::new("/usr/bin/sandbox-exec").is_file() {
+            let mut c = Command::new("/usr/bin/sandbox-exec");
+            c.args(["-p", "(version 1)(allow default)(deny network*)"])
+                .arg(program)
+                .args(args);
+            c
+        } else {
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        };
+        let output = command
+            .env_clear()
+            .envs(self.vars.iter().map(|(k, v)| (k, v)))
+            .current_dir(cwd)
+            .output()
+            .map_err(|e| format!("cannot start {}: {e}", program.display()))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Ok((output.status.success(), text))
     }
 
     /// Runs `program` and returns (success, stdout and stderr).

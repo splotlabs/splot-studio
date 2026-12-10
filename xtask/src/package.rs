@@ -175,20 +175,10 @@ pub fn stage_build(
         vmaf.as_ref().map(|payload| payload.dir.as_path()),
     )?;
     let app_version = release::executable_version(&app, "splot-studio")?;
-    let engine_version = release::executable_version(&engine, "splot-studio-engine")?;
+    release::executable_version(&engine, "splot-studio-engine")?;
     check_cpu_list(target, &app_version)?;
-    if let Some(payload) = &vmaf
-        && !engine_version.contains(&format!(
-            "vmaf: libvmaf {} ({})",
-            payload.reported_version, payload.tag
-        ))
-    {
-        return Err(format!(
-            "VMAF payload at {} was verified, but splot-studio-engine did not link libvmaf {} ({}):\n{engine_version}",
-            payload.dir.display(),
-            payload.reported_version,
-            payload.tag,
-        ));
+    if let Some(payload) = &vmaf {
+        payload.verify_linked(&engine)?;
     }
 
     let (layout, written, signing) =
@@ -790,13 +780,26 @@ struct VmafPayload {
 impl VmafPayload {
     fn inspect(target: &Target, dir: &Path) -> Result<Option<Self>, String> {
         let manifest = dir.join("MANIFEST.json");
-        if !manifest.exists() {
-            return Ok(None);
+        match fs::symlink_metadata(&manifest) {
+            Ok(meta) if meta.file_type().is_file() => {}
+            Ok(_) => {
+                return Err(format!(
+                    "VMAF manifest {} must be a regular file (symlinks are refused)",
+                    manifest.display()
+                ));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(format!(
+                    "cannot inspect VMAF manifest {}: {error}",
+                    manifest.display()
+                ));
+            }
         }
-        require_regular_file(&manifest, "VMAF manifest")?;
-        let text = fs::read_to_string(&manifest)
-            .map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
-        let parsed: Value = serde_json::from_str(&text)
+        let bytes =
+            fs::read(&manifest).map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+        let manifest_sha256 = sha256::hex(&bytes);
+        let parsed: Value = serde_json::from_slice(&bytes)
             .map_err(|e| format!("{} is not JSON: {e}", manifest.display()))?;
         let field = |ptr: &str| -> Result<String, String> {
             parsed
@@ -809,21 +812,11 @@ impl VmafPayload {
         let tag = field("/vmaf/tag")?;
         let version = field("/vmaf/version")?;
         let reported_version = field("/vmaf/reported_version")?;
-        // Verify the static library matches MANIFEST.json so available=true never disagrees with build.rs.
-        let lib_candidates: &[&str] = match target.os {
-            Os::Windows => &["vmaf.lib", "libvmaf.a"],
-            Os::Linux | Os::Macos => &["libvmaf.a"],
+        // Verify the exact static library Cargo links (+crt-static uses vmaf-mt.lib on Windows).
+        let lib_file = match target.os {
+            Os::Windows => "vmaf-mt.lib",
+            Os::Linux | Os::Macos => "libvmaf.a",
         };
-        let lib_file = lib_candidates
-            .iter()
-            .find(|name| dir.join("lib").join(name).exists())
-            .ok_or_else(|| {
-                format!(
-                    "VMAF manifest exists at {}, but static library is missing under {}/lib",
-                    manifest.display(),
-                    dir.display()
-                )
-            })?;
         let lib_path = dir.join("lib").join(lib_file);
         require_regular_file(&lib_path, "VMAF static library")?;
         let expected_lib_sha = field(&format!("/libraries/{lib_file}/sha256"))?;
@@ -851,7 +844,6 @@ impl VmafPayload {
         for &required in PINNED_VMAF_NOTICES {
             require_regular_file(&licenses.join(required), "VMAF notice file")?;
         }
-        let manifest_sha256 = sha256::file(&manifest)?;
         Ok(Some(Self {
             dir: dir.to_path_buf(),
             manifest,
@@ -862,6 +854,34 @@ impl VmafPayload {
             reported_version,
             manifest_sha256,
         }))
+    }
+
+    fn verify_linked(&self, engine: &Path) -> Result<(), String> {
+        let output = Command::new(engine)
+            .arg("--version")
+            .env("SPLOT_STUDIO_VMAF_MODELS_DIR", &self.models)
+            .output()
+            .map_err(|e| format!("cannot run {} --version: {e}", engine.display()))?;
+        if !output.status.success() {
+            return Err(format!(
+                "{} --version exited with {}",
+                engine.display(),
+                output.status
+            ));
+        }
+        let version = String::from_utf8_lossy(&output.stdout);
+        if !version.contains(&format!(
+            "vmaf: libvmaf {} ({})",
+            self.reported_version, self.tag
+        )) {
+            return Err(format!(
+                "VMAF payload at {} was verified, but splot-studio-engine did not link libvmaf {} ({}):\n{version}",
+                self.dir.display(),
+                self.reported_version,
+                self.tag,
+            ));
+        }
+        Ok(())
     }
 
     fn stage(&self, layout: &Layout) -> Result<(), String> {

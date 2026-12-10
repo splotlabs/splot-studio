@@ -40,7 +40,7 @@
     "xtask/src/inspect.rs": "0f3e45add6833df04bad5d37a73126bdfbada7ed0aacce42ebdd41a5ae3b3998",
     "xtask/src/managed_package.rs": "594ab51cc49046ef8fcdaf2f7f0c8ae4106e8a7dd916cff9fd31354a6dbffc44",
     "xtask/src/notices.rs": "72cfad0ce0883dbae7e7ad58ee87926b91b5c210c8701cbcf63c731a2a0868bd",
-    "xtask/src/package.rs": "bf87c9a2cfa98d6516c88d2dc5354b081ca6157c7f5f6a2e25e5c3ae8833236f"
+    "xtask/src/package.rs": "52268113365dba6b54bea7c6a3ccc45d10e8f8d6916792eba6881cab656d1e55"
   },
   "splot_revision": "f0481eb702e8ad7ceb354927b671687b8f5d3c46"
 }
