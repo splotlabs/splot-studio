@@ -760,6 +760,7 @@ fn reference_luma_sample(
     Ok(sample)
 }
 
+type EmittedPair = (PairHeader, Vec<u8>);
 type PlayEnd = (
     Option<u64>,
     studio_domain::compare::PairPlaybackEndReason,
@@ -768,11 +769,11 @@ type PlayEnd = (
 );
 
 /// Runs `Command::ComparePlay` to completion on `worker` and returns all
-/// received pair headers plus the terminal `(row, reason, displayed, dropped)`.
+/// received `(PairHeader, pixels)` frames plus the terminal summary.
 fn drain_compare_play(
     worker: &mut Preview,
     generation: u64,
-) -> Fallible<(Vec<PairHeader>, PlayEnd)> {
+) -> Fallible<(Vec<EmittedPair>, PlayEnd)> {
     let mut pairs = Vec::new();
     loop {
         let (envelope, pixels) = worker.next()?;
@@ -786,7 +787,7 @@ fn drain_compare_play(
                     .sum();
                 assert_eq!(bytes.len(), expected as usize);
                 assert!(expected <= studio_domain::compare::MAX_PAIR_BYTES);
-                pairs.push(pictures);
+                pairs.push((pictures, bytes));
             }
             Event::ComparePlaybackStatus { generation: g, .. } if g == generation => {}
             Event::ComparePlaybackEnded {
@@ -805,6 +806,13 @@ fn drain_compare_play(
             other => return Err(format!("unexpected event during ComparePlay: {other:?}").into()),
         }
     }
+}
+
+/// Converts a native Y sample at `depth` bits to the diagnostic grayscale byte
+/// emitted by `PictureSurface::Y`.
+fn expected_plane_byte(sample: u16, ten_bit: bool) -> u8 {
+    let max = if ten_bit { 1023_u32 } else { 255_u32 };
+    u8::try_from((u32::from(sample) * 255 * 2 + max) / (2 * max)).unwrap_or(u8::MAX)
 }
 
 /// Required vector `c05-paired-clock` through the real `splot-studio-engine`
@@ -886,11 +894,31 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
         assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
         assert_eq!(last, Some(9), "{label}");
         assert_eq!(displayed + dropped, 10, "{label}");
-        for header in &pairs {
+        for (header, pixels) in &pairs {
             let row = header.row.ok_or("missing row")?;
             let a = header.a.as_ref().ok_or("missing side A")?;
             let b = header.b.as_ref().ok_or("missing side B")?;
             assert_eq!((a.frame, b.frame), (row, row), "{label}: misaligned pair");
+            // Verify actual emitted marker pixels on both sides against independent values.
+            let a_len = a.payload_len().ok_or("size")? as usize;
+            let (pix_a, pix_b) = pixels.split_at(a_len);
+            let idx = usize::try_from(row)?;
+            let offset = (8 * 64 + idx * 4) * 3;
+            let want_a = expected_plane_byte(markers_10[idx], ten_bit);
+            let want_b = expected_plane_byte(
+                reference_luma_sample(&ivf_10, idx, idx * 4, 8, ten_bit)?,
+                ten_bit,
+            );
+            assert_eq!(
+                &pix_a[offset..offset + 3],
+                &[want_a; 3],
+                "{label}: side A pixels at row {row} did not match marker"
+            );
+            assert_eq!(
+                &pix_b[offset..offset + 3],
+                &[want_b; 3],
+                "{label}: side B pixels at row {row} did not match reference decode"
+            );
         }
 
         // 2. Truncated tail on side B (8 vs 10): Sides plays unmatched tail with b = None.
@@ -920,15 +948,29 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
         let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, generation)?;
         assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
         assert_eq!(last, Some(9), "{label}");
-        let tail_8 = pairs
+        let (tail_9, pix_9) = pairs
             .iter()
-            .find(|h| h.row == Some(8))
-            .ok_or("expected unmatched tail row 8")?;
-        assert_eq!(tail_8.a.as_ref().map(|h| h.frame), Some(8));
+            .find(|(h, _)| h.row == Some(9))
+            .ok_or("expected final unmatched tail row 9")?;
+        assert_eq!(tail_9.a.as_ref().map(|h| h.frame), Some(9));
         assert!(
-            tail_8.b.is_none(),
-            "{label}: B(7) must never appear at row 8"
+            tail_9.b.is_none(),
+            "{label}: B(7) must never appear at row 9"
         );
+        let off_9 = (8 * 64 + 9 * 4) * 3;
+        assert_eq!(
+            &pix_9[off_9..off_9 + 3],
+            &[expected_plane_byte(markers_10[9], ten_bit); 3],
+            "{label}: row 9 side A marker pixels mismatch"
+        );
+        for (h, _) in pairs.iter().filter(|(h, _)| h.row.is_some_and(|r| r >= 8)) {
+            assert_eq!(h.a.as_ref().map(|p| p.frame), h.row, "{label}");
+            assert!(
+                h.b.is_none(),
+                "{label}: B must be absent on unmatched tail row {:?}",
+                h.row
+            );
+        }
 
         // 3. Truncated tail in Difference mode stops cleanly at row 7 (UnmatchedTail).
         generation += 1;
@@ -957,7 +999,7 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
         let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, generation)?;
         assert_eq!(reason, PairPlaybackEndReason::UnmatchedTail, "{label}");
         assert_eq!(last, Some(7), "{label}");
-        for header in &pairs {
+        for (header, _) in &pairs {
             let diff = header.difference.ok_or("missing difference header")?;
             assert_eq!(diff.bit_depth, expected_depth, "{label}");
             assert!(header.row.is_some_and(|r| r <= 7), "{label}");
@@ -991,8 +1033,10 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
         assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
         assert_eq!(last, Some(9), "{label}");
         assert!(
-            pairs.iter().all(|h| h.a.as_ref().map(|p| p.frame) == h.row
-                && h.b.as_ref().map(|p| p.frame) == h.row)
+            pairs
+                .iter()
+                .all(|(h, _)| h.a.as_ref().map(|p| p.frame) == h.row
+                    && h.b.as_ref().map(|p| p.frame) == h.row)
         );
 
         // 5. Rapid seeks coalesce, then pause at output 5 and verify exact native
@@ -1119,10 +1163,16 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
     let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, 1)?;
     assert_eq!(reason, PairPlaybackEndReason::EndOfMapping);
     assert_eq!(last, Some(IVF_8.outputs - 1));
-    for header in &pairs {
+    for (header, pixels) in &pairs {
         let row = header.row.ok_or("missing row")?;
-        assert_eq!(header.a.as_ref().map(|p| p.frame), Some(row));
-        assert_eq!(header.b.as_ref().map(|p| p.frame), Some(row));
+        let a = header.a.as_ref().ok_or("missing side A")?;
+        let b = header.b.as_ref().ok_or("missing side B")?;
+        assert_eq!((a.frame, b.frame), (row, row));
+        let a_len = a.payload_len().ok_or("size")? as usize;
+        let (first, second) = pixels.split_at(a_len);
+        let expected_rgb = IVF_8.rgb(row)?;
+        assert_eq!(first, expected_rgb);
+        assert_eq!(second, expected_rgb);
     }
 
     // Close stdin mid-playback to verify clean child reaping without hanging.

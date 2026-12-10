@@ -1499,6 +1499,13 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
         WaitingSide, align_by_offset,
     };
 
+    struct FinishGuard<'a>(&'a Shared);
+    impl Drop for FinishGuard<'_> {
+        fn drop(&mut self) {
+            self.0.finish();
+        }
+    }
+
     let dir = tempfile::tempdir()?;
     for (label, ten_bit) in [("8bit", false), ("10bit", true)] {
         let path_a = dir.path().join(format!("c05-{label}-a.y4m"));
@@ -1536,6 +1543,7 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
                         }
                         state = shared.lock();
                     } else if let Some((_, header, _)) = state.pair.take() {
+                        state.pair_sent = Some((header.generation, header.row));
                         drop(state);
                         shared.changed.notify_all();
                         pairs_writer
@@ -1562,6 +1570,7 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
                 }
             });
 
+            let finish_guard = FinishGuard(&shared);
             // Delay side B at outputs 3 (70 ms: past row 4's due time) and 7 (20 ms).
             compare::BEFORE_PLAY_SIDE.set(Some(Box::new(|side, ordinal| {
                 if side == Side::B && ordinal == 3 {
@@ -1604,9 +1613,9 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
                 },
             );
             compare::BEFORE_PLAY_SIDE.set(None);
+            drop(finish_guard);
+            assert!(drain.join().is_ok(), "{label}: drain thread panicked");
             assert!(previews.targets.len() <= OPEN_TARGETS);
-            shared.finish();
-            let _ = drain.join();
             Ok::<(), Box<dyn std::error::Error>>(())
         });
         result?;
@@ -1629,7 +1638,7 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
             assert_eq!(b.frame, row, "{label}: side B ordinal drifted");
             assert!(header.refused.iter().all(Option::is_none));
         }
-        // Ends cleanly on row 9 with displayed + dropped == 10 and at least one drop from the 70 ms stall.
+        // Ends cleanly on row 9 with displayed + dropped == 10.
         let ended = events.iter().find_map(|event| match event {
             Event::ComparePlaybackEnded {
                 generation: 1,
@@ -1644,25 +1653,193 @@ fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
         assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
         assert_eq!(last_row, Some(9), "{label}");
         assert_eq!(displayed + dropped, 10, "{label}");
-        assert!(
-            dropped >= 1,
-            "{label}: 70 ms stall at B(3) should drop >= 1 late pair"
-        );
-        // Delayed B triggers observable buffering or drop reporting without stalling EOF.
-        let saw_status = events.iter().any(|event| {
+        // Live deadline watcher reports Buffering waiting on SideB while B(3) is blocked.
+        let saw_buffering_b = events.iter().any(|event| {
             matches!(
                 event,
                 Event::ComparePlaybackStatus {
                     generation: 1,
                     state: PairPlaybackState::Buffering {
-                        waiting_for: WaitingSide::SideB | WaitingSide::Both
-                    } | PairPlaybackState::Playing,
+                        waiting_for: WaitingSide::SideB
+                    },
                     ..
                 }
             )
         });
-        assert!(saw_status, "{label}: expected ComparePlaybackStatus events");
+        assert!(
+            saw_buffering_b,
+            "{label}: expected live Buffering(SideB) during delayed decode; events={events:?}"
+        );
     }
+    Ok(())
+}
+
+/// Queued `ComparePlay` replaced by `StopPlayback` or closed via side B's
+/// document ID still emits `ComparePlaybackEnded { reason: Stopped }`.
+#[test]
+fn c05_queued_compare_play_replaced_by_stop_or_side_b_close_emits_ended() {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        align_by_offset,
+    };
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let doc = |id| PictureTarget::Document {
+        document: id,
+        path: WirePath::Utf8(format!("/tmp/doc-{id}.ivf")),
+        fingerprint: SourceFingerprint {
+            len: 16,
+            modified: None,
+        },
+        digest: Box::new(SourceDigest {
+            sha256: "0".repeat(64),
+            bytes: 16,
+        }),
+        selection: LayerDecodeSelection::Default,
+    };
+    let make_play = |generation| Request::PairPlay {
+        request: Box::new(ComparePlayRequest {
+            generation,
+            a: doc(1),
+            b: doc(2),
+            mapping: align_by_offset(4, 4, 0),
+            clock_a: Clock::Absent,
+            clock_b: Clock::Absent,
+            basis: AlignmentBasis::AssumedOffset { offset: 0 },
+            assumed_rate: ASSUMED_PLAYBACK_RATE,
+            policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+            from: 0,
+            grain: GrainPolicy::Apply,
+            surface: PictureSurface::Rgb,
+            content: PairContent::Sides,
+            view: PictureView::Fit,
+            size: PictureBox::clamped(16, 16),
+        }),
+    };
+
+    let shared = Shared::default();
+    shared.submit(11, make_play(11));
+    shared.submit(12, Request::Stop);
+    assert!(matches!(
+        shared.lock().queue.pop_front(),
+        Some(Item::Event(Envelope {
+            request_id: 11,
+            body: Event::ComparePlaybackEnded {
+                generation: 11,
+                row: None,
+                reason: PairPlaybackEndReason::Stopped,
+                displayed: 0,
+                dropped: 0,
+            },
+            ..
+        }))
+    ));
+
+    // Closing side B's document drops the queued ComparePlay and emits Stopped.
+    shared.submit(13, make_play(13));
+    shared.close_document(2);
+    assert!(shared.lock().request.is_none());
+    assert!(matches!(
+        shared.lock().queue.pop_front(),
+        Some(Item::Event(Envelope {
+            request_id: 13,
+            body: Event::ComparePlaybackEnded {
+                generation: 13,
+                row: None,
+                reason: PairPlaybackEndReason::Stopped,
+                displayed: 0,
+                dropped: 0,
+            },
+            ..
+        }))
+    ));
+}
+
+/// When side A refuses during `Sides` paired playback, side B is still decoded
+/// and emitted alongside side A's refusal before stopping with `SideRefused`.
+#[test]
+fn c05_side_a_refusal_keeps_side_b_picture_during_paired_playback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        SideRefusal, align_by_offset,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let path_a = dir.path().join("trunc-a.y4m");
+    let path_b = dir.path().join("full-b.y4m");
+    std::fs::write(&path_a, c05_paired_clock_y4m(8, false))?;
+    std::fs::write(&path_b, c05_paired_clock_y4m(10, false))?;
+
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 3,
+        generation: 3,
+        last_progress: Cell::default(),
+    };
+    let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
+    let request = ComparePlayRequest {
+        generation: 3,
+        a: c05_source_target(&path_a)?,
+        b: c05_source_target(&path_b)?,
+        mapping: align_by_offset(10, 10, 0),
+        clock_a: clock.clone(),
+        clock_b: clock,
+        basis: AlignmentBasis::Timestamps,
+        assumed_rate: ASSUMED_PLAYBACK_RATE,
+        policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+        from: 8,
+        grain: GrainPolicy::Apply,
+        surface: PictureSurface::Rgb,
+        content: PairContent::Sides,
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 48),
+    };
+    Previews::default().serve(
+        &context,
+        Request::PairPlay {
+            request: Box::new(request),
+        },
+    );
+
+    let mut state = shared.lock();
+    let mut pairs = Vec::new();
+    let mut ended = None;
+    for item in state.queue.drain(..) {
+        match item {
+            Item::Pair(_, header, _) => pairs.push(header),
+            Item::Event(Envelope {
+                body:
+                    Event::ComparePlaybackEnded {
+                        generation: 3,
+                        row,
+                        reason,
+                        ..
+                    },
+                ..
+            }) => ended = Some((row, reason)),
+            _ => {}
+        }
+    }
+    let partial = pairs.last().ok_or("expected partial pair with side B")?;
+    assert_eq!(partial.row, Some(8));
+    assert!(partial.a.is_none());
+    assert_eq!(partial.b.as_ref().map(|h| h.frame), Some(8));
+    assert!(matches!(
+        &partial.refused,
+        [
+            Some(SideRefusal {
+                code: PictureFailure::OutOfRange,
+                ..
+            }),
+            None
+        ]
+    ));
+    assert_eq!(ended, Some((Some(8), PairPlaybackEndReason::SideRefused)));
     Ok(())
 }
 

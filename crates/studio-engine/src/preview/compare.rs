@@ -11,12 +11,14 @@
 //! outputs of the newest row stay in [`Pair`] for sample queries: at most
 //! two decoded frames, released when another kind of request arrives.
 
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread;
 use std::time::{Duration, Instant};
 
 use studio_domain::compare::{
     ComparePlayRequest, DifferenceHeader, PairContent, PairHeader, PairPlaybackEndReason,
     PairPlaybackState, PairSchedule, PairScheduler, PairedOutput, SampleDomain, SchedulerStep,
-    Side, SideFetch, SideRefusal, UnmatchedTailPolicy,
+    Side, SideFetch, SideRefusal, UnmatchedTailPolicy, WaitingSide,
 };
 use studio_domain::preview::{
     GrainPolicy, PictureFailure, PictureHeader, PictureOptions, PictureTarget, SamplePlane,
@@ -709,9 +711,44 @@ impl Previews {
         let started = Instant::now();
         let mut scheduler =
             PairScheduler::new(context.generation, schedule, request.from, Duration::ZERO);
-        // Bounded to one pair so a final skipped row can be flushed if EOF or
-        // a runtime side refusal follows immediately.
-        let mut last_skipped: Option<(u64, PairHeader, Vec<u8>)> = None;
+        // One scoped deadline watcher wakes once per overdue side decode via
+        // Condvar (zero busy polling) so slow decodes emit Buffering live.
+        let watcher = DeadlineWatch::default();
+        let shared = context.shared;
+        let (serial, request_id, generation) =
+            (context.serial, context.request_id, context.generation);
+        thread::scope(|scope| {
+            let guard = scope.spawn(|| watcher.run(shared, serial, request_id, generation));
+            let finish = WatcherFinish(&watcher);
+            let outcome = self.run_pair_play_loop(
+                context,
+                request,
+                display,
+                started,
+                &mut scheduler,
+                summary,
+                &watcher,
+            );
+            drop(finish);
+            let _ = guard.join();
+            outcome
+        })
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn run_pair_play_loop(
+        &mut self,
+        context: &Context<'_>,
+        request: &ComparePlayRequest,
+        display: Display,
+        started: Instant,
+        scheduler: &mut PairScheduler,
+        summary: &mut PlaySummary,
+        watcher: &DeadlineWatch,
+    ) -> Outcome<PairPlaybackEndReason> {
+        // Bounded to one pair so a final skipped row can be verified and
+        // flushed if EOF or a runtime side refusal follows immediately.
+        let mut last_skipped: Option<SkippedRow> = None;
         let mut last_status: Option<PairPlaybackState> = None;
 
         loop {
@@ -721,14 +758,8 @@ impl Previews {
                 let reason = scheduler
                     .ended()
                     .unwrap_or(PairPlaybackEndReason::EndOfMapping);
-                if let Some((row, header, pixels)) = last_skipped.take() {
-                    context.pair(header, pixels);
-                    scheduler.record_flushed_skipped(row);
-                    *summary = PlaySummary {
-                        last_row: scheduler.last_shown_row(),
-                        displayed: scheduler.displayed(),
-                        dropped: scheduler.dropped(),
-                    };
+                if let Some(skipped) = last_skipped.take() {
+                    self.flush_skipped(context, scheduler, summary, skipped)?;
                 }
                 return Ok(reason);
             }
@@ -747,6 +778,9 @@ impl Previews {
                     ordinal,
                 }),
             ];
+            let row_due = started.checked_add(scheduler.due_for(row)).ok_or_else(|| {
+                invalid("The presentation timestamp offset is too large to schedule.")
+            })?;
 
             if let SchedulerStep::Buffering {
                 row: buf_row,
@@ -768,15 +802,18 @@ impl Previews {
             let mut opened = [false; 2];
             let built = self.build_play_row(
                 context,
-                &mut scheduler,
+                scheduler,
                 started,
+                row_due,
                 &fetches,
                 &sides,
                 request.content,
                 display,
                 &mut opened,
                 &mut last_status,
+                watcher,
             );
+            watcher.clear();
 
             let (header, pixels, mut step) = match built {
                 Ok(RowOutcome::Ready(header, pixels, step)) => (header, pixels, step),
@@ -804,14 +841,8 @@ impl Previews {
                     if summary.displayed == 0 {
                         return Err(Stopped::Unavailable(code, message));
                     }
-                    if let Some((skipped_row, header, pixels)) = last_skipped.take() {
-                        context.pair(header, pixels);
-                        scheduler.record_flushed_skipped(skipped_row);
-                        *summary = PlaySummary {
-                            last_row: scheduler.last_shown_row(),
-                            displayed: scheduler.displayed(),
-                            dropped: scheduler.dropped(),
-                        };
+                    if let Some(skipped) = last_skipped.take() {
+                        self.flush_skipped(context, scheduler, summary, skipped)?;
                     }
                     return Ok(PairPlaybackEndReason::SideRefused);
                 }
@@ -830,7 +861,9 @@ impl Previews {
             }
 
             if let SchedulerStep::WaitUntil { due, .. } = step {
-                let deadline = started.checked_add(due).unwrap_or_else(Instant::now);
+                let deadline = started.checked_add(due).ok_or_else(|| {
+                    invalid("The presentation timestamp offset is too large to schedule.")
+                })?;
                 if !context.wait_until(deadline) {
                     return Err(Stopped::Superseded);
                 }
@@ -862,7 +895,13 @@ impl Previews {
                     }
                 }
                 SchedulerStep::DropLate { row, .. } => {
-                    last_skipped = Some((row, header, pixels));
+                    last_skipped = Some(SkippedRow {
+                        row,
+                        sides,
+                        opened,
+                        header,
+                        pixels,
+                    });
                     *summary = PlaySummary {
                         last_row: scheduler.last_shown_row(),
                         displayed: scheduler.displayed(),
@@ -877,9 +916,38 @@ impl Previews {
                     last_status = Some(PairPlaybackState::Playing);
                 }
                 SchedulerStep::Ended { reason, .. } => return Ok(reason),
-                _ => {}
+                _ => {
+                    return Err(invalid(
+                        "The paired playback scheduler returned an unexpected state.",
+                    ));
+                }
             }
         }
+    }
+
+    /// Re-verifies the opened sides of a retained late row before publishing it.
+    /// Reports `SourceChanged` immediately if either file changed; skips
+    /// publishing if verification is refused without proving a change.
+    fn flush_skipped(
+        &mut self,
+        context: &Context<'_>,
+        scheduler: &mut PairScheduler,
+        summary: &mut PlaySummary,
+        skipped: SkippedRow,
+    ) -> Outcome<()> {
+        let unverified = self.verify_opened(&skipped.sides, skipped.opened)?;
+        context.check()?;
+        if unverified.is_some() {
+            return Ok(());
+        }
+        context.pair(skipped.header, skipped.pixels);
+        scheduler.record_flushed_skipped(skipped.row);
+        *summary = PlaySummary {
+            last_row: scheduler.last_shown_row(),
+            displayed: scheduler.displayed(),
+            dropped: scheduler.dropped(),
+        };
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -888,12 +956,14 @@ impl Previews {
         context: &Context<'_>,
         scheduler: &mut PairScheduler,
         started: Instant,
+        row_due: Instant,
         fetches: &[SideFetch],
         sides: &Sides,
         kind: PairContent,
         display: Display,
         opened: &mut [bool; 2],
         last_status: &mut Option<PairPlaybackState>,
+        watcher: &DeadlineWatch,
     ) -> Outcome<RowOutcome> {
         let row = fetches[0].row;
         self.release_unnamed(sides);
@@ -909,8 +979,16 @@ impl Previews {
                     refused: [None, None],
                 };
                 let mut side_pixels: [Option<Vec<u8>>; 2] = [None, None];
+                let mut first_refusal: Option<(PictureFailure, String)> = None;
                 for fetch in fetches {
                     context.check()?;
+                    watcher.arm(
+                        row,
+                        row_due,
+                        WaitingSide::of(fetch.side),
+                        scheduler.displayed(),
+                        scheduler.dropped(),
+                    );
                     #[cfg(test)]
                     BEFORE_PLAY_SIDE.with_borrow_mut(|hook| {
                         if let Some(hook) = hook.as_mut() {
@@ -918,9 +996,16 @@ impl Previews {
                         }
                     });
                     let Some(output) = sides[fetch.side as usize].as_ref() else {
+                        watcher.clear();
                         continue;
                     };
                     let picture = self.side_picture(context, fetch.side, output, display, opened);
+                    let notified_buffering = watcher.clear();
+                    if notified_buffering {
+                        *last_status = Some(PairPlaybackState::Buffering {
+                            waiting_for: WaitingSide::of(fetch.side),
+                        });
+                    }
                     match self.of_side(fetch.side, picture) {
                         Ok((pic_header, bytes)) => {
                             let pic = Some(Box::new(pic_header));
@@ -929,56 +1014,59 @@ impl Previews {
                                 Side::B => header.b = pic,
                             }
                             side_pixels[fetch.side as usize] = Some(bytes);
-                            let step = scheduler.on_side_ready(
-                                fetch.generation,
-                                fetch.side,
-                                fetch.ordinal,
-                                started.elapsed(),
-                            );
-                            if let SchedulerStep::Buffering {
-                                row: buf_row,
-                                waiting_for,
-                            } = step
-                            {
-                                let state = PairPlaybackState::Buffering { waiting_for };
-                                if *last_status != Some(state) {
-                                    context.compare_status(
-                                        buf_row,
-                                        state,
-                                        scheduler.displayed(),
-                                        scheduler.dropped(),
-                                    );
-                                    *last_status = Some(state);
+                            if first_refusal.is_none() {
+                                let step = scheduler.on_side_ready(
+                                    fetch.generation,
+                                    fetch.side,
+                                    fetch.ordinal,
+                                    started.elapsed(),
+                                );
+                                if let SchedulerStep::Buffering {
+                                    row: buf_row,
+                                    waiting_for,
+                                } = step
+                                {
+                                    let state = PairPlaybackState::Buffering { waiting_for };
+                                    if *last_status != Some(state) {
+                                        context.compare_status(
+                                            buf_row,
+                                            state,
+                                            scheduler.displayed(),
+                                            scheduler.dropped(),
+                                        );
+                                        *last_status = Some(state);
+                                    }
                                 }
+                                final_step = step;
                             }
-                            final_step = step;
                         }
                         Err(Stopped::Superseded) => return Err(Stopped::Superseded),
                         Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
                             return Err(changed);
                         }
                         Err(Stopped::Unavailable(code, message)) => {
-                            let _ = scheduler.on_side_refused(
-                                fetch.generation,
-                                fetch.side,
-                                fetch.ordinal,
-                            );
-                            if header.a.is_some() || header.b.is_some() {
-                                header.refused[fetch.side as usize] =
-                                    Some(SideRefusal { code, message });
-                                let mut pixels = Vec::new();
-                                for bytes in side_pixels.into_iter().flatten() {
-                                    pixels.extend_from_slice(&bytes);
-                                }
-                                return Ok(RowOutcome::PartialRefused(header, pixels));
+                            if first_refusal.is_none() {
+                                let _ = scheduler.on_side_refused(
+                                    fetch.generation,
+                                    fetch.side,
+                                    fetch.ordinal,
+                                );
+                                first_refusal = Some((code, message.clone()));
                             }
-                            return Ok(RowOutcome::AbortedRefused(code, message));
+                            header.refused[fetch.side as usize] =
+                                Some(SideRefusal { code, message });
                         }
                     }
                 }
                 let mut pixels = Vec::new();
                 for bytes in side_pixels.into_iter().flatten() {
                     pixels.extend_from_slice(&bytes);
+                }
+                if let Some((code, message)) = first_refusal {
+                    if header.a.is_some() || header.b.is_some() {
+                        return Ok(RowOutcome::PartialRefused(header, pixels));
+                    }
+                    return Ok(RowOutcome::AbortedRefused(code, message));
                 }
                 Ok(RowOutcome::Ready(header, pixels, final_step))
             }
@@ -988,6 +1076,13 @@ impl Previews {
                 };
                 for fetch in fetches {
                     context.check()?;
+                    watcher.arm(
+                        row,
+                        row_due,
+                        WaitingSide::of(fetch.side),
+                        scheduler.displayed(),
+                        scheduler.dropped(),
+                    );
                     #[cfg(test)]
                     BEFORE_PLAY_SIDE.with_borrow_mut(|hook| {
                         if let Some(hook) = hook.as_mut() {
@@ -995,10 +1090,17 @@ impl Previews {
                         }
                     });
                     let Some(output) = sides[fetch.side as usize].as_ref() else {
+                        watcher.clear();
                         continue;
                     };
                     let held =
                         self.hold(context, fetch.side, output, display.options.grain, opened);
+                    let notified_buffering = watcher.clear();
+                    if notified_buffering {
+                        *last_status = Some(PairPlaybackState::Buffering {
+                            waiting_for: WaitingSide::of(fetch.side),
+                        });
+                    }
                     match self.of_side(fetch.side, held) {
                         Ok(()) => {
                             let step = scheduler.on_side_ready(
@@ -1073,6 +1175,126 @@ impl Previews {
                 Ok(RowOutcome::Ready(header, rendered.pixels, final_step))
             }
         }
+    }
+}
+
+struct SkippedRow {
+    row: u64,
+    sides: Sides,
+    opened: [bool; 2],
+    header: PairHeader,
+    pixels: Vec<u8>,
+}
+
+#[derive(Default)]
+struct WatchState {
+    active: Option<ArmedWatch>,
+    notified: bool,
+    done: bool,
+}
+
+#[derive(Clone, Copy)]
+struct ArmedWatch {
+    row: u64,
+    due: Instant,
+    waiting_for: WaitingSide,
+    displayed: u64,
+    dropped: u64,
+}
+
+/// Condvar-backed deadline watcher for one `ComparePlay` run.
+/// Sleeps until the active side decode passes its presentation deadline, then
+/// emits one coalesced `Buffering` status without busy polling.
+#[derive(Default)]
+struct DeadlineWatch {
+    state: Mutex<WatchState>,
+    changed: Condvar,
+}
+
+impl DeadlineWatch {
+    fn arm(&self, row: u64, due: Instant, waiting_for: WaitingSide, displayed: u64, dropped: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active = Some(ArmedWatch {
+            row,
+            due,
+            waiting_for,
+            displayed,
+            dropped,
+        });
+        state.notified = false;
+        drop(state);
+        self.changed.notify_one();
+    }
+
+    fn clear(&self) -> bool {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active = None;
+        let notified = std::mem::take(&mut state.notified);
+        drop(state);
+        self.changed.notify_one();
+        notified
+    }
+
+    fn finish(&self) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state.active = None;
+        state.done = true;
+        drop(state);
+        self.changed.notify_one();
+    }
+
+    fn run(&self, shared: &super::Shared, serial: u64, request_id: u64, generation: u64) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if state.done {
+                return;
+            }
+            let Some(watch) = state.active else {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            };
+            if state.notified {
+                state = self
+                    .changed
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
+                continue;
+            }
+            let left = watch.due.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                state.notified = true;
+                drop(state);
+                shared.compare_status(
+                    serial,
+                    request_id,
+                    generation,
+                    watch.row,
+                    PairPlaybackState::Buffering {
+                        waiting_for: watch.waiting_for,
+                    },
+                    watch.displayed,
+                    watch.dropped,
+                );
+                state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            } else {
+                state = self
+                    .changed
+                    .wait_timeout(state, left)
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+    }
+}
+
+struct WatcherFinish<'a>(&'a DeadlineWatch);
+
+impl Drop for WatcherFinish<'_> {
+    fn drop(&mut self) {
+        self.0.finish();
     }
 }
 

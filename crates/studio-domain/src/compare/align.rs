@@ -152,6 +152,16 @@ impl Clock {
             .and_then(|span| run.start.checked_add(span))?;
         Some((*tick, ticks))
     }
+
+    /// Whether this clock is a valid exact clock that assigns a timestamp to
+    /// every ordinal in `0..outputs`.
+    #[must_use]
+    pub fn covers_outputs(&self, outputs: u64) -> bool {
+        if !self.is_valid_exact() {
+            return false;
+        }
+        outputs == 0 || self.ticks_at(outputs - 1).is_some()
+    }
 }
 
 /// Collects the timestamps of consecutive outputs into a [`Clock`].
@@ -282,51 +292,48 @@ pub struct Mapping {
 
 impl Mapping {
     /// Whether the segments stay within [`MAX_ALIGNMENT_SEGMENTS`], hold at
-    /// least one row each, and keep the ordinals of each side strictly
-    /// increasing without arithmetic overflow.
+    /// least one row each, and cover `0..outputs` on each side without gaps or
+    /// arithmetic overflow.
     #[must_use]
     pub fn is_valid(&self) -> bool {
         if self.segments.len() > MAX_ALIGNMENT_SEGMENTS {
             return false;
         }
-        let mut next_a: Option<u64> = None;
-        let mut next_b: Option<u64> = None;
+        let mut expected_a: u64 = 0;
+        let mut expected_b: u64 = 0;
         let mut total_rows: u64 = 0;
         for segment in &self.segments {
             let count = match *segment {
                 Segment::Matched { a, b, count } => {
-                    if count == 0
-                        || next_a.is_some_and(|min| a < min)
-                        || next_b.is_some_and(|min| b < min)
-                    {
+                    if count == 0 || a != expected_a || b != expected_b {
                         return false;
                     }
                     let (Some(end_a), Some(end_b)) = (a.checked_add(count), b.checked_add(count))
                     else {
                         return false;
                     };
-                    next_a = Some(end_a);
-                    next_b = Some(end_b);
+                    expected_a = end_a;
+                    expected_b = end_b;
                     count
                 }
                 Segment::OnlyA { first, count } => {
-                    if count == 0 || next_a.is_some_and(|min| first < min) {
+                    if count == 0 || first != expected_a {
                         return false;
                     }
                     let Some(end_a) = first.checked_add(count) else {
                         return false;
                     };
-                    next_a = Some(end_a);
+                    expected_a = end_a;
                     count
                 }
                 Segment::OnlyB { first, count } => {
-                    if count == 0 || next_b.is_some_and(|min| first < min) {
+                    if count == 0 || first != expected_b {
                         return false;
                     }
                     let Some(end_b) = first.checked_add(count) else {
                         return false;
                     };
-                    next_b = Some(end_b);
+                    expected_b = end_b;
                     count
                 }
             };
