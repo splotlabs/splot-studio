@@ -21,7 +21,8 @@
 //! Licensed under `PolyForm` Noncommercial 1.0.0; commercial use requires a
 //! separate written license from Bartosz Tomczyk.
 
-#![forbid(unsafe_code)]
+// Deny, not forbid: only the reviewed `inspect::metrics::vmaf::ffi` module opts out.
+#![deny(unsafe_code)]
 
 mod artifact;
 pub mod cli;
@@ -69,5 +70,6 @@ pub fn capabilities() -> Capabilities {
         analysis_framings: vec![Framing::Ivf, Framing::AnnexB],
         analysis_evidence: None,
         options: None,
+        vmaf: None,
     }
 }

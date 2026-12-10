@@ -127,7 +127,7 @@ fn measured(request: &MetricRequest) -> (Vec<MetricRow>, MetricEnd) {
 /// check fails may have sent pages of rows that its end then discards.
 fn measured_with(request: &MetricRequest, fails_after_pages: bool) -> (Vec<MetricRow>, MetricEnd) {
     let mut pages = Vec::new();
-    let (rows, end, verified) = measure(
+    let (rows, end, verified, _) = measure(
         request,
         None,
         &|| false,
@@ -495,7 +495,7 @@ fn the_end_of_the_process_sends_no_end() -> TestResult {
         sent += rows.len();
     });
     assert_eq!(
-        full.map(|(rows, end, verified)| (rows.len(), end, verified)),
+        full.map(|(rows, end, verified, _)| (rows.len(), end, verified)),
         Some((pairs, MetricEnd::Complete, true))
     );
     assert_eq!(sent, pairs);
@@ -580,7 +580,7 @@ fn a_stopped_measurement_keeps_only_its_rows() -> TestResult {
     for limit in [0, polls.get() / 2] {
         let polls = Cell::new(0_u32);
         let mut pages = Vec::new();
-        let (rows, end, verified) = measure(
+        let (rows, end, verified, _) = measure(
             &request,
             None,
             &|| {
@@ -674,7 +674,7 @@ fn changed_inputs_and_other_formats_are_refused() -> TestResult {
     fs::write(&a.path, b"replaced")?;
     assert_eq!(failure(&request), Some((0, AnalysisFailure::SourceChanged)));
     // A stop does not hide a changed input.
-    let (rows, end, verified) = measure(
+    let (rows, end, verified, _) = measure(
         &request,
         None,
         &|| true,
@@ -772,7 +772,7 @@ fn a_stop_after_a_same_size_same_time_change_keeps_no_row() -> TestResult {
         Some(AnalysisFailure::SourceChanged)
     );
     // The whole measurement ends the same way and keeps no row.
-    let (kept, end, verified) = measure(
+    let (kept, end, verified, _) = measure(
         &request,
         None,
         &|| true,
@@ -868,7 +868,7 @@ fn structural_measurements_check_both_reference_sample_domains() -> TestResult {
         let mut domains = altered.native_domains.ok_or("Expected native domains.")?;
         domains[side].primaries = None;
         altered.native_domains = Some(domains);
-        let (rows, end, inputs_verified) = measure(
+        let (rows, end, inputs_verified, _) = measure(
             &altered,
             None,
             &|| false,
@@ -931,7 +931,7 @@ fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
         )
         .ok_or("The process ended early.")
     };
-    let (rows, end, verified) = measure_once()?;
+    let (rows, end, verified, _) = measure_once()?;
     assert_eq!(rows, []);
     assert!(!verified);
     assert!(
@@ -940,7 +940,7 @@ fn an_out_of_range_reference_ordinal_still_checks_side_b() -> TestResult {
     );
 
     change_side_b(&request, &b.path)?;
-    let (rows, end, verified) = measure_once()?;
+    let (rows, end, verified, _) = measure_once()?;
     assert_eq!(rows, []);
     assert!(!verified);
     assert!(
@@ -1016,11 +1016,11 @@ fn a_stop_after_a_setup_refusal_ends_as_a_stop() -> TestResult {
     };
     assert_eq!(
         measure_stopped()?,
-        (Vec::new(), MetricEnd::Cancelled, false)
+        (Vec::new(), MetricEnd::Cancelled, false, None)
     );
 
     change_side_b(&request, &b.path)?;
-    let (rows, end, verified) = measure_stopped()?;
+    let (rows, end, verified, _) = measure_stopped()?;
     assert_eq!(rows, []);
     assert!(!verified);
     assert!(
@@ -1046,7 +1046,7 @@ fn replacing_side_b_during_reference_preflight_discards_the_rows() -> TestResult
         .set_modified(fs::metadata(&b.path)?.modified()?)?;
 
     let replaced = Cell::new(false);
-    let (rows, end, verified) = measure(
+    let (rows, end, verified, _) = measure(
         &request,
         None,
         &|| {
@@ -1158,7 +1158,7 @@ fn input_verification_can_pass_when_the_measurement_fails() -> TestResult {
     let b = copy("syn-mlayer2-derived-sef-8bit.obu")?;
     let mut request = request(&a.path, &b.path)?;
     request.format.width -= 1;
-    let (rows, end, inputs_verified) = measure(
+    let (rows, end, inputs_verified, _) = measure(
         &request,
         None,
         &|| false,
@@ -1182,6 +1182,7 @@ fn input_verification_can_pass_when_the_measurement_fails() -> TestResult {
         rows: &rows,
         end: &end,
         inputs_verified,
+        vmaf_runtime: None,
     };
     let directory = tempfile::tempdir()?;
     let json_file = directory.path().join("metrics.json");
@@ -1271,7 +1272,7 @@ fn a_stop_during_reference_verification_keeps_no_rows() -> TestResult {
     );
 
     let checks = Cell::new(0);
-    let (rows, end, verified) = measure(
+    let (rows, end, verified, _) = measure(
         &request,
         None,
         &|| {
@@ -1346,12 +1347,14 @@ fn reported(name_a: &str, name_b: &str) -> Result<(MetricRequest, Vec<MetricRow>
             b: 0,
             sse: [4096, 2048, 0],
             structural: None,
+            vmaf: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [0, 0, 0],
             structural: None,
+            vmaf: None,
         },
     ];
     Ok((request, rows))
@@ -1367,6 +1370,7 @@ fn json_and_csv_reports_agree_and_state_policy_and_coverage() -> TestResult {
         rows: &rows,
         end: &end,
         inputs_verified: true,
+        vmaf_runtime: None,
     };
     let directory = tempfile::tempdir()?;
     let (json_file, csv_file) = (
@@ -1512,6 +1516,7 @@ fn hostile_names_cannot_become_formulas_or_break_records() -> TestResult {
         rows: &rows,
         end: &end,
         inputs_verified: false,
+        vmaf_runtime: None,
     };
     let directory = tempfile::tempdir()?;
     let (json_file, csv_file) = (
@@ -1559,6 +1564,7 @@ fn a_report_is_published_once_and_never_over_a_file() -> TestResult {
         rows: &[],
         end: &MetricEnd::Cancelled,
         inputs_verified: false,
+        vmaf_runtime: None,
     };
     let directory = tempfile::tempdir()?;
     let entries = |directory: &Path| fs::read_dir(directory).map(Iterator::count);
@@ -1818,7 +1824,7 @@ fn an_unreadable_side_hides_neither_a_change_nor_a_stop() -> TestResult {
         // A privileged user searches the folder anyway.
         let refused = fs::metadata(&a.path).is_err();
         search(0o700)?;
-        let Some((rows, end, _)) = measured else {
+        let Some((rows, end, _, _)) = measured else {
             return Err("The measurement must end.".into());
         };
         if refused {
@@ -2006,6 +2012,7 @@ fn a_link_moved_during_a_measurement_ends_it_as_a_change() -> TestResult {
             measured,
             end: ended,
             files,
+            ..
         } = envelope.body
         {
             end = Some((measured, ended, files));

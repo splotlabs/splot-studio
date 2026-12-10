@@ -26,7 +26,9 @@ use crate::analysis::{
     AnalysisFailure, DocumentSummary, ExpectedFile, Framing, LocateTarget, Row, RowFilter,
 };
 use crate::blocks::{BlockEvidence, BlockQuery};
-use crate::compare::metrics::{MetricEnd, MetricReportFormat, MetricRequest, MetricRow};
+use crate::compare::metrics::{
+    MetricEnd, MetricReportFormat, MetricRequest, MetricRow, VmafCapability, VmafRuntimeIdentity,
+};
 use crate::compare::scan::{ScanEnd, ScanRequest};
 use crate::compare::{
     DescribeInput, PairContent, PairHeader, PairedOutput, Side, SideFacts, SideFiles,
@@ -122,6 +124,9 @@ pub struct Capabilities {
     pub analysis_evidence: Option<AnalysisEvidenceIdentity>,
     /// The encoder option schema available from the job worker.
     pub options: Option<OptionsIdentity>,
+    /// VMAF runtime and verified local model availability from the inspect process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<Box<VmafCapability>>,
 }
 
 /// Identifies the inspect process's syntax and validation evidence.
@@ -1268,6 +1273,9 @@ pub enum Event {
         /// names no file.
         #[serde(default, skip_serializing_if = "no_files")]
         files: SideFiles,
+        /// Exact runtime and verified model identity when VMAF ran.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vmaf_runtime: Option<Box<VmafRuntimeIdentity>>,
     },
     /// A metric report has a temporary file in the destination directory.
     /// The process writes nothing to the file before
@@ -2010,6 +2018,7 @@ mod tests {
                 measured: 0,
                 end: MetricEnd::Complete,
                 files: [None, None],
+                vmaf_runtime: None,
             },
             Event::PictureUnavailable {
                 generation: 1,

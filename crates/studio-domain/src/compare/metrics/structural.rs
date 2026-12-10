@@ -347,6 +347,7 @@ mod tests {
             b: 0,
             sse: [0; 3],
             structural: Some(ssim_scores),
+            vmaf: None,
         };
         assert!(StructuralScores::of(ms_ssim, &[row], &format).is_none());
         row.structural = Some(StructuralScores {

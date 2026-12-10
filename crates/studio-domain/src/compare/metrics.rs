@@ -34,10 +34,17 @@ use crate::job::ChromaLayout;
 use crate::preview::GrainPolicy;
 
 mod structural;
+mod vmaf;
 
 pub use structural::{
     MS_SSIM_WEIGHTS, MultiscalePolicy, SSIM_K1, SSIM_K2, SSIM_SIGMA, SSIM_WINDOW_SIDE,
     StructuralMetric, StructuralPolicy, StructuralScore, StructuralScoreError, StructuralScores,
+};
+pub use vmaf::{
+    MAX_VMAF_ROWS_PER_MESSAGE, VMAF_MAX_MODEL_BYTES, VMAF_MAX_POOL_BYTES, VMAF_MAX_THREADS,
+    VMAF_METRICS_SCHEMA, VMAF_MINIMUM_LUMA_SIDE, VMAF_SCALAR_CPUMASK, VmafBuildIdentity,
+    VmafCapability, VmafModel, VmafPolicy, VmafPooledScores, VmafRequest, VmafRuntimeIdentity,
+    VmafScore, VmafScoreError, check_vmaf_domain, is_supported_vmaf_transfer,
 };
 
 /// The request and result schema for sample error alone.
@@ -209,6 +216,20 @@ pub enum MetricRefusal {
         /// The minimum visible width and height in samples.
         minimum: u32,
     },
+    /// The visible luma plane is too small for VMAF.
+    #[error("Visible luma must be at least {minimum} × {minimum} samples for VMAF.")]
+    VmafSize {
+        /// The minimum visible width and height in samples.
+        minimum: u32,
+    },
+    /// The declared transfer characteristic is HDR or otherwise outside SDR VMAF support.
+    #[error(
+        "VMAF SDR models do not support transfer characteristic {transfer}. Studio applies no tone mapping."
+    )]
+    VmafUnsupportedTransfer {
+        /// The unsupported H.273 transfer code.
+        transfer: u8,
+    },
     /// The first row is after the last row.
     #[error("The first row is after the last row.")]
     InvalidRange,
@@ -223,7 +244,7 @@ pub enum MetricRefusal {
 /// One immutable measurement request.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MetricRequest {
-    /// [`METRICS_SCHEMA`] or [`STRUCTURAL_METRICS_SCHEMA`].
+    /// [`METRICS_SCHEMA`], [`STRUCTURAL_METRICS_SCHEMA`] or [`VMAF_METRICS_SCHEMA`].
     pub schema: u32,
     /// The inputs, the codec revision, the film grain policy and the
     /// alignment policy of the session.
@@ -233,7 +254,10 @@ pub struct MetricRequest {
     /// An additional structural metric.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural: Option<StructuralMetric>,
-    /// The native domains of sides A and B for a structural measurement.
+    /// An additional VMAF measurement request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafRequest>,
+    /// The native domains of sides A and B for a structural or VMAF measurement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_domains: Option<[SampleDomain; 2]>,
     /// The rows of the mapping to measure.
@@ -251,7 +275,7 @@ impl MetricRequest {
     /// When the sample domains are not compatible, the pictures are not
     /// aligned, or the range holds no pair.
     pub fn of(session: &ComparisonSession, range: MetricRange) -> Result<Self, MetricRefusal> {
-        Self::of_with_structural(session, range, None)
+        Self::of_with_metrics(session, range, None, None)
     }
 
     /// The request for sample error and an optional structural metric.
@@ -264,7 +288,34 @@ impl MetricRequest {
         range: MetricRange,
         structural: Option<StructuralMetric>,
     ) -> Result<Self, MetricRefusal> {
-        let request = Self::of_mapping(session, range, structural)?;
+        Self::of_with_metrics(session, range, structural, None)
+    }
+
+    /// The request for sample error and an optional VMAF model.
+    ///
+    /// # Errors
+    /// When [`Self::of`] would refuse the request, visible luma is below the
+    /// VMAF minimum size, or the declared transfer is HDR or non-SDR.
+    pub fn of_with_vmaf(
+        session: &ComparisonSession,
+        range: MetricRange,
+        vmaf: Option<VmafRequest>,
+    ) -> Result<Self, MetricRefusal> {
+        Self::of_with_metrics(session, range, None, vmaf)
+    }
+
+    /// The request for sample error with optional structural and VMAF metrics.
+    ///
+    /// # Errors
+    /// When the session is incompatible, unaligned, out of bounds, or fails
+    /// structural or VMAF domain checks.
+    pub fn of_with_metrics(
+        session: &ComparisonSession,
+        range: MetricRange,
+        structural: Option<StructuralMetric>,
+        vmaf: Option<VmafRequest>,
+    ) -> Result<Self, MetricRefusal> {
+        let request = Self::of_mapping_with_vmaf(session, range, structural, vmaf)?;
         if request.coverage.pairs == 0 {
             return Err(MetricRefusal::NoPairs);
         }
@@ -275,6 +326,15 @@ impl MetricRequest {
         session: &ComparisonSession,
         range: MetricRange,
         structural: Option<StructuralMetric>,
+    ) -> Result<Self, MetricRefusal> {
+        Self::of_mapping_with_vmaf(session, range, structural, None)
+    }
+
+    fn of_mapping_with_vmaf(
+        session: &ComparisonSession,
+        range: MetricRange,
+        structural: Option<StructuralMetric>,
+        vmaf: Option<VmafRequest>,
     ) -> Result<Self, MetricRefusal> {
         let identity = session.identity().ok_or(MetricRefusal::Unresolved)?;
         let (Compatibility::Exact { .. }, Some(a), Some(b)) =
@@ -335,16 +395,27 @@ impl MetricRequest {
                 minimum: metric.minimum_plane_side(),
             });
         }
+        if let Some(vmaf_req) = vmaf {
+            vmaf_req
+                .validate()
+                .map_err(|_| MetricRefusal::Unsupported)?;
+            check_vmaf_domain(vmaf_req.model, &a)?;
+            check_vmaf_domain(vmaf_req.model, &b)?;
+        }
+        let schema = if vmaf.is_some() {
+            VMAF_METRICS_SCHEMA
+        } else if structural.is_some() {
+            STRUCTURAL_METRICS_SCHEMA
+        } else {
+            METRICS_SCHEMA
+        };
         let request = Self {
-            schema: if structural.is_some() {
-                STRUCTURAL_METRICS_SCHEMA
-            } else {
-                METRICS_SCHEMA
-            },
+            schema,
             identity,
             format,
             structural,
-            native_domains: structural.map(|_| [a, b]),
+            vmaf,
+            native_domains: (structural.is_some() || vmaf.is_some()).then_some([a, b]),
             range,
             runs,
             coverage,
@@ -368,7 +439,9 @@ impl MetricRequest {
     }
 
     pub(super) fn validate_mapping(&self) -> Result<(), &'static str> {
-        let expected = if self.structural.is_some() {
+        let expected = if self.vmaf.is_some() {
+            VMAF_METRICS_SCHEMA
+        } else if self.structural.is_some() {
             STRUCTURAL_METRICS_SCHEMA
         } else {
             METRICS_SCHEMA
@@ -387,8 +460,9 @@ impl MetricRequest {
             DescribeInput::Reference { reference } => Some(reference.grain),
             _ => None,
         };
-        validate_structural(
+        validate_extended_metrics(
             self.structural,
+            self.vmaf,
             self.native_domains,
             &self.format,
             self.identity.grain,
@@ -399,17 +473,21 @@ impl MetricRequest {
     /// Checks the policy and plane layout of a result row.
     #[must_use]
     pub fn accepts_row(&self, row: &MetricRow) -> bool {
-        match (self.structural, row.structural) {
+        let structural_ok = match (self.structural, row.structural) {
             (None, None) => true,
             (Some(metric), Some(scores)) => scores.valid_for(metric, &self.format),
             _ => false,
-        }
+        };
+        let vmaf_ok = self.vmaf.is_some() == row.vmaf.is_some();
+        structural_ok && vmaf_ok
     }
 
     /// The largest row batch that fits one protocol message for this request.
     #[must_use]
     pub const fn rows_per_message(&self) -> usize {
-        if self.structural.is_some() {
+        if self.vmaf.is_some() {
+            MAX_VMAF_ROWS_PER_MESSAGE
+        } else if self.structural.is_some() {
             MAX_STRUCTURAL_ROWS_PER_MESSAGE
         } else {
             MAX_METRIC_ROWS_PER_MESSAGE
@@ -485,11 +563,49 @@ pub(super) fn validate_structural(
     grain: GrainPolicy,
     reference_grain: Option<GrainPolicy>,
 ) -> Result<(), &'static str> {
-    match (structural, native_domains) {
-        (None, None) => {}
-        (Some(metric), Some([a, b])) => {
-            if !metric.supports(format) {
+    validate_extended_metrics(
+        structural,
+        None,
+        native_domains,
+        format,
+        grain,
+        reference_grain,
+    )
+}
+
+fn validate_extended_metrics(
+    structural: Option<StructuralMetric>,
+    vmaf: Option<VmafRequest>,
+    native_domains: Option<[SampleDomain; 2]>,
+    format: &PictureFormat,
+    grain: GrainPolicy,
+    reference_grain: Option<GrainPolicy>,
+) -> Result<(), &'static str> {
+    let needs_domains = structural.is_some() || vmaf.is_some();
+    match (needs_domains, native_domains) {
+        (false, None) => {}
+        (true, Some([a, b])) => {
+            if let Some(metric) = structural
+                && !metric.supports(format)
+            {
                 return Err("A plane is too small for the structural metric.");
+            }
+            if let Some(vmaf_req) = vmaf {
+                vmaf_req.validate()?;
+                check_vmaf_domain(vmaf_req.model, &a).map_err(|refusal| match refusal {
+                    MetricRefusal::VmafSize { .. } => "Visible luma is too small for VMAF.",
+                    MetricRefusal::VmafUnsupportedTransfer { .. } => {
+                        "VMAF SDR models do not support this transfer characteristic."
+                    }
+                    _ => "The native sample domain is not supported by VMAF.",
+                })?;
+                check_vmaf_domain(vmaf_req.model, &b).map_err(|refusal| match refusal {
+                    MetricRefusal::VmafSize { .. } => "Visible luma is too small for VMAF.",
+                    MetricRefusal::VmafUnsupportedTransfer { .. } => {
+                        "VMAF SDR models do not support this transfer characteristic."
+                    }
+                    _ => "The native sample domain is not supported by VMAF.",
+                })?;
             }
             if PictureFormat::of(&a) != *format
                 || !matches!(
@@ -518,6 +634,9 @@ pub struct MetricRow {
     /// The scores for the requested structural metric, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural: Option<StructuralScores>,
+    /// The VMAF score for the pair, when VMAF was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafScore>,
 }
 
 /// How a measurement ended.
