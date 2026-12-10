@@ -40,6 +40,7 @@ fn request(depth: u8) -> MetricRequest {
         },
         range: MetricRange::All,
         structural: None,
+        vmaf: None,
         native_domains: None,
         runs: vec![PairRun {
             a: 0,
@@ -63,12 +64,14 @@ fn rows(error: u64) -> [MetricRow; 2] {
             b: 0,
             sse: [0; 3],
             structural: None,
+            vmaf: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [error, 0, 0],
             structural: None,
+            vmaf: None,
         },
     ]
 }

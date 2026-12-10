@@ -77,6 +77,7 @@ pub(crate) fn row(n: u64, sse: [u64; 3]) -> MetricRow {
         b: n,
         sse,
         structural: None,
+        vmaf: None,
     }
 }
 
@@ -103,6 +104,7 @@ pub(crate) fn measured(compare: &Compare, rows: &[MetricRow], end: Option<Metric
                     measured,
                     end,
                     files: session(compare).files(),
+                    vmaf_runtime: None,
                 }
             ),
             []
@@ -190,6 +192,7 @@ fn a_measurement_collects_its_rows_in_order() {
         files: [None, None],
         measured: 4,
         end: MetricEnd::Complete,
+        vmaf_runtime: None,
     };
     assert_eq!(metrics.event(id, end), []);
     let measurement = metrics.measurement().unwrap_or_else(|| unreachable!());
@@ -217,6 +220,7 @@ fn rows_that_the_request_does_not_hold_end_the_measurement() {
         files: [None, None],
         measured,
         end,
+        vmaf_runtime: None,
     };
     let refused = |events: Vec<Event>| {
         let mut metrics = Metrics::default();
@@ -268,6 +272,7 @@ fn a_stop_and_a_failure_keep_only_the_valid_rows() {
         files: [None, None],
         measured: 2,
         end: MetricEnd::Cancelled,
+        vmaf_runtime: None,
     };
     assert_eq!(metrics.event(id, end), []);
     assert_eq!(*phase(&metrics), Phase::Ended(MetricEnd::Cancelled));
@@ -289,7 +294,8 @@ fn a_stop_and_a_failure_keep_only_the_valid_rows() {
             Event::CompareMeasured {
                 files: [None, None],
                 measured: 0,
-                end
+                end,
+                vmaf_runtime: None,
             }
         ),
         []
@@ -556,6 +562,7 @@ pub(crate) fn saved(a: &std::path::Path, b: &std::path::Path) -> SavedMetrics {
                 chroma: ChromaLayout::Yuv420,
             },
             structural: None,
+            vmaf: None,
             native_domains: None,
             range: MetricRange::All,
             runs: vec![PairRun {
@@ -662,6 +669,7 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
                     b: 1,
                     sse: [9, 0, 0],
                     structural: None,
+                    vmaf: None,
                 }],
             },
         );
@@ -671,6 +679,7 @@ fn an_earlier_measurement_comes_back_with_its_identity() {
                 files: [None, None],
                 measured: 1,
                 end: MetricEnd::Cancelled,
+                vmaf_runtime: None,
             },
         );
         store

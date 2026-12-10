@@ -824,6 +824,7 @@ mod tests {
                 analysis_framings: Vec::new(),
                 analysis_evidence: None,
                 options: None,
+                vmaf: None,
             },
         };
         assert!(capable.summary().ends_with("encodes AV2 IVF"));

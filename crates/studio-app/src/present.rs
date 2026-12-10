@@ -992,6 +992,7 @@ mod tests {
             analysis_framings: Vec::new(),
             analysis_evidence: None,
             options: None,
+            vmaf: None,
         };
         assert_eq!(media_tool(None), "FFmpeg: not known yet.");
         assert_eq!(

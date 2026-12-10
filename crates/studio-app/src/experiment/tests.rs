@@ -373,18 +373,21 @@ fn the_pair_with_the_largest_error_is_the_lowest_psnr() {
             b: 0,
             sse: [1, 1, 1],
             structural: None,
+            vmaf: None,
         },
         MetricRow {
             a: 1,
             b: 1,
             sse: [0, 9, 0],
             structural: None,
+            vmaf: None,
         },
         MetricRow {
             a: 2,
             b: 2,
             sse: [5, 0, 0],
             structural: None,
+            vmaf: None,
         },
     ];
     assert_eq!(
@@ -486,6 +489,7 @@ fn structural_worst_pair_uses_its_score_with_actual_output_ordinals() {
         b,
         sse: [error, 0, 0],
         structural: Some(structural_scores(ssim, &request.format, score)),
+        vmaf: None,
     };
     let rows = [row(3, 7, 45, 0.75), row(4, 8, 1, -0.5), row(5, 9, 0, 1.0)];
     assert_eq!(

@@ -816,6 +816,7 @@ impl Metrics {
                 measured,
                 end,
                 files,
+                ..
             } => {
                 let kept = usize::try_from(measured).unwrap_or(usize::MAX);
                 let complete = measured == measurement.request.coverage.pairs;
