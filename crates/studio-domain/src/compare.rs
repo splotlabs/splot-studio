@@ -33,6 +33,7 @@ pub mod baseline;
 mod config;
 pub mod metrics;
 mod pictures;
+pub mod playback;
 mod position;
 mod reference;
 pub mod scan;
@@ -51,6 +52,13 @@ pub use self::config::{
 pub use self::pictures::{
     DifferenceDisplay, DifferenceHeader, MAX_DIFFERENCE_GAIN, MAX_PAIR_BYTES, PairContent,
     PairHeader, PairedOutput, SideRefusal,
+};
+pub use self::playback::{
+    ASSUMED_PLAYBACK_RATE, ComparePlayRequest, DEFAULT_MIN_DISPLAY_INTERVAL_MS,
+    MAX_BUFFERED_DECODED_PER_SIDE, MAX_DISPLAY_QUEUE_PAIRS, MAX_MIN_DISPLAY_INTERVAL_MS,
+    MAX_PENDING_REQUESTS_PER_SIDE, PairClockSource, PairDropPolicy, PairPlaybackEndReason,
+    PairPlaybackPolicy, PairPlaybackState, PairSchedule, PairScheduler, SchedulerStep, SideFetch,
+    UnmatchedTailPolicy, WaitingSide,
 };
 pub use self::position::Position;
 pub use self::reference::{
@@ -783,6 +791,29 @@ impl ComparisonSession {
                 b: b.is_some(),
             },
         }
+    }
+
+    /// Builds a paired playback schedule over this session's verified alignment
+    /// and side clocks.
+    ///
+    /// # Errors
+    /// Returns a human-readable explanation when the session has no usable
+    /// alignment or the playback parameters are invalid.
+    pub fn playback_schedule(
+        &self,
+        assumed_rate: Rational,
+        policy: PairPlaybackPolicy,
+    ) -> Result<PairSchedule, String> {
+        let mapping = self.alignment().map_err(|refusal| refusal.to_string())?;
+        PairSchedule::new(
+            mapping,
+            self.a.clock.clone(),
+            self.b.clock.clone(),
+            self.setup.basis,
+            assumed_rate,
+            policy,
+        )
+        .map_err(str::to_owned)
     }
 }
 

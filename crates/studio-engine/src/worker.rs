@@ -223,6 +223,7 @@ fn serve<'scope>(
             | Command::Play { .. }
             | Command::PictureSample { .. }
             | Command::ComparePictures { .. }
+            | Command::ComparePlay { .. }
             | Command::CompareSample { .. }
             | Command::StopPlayback
             | Command::CloseDocumentPlayback { .. } => {

@@ -97,6 +97,7 @@ impl Session {
             .compare_previewer
             .as_ref()
             .is_some_and(|(n, _)| *n == spawn);
+        let before = self.compare_pictures.position();
         let effects = match delivery {
             // The slot is emptied also for a process that was let go.
             Delivery::Pairs(slot) => match slot.take() {
@@ -119,6 +120,26 @@ impl Session {
                 } => self
                     .compare_pictures
                     .sample_answer(generation, point, a, b, difference),
+                Event::ComparePlaybackStatus {
+                    generation,
+                    row,
+                    state,
+                    displayed,
+                    dropped,
+                } => {
+                    self.compare_pictures
+                        .playback_status(generation, row, state, displayed, dropped);
+                    Vec::new()
+                }
+                Event::ComparePlaybackEnded {
+                    generation,
+                    row,
+                    reason,
+                    displayed,
+                    dropped,
+                } => self
+                    .compare_pictures
+                    .playback_ended(generation, row, reason, displayed, dropped),
                 Event::PictureProgress {
                     generation,
                     stage,
@@ -167,7 +188,13 @@ impl Session {
             | Delivery::ExportDestinations(_)
             | Delivery::ExportCleaned(_) => Vec::new(),
         };
-        self.picture_answer(effects)
+        let mut outcome = self.picture_answer(effects);
+        let position = self.compare_pictures.position();
+        if position != before {
+            self.metrics.follow(position);
+            outcome.compare |= self.metrics.take_dirty();
+        }
+        outcome
     }
 
     /// Carries out what the picture area asked for after an answer of the

@@ -11,8 +11,12 @@
 //! outputs of the newest row stay in [`Pair`] for sample queries: at most
 //! two decoded frames, released when another kind of request arrives.
 
+use std::time::{Duration, Instant};
+
 use studio_domain::compare::{
-    DifferenceHeader, PairContent, PairHeader, PairedOutput, SampleDomain, Side, SideRefusal,
+    ComparePlayRequest, DifferenceHeader, PairContent, PairHeader, PairPlaybackEndReason,
+    PairPlaybackState, PairSchedule, PairScheduler, PairedOutput, SampleDomain, SchedulerStep,
+    Side, SideFetch, SideRefusal, UnmatchedTailPolicy,
 };
 use studio_domain::preview::{
     GrainPolicy, PictureFailure, PictureHeader, PictureOptions, PictureTarget, SamplePlane,
@@ -21,12 +25,21 @@ use studio_domain::preview::{
 use studio_domain::protocol::{Command, Event};
 
 use super::{
-    Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open_for, render,
+    Context, Decoded, Display, Outcome, Previews, Request, Stopped, Target, open_for, out_of_range,
+    render,
 };
 use crate::picture::{self, Frame};
 
 /// The outputs of side A and side B in one row.
 pub(super) type Sides = [Option<PairedOutput>; 2];
+
+/// Counters retained for a running paired playback request.
+#[derive(Debug, Default, Clone, Copy)]
+pub(super) struct PlaySummary {
+    pub(super) last_row: Option<u64>,
+    pub(super) displayed: u64,
+    pub(super) dropped: u64,
+}
 
 const SIDES: [Side; 2] = [Side::A, Side::B];
 
@@ -156,6 +169,7 @@ pub(super) fn request(command: Command) -> Option<Request> {
                 options: PictureOptions { surface, grain },
             },
         }),
+        Command::ComparePlay { request } => Some(Request::PairPlay { request }),
         Command::CompareSample {
             generation,
             a,
@@ -178,9 +192,15 @@ pub(super) fn request(command: Command) -> Option<Request> {
 #[cfg(test)]
 pub(super) type Change = (Side, Box<dyn FnOnce()>);
 
+/// A test hook called before decoding one side's output during paired playback.
+#[cfg(test)]
+pub(super) type PlaySideHook = Box<dyn FnMut(Side, u64)>;
+
 #[cfg(test)]
 std::thread_local! {
     pub(super) static BEFORE_OPEN: std::cell::RefCell<Option<Change>> =
+        const { std::cell::RefCell::new(None) };
+    pub(super) static BEFORE_PLAY_SIDE: std::cell::RefCell<Option<PlaySideHook>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -220,25 +240,12 @@ impl Previews {
         })
     }
 
-    /// The single end of a comparison request. A request that a newer one
-    /// replaced during a read passes with no answer; the next request checks
-    /// its files again. Then a change of a file this request opened wins over
-    /// every other answer, then a newer request, then a refusal in the
-    /// outcome. Then an output or a document that cannot be inspected ends
-    /// the row: its picture is not verified. Only this sends the answer.
-    pub(super) fn finish<T>(
-        &mut self,
-        context: &Context<'_>,
-        sides: &Sides,
-        opened: [bool; 2],
-        outcome: Outcome<T>,
-        send: impl FnOnce(T),
-    ) -> Outcome<()> {
-        if matches!(outcome, Err(Stopped::Superseded)) {
-            return Err(Stopped::Superseded);
-        }
+    /// Verifies that every side opened by the request still names the file
+    /// that was read. Returns `Err(SourceChanged)` immediately if any opened
+    /// file changed; otherwise returns the first unverified result failure, if
+    /// any.
+    fn verify_opened(&mut self, sides: &Sides, opened: [bool; 2]) -> Outcome<Option<Stopped>> {
         let mut unverified = None;
-        // A side that did not open has no file to check. Its refusal stays.
         for ((side, output), opened) in SIDES.into_iter().zip(sides).zip(opened) {
             let Some(output) = output.as_ref().filter(|_| opened) else {
                 continue;
@@ -275,6 +282,27 @@ impl Previews {
                 _ => {}
             }
         }
+        Ok(unverified)
+    }
+
+    /// The single end of a comparison request. A request that a newer one
+    /// replaced during a read passes with no answer; the next request checks
+    /// its files again. Then a change of a file this request opened wins over
+    /// every other answer, then a newer request, then a refusal in the
+    /// outcome. Then an output or a document that cannot be inspected ends
+    /// the row: its picture is not verified. Only this sends the answer.
+    pub(super) fn finish<T>(
+        &mut self,
+        context: &Context<'_>,
+        sides: &Sides,
+        opened: [bool; 2],
+        outcome: Outcome<T>,
+        send: impl FnOnce(T),
+    ) -> Outcome<()> {
+        if matches!(outcome, Err(Stopped::Superseded)) {
+            return Err(Stopped::Superseded);
+        }
+        let unverified = self.verify_opened(sides, opened)?;
         context.check()?;
         let answer = outcome?;
         if let Some(stopped) = unverified {
@@ -433,6 +461,7 @@ impl Previews {
         self.release_unnamed(sides);
         let mut header = PairHeader {
             generation: context.generation,
+            row: None,
             a: None,
             b: None,
             difference: None,
@@ -578,4 +607,477 @@ impl Previews {
         };
         Ok((a, b, difference))
     }
+
+    /// Plays comparison rows continuously along `request.mapping` using one
+    /// [`PairScheduler`] presentation clock, reusing open targets, caches, and
+    /// the bounded two-frame [`Pair`] buffer.
+    pub(super) fn pair_play(
+        &mut self,
+        context: &Context<'_>,
+        request: &ComparePlayRequest,
+        summary: &mut PlaySummary,
+    ) -> Outcome<()> {
+        let played = self.run_pair_play(context, request, summary);
+        self.release_references();
+        match played {
+            Ok(reason) => {
+                if !context.shared.lock().closed {
+                    context.event(Event::ComparePlaybackEnded {
+                        generation: context.generation,
+                        row: summary.last_row,
+                        reason,
+                        displayed: summary.displayed,
+                        dropped: summary.dropped,
+                    });
+                }
+                Ok(())
+            }
+            Err(Stopped::Superseded) => {
+                if !context.shared.lock().closed {
+                    context.event(Event::ComparePlaybackEnded {
+                        generation: context.generation,
+                        row: summary.last_row,
+                        reason: PairPlaybackEndReason::Stopped,
+                        displayed: summary.displayed,
+                        dropped: summary.dropped,
+                    });
+                }
+                Ok(())
+            }
+            Err(error @ Stopped::Unavailable(..)) => Err(error),
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn run_pair_play(
+        &mut self,
+        context: &Context<'_>,
+        request: &ComparePlayRequest,
+        summary: &mut PlaySummary,
+    ) -> Outcome<PairPlaybackEndReason> {
+        let display = Display {
+            view: request.view,
+            size: request.size,
+            options: PictureOptions {
+                surface: request.surface,
+                grain: request.grain,
+            },
+        };
+        display.check_view()?;
+        let both_check: Sides = [
+            Some(PairedOutput {
+                target: request.a.clone(),
+                ordinal: 0,
+            }),
+            Some(PairedOutput {
+                target: request.b.clone(),
+                ordinal: 0,
+            }),
+        ];
+        check_reference_side(&both_check)?;
+        if let PairContent::Difference { display: shown } = request.content {
+            if display.plane().is_none() {
+                return Err(invalid("A difference needs both sides and a native plane."));
+            }
+            if !shown.is_valid() {
+                return Err(invalid("The amplification is outside the allowed range."));
+            }
+            if request.policy.tail != UnmatchedTailPolicy::StopBeforeUnmatched {
+                return Err(invalid(
+                    "Difference playback must stop before unmatched rows.",
+                ));
+            }
+        }
+        let schedule = PairSchedule::new(
+            request.mapping.clone(),
+            request.clock_a.clone(),
+            request.clock_b.clone(),
+            request.basis,
+            request.assumed_rate,
+            request.policy,
+        )
+        .map_err(invalid)?;
+        if request.from >= schedule.rows() {
+            return Err(out_of_range(request.from, Some(schedule.rows())));
+        }
+        if !schedule.is_playable(request.from) {
+            return Err(invalid(
+                "One side has no picture in this row. Studio computes no difference for it.",
+            ));
+        }
+
+        let started = Instant::now();
+        let mut scheduler =
+            PairScheduler::new(context.generation, schedule, request.from, Duration::ZERO);
+        // Bounded to one pair so a final skipped row can be flushed if EOF or
+        // a runtime side refusal follows immediately.
+        let mut last_skipped: Option<(u64, PairHeader, Vec<u8>)> = None;
+        let mut last_status: Option<PairPlaybackState> = None;
+
+        loop {
+            context.check()?;
+            let fetches = scheduler.next_fetches();
+            if fetches.is_empty() {
+                let reason = scheduler
+                    .ended()
+                    .unwrap_or(PairPlaybackEndReason::EndOfMapping);
+                if let Some((row, header, pixels)) = last_skipped.take() {
+                    context.pair(header, pixels);
+                    scheduler.record_flushed_skipped(row);
+                    *summary = PlaySummary {
+                        last_row: scheduler.last_shown_row(),
+                        displayed: scheduler.displayed(),
+                        dropped: scheduler.dropped(),
+                    };
+                }
+                return Ok(reason);
+            }
+
+            let row = fetches[0].row;
+            let Some(position) = scheduler.schedule().mapping().row(row) else {
+                return Ok(PairPlaybackEndReason::EndOfMapping);
+            };
+            let sides: Sides = [
+                position.a.map(|ordinal| PairedOutput {
+                    target: request.a.clone(),
+                    ordinal,
+                }),
+                position.b.map(|ordinal| PairedOutput {
+                    target: request.b.clone(),
+                    ordinal,
+                }),
+            ];
+
+            if let SchedulerStep::Buffering {
+                row: buf_row,
+                waiting_for,
+            } = scheduler.on_timer(started.elapsed())
+            {
+                let state = PairPlaybackState::Buffering { waiting_for };
+                if last_status != Some(state) {
+                    context.compare_status(
+                        buf_row,
+                        state,
+                        scheduler.displayed(),
+                        scheduler.dropped(),
+                    );
+                    last_status = Some(state);
+                }
+            }
+
+            let mut opened = [false; 2];
+            let built = self.build_play_row(
+                context,
+                &mut scheduler,
+                started,
+                &fetches,
+                &sides,
+                request.content,
+                display,
+                &mut opened,
+                &mut last_status,
+            );
+
+            let (header, pixels, mut step) = match built {
+                Ok(RowOutcome::Ready(header, pixels, step)) => (header, pixels, step),
+                Ok(RowOutcome::PartialRefused(header, pixels)) => {
+                    // Check file identity first; SourceChanged wins over refusal.
+                    let unverified = self.verify_opened(&sides, opened)?;
+                    context.check()?;
+                    if let Some(stopped) = unverified {
+                        return Err(stopped);
+                    }
+                    context.pair(header, pixels);
+                    *summary = PlaySummary {
+                        last_row: Some(row),
+                        displayed: scheduler.displayed().saturating_add(1),
+                        dropped: scheduler.dropped(),
+                    };
+                    return Ok(PairPlaybackEndReason::SideRefused);
+                }
+                Ok(RowOutcome::AbortedRefused(code, message)) => {
+                    let unverified = self.verify_opened(&sides, opened)?;
+                    context.check()?;
+                    if let Some(stopped) = unverified {
+                        return Err(stopped);
+                    }
+                    if summary.displayed == 0 {
+                        return Err(Stopped::Unavailable(code, message));
+                    }
+                    if let Some((skipped_row, header, pixels)) = last_skipped.take() {
+                        context.pair(header, pixels);
+                        scheduler.record_flushed_skipped(skipped_row);
+                        *summary = PlaySummary {
+                            last_row: scheduler.last_shown_row(),
+                            displayed: scheduler.displayed(),
+                            dropped: scheduler.dropped(),
+                        };
+                    }
+                    return Ok(PairPlaybackEndReason::SideRefused);
+                }
+                Err(Stopped::Superseded) => return Err(Stopped::Superseded),
+                Err(error) => {
+                    // Ensure SourceChanged on an opened side wins over any other refusal.
+                    let _ = self.verify_opened(&sides, opened)?;
+                    return Err(error);
+                }
+            };
+
+            let unverified = self.verify_opened(&sides, opened)?;
+            context.check()?;
+            if let Some(stopped) = unverified {
+                return Err(stopped);
+            }
+
+            if let SchedulerStep::WaitUntil { due, .. } = step {
+                let deadline = started.checked_add(due).unwrap_or_else(Instant::now);
+                if !context.wait_until(deadline) {
+                    return Err(Stopped::Superseded);
+                }
+                let unverified = self.verify_opened(&sides, opened)?;
+                context.check()?;
+                if let Some(stopped) = unverified {
+                    return Err(stopped);
+                }
+                step = scheduler.on_timer(started.elapsed());
+            }
+
+            match step {
+                SchedulerStep::Present { row, .. } => {
+                    last_skipped = None;
+                    context.pair(header, pixels);
+                    *summary = PlaySummary {
+                        last_row: Some(row),
+                        displayed: scheduler.displayed(),
+                        dropped: scheduler.dropped(),
+                    };
+                    if last_status != Some(PairPlaybackState::Playing) {
+                        context.compare_status(
+                            row,
+                            PairPlaybackState::Playing,
+                            summary.displayed,
+                            summary.dropped,
+                        );
+                        last_status = Some(PairPlaybackState::Playing);
+                    }
+                }
+                SchedulerStep::DropLate { row, .. } => {
+                    last_skipped = Some((row, header, pixels));
+                    *summary = PlaySummary {
+                        last_row: scheduler.last_shown_row(),
+                        displayed: scheduler.displayed(),
+                        dropped: scheduler.dropped(),
+                    };
+                    context.compare_status(
+                        row,
+                        PairPlaybackState::Playing,
+                        summary.displayed,
+                        summary.dropped,
+                    );
+                    last_status = Some(PairPlaybackState::Playing);
+                }
+                SchedulerStep::Ended { reason, .. } => return Ok(reason),
+                _ => {}
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+    fn build_play_row(
+        &mut self,
+        context: &Context<'_>,
+        scheduler: &mut PairScheduler,
+        started: Instant,
+        fetches: &[SideFetch],
+        sides: &Sides,
+        kind: PairContent,
+        display: Display,
+        opened: &mut [bool; 2],
+        last_status: &mut Option<PairPlaybackState>,
+    ) -> Outcome<RowOutcome> {
+        let row = fetches[0].row;
+        self.release_unnamed(sides);
+        let mut final_step = SchedulerStep::WaitingForPartner;
+        match kind {
+            PairContent::Sides => {
+                let mut header = PairHeader {
+                    generation: context.generation,
+                    row: Some(row),
+                    a: None,
+                    b: None,
+                    difference: None,
+                    refused: [None, None],
+                };
+                let mut side_pixels: [Option<Vec<u8>>; 2] = [None, None];
+                for fetch in fetches {
+                    context.check()?;
+                    #[cfg(test)]
+                    BEFORE_PLAY_SIDE.with_borrow_mut(|hook| {
+                        if let Some(hook) = hook.as_mut() {
+                            hook(fetch.side, fetch.ordinal);
+                        }
+                    });
+                    let Some(output) = sides[fetch.side as usize].as_ref() else {
+                        continue;
+                    };
+                    let picture = self.side_picture(context, fetch.side, output, display, opened);
+                    match self.of_side(fetch.side, picture) {
+                        Ok((pic_header, bytes)) => {
+                            let pic = Some(Box::new(pic_header));
+                            match fetch.side {
+                                Side::A => header.a = pic,
+                                Side::B => header.b = pic,
+                            }
+                            side_pixels[fetch.side as usize] = Some(bytes);
+                            let step = scheduler.on_side_ready(
+                                fetch.generation,
+                                fetch.side,
+                                fetch.ordinal,
+                                started.elapsed(),
+                            );
+                            if let SchedulerStep::Buffering {
+                                row: buf_row,
+                                waiting_for,
+                            } = step
+                            {
+                                let state = PairPlaybackState::Buffering { waiting_for };
+                                if *last_status != Some(state) {
+                                    context.compare_status(
+                                        buf_row,
+                                        state,
+                                        scheduler.displayed(),
+                                        scheduler.dropped(),
+                                    );
+                                    *last_status = Some(state);
+                                }
+                            }
+                            final_step = step;
+                        }
+                        Err(Stopped::Superseded) => return Err(Stopped::Superseded),
+                        Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
+                            return Err(changed);
+                        }
+                        Err(Stopped::Unavailable(code, message)) => {
+                            let _ = scheduler.on_side_refused(
+                                fetch.generation,
+                                fetch.side,
+                                fetch.ordinal,
+                            );
+                            if header.a.is_some() || header.b.is_some() {
+                                header.refused[fetch.side as usize] =
+                                    Some(SideRefusal { code, message });
+                                let mut pixels = Vec::new();
+                                for bytes in side_pixels.into_iter().flatten() {
+                                    pixels.extend_from_slice(&bytes);
+                                }
+                                return Ok(RowOutcome::PartialRefused(header, pixels));
+                            }
+                            return Ok(RowOutcome::AbortedRefused(code, message));
+                        }
+                    }
+                }
+                let mut pixels = Vec::new();
+                for bytes in side_pixels.into_iter().flatten() {
+                    pixels.extend_from_slice(&bytes);
+                }
+                Ok(RowOutcome::Ready(header, pixels, final_step))
+            }
+            PairContent::Difference { display: shown } => {
+                let Some(plane) = display.plane() else {
+                    return Err(invalid("A difference needs both sides and a native plane."));
+                };
+                for fetch in fetches {
+                    context.check()?;
+                    #[cfg(test)]
+                    BEFORE_PLAY_SIDE.with_borrow_mut(|hook| {
+                        if let Some(hook) = hook.as_mut() {
+                            hook(fetch.side, fetch.ordinal);
+                        }
+                    });
+                    let Some(output) = sides[fetch.side as usize].as_ref() else {
+                        continue;
+                    };
+                    let held =
+                        self.hold(context, fetch.side, output, display.options.grain, opened);
+                    match self.of_side(fetch.side, held) {
+                        Ok(()) => {
+                            let step = scheduler.on_side_ready(
+                                fetch.generation,
+                                fetch.side,
+                                fetch.ordinal,
+                                started.elapsed(),
+                            );
+                            if let SchedulerStep::Buffering {
+                                row: buf_row,
+                                waiting_for,
+                            } = step
+                            {
+                                let state = PairPlaybackState::Buffering { waiting_for };
+                                if *last_status != Some(state) {
+                                    context.compare_status(
+                                        buf_row,
+                                        state,
+                                        scheduler.displayed(),
+                                        scheduler.dropped(),
+                                    );
+                                    *last_status = Some(state);
+                                }
+                            }
+                            final_step = step;
+                        }
+                        Err(Stopped::Superseded) => return Err(Stopped::Superseded),
+                        Err(changed @ Stopped::Unavailable(PictureFailure::SourceChanged, _)) => {
+                            return Err(changed);
+                        }
+                        Err(Stopped::Unavailable(code, message)) => {
+                            let _ = scheduler.on_side_refused(
+                                fetch.generation,
+                                fetch.side,
+                                fetch.ordinal,
+                            );
+                            return Ok(RowOutcome::AbortedRefused(code, message));
+                        }
+                    }
+                }
+                self.pair.check_reference_domains()?;
+                let first = self.pair.frame(Side::A)?;
+                let second = self.pair.frame(Side::B)?;
+                let (minuend, subtrahend) = planes(&first, &second, plane)?;
+                let rendered = picture::render_difference(
+                    minuend,
+                    subtrahend,
+                    first.bit_depth,
+                    shown,
+                    display.view,
+                    display.size,
+                )
+                .ok_or_else(|| incomparable("The planes of the sides have different sizes."))?;
+                let (width, height) = minuend.size();
+                let header = PairHeader {
+                    generation: context.generation,
+                    row: Some(row),
+                    a: None,
+                    b: None,
+                    difference: Some(DifferenceHeader {
+                        plane,
+                        bit_depth: first.bit_depth,
+                        display: shown,
+                        width: rendered.width,
+                        height: rendered.height,
+                        frame_width: u32::try_from(width).unwrap_or(u32::MAX),
+                        frame_height: u32::try_from(height).unwrap_or(u32::MAX),
+                        view: rendered.view,
+                    }),
+                    refused: [None, None],
+                };
+                Ok(RowOutcome::Ready(header, rendered.pixels, final_step))
+            }
+        }
+    }
+}
+
+enum RowOutcome {
+    Ready(PairHeader, Vec<u8>, SchedulerStep),
+    PartialRefused(PairHeader, Vec<u8>),
+    AbortedRefused(PictureFailure, String),
 }

@@ -26,9 +26,11 @@
 //!   while Compare is not shown, and the process is let go then.
 
 use studio_domain::compare::{
-    ComparisonSession, Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN,
-    Mapping, PairContent, PairedOutput, Position, Reference, SampleDomain, Side, SideFiles,
-    SideRefusal, StreamInput,
+    ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, ComparisonSession,
+    Compatibility, DifferenceDisplay, EvidenceIdentity, MAX_DIFFERENCE_GAIN, Mapping,
+    PairClockSource, PairContent, PairPlaybackEndReason, PairPlaybackPolicy, PairPlaybackState,
+    PairSchedule, PairedOutput, Position, Reference, SampleDomain, Side, SideFiles, SideRefusal,
+    StreamInput,
 };
 use studio_domain::job::{ChromaLayout, WirePath};
 use studio_domain::preview::{
@@ -157,10 +159,16 @@ pub enum Input {
     Signed(bool),
     /// A display amplification, by its index in [`GAINS`].
     Gain(usize),
-    /// Move the selected row by this many rows.
+    /// Move the selected row by this many rows. Pauses paired playback.
     Step(i64),
-    /// Select the row with this index.
+    /// Select the row with this index. Coalesces seeks while playing.
     Seek(u64),
+    /// Start or pause continuous paired playback.
+    PlayPause,
+    /// Pause continuous paired playback if active.
+    Pause,
+    /// Whether the host window is visible (not minimized).
+    Visible(bool),
     /// The size of the picture area and of the gap between two pictures,
     /// in physical pixels.
     Resized {
@@ -240,6 +248,25 @@ impl Key {
     }
 }
 
+/// Parameters of one continuous paired-playback generation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlayKey {
+    epoch: u64,
+    surface: PictureSurface,
+    content: PairContent,
+    view: PictureView,
+    size: PictureBox,
+    policy: PairPlaybackPolicy,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PlayInflight {
+    generation: u64,
+    key: PlayKey,
+    /// `StopPlayback` was sent; `ComparePlaybackEnded` is due.
+    stopping: bool,
+}
+
 #[derive(Debug, Clone)]
 struct Shown {
     key: Key,
@@ -289,6 +316,10 @@ struct Plan {
     files: SideFiles,
     /// The rows, or why there are none.
     mapping: Result<Mapping, String>,
+    /// The presentation clocks of side A and side B.
+    clocks: [Clock; 2],
+    /// The alignment basis that produced `mapping`.
+    basis: AlignmentBasis,
     /// The targets of side A and side B, or why a side cannot be read.
     targets: Result<[PictureTarget; 2], String>,
     domains: [Option<SampleDomain>; 2],
@@ -342,6 +373,8 @@ impl Plan {
             identity: session.identity()?,
             files: session.files(),
             mapping: session.alignment().map_err(|refusal| refusal.to_string()),
+            clocks: [session.a.clock.clone(), session.b.clock.clone()],
+            basis: session.setup.basis,
             targets: a.and_then(|a| Ok([a, stream(Side::B, &session.setup.b, 2)?])),
             domains: [session.a.domain, session.b.domain],
             grain: session.setup.grain,
@@ -401,6 +434,7 @@ pub struct Pictures {
     /// Counts the sessions the area has seen. A request belongs to one.
     epoch: u64,
     visible: bool,
+    window_visible: bool,
     /// The area and the gap between two pictures, in physical pixels.
     area: Option<(u32, u32, u32)>,
     mode: Mode,
@@ -414,6 +448,11 @@ pub struct Pictures {
     wipe: u16,
     display: DifferenceDisplay,
     row: u64,
+    playing: bool,
+    play_restart: bool,
+    playback_state: Option<PairPlaybackState>,
+    playback_counts: (u64, u64),
+    playback_note: Option<String>,
     /// A saved position, selected when the pair of this identity is read.
     restore: Option<(EvidenceIdentity, Position)>,
     /// A saved view, used when the next pair is read.
@@ -423,6 +462,7 @@ pub struct Pictures {
     sample: Option<Sample>,
     next_generation: u64,
     inflight: Option<(u64, Key)>,
+    play_inflight: Option<PlayInflight>,
     shown: Option<Shown>,
     failed: Option<(Key, String)>,
     progress: String,
@@ -443,6 +483,7 @@ impl Default for Pictures {
             plan: None,
             epoch: 0,
             visible: false,
+            window_visible: true,
             area: None,
             mode: view.mode,
             side: view.side,
@@ -455,12 +496,18 @@ impl Default for Pictures {
             wipe: view.wipe,
             display: view.display,
             row: 0,
+            playing: false,
+            play_restart: false,
+            playback_state: None,
+            playback_counts: (0, 0),
+            playback_note: None,
             restore: None,
             restore_view: None,
             view_note: None,
             sample: None,
             next_generation: 1,
             inflight: None,
+            play_inflight: None,
             shown: None,
             failed: None,
             progress: String::new(),
@@ -475,11 +522,105 @@ impl Default for Pictures {
 
 impl Pictures {
     pub(crate) fn update_busy(&self) -> bool {
-        self.inflight.is_some()
+        self.playing
+            || self.inflight.is_some()
+            || self.play_inflight.is_some()
             || self
                 .sample
                 .as_ref()
                 .is_some_and(|sample| matches!(sample.state, SampleState::Sent(..)))
+    }
+
+    /// Whether continuous paired playback is currently active.
+    #[must_use]
+    pub const fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    /// Whether continuous paired playback can start from the current state.
+    #[must_use]
+    pub fn can_play(&self) -> bool {
+        let Some(plan) = &self.plan else {
+            return false;
+        };
+        if self.broken.is_some()
+            || plan.changed
+            || plan.targets.is_err()
+            || plan.rows() < 2
+            || self.row_gap().is_some()
+        {
+            return false;
+        }
+        self.schedule_for(self.current_content()).is_ok()
+    }
+
+    /// Observable scheduling state during active paired playback.
+    #[must_use]
+    pub const fn playback_state(&self) -> Option<PairPlaybackState> {
+        self.playback_state
+    }
+
+    /// `(displayed, dropped)` counts reported by the most recent playback run.
+    #[must_use]
+    pub const fn playback_counts(&self) -> (u64, u64) {
+        self.playback_counts
+    }
+
+    /// Actionable playback status or stop note, if any.
+    #[must_use]
+    pub fn playback_note(&self) -> Option<&str> {
+        self.playback_note.as_deref()
+    }
+
+    /// Presentation clock ownership for the current pair and mode.
+    #[must_use]
+    pub fn clock_source(&self) -> Option<PairClockSource> {
+        self.schedule_for(self.current_content())
+            .ok()
+            .map(|schedule| schedule.clock_source())
+    }
+
+    const fn is_visible(&self) -> bool {
+        self.visible && self.window_visible
+    }
+
+    const fn current_content(&self) -> PairContent {
+        match self.mode {
+            Mode::Difference => PairContent::Difference {
+                display: self.display,
+            },
+            Mode::Single | Mode::SideBySide | Mode::Wipe => PairContent::Sides,
+        }
+    }
+
+    fn schedule_for(&self, content: PairContent) -> Result<PairSchedule, &'static str> {
+        let plan = self
+            .plan
+            .as_ref()
+            .ok_or("No comparison session is ready.")?;
+        let mapping = plan
+            .mapping
+            .as_ref()
+            .map_err(|_| "Studio has no alignment mapping.")?;
+        PairSchedule::new(
+            mapping.clone(),
+            plan.clocks[0].clone(),
+            plan.clocks[1].clone(),
+            plan.basis,
+            ASSUMED_PLAYBACK_RATE,
+            PairPlaybackPolicy::for_content(content),
+        )
+    }
+
+    fn stop_playing_state(&mut self) {
+        if self.playing {
+            self.playing = false;
+            self.dirty = true;
+        }
+        self.play_restart = false;
+        if self.playback_state.take().is_some() {
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn released_for_update(&mut self) {
@@ -708,7 +849,7 @@ impl Pictures {
 
     fn want(&self) -> Option<Key> {
         let plan = self.plan.as_ref()?;
-        if !self.visible || self.broken.is_some() || plan.changed || plan.targets.is_err() {
+        if !self.is_visible() || self.broken.is_some() || plan.changed || plan.targets.is_err() {
             return None;
         }
         let position = self.position()?;
@@ -720,15 +861,25 @@ impl Pictures {
             epoch: self.epoch,
             position,
             surface: self.surface,
-            content: if self.mode == Mode::Difference {
-                PairContent::Difference {
-                    display: self.display,
-                }
-            } else {
-                PairContent::Sides
-            },
+            content: self.current_content(),
             view: self.picture_view(size),
             size,
+        })
+    }
+
+    fn want_play(&self) -> Option<PlayKey> {
+        if !self.can_play() || !self.is_visible() {
+            return None;
+        }
+        let size = self.pane()?;
+        let content = self.current_content();
+        Some(PlayKey {
+            epoch: self.epoch,
+            surface: self.surface,
+            content,
+            view: self.picture_view(size),
+            size,
+            policy: PairPlaybackPolicy::for_content(content),
         })
     }
 
@@ -749,11 +900,29 @@ impl Pictures {
         Some([output(a, position.a), output(b, position.b)])
     }
 
+    /// Stops any active paired-playback request in the preview process.
+    fn stop_play_inflight(&mut self, out: &mut Vec<Effect>) {
+        if let Some(active) = &mut self.play_inflight
+            && !active.stopping
+        {
+            active.stopping = true;
+            out.push(Effect::Send(active.generation, Command::StopPlayback));
+        }
+    }
+
     /// Stops the request in flight. Its answer is not used.
     fn cancel(&mut self, out: &mut Vec<Effect>) {
         let picture = self.inflight.take().map(|(generation, _)| generation);
         let sample = self.unsend_sample();
-        if let Some(generation) = picture.or(sample) {
+        let play = self
+            .play_inflight
+            .as_mut()
+            .filter(|active| !active.stopping)
+            .map(|active| {
+                active.stopping = true;
+                active.generation
+            });
+        if let Some(generation) = picture.or(play).or(sample) {
             out.push(Effect::Send(generation, Command::StopPlayback));
         }
         if !self.progress.is_empty() {
@@ -772,9 +941,83 @@ impl Pictures {
         Some(generation)
     }
 
+    fn send_compare_play(&mut self, play_key: PlayKey, out: &mut Vec<Effect>) {
+        let generation = self.next_generation;
+        let Some(plan) = &self.plan else {
+            return;
+        };
+        let (Ok(mapping), Ok([a, b])) = (&plan.mapping, &plan.targets) else {
+            return;
+        };
+        let request = ComparePlayRequest {
+            generation,
+            a: a.clone(),
+            b: b.clone(),
+            mapping: mapping.clone(),
+            clock_a: plan.clocks[0].clone(),
+            clock_b: plan.clocks[1].clone(),
+            basis: plan.basis,
+            assumed_rate: ASSUMED_PLAYBACK_RATE,
+            policy: play_key.policy,
+            from: self.row,
+            grain: plan.grain,
+            surface: play_key.surface,
+            content: play_key.content,
+            view: play_key.view,
+            size: play_key.size,
+        };
+        let _ = self.take_generation();
+        out.push(Effect::Send(
+            generation,
+            Command::ComparePlay {
+                request: Box::new(request),
+            },
+        ));
+        self.inflight = None;
+        self.unsend_sample();
+        self.play_inflight = Some(PlayInflight {
+            generation,
+            key: play_key,
+            stopping: false,
+        });
+        self.progress.clear();
+        self.running = true;
+        self.dirty = true;
+    }
+
     /// Sends what the area wants next.
     fn pump(&mut self) -> Vec<Effect> {
         let mut out = Vec::new();
+        if self.plan.is_none() || !self.is_visible() {
+            self.stop_playing_state();
+            self.inflight = None;
+            self.play_inflight = None;
+            self.progress.clear();
+            self.unsend_sample();
+            if std::mem::take(&mut self.running) {
+                out.push(Effect::Release);
+            }
+            return out;
+        }
+        if self.playing {
+            let Some(play_key) = self.want_play() else {
+                self.stop_playing_state();
+                self.stop_play_inflight(&mut out);
+                return self.pump_paused(out);
+            };
+            let same = self.play_inflight.as_ref().is_some_and(|active| {
+                !active.stopping && active.key == play_key && !self.play_restart
+            });
+            if !same {
+                self.play_restart = false;
+                self.send_compare_play(play_key, &mut out);
+            }
+            return out;
+        }
+        self.pump_paused(out)
+    }
+
+    fn pump_paused(&mut self, mut out: Vec<Effect>) -> Vec<Effect> {
         let Some(key) = self.want() else {
             self.cancel(&mut out);
             return out;
@@ -787,6 +1030,8 @@ impl Pictures {
         if settled {
             if self.inflight.is_some() {
                 self.cancel(&mut out);
+            } else {
+                self.stop_play_inflight(&mut out);
             }
         } else if self
             .inflight
@@ -812,14 +1057,15 @@ impl Pictures {
                     size: key.size,
                 },
             ));
-            // The newer request replaces a sample request in the engine.
+            // The newer request replaces any sample or playback request in the engine.
+            self.play_inflight = None;
             self.unsend_sample();
             self.inflight = Some((generation, key));
             self.progress.clear();
             self.running = true;
             self.dirty = true;
         }
-        if self.inflight.is_none() {
+        if self.inflight.is_none() && self.play_inflight.is_none() {
             self.pump_sample(&mut out);
         }
         out
@@ -903,6 +1149,10 @@ impl Pictures {
                     None => mapping.index_near(position?),
                 })
                 .unwrap_or(0);
+            self.stop_playing_state();
+            self.play_inflight = None;
+            self.playback_note = None;
+            self.playback_counts = (0, 0);
             self.shown = None;
             self.failed = None;
             self.broken = None;
@@ -934,6 +1184,7 @@ impl Pictures {
             if plan.changed != changed {
                 plan.changed = changed;
                 // No picture of a changed file stays on screen.
+                self.stop_playing_state();
                 self.shown = None;
                 self.failed = None;
                 if changed {
@@ -944,20 +1195,13 @@ impl Pictures {
         }
         if self.visible != visible {
             self.visible = visible;
+            if !visible {
+                self.stop_playing_state();
+            }
             // A hidden area keeps no picture.
             self.shown = None;
             self.failed = None;
             self.dirty = true;
-        }
-        let mut out = Vec::new();
-        if self.plan.is_none() || !self.visible {
-            self.inflight = None;
-            self.progress.clear();
-            self.unsend_sample();
-            if std::mem::take(&mut self.running) {
-                out.push(Effect::Release);
-            }
-            return out;
         }
         self.pump()
     }
@@ -969,7 +1213,10 @@ impl Pictures {
             .mapping()
             .and_then(|mapping| mapping.index_of(position))
         {
-            Some(row) => (true, self.select(row)),
+            Some(row) => {
+                self.stop_playing_state();
+                (true, self.select(row))
+            }
             None => (false, Vec::new()),
         }
     }
@@ -996,6 +1243,7 @@ impl Pictures {
         {
             return Vec::new();
         }
+        self.stop_playing_state();
         self.row = row;
         self.surface = surface;
         self.sample = Some(Sample {
@@ -1275,11 +1523,82 @@ impl Pictures {
                 }
             }
             Input::Step(rows) => {
+                self.stop_playing_state();
+                self.playback_note = None;
                 let row = i128::from(self.row) + i128::from(rows);
                 let last = i128::from(self.rows().saturating_sub(1));
                 return self.select(u64::try_from(row.clamp(0, last)).unwrap_or(0));
             }
-            Input::Seek(row) => return self.select(row),
+            Input::Seek(row) => {
+                if self.playing {
+                    let target = row.min(self.rows().saturating_sub(1));
+                    self.row = target;
+                    self.failed = None;
+                    self.playback_note = None;
+                    if let Some(sample) = &mut self.sample {
+                        sample.state = SampleState::Wanted;
+                    }
+                    if self.row_gap().is_some() {
+                        self.stop_playing_state();
+                    } else {
+                        self.play_restart = true;
+                    }
+                    self.dirty = true;
+                    return self.pump();
+                }
+                self.playback_note = None;
+                return self.select(row);
+            }
+            Input::PlayPause => {
+                if self.playing {
+                    self.stop_playing_state();
+                    if let Some(sample) = &mut self.sample
+                        && !matches!(sample.state, SampleState::Failed(_))
+                    {
+                        sample.state = SampleState::Wanted;
+                    }
+                } else if self.can_play() {
+                    if let Ok(schedule) = self.schedule_for(self.current_content())
+                        && schedule.next_playable_row(self.row).is_none()
+                        && schedule.is_playable(0)
+                    {
+                        if self.row != 0
+                            && let Some(sample) = &mut self.sample
+                        {
+                            sample.state = SampleState::Wanted;
+                        }
+                        self.row = 0;
+                    }
+                    self.playing = true;
+                    self.play_restart = true;
+                    self.failed = None;
+                    self.playback_note = None;
+                    self.playback_state = Some(PairPlaybackState::Playing);
+                    self.playback_counts = (0, 0);
+                    self.dirty = true;
+                }
+            }
+            Input::Pause => {
+                if self.playing {
+                    self.stop_playing_state();
+                    if let Some(sample) = &mut self.sample
+                        && !matches!(sample.state, SampleState::Failed(_))
+                    {
+                        sample.state = SampleState::Wanted;
+                    }
+                }
+            }
+            Input::Visible(visible) => {
+                if self.window_visible != visible {
+                    self.window_visible = visible;
+                    if !visible {
+                        self.stop_playing_state();
+                        self.shown = None;
+                        self.failed = None;
+                    }
+                    self.dirty = true;
+                }
+            }
             Input::Resized { width, height, gap } => {
                 if self.area != Some((width, height, gap)) {
                     self.area = Some((width, height, gap));
@@ -1293,6 +1612,7 @@ impl Pictures {
                 width,
                 height,
             } => {
+                self.stop_playing_state();
                 let at = self
                     .shown_plane_geometry()
                     .and_then(|geom| position_in_view(geom.view, geom.frame, x, y, width, height));
@@ -1300,8 +1620,12 @@ impl Pictures {
                     self.set_sample(Some(x), Some(y));
                 }
             }
-            Input::Sample(x, y) => self.set_sample(x, y),
+            Input::Sample(x, y) => {
+                self.stop_playing_state();
+                self.set_sample(x, y);
+            }
             Input::MoveSample(dx, dy) => {
+                self.stop_playing_state();
                 if let (Some(sample), Some((width, height))) = (&self.sample, self.shared_size()) {
                     let step = |at: u32, delta: i64, size: u32| {
                         let moved = i64::from(at)
@@ -1325,6 +1649,7 @@ impl Pictures {
                 }
             }
             Input::Retry => {
+                self.stop_playing_state();
                 if self.can_retry() {
                     self.shown = None;
                     if let Some(sample) = &mut self.sample {
@@ -1367,30 +1692,162 @@ impl Pictures {
 
     /// The pictures of one row arrived.
     pub(crate) fn pictures(&mut self, pictures: PairPictures) -> Vec<Effect> {
-        let Some((generation, key)) = self
+        if let Some((generation, key)) = self
             .inflight
             .take_if(|(generation, _)| *generation == pictures.generation)
-        else {
+        {
+            debug_assert_eq!(generation, pictures.generation);
+            self.progress.clear();
+            self.dirty = true;
+            if self.want().as_ref() != Some(&key) {
+                return self.pump();
+            }
+            match self.check(&key, &pictures) {
+                Ok(()) => {
+                    self.deaths = 0;
+                    self.failed = None;
+                    self.shown = Some(Shown { key, pictures });
+                }
+                Err(message) => {
+                    self.shown = None;
+                    self.failed = Some((key, message.to_owned()));
+                }
+            }
+            return self.pump();
+        }
+        let Some(active) = self.play_inflight.as_ref() else {
             // An answer to a request that a newer one replaced.
             return Vec::new();
         };
-        debug_assert_eq!(generation, pictures.generation);
-        self.progress.clear();
-        self.dirty = true;
-        if self.want().as_ref() != Some(&key) {
+        if active.generation != pictures.generation || active.stopping || !self.playing {
+            return Vec::new();
+        }
+        let play_key = active.key.clone();
+        if self.want_play().as_ref() != Some(&play_key) {
             return self.pump();
         }
+        let Some(row) = pictures.row else {
+            self.stop_playing_state();
+            self.shown = None;
+            if let Some(key) = self.want() {
+                self.failed = Some((
+                    key,
+                    "The engine sent a playback picture without a row index.".to_owned(),
+                ));
+            }
+            return self.pump();
+        };
+        let Some(position) = self.mapping().and_then(|mapping| mapping.row(row)) else {
+            self.stop_playing_state();
+            self.shown = None;
+            if let Some(key) = self.want() {
+                self.failed = Some((
+                    key,
+                    "The engine sent a playback row outside the alignment mapping.".to_owned(),
+                ));
+            }
+            return self.pump();
+        };
+        let key = Key {
+            epoch: play_key.epoch,
+            position,
+            surface: play_key.surface,
+            content: play_key.content,
+            view: play_key.view,
+            size: play_key.size,
+        };
+        self.progress.clear();
+        self.dirty = true;
         match self.check(&key, &pictures) {
             Ok(()) => {
                 self.deaths = 0;
                 self.failed = None;
+                self.row = row;
+                if let Some(sample) = &mut self.sample
+                    && matches!(sample.state, SampleState::Read(_))
+                {
+                    sample.state = SampleState::Wanted;
+                }
                 self.shown = Some(Shown { key, pictures });
+                Vec::new()
             }
             Err(message) => {
+                // Never show a misaligned pair or wrong geometry.
+                self.stop_playing_state();
                 self.shown = None;
-                self.failed = Some((key, message.to_owned()));
+                let failed_key = self.want().unwrap_or(key);
+                self.failed = Some((failed_key, message.to_owned()));
+                self.pump()
             }
         }
+    }
+
+    /// Buffering or drop-policy status during paired playback.
+    pub(crate) fn playback_status(
+        &mut self,
+        generation: u64,
+        _row: u64,
+        state: PairPlaybackState,
+        displayed: u64,
+        dropped: u64,
+    ) {
+        if self
+            .play_inflight
+            .as_ref()
+            .is_none_or(|active| active.generation != generation || active.stopping)
+        {
+            return;
+        }
+        if self.playback_state != Some(state) || self.playback_counts != (displayed, dropped) {
+            self.playback_state = Some(state);
+            self.playback_counts = (displayed, dropped);
+            self.dirty = true;
+        }
+    }
+
+    /// Paired playback stopped at EOF, an unmatched tail, a side refusal, or on request.
+    pub(crate) fn playback_ended(
+        &mut self,
+        generation: u64,
+        row: Option<u64>,
+        reason: PairPlaybackEndReason,
+        displayed: u64,
+        dropped: u64,
+    ) -> Vec<Effect> {
+        let Some(active) = self
+            .play_inflight
+            .take_if(|active| active.generation == generation)
+        else {
+            return Vec::new();
+        };
+        self.playback_state = None;
+        self.playback_counts = (displayed, dropped);
+        self.progress.clear();
+        if !active.stopping {
+            self.playing = false;
+            self.play_restart = false;
+            if let Some(row) = row
+                && row < self.rows()
+            {
+                if row != self.row
+                    && let Some(sample) = &mut self.sample
+                {
+                    sample.state = SampleState::Wanted;
+                }
+                self.row = row;
+            }
+            self.playback_note = match reason {
+                PairPlaybackEndReason::UnmatchedTail => Some(
+                    "Playback stopped before an unmatched row. Difference view requires both sides."
+                        .to_owned(),
+                ),
+                PairPlaybackEndReason::SideRefused => {
+                    Some("Playback stopped because one side could not be decoded.".to_owned())
+                }
+                PairPlaybackEndReason::EndOfMapping | PairPlaybackEndReason::Stopped => None,
+            };
+        }
+        self.dirty = true;
         self.pump()
     }
 
@@ -1548,7 +2005,13 @@ impl Pictures {
         completed: u64,
         total: Option<u64>,
     ) {
-        if self.inflight.as_ref().map(|(current, _)| *current) != Some(generation) {
+        let matches_single =
+            self.inflight.as_ref().map(|(current, _)| *current) == Some(generation);
+        let matches_play = self
+            .play_inflight
+            .as_ref()
+            .is_some_and(|active| active.generation == generation && !active.stopping);
+        if !matches_single && !matches_play {
             return;
         }
         let count = total.map_or_else(
@@ -1579,6 +2042,27 @@ impl Pictures {
             sides = [key.position.a.is_some(), key.position.b.is_some()];
             self.shown = None;
             self.failed = Some((key, message.to_owned()));
+        } else if let Some(active) = self
+            .play_inflight
+            .take_if(|active| active.generation == generation)
+        {
+            self.stop_playing_state();
+            sides = [true, true];
+            self.shown = None;
+            if let Some(position) = self.position() {
+                self.failed = Some((
+                    Key {
+                        epoch: active.key.epoch,
+                        position,
+                        surface: active.key.surface,
+                        content: active.key.content,
+                        view: active.key.view,
+                        size: active.key.size,
+                    },
+                    message.to_owned(),
+                ));
+            }
+            self.playback_note = Some(message.to_owned());
         } else if let Some((sample, sent)) =
             self.sample.as_mut().and_then(|sample| match sample.state {
                 SampleState::Sent(sent, sides) if sent == generation => Some((sample, sides)),
@@ -1624,6 +2108,7 @@ impl Pictures {
                 Some(side) => vec![found(side, file)],
                 None => named.into_iter().map(|side| found(side, None)).collect(),
             });
+            self.stop_playing_state();
             self.shown = None;
             self.sample = None;
         }
@@ -1650,18 +2135,28 @@ impl Pictures {
             // The area let the process go.
             return Vec::new();
         }
+        let was_playing = self.playing || self.play_inflight.is_some();
         self.inflight = None;
+        self.play_inflight = None;
+        self.stop_playing_state();
         self.unsend_sample();
         self.deaths += 1;
         if incompatible || self.deaths > MAX_DEATHS {
             return self.give_up(format!("The engine stopped. {why}"));
+        }
+        if was_playing {
+            self.playback_note = Some(format!(
+                "Playback stopped because the preview worker exited ({why}). Press Play to resume."
+            ));
         }
         self.dirty = true;
         self.pump()
     }
 
     fn give_up(&mut self, why: String) -> Vec<Effect> {
+        self.stop_playing_state();
         self.inflight = None;
+        self.play_inflight = None;
         self.unsend_sample();
         self.shown = None;
         self.progress.clear();

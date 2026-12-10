@@ -685,3 +685,469 @@ fn a_newer_row_supersedes_older_rows_and_answers_stay_in_order() -> TestResult {
     assert_eq!(header.frame, 0);
     worker.finish()
 }
+
+/// Generates the deterministic `c05-paired-clock` vector: `frames` 64x48
+/// YUV420 outputs with a moving numbered marker at `(n * 4, 8)` and exact
+/// `30:1` (`1/30` s) timestamps at 8-bit (`ten_bit == false`) or 10-bit.
+fn c05_paired_clock_y4m(frames: usize, ten_bit: bool) -> (Vec<u8>, Vec<u16>) {
+    let (w, h) = (64_usize, 48_usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let cs = if ten_bit { "420p10" } else { "420" };
+    let mut bytes =
+        format!("YUV4MPEG2 W{w} H{h} F30:1 Ip A1:1 C{cs} XCOLORRANGE=LIMITED\n").into_bytes();
+    let shift = if ten_bit { 2 } else { 0 };
+    let mut marker_values = Vec::with_capacity(frames);
+    for n in 0..frames {
+        bytes.extend_from_slice(b"FRAME\n");
+        let mx = n * 4;
+        let my = 8_usize;
+        let marker = u16::try_from((180 + n * 6) << shift).unwrap_or(0);
+        marker_values.push(marker);
+        for y in 0..h {
+            for x in 0..w {
+                let in_marker = x >= mx && x < mx + 4 && y >= my && y < my + 4;
+                let v = if in_marker {
+                    marker
+                } else {
+                    u16::try_from((20 + ((x * 2 + y + n * 9) % 140)) << shift).unwrap_or(0)
+                };
+                if ten_bit {
+                    bytes.extend_from_slice(&v.to_le_bytes());
+                } else {
+                    bytes.push(u8::try_from(v).unwrap_or(0));
+                }
+            }
+        }
+        for (offset, plane_seed) in [(0_usize, 110_usize), (1, 130)] {
+            for y in 0..ch {
+                for x in 0..cw {
+                    let v =
+                        u16::try_from((plane_seed + (x + y + n * 3 + offset * 7) % 30) << shift)
+                            .unwrap_or(0);
+                    if ten_bit {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    } else {
+                        bytes.push(u8::try_from(v).unwrap_or(0));
+                    }
+                }
+            }
+        }
+    }
+    (bytes, marker_values)
+}
+
+/// Independent `splot-decode` readout of the luma sample at `(x, y)` for
+/// output `ordinal` of a 64x48 YUV420 stream at `path`.
+fn reference_luma_sample(
+    path: &std::path::Path,
+    ordinal: usize,
+    x: usize,
+    y: usize,
+    ten_bit: bool,
+) -> Fallible<u16> {
+    let raw = super::super::common::decode_reference(&fs::read(path)?)?;
+    let bytes_per_sample = if ten_bit { 2 } else { 1 };
+    let frame_bytes = (64 * 48 + 2 * 32 * 24) * bytes_per_sample;
+    let at = ordinal * frame_bytes + (y * 64 + x) * bytes_per_sample;
+    let sample = if ten_bit {
+        u16::from_le_bytes([
+            *raw.get(at).ok_or("missing low byte")?,
+            *raw.get(at + 1).ok_or("missing high byte")?,
+        ])
+    } else {
+        u16::from(*raw.get(at).ok_or("missing byte")?)
+    };
+    Ok(sample)
+}
+
+type PlayEnd = (
+    Option<u64>,
+    studio_domain::compare::PairPlaybackEndReason,
+    u64,
+    u64,
+);
+
+/// Runs `Command::ComparePlay` to completion on `worker` and returns all
+/// received pair headers plus the terminal `(row, reason, displayed, dropped)`.
+fn drain_compare_play(
+    worker: &mut Preview,
+    generation: u64,
+) -> Fallible<(Vec<PairHeader>, PlayEnd)> {
+    let mut pairs = Vec::new();
+    loop {
+        let (envelope, pixels) = worker.next()?;
+        match envelope.body {
+            Event::ComparePictures { pictures } if pictures.generation == generation => {
+                let bytes = pixels.ok_or("missing pair pixels")?;
+                let expected: u32 = pictures
+                    .payload_lens()
+                    .ok_or("invalid pair header")?
+                    .iter()
+                    .sum();
+                assert_eq!(bytes.len(), expected as usize);
+                assert!(expected <= studio_domain::compare::MAX_PAIR_BYTES);
+                pairs.push(pictures);
+            }
+            Event::ComparePlaybackStatus { generation: g, .. } if g == generation => {}
+            Event::ComparePlaybackEnded {
+                generation: g,
+                row,
+                reason,
+                displayed,
+                dropped,
+            } if g == generation => {
+                return Ok((pairs, (row, reason, displayed, dropped)));
+            }
+            Event::ComparePictures { .. }
+            | Event::ComparePlaybackStatus { .. }
+            | Event::ComparePlaybackEnded { .. }
+            | Event::PictureProgress { .. } => {}
+            other => return Err(format!("unexpected event during ComparePlay: {other:?}").into()),
+        }
+    }
+}
+
+/// Required vector `c05-paired-clock` through the real `splot-studio-engine`
+/// preview process: 8-bit and 10-bit 10-output ramps at 1/30 s, reordered
+/// coded frames, truncated tails (`Sides` and `Difference`), unknown timing
+/// (`.obu`), rapid seek coalescing, pause + exact independent sample readout,
+/// and clean process reaping on close.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails() -> TestResult {
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackEndReason,
+        PairPlaybackPolicy, align_by_offset,
+    };
+    use studio_domain::settings::OutputKind;
+
+    let dir = tempfile::tempdir()?;
+    let clock_30 = Clock::constant(ASSUMED_PLAYBACK_RATE);
+
+    for (label, ten_bit, expected_depth) in [("8bit", false, 8_u8), ("10bit", true, 10_u8)] {
+        let src_10 = dir.path().join(format!("c05-{label}-10.y4m"));
+        let src_8 = dir.path().join(format!("c05-{label}-8.y4m"));
+        let (y4m_10, markers_10) = c05_paired_clock_y4m(10, ten_bit);
+        let (y4m_8, _) = c05_paired_clock_y4m(8, ten_bit);
+        fs::write(&src_10, &y4m_10)?;
+        fs::write(&src_8, &y4m_8)?;
+
+        let ivf_10 = dir.path().join(format!("c05-{label}-10.ivf"));
+        let ivf_8 = dir.path().join(format!("c05-{label}-8.ivf"));
+        let obu_10 = dir.path().join(format!("c05-{label}-10.obu"));
+        for (src, dst, kind) in [
+            (&src_10, &ivf_10, OutputKind::Ivf),
+            (&src_8, &ivf_8, OutputKind::Ivf),
+            (&src_10, &obu_10, OutputKind::Av2AnnexB),
+        ] {
+            let (_, end) = super::super::common::run_job(
+                super::super::common::spec(src, dst, kind),
+                |_, _| {},
+            );
+            assert!(
+                matches!(end, Event::Completed { .. }),
+                "{label} encode failed: {end:?}"
+            );
+        }
+
+        let target_src = source_target(&src_10);
+        let target_ivf_10 = fixture_target(&ivf_10, 1)?;
+        let target_ivf_8 = fixture_target(&ivf_8, 2)?;
+        let target_obu_10 = fixture_target(&obu_10, 3)?;
+
+        let mut worker = Preview::spawn()?;
+        let mut generation = 1_u64;
+
+        // 1. Aligned 10-output Sides playback (source vs AV2 IVF at 1/30 s).
+        worker.send(
+            generation,
+            Command::ComparePlay {
+                request: Box::new(ComparePlayRequest {
+                    generation,
+                    a: target_src.clone(),
+                    b: target_ivf_10.clone(),
+                    mapping: align_by_offset(10, 10, 0),
+                    clock_a: clock_30.clone(),
+                    clock_b: clock_30.clone(),
+                    basis: AlignmentBasis::Timestamps,
+                    assumed_rate: ASSUMED_PLAYBACK_RATE,
+                    policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                    from: 0,
+                    grain: GrainPolicy::Skip,
+                    surface: PictureSurface::Y,
+                    content: PairContent::Sides,
+                    view: PictureView::Fit,
+                    size: BIG,
+                }),
+            },
+        )?;
+        let (pairs, (last, reason, displayed, dropped)) =
+            drain_compare_play(&mut worker, generation)?;
+        assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
+        assert_eq!(last, Some(9), "{label}");
+        assert_eq!(displayed + dropped, 10, "{label}");
+        for header in &pairs {
+            let row = header.row.ok_or("missing row")?;
+            let a = header.a.as_ref().ok_or("missing side A")?;
+            let b = header.b.as_ref().ok_or("missing side B")?;
+            assert_eq!((a.frame, b.frame), (row, row), "{label}: misaligned pair");
+        }
+
+        // 2. Truncated tail on side B (8 vs 10): Sides plays unmatched tail with b = None.
+        generation += 1;
+        worker.send(
+            generation,
+            Command::ComparePlay {
+                request: Box::new(ComparePlayRequest {
+                    generation,
+                    a: target_src.clone(),
+                    b: target_ivf_8.clone(),
+                    mapping: align_by_offset(10, 8, 0),
+                    clock_a: clock_30.clone(),
+                    clock_b: clock_30.clone(),
+                    basis: AlignmentBasis::Timestamps,
+                    assumed_rate: ASSUMED_PLAYBACK_RATE,
+                    policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                    from: 6,
+                    grain: GrainPolicy::Skip,
+                    surface: PictureSurface::Y,
+                    content: PairContent::Sides,
+                    view: PictureView::Fit,
+                    size: BIG,
+                }),
+            },
+        )?;
+        let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, generation)?;
+        assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
+        assert_eq!(last, Some(9), "{label}");
+        let tail_8 = pairs
+            .iter()
+            .find(|h| h.row == Some(8))
+            .ok_or("expected unmatched tail row 8")?;
+        assert_eq!(tail_8.a.as_ref().map(|h| h.frame), Some(8));
+        assert!(
+            tail_8.b.is_none(),
+            "{label}: B(7) must never appear at row 8"
+        );
+
+        // 3. Truncated tail in Difference mode stops cleanly at row 7 (UnmatchedTail).
+        generation += 1;
+        worker.send(
+            generation,
+            Command::ComparePlay {
+                request: Box::new(ComparePlayRequest {
+                    generation,
+                    a: target_src.clone(),
+                    b: target_ivf_8.clone(),
+                    mapping: align_by_offset(10, 8, 0),
+                    clock_a: clock_30.clone(),
+                    clock_b: clock_30.clone(),
+                    basis: AlignmentBasis::Timestamps,
+                    assumed_rate: ASSUMED_PLAYBACK_RATE,
+                    policy: PairPlaybackPolicy::for_content(ABSOLUTE),
+                    from: 5,
+                    grain: GrainPolicy::Skip,
+                    surface: PictureSurface::Y,
+                    content: ABSOLUTE,
+                    view: PictureView::Fit,
+                    size: BIG,
+                }),
+            },
+        )?;
+        let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, generation)?;
+        assert_eq!(reason, PairPlaybackEndReason::UnmatchedTail, "{label}");
+        assert_eq!(last, Some(7), "{label}");
+        for header in &pairs {
+            let diff = header.difference.ok_or("missing difference header")?;
+            assert_eq!(diff.bit_depth, expected_depth, "{label}");
+            assert!(header.row.is_some_and(|r| r <= 7), "{label}");
+        }
+
+        // 4. Unknown timing (Annex B .obu vs .obu, Clock::Absent) uses explicit 30 fps assumption.
+        generation += 1;
+        worker.send(
+            generation,
+            Command::ComparePlay {
+                request: Box::new(ComparePlayRequest {
+                    generation,
+                    a: target_obu_10.clone(),
+                    b: target_obu_10.clone(),
+                    mapping: align_by_offset(10, 10, 0),
+                    clock_a: Clock::Absent,
+                    clock_b: Clock::Absent,
+                    basis: AlignmentBasis::AssumedOffset { offset: 0 },
+                    assumed_rate: ASSUMED_PLAYBACK_RATE,
+                    policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                    from: 7,
+                    grain: GrainPolicy::Skip,
+                    surface: PictureSurface::Y,
+                    content: PairContent::Sides,
+                    view: PictureView::Fit,
+                    size: BIG,
+                }),
+            },
+        )?;
+        let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, generation)?;
+        assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
+        assert_eq!(last, Some(9), "{label}");
+        assert!(
+            pairs.iter().all(|h| h.a.as_ref().map(|p| p.frame) == h.row
+                && h.b.as_ref().map(|p| p.frame) == h.row)
+        );
+
+        // 5. Rapid seeks coalesce, then pause at output 5 and verify exact native
+        // sample readout against independent source and `splot-decode` oracle.
+        for target_row in [1_u64, 8, 3, 5] {
+            generation += 1;
+            worker.send(
+                generation,
+                Command::ComparePlay {
+                    request: Box::new(ComparePlayRequest {
+                        generation,
+                        a: target_src.clone(),
+                        b: target_ivf_10.clone(),
+                        mapping: align_by_offset(10, 10, 0),
+                        clock_a: clock_30.clone(),
+                        clock_b: clock_30.clone(),
+                        basis: AlignmentBasis::Timestamps,
+                        assumed_rate: ASSUMED_PLAYBACK_RATE,
+                        policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                        from: target_row,
+                        grain: GrainPolicy::Skip,
+                        surface: PictureSurface::Y,
+                        content: PairContent::Sides,
+                        view: PictureView::Fit,
+                        size: BIG,
+                    }),
+                },
+            )?;
+        }
+        let seek_gen = generation;
+        // Wait for output 5 of the final seek generation, then pause immediately.
+        loop {
+            let (env, _) = worker.next()?;
+            match env.body {
+                Event::ComparePictures { pictures } if pictures.generation == seek_gen => {
+                    assert_eq!(pictures.row, Some(5));
+                    assert_eq!(pictures.a.as_ref().map(|p| p.frame), Some(5));
+                    assert_eq!(pictures.b.as_ref().map(|p| p.frame), Some(5));
+                    break;
+                }
+                Event::ComparePictures { .. }
+                | Event::ComparePlaybackStatus { .. }
+                | Event::ComparePlaybackEnded { .. }
+                | Event::PictureProgress { .. } => {}
+                other => {
+                    return Err(format!("unexpected event during rapid seek: {other:?}").into());
+                }
+            }
+        }
+        worker.send(seek_gen, Command::StopPlayback)?;
+        let (_, (_, reason, _, _)) = drain_compare_play(&mut worker, seek_gen)?;
+        assert!(
+            matches!(
+                reason,
+                PairPlaybackEndReason::Stopped | PairPlaybackEndReason::EndOfMapping
+            ),
+            "{label}: {reason:?}"
+        );
+
+        // Read exact native sample at moving marker `(5 * 4, 8)` of output 5.
+        generation += 1;
+        let sample_point = point(SamplePlane::Y, 20, 8);
+        worker.send(
+            generation,
+            Command::CompareSample {
+                generation,
+                a: output(Some((&target_src, 5))),
+                b: output(Some((&target_ivf_10, 5))),
+                grain: GrainPolicy::Skip,
+                point: sample_point,
+                difference: true,
+            },
+        )?;
+        let (answer, pixels) = worker.picture_answer(generation)?;
+        assert!(pixels.is_none());
+        let expected_a = markers_10[5];
+        let expected_b = reference_luma_sample(&ivf_10, 5, 20, 8, ten_bit)?;
+        let expected_diff = i32::from(expected_a) - i32::from(expected_b);
+        assert_eq!(
+            answer.body,
+            Event::CompareSample {
+                generation,
+                point: sample_point,
+                a: Some(expected_a),
+                b: Some(expected_b),
+                difference: Some(expected_diff),
+            },
+            "{label}: paused sample readout must match independent oracle"
+        );
+
+        worker.finish()?;
+    }
+
+    // 6. Reordered coded frames (`syn-frame-sef-families-64x64.ivf`) paired
+    // with itself play in display output order, and closing stdin mid-playback
+    // reaps the child cleanly.
+    let reordered_a = IVF_8.write(dir.path(), 10)?;
+    let reordered_copy = dir.path().join("reordered-b.ivf");
+    fs::write(&reordered_copy, IVF_8.input)?;
+    let reordered_b = fixture_target(&reordered_copy, 11)?;
+    let mut worker = Preview::spawn()?;
+    worker.send(
+        1,
+        Command::ComparePlay {
+            request: Box::new(ComparePlayRequest {
+                generation: 1,
+                a: reordered_a.clone(),
+                b: reordered_b.clone(),
+                mapping: align_by_offset(IVF_8.outputs, IVF_8.outputs, 0),
+                clock_a: Clock::Absent,
+                clock_b: Clock::Absent,
+                basis: AlignmentBasis::AssumedOffset { offset: 0 },
+                assumed_rate: ASSUMED_PLAYBACK_RATE,
+                policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                from: 0,
+                grain: GrainPolicy::Skip,
+                surface: PictureSurface::Rgb,
+                content: PairContent::Sides,
+                view: PictureView::Fit,
+                size: BIG,
+            }),
+        },
+    )?;
+    let (pairs, (last, reason, _, _)) = drain_compare_play(&mut worker, 1)?;
+    assert_eq!(reason, PairPlaybackEndReason::EndOfMapping);
+    assert_eq!(last, Some(IVF_8.outputs - 1));
+    for header in &pairs {
+        let row = header.row.ok_or("missing row")?;
+        assert_eq!(header.a.as_ref().map(|p| p.frame), Some(row));
+        assert_eq!(header.b.as_ref().map(|p| p.frame), Some(row));
+    }
+
+    // Close stdin mid-playback to verify clean child reaping without hanging.
+    worker.send(
+        2,
+        Command::ComparePlay {
+            request: Box::new(ComparePlayRequest {
+                generation: 2,
+                a: reordered_a,
+                b: reordered_b,
+                mapping: align_by_offset(IVF_8.outputs, IVF_8.outputs, 0),
+                clock_a: Clock::Absent,
+                clock_b: Clock::Absent,
+                basis: AlignmentBasis::AssumedOffset { offset: 0 },
+                assumed_rate: ASSUMED_PLAYBACK_RATE,
+                policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                from: 0,
+                grain: GrainPolicy::Skip,
+                surface: PictureSurface::Rgb,
+                content: PairContent::Sides,
+                view: PictureView::Fit,
+                size: BIG,
+            }),
+        },
+    )?;
+    worker.finish()?;
+    Ok(())
+}

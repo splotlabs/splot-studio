@@ -95,7 +95,7 @@ fn a_stop_that_races_a_file_change_still_ends_the_playback()
             .drain(..)
             .filter_map(|item| match item {
                 Item::Event(envelope) => Some(envelope.body),
-                Item::Picture(..) => None,
+                Item::Picture(..) | Item::Pair(..) => None,
             })
             .collect();
         events
@@ -1423,4 +1423,429 @@ fn document_clock_uses_exact_pts_or_signaled_intervals() {
     assert_eq!(untimed.advance(0, None, None), Duration::ZERO);
     assert_eq!(untimed.advance(0, None, None), ASSUMED_INTERVAL);
     assert_eq!(untimed.advance(100, None, None), ASSUMED_INTERVAL * 2);
+}
+
+/// Builds the deterministic `c05-paired-clock` 64x48 Y4M ramp with a moving
+/// numbered marker at `(n * 4, 8)` and exact 30/1 fps (`1/30` s) timestamps.
+fn c05_paired_clock_y4m(frames: usize, ten_bit: bool) -> Vec<u8> {
+    let (w, h) = (64_usize, 48_usize);
+    let (cw, ch) = (w / 2, h / 2);
+    let cs = if ten_bit { "420p10" } else { "420" };
+    let mut bytes =
+        format!("YUV4MPEG2 W{w} H{h} F30:1 Ip A1:1 C{cs} XCOLORRANGE=LIMITED\n").into_bytes();
+    let shift = if ten_bit { 2 } else { 0 };
+    for n in 0..frames {
+        bytes.extend_from_slice(b"FRAME\n");
+        let mx = n * 4;
+        let my = 8_usize;
+        for y in 0..h {
+            for x in 0..w {
+                let in_marker = x >= mx && x < mx + 4 && y >= my && y < my + 4;
+                let v = if in_marker {
+                    // Distinct marker value uniquely identifying output `n`.
+                    (180 + n * 6) << shift
+                } else {
+                    (20 + ((x * 2 + y + n * 9) % 140)) << shift
+                };
+                if ten_bit {
+                    bytes.extend_from_slice(&u16::try_from(v).unwrap_or(0).to_le_bytes());
+                } else {
+                    bytes.push(u8::try_from(v).unwrap_or(0));
+                }
+            }
+        }
+        for (offset, plane_seed) in [(0_usize, 110_usize), (1, 130)] {
+            for y in 0..ch {
+                for x in 0..cw {
+                    let v =
+                        u16::try_from((plane_seed + (x + y + n * 3 + offset * 7) % 30) << shift)
+                            .unwrap_or(0);
+                    if ten_bit {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    } else {
+                        bytes.push(u8::try_from(v).unwrap_or(0));
+                    }
+                }
+            }
+        }
+    }
+    bytes
+}
+
+fn c05_source_target(path: &std::path::Path) -> Result<PictureTarget, Box<dyn std::error::Error>> {
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::preview::SourceRef;
+
+    let meta = std::fs::metadata(path)?;
+    Ok(PictureTarget::Source {
+        source: SourceRef {
+            path: WirePath::from_path(path),
+            fingerprint: SourceFingerprint::of(&meta),
+            video_stream: 0,
+        },
+    })
+}
+
+/// Required vector `c05-paired-clock` (in-process engine with injected delays
+/// on side B at outputs 3 and 7): verifies exact paired identity (never
+/// A(n)/B(n-1)), explicit buffering/drop policy, and bounded cache/pair state.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn c05_paired_clock_delays_b_at_3_and_7_and_preserves_alignment()
+-> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Mutex;
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        WaitingSide, align_by_offset,
+    };
+
+    let dir = tempfile::tempdir()?;
+    for (label, ten_bit) in [("8bit", false), ("10bit", true)] {
+        let path_a = dir.path().join(format!("c05-{label}-a.y4m"));
+        let path_b = dir.path().join(format!("c05-{label}-b.y4m"));
+        std::fs::write(&path_a, c05_paired_clock_y4m(10, ten_bit))?;
+        std::fs::write(&path_b, c05_paired_clock_y4m(10, ten_bit))?;
+        let target_a = c05_source_target(&path_a)?;
+        let target_b = c05_source_target(&path_b)?;
+
+        let shared = Shared::default();
+        let observed_pairs: Arc<Mutex<Vec<PairHeader>>> = Arc::default();
+        let observed_events: Arc<Mutex<Vec<Event>>> = Arc::default();
+        let pairs_writer = Arc::clone(&observed_pairs);
+        let events_writer = Arc::clone(&observed_events);
+
+        // Drain the writer side concurrently so single-slot overwrite &
+        // coalesced status updates behave exactly like the real preview worker.
+        let result = thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                let mut state = shared.lock();
+                loop {
+                    if let Some(item) = state.queue.pop_front() {
+                        drop(state);
+                        shared.changed.notify_all();
+                        match item {
+                            Item::Event(env) => events_writer
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(env.body),
+                            Item::Pair(_, header, _) => pairs_writer
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .push(header),
+                            Item::Picture(..) => {}
+                        }
+                        state = shared.lock();
+                    } else if let Some((_, header, _)) = state.pair.take() {
+                        drop(state);
+                        shared.changed.notify_all();
+                        pairs_writer
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(header);
+                        state = shared.lock();
+                    } else if let Some(env) = state.progress.take() {
+                        drop(state);
+                        shared.changed.notify_all();
+                        events_writer
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .push(env.body);
+                        state = shared.lock();
+                    } else if state.finished {
+                        break;
+                    } else {
+                        state = shared
+                            .changed
+                            .wait(state)
+                            .unwrap_or_else(PoisonError::into_inner);
+                    }
+                }
+            });
+
+            // Delay side B at outputs 3 (70 ms: past row 4's due time) and 7 (20 ms).
+            compare::BEFORE_PLAY_SIDE.set(Some(Box::new(|side, ordinal| {
+                if side == Side::B && ordinal == 3 {
+                    thread::sleep(Duration::from_millis(70));
+                } else if side == Side::B && ordinal == 7 {
+                    thread::sleep(Duration::from_millis(20));
+                }
+            })));
+
+            let context = Context {
+                shared: &shared,
+                serial: 0,
+                request_id: 1,
+                generation: 1,
+                last_progress: Cell::default(),
+            };
+            let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
+            let request = ComparePlayRequest {
+                generation: 1,
+                a: target_a,
+                b: target_b,
+                mapping: align_by_offset(10, 10, 0),
+                clock_a: clock.clone(),
+                clock_b: clock,
+                basis: AlignmentBasis::Timestamps,
+                assumed_rate: ASSUMED_PLAYBACK_RATE,
+                policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+                from: 0,
+                grain: GrainPolicy::Apply,
+                surface: PictureSurface::Rgb,
+                content: PairContent::Sides,
+                view: PictureView::Fit,
+                size: PictureBox::clamped(64, 48),
+            };
+            let mut previews = Previews::default();
+            previews.serve(
+                &context,
+                Request::PairPlay {
+                    request: Box::new(request),
+                },
+            );
+            compare::BEFORE_PLAY_SIDE.set(None);
+            assert!(previews.targets.len() <= OPEN_TARGETS);
+            shared.finish();
+            let _ = drain.join();
+            Ok::<(), Box<dyn std::error::Error>>(())
+        });
+        result?;
+
+        let pairs = observed_pairs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let events = observed_events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        assert!(!pairs.is_empty(), "{label}: expected emitted pairs");
+        // Every displayed pair carries identical mapped ordinals, never A(n)/B(n-1).
+        for header in &pairs {
+            let row = header.row.ok_or("missing row on ComparePlay pair")?;
+            let a = header.a.as_ref().ok_or("missing side A")?;
+            let b = header.b.as_ref().ok_or("missing side B")?;
+            assert_eq!(a.frame, row, "{label}: side A ordinal drifted");
+            assert_eq!(b.frame, row, "{label}: side B ordinal drifted");
+            assert!(header.refused.iter().all(Option::is_none));
+        }
+        // Ends cleanly on row 9 with displayed + dropped == 10 and at least one drop from the 70 ms stall.
+        let ended = events.iter().find_map(|event| match event {
+            Event::ComparePlaybackEnded {
+                generation: 1,
+                row,
+                reason,
+                displayed,
+                dropped,
+            } => Some((*row, *reason, *displayed, *dropped)),
+            _ => None,
+        });
+        let (last_row, reason, displayed, dropped) = ended.ok_or("missing ComparePlaybackEnded")?;
+        assert_eq!(reason, PairPlaybackEndReason::EndOfMapping, "{label}");
+        assert_eq!(last_row, Some(9), "{label}");
+        assert_eq!(displayed + dropped, 10, "{label}");
+        assert!(
+            dropped >= 1,
+            "{label}: 70 ms stall at B(3) should drop >= 1 late pair"
+        );
+        // Delayed B triggers observable buffering or drop reporting without stalling EOF.
+        let saw_status = events.iter().any(|event| {
+            matches!(
+                event,
+                Event::ComparePlaybackStatus {
+                    generation: 1,
+                    state: PairPlaybackState::Buffering {
+                        waiting_for: WaitingSide::SideB | WaitingSide::Both
+                    } | PairPlaybackState::Playing,
+                    ..
+                }
+            )
+        });
+        assert!(saw_status, "{label}: expected ComparePlaybackStatus events");
+    }
+    Ok(())
+}
+
+/// Runtime truncation on side B (mapping expects 10 outputs while B ends at 8)
+/// never pairs A(8) with B(7): row 8 carries A(8) + SideRefusal(OutOfRange)
+/// for B and ends with `SideRefused`.
+#[test]
+fn c05_paired_play_runtime_truncation_never_pairs_stale_b() -> Result<(), Box<dyn std::error::Error>>
+{
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        SideRefusal, align_by_offset,
+    };
+
+    let dir = tempfile::tempdir()?;
+    let path_a = dir.path().join("full-a.y4m");
+    let path_b = dir.path().join("trunc-b.y4m");
+    std::fs::write(&path_a, c05_paired_clock_y4m(10, false))?;
+    std::fs::write(&path_b, c05_paired_clock_y4m(8, false))?;
+
+    let shared = Shared::default();
+    let context = Context {
+        shared: &shared,
+        serial: 0,
+        request_id: 2,
+        generation: 2,
+        last_progress: Cell::default(),
+    };
+    let clock = Clock::constant(ASSUMED_PLAYBACK_RATE);
+    let request = ComparePlayRequest {
+        generation: 2,
+        a: c05_source_target(&path_a)?,
+        b: c05_source_target(&path_b)?,
+        // Mapping claims 10 matched rows, but B actually ends at 8.
+        mapping: align_by_offset(10, 10, 0),
+        clock_a: clock.clone(),
+        clock_b: clock,
+        basis: AlignmentBasis::Timestamps,
+        assumed_rate: ASSUMED_PLAYBACK_RATE,
+        policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+        from: 7,
+        grain: GrainPolicy::Apply,
+        surface: PictureSurface::Rgb,
+        content: PairContent::Sides,
+        view: PictureView::Fit,
+        size: PictureBox::clamped(64, 48),
+    };
+    let mut previews = Previews::default();
+    previews.serve(
+        &context,
+        Request::PairPlay {
+            request: Box::new(request),
+        },
+    );
+
+    let mut state = shared.lock();
+    let mut pairs = Vec::new();
+    let mut ended = None;
+    for item in state.queue.drain(..) {
+        match item {
+            Item::Pair(_, header, _) => pairs.push(header),
+            Item::Event(Envelope {
+                body:
+                    Event::ComparePlaybackEnded {
+                        generation: 2,
+                        row,
+                        reason,
+                        ..
+                    },
+                ..
+            }) => ended = Some((row, reason)),
+            _ => {}
+        }
+    }
+    if let Some((_, header, _)) = state.pair.take() {
+        pairs.push(header);
+    }
+    let last_pair = pairs.last().ok_or("expected partial pair at row 8")?;
+    assert_eq!(last_pair.row, Some(8));
+    assert_eq!(last_pair.a.as_ref().map(|h| h.frame), Some(8));
+    assert!(last_pair.b.is_none(), "B(7) must never be paired with A(8)");
+    assert!(matches!(
+        &last_pair.refused,
+        [
+            None,
+            Some(SideRefusal {
+                code: PictureFailure::OutOfRange,
+                ..
+            })
+        ]
+    ));
+    assert_eq!(ended, Some((Some(8), PairPlaybackEndReason::SideRefused)));
+    Ok(())
+}
+
+/// A stop that races a file change during paired playback drops the refusal
+/// and still emits `ComparePlaybackEnded { reason: Stopped }`.
+#[test]
+fn c05_paired_play_stop_racing_file_change_still_ends_playback()
+-> Result<(), Box<dyn std::error::Error>> {
+    use studio_domain::analysis::SourceDigest;
+    use studio_domain::compare::{
+        ASSUMED_PLAYBACK_RATE, AlignmentBasis, Clock, ComparePlayRequest, PairPlaybackPolicy,
+        align_by_offset,
+    };
+    use studio_domain::job::{SourceFingerprint, WirePath};
+    use studio_domain::layers::LayerDecodeSelection;
+
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("stream.ivf");
+    std::fs::write(&path, b"changed")?;
+    let make_doc = |id| PictureTarget::Document {
+        document: id,
+        path: WirePath::from_path(&path),
+        fingerprint: SourceFingerprint {
+            len: 8,
+            modified: None,
+        },
+        digest: Box::new(SourceDigest {
+            sha256: "0".repeat(64),
+            bytes: 8,
+        }),
+        selection: LayerDecodeSelection::Default,
+    };
+    let make_req = || Request::PairPlay {
+        request: Box::new(ComparePlayRequest {
+            generation: 9,
+            a: make_doc(1),
+            b: make_doc(2),
+            mapping: align_by_offset(4, 4, 0),
+            clock_a: Clock::Absent,
+            clock_b: Clock::Absent,
+            basis: AlignmentBasis::AssumedOffset { offset: 0 },
+            assumed_rate: ASSUMED_PLAYBACK_RATE,
+            policy: PairPlaybackPolicy::for_content(PairContent::Sides),
+            from: 0,
+            grain: GrainPolicy::Apply,
+            surface: PictureSurface::Rgb,
+            content: PairContent::Sides,
+            view: PictureView::Fit,
+            size: PictureBox::clamped(16, 16),
+        }),
+    };
+    let serve = |superseded: bool| {
+        let shared = Shared::default();
+        let context = Context {
+            shared: &shared,
+            serial: 0,
+            request_id: 9,
+            generation: 9,
+            last_progress: Cell::default(),
+        };
+        if superseded {
+            shared.submit(10, Request::Stop);
+        }
+        Previews::default().serve(&context, make_req());
+        let mut state = shared.lock();
+        state
+            .queue
+            .drain(..)
+            .filter_map(|item| match item {
+                Item::Event(env) => Some(env.body),
+                Item::Picture(..) | Item::Pair(..) => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(matches!(
+        serve(false).as_slice(),
+        [Event::PictureUnavailable {
+            generation: 9,
+            code: PictureFailure::SourceChanged,
+            ..
+        }]
+    ));
+    assert_eq!(
+        serve(true),
+        [Event::ComparePlaybackEnded {
+            generation: 9,
+            row: None,
+            reason: PairPlaybackEndReason::Stopped,
+            displayed: 0,
+            dropped: 0,
+        }]
+    );
+    Ok(())
 }

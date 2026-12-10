@@ -48,7 +48,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use studio_domain::compare::{PairContent, PairHeader, Side, SideFiles};
+use studio_domain::compare::{
+    ComparePlayRequest, PairContent, PairHeader, PairPlaybackEndReason, PairPlaybackState, Side,
+    SideFiles,
+};
 use studio_domain::preview::{
     ColorBasis, ColorMatrix, GrainPolicy, MAX_PICTURE_HEIGHT, MAX_PICTURE_WIDTH, MAX_PICTURE_ZOOM,
     MediaTime, PictureBox, PictureFailure, PictureFrame, PictureHeader, PictureOptions,
@@ -198,12 +201,12 @@ fn serve(input: &mut impl Read, shared: &Shared) -> Result<(), ProtocolError> {
                 grain,
                 point,
             },
-            command @ (Command::ComparePictures { .. } | Command::CompareSample { .. }) => {
-                match compare::request(command) {
-                    Some(request) => request,
-                    None => continue,
-                }
-            }
+            command @ (Command::ComparePictures { .. }
+            | Command::ComparePlay { .. }
+            | Command::CompareSample { .. }) => match compare::request(command) {
+                Some(request) => request,
+                None => continue,
+            },
             Command::StopPlayback => Request::Stop,
             Command::CloseDocumentPlayback { document } => {
                 shared.close_document(document);
@@ -260,6 +263,10 @@ enum Request {
         content: PairContent,
         display: Display,
     },
+    /// Continuous paired playback over a verified mapping.
+    PairPlay {
+        request: Box<ComparePlayRequest>,
+    },
     /// The exact samples of one comparison row.
     PairSample {
         generation: u64,
@@ -286,6 +293,10 @@ impl Request {
                         .and_then(|side| crate::source::resolve(side.target.path_mut()))
                 })
             }
+            Self::PairPlay { request } => [
+                crate::source::resolve(request.a.path_mut()),
+                crate::source::resolve(request.b.path_mut()),
+            ],
             Self::Stop => [None, None],
         }
     }
@@ -302,6 +313,14 @@ impl Request {
                     PictureTarget::Document { document, .. } => Some(document),
                     _ => None,
                 });
+            }
+            Self::PairPlay { request } => {
+                return [&request.a, &request.b]
+                    .into_iter()
+                    .find_map(|target| match target {
+                        PictureTarget::Document { document, .. } => Some(*document),
+                        _ => None,
+                    });
             }
             Self::Stop => return None,
         };
@@ -390,6 +409,8 @@ enum Item {
     Event(Envelope<Event>),
     /// A picture with its `request_id`.
     Picture(u64, PictureHeader, Vec<u8>),
+    /// The pictures of one comparison row with their `request_id`.
+    Pair(u64, PairHeader, Vec<u8>),
 }
 
 /// The pictures of one comparison row with their `request_id`.
@@ -538,6 +559,9 @@ impl Shared {
                     Item::Picture(id, header, pixels) => {
                         write_picture(&mut output, id, header, &pixels)
                     }
+                    Item::Pair(id, header, pixels) => {
+                        write_compare_pictures(&mut output, id, header, &pixels)
+                    }
                 }
             } else if let Some((id, header, pixels)) = state.picture.take() {
                 self.notify(state);
@@ -592,10 +616,13 @@ impl State {
         }
     }
 
-    /// Queues a waiting picture, so that what follows stays behind it.
-    fn flush_picture(&mut self) {
+    /// Queues a waiting picture or comparison row, so that what follows stays behind it.
+    fn flush_pending(&mut self) {
         if let Some((id, header, pixels)) = self.picture.take() {
             self.queue.push_back(Item::Picture(id, header, pixels));
+        }
+        if let Some((id, header, pixels)) = self.pair.take() {
+            self.queue.push_back(Item::Pair(id, header, pixels));
         }
     }
 }
@@ -736,10 +763,31 @@ impl Context<'_> {
         self.shared.notify(state);
     }
 
+    /// Offers a coalesced paired-playback status update in the advisory progress slot.
+    fn compare_status(&self, row: u64, state: PairPlaybackState, displayed: u64, dropped: u64) {
+        let mut mailbox = self.shared.lock();
+        if !mailbox.broken && !self.superseded() {
+            mailbox.progress = Some(Envelope::new(
+                self.request_id,
+                Event::ComparePlaybackStatus {
+                    generation: self.generation,
+                    row,
+                    state,
+                    displayed,
+                    dropped,
+                },
+            ));
+        }
+        self.shared.notify(mailbox);
+    }
+
     /// Queues an event behind any picture already offered. `false` when a
     /// newer request, the end of input or a failed output dropped it.
     fn event(&self, event: Event) -> bool {
-        let playback_end = matches!(event, Event::PlaybackEnded { .. });
+        let playback_end = matches!(
+            event,
+            Event::PlaybackEnded { .. } | Event::ComparePlaybackEnded { .. }
+        );
         let current = || playback_end || !self.superseded();
         let mut state = self.shared.lock();
         while state.queue.len() >= REPLY_BACKLOG - 1 && !state.closed && !state.broken && current()
@@ -753,7 +801,7 @@ impl Context<'_> {
         let queued = !state.closed && !state.broken && current();
         if queued {
             state.progress = None;
-            state.flush_picture();
+            state.flush_pending();
             state.push(Envelope::new(self.request_id, event));
         }
         self.shared.notify(state);
@@ -797,6 +845,7 @@ fn work(shared: &Shared) {
             | Request::Sample { generation, .. }
             | Request::Pair { generation, .. }
             | Request::PairSample { generation, .. } => *generation,
+            Request::PairPlay { request } => request.generation,
             Request::Stop => continue,
         };
         let context = Context {
@@ -1199,6 +1248,7 @@ fn open_for<'a>(
 
 impl Previews {
     /// Serves one request and sends its refusal, if it has one.
+    #[allow(clippy::too_many_lines)]
     fn serve(&mut self, context: &Context<'_>, mut request: Request) {
         let files = request.resolve();
         self.changed_side = None;
@@ -1218,6 +1268,7 @@ impl Previews {
         };
         // The last frame shown, for a playback request.
         let mut played = None;
+        let mut played_pair: Option<compare::PlaySummary> = None;
         let answer = match request {
             Request::Picture {
                 target,
@@ -1247,6 +1298,10 @@ impl Previews {
                 display,
                 ..
             } => self.pair_pictures(context, &sides, content, display),
+            Request::PairPlay { request } => {
+                let summary = played_pair.insert(compare::PlaySummary::default());
+                self.pair_play(context, &request, summary)
+            }
             Request::PairSample {
                 sides,
                 grain,
@@ -1292,8 +1347,18 @@ impl Previews {
         });
         // A newer request drops the refusal. The playback that it replaced
         // still ends, also when the refusal and the request arrive together.
-        if let (false, Some(frame)) = (refused, played) {
-            context.event(Event::PlaybackEnded { generation, frame });
+        if !refused {
+            if let Some(frame) = played {
+                context.event(Event::PlaybackEnded { generation, frame });
+            } else if let Some(summary) = played_pair {
+                context.event(Event::ComparePlaybackEnded {
+                    generation,
+                    row: summary.last_row,
+                    reason: PairPlaybackEndReason::Stopped,
+                    displayed: summary.displayed,
+                    dropped: summary.dropped,
+                });
+            }
         }
     }
 
