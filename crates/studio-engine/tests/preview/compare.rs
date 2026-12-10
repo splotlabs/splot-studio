@@ -1202,11 +1202,33 @@ fn c05_paired_clock_process_8bit_and_10bit_playback_seek_pause_sample_and_tails(
     )?;
     loop {
         let (env, _) = worker.next()?;
-        if let Event::ComparePictures { pictures } = env.body
-            && pictures.generation == 2
-        {
-            assert_eq!(pictures.row, Some(0));
-            break;
+        match env.body {
+            Event::ComparePictures { pictures } if pictures.generation == 2 => {
+                assert_eq!(pictures.row, Some(0));
+                break;
+            }
+            Event::PictureUnavailable {
+                generation: 2,
+                code,
+                message,
+                ..
+            } => {
+                return Err(
+                    format!("generation 2 refused before row 0: {code:?}: {message}").into(),
+                );
+            }
+            Event::ComparePlaybackEnded {
+                generation: 2,
+                reason,
+                ..
+            } => {
+                return Err(format!("generation 2 ended before row 0: {reason:?}").into());
+            }
+            Event::ComparePlaybackStatus { .. }
+            | Event::ComparePictures { .. }
+            | Event::ComparePlaybackEnded { .. }
+            | Event::PictureProgress { .. } => {}
+            other => return Err(format!("unexpected event waiting for row 0: {other:?}").into()),
         }
     }
     worker.finish()?;
