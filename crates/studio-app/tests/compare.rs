@@ -877,7 +877,9 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         [PictureInput::Seek(2)]
     );
     assert_eq!(rig.area().get_row(), 1);
-    // The picture: rows, the side, the momentary other side and the sample.
+    // The Play/Pause transport button sits before the scrubber in Tab order.
+    assert_eq!(rig.back_to_pictures(Key::Return), [PictureInput::PlayPause]);
+    // The picture: rows, playback, the side, the momentary other side and the sample.
     assert_eq!(
         rig.back_to_pictures(Key::RightArrow),
         [PictureInput::Step(1)]
@@ -890,6 +892,7 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
         (Key::PageDown.into(), vec![PictureInput::Step(10)]),
         (Key::Home.into(), vec![PictureInput::Seek(0)]),
         (Key::End.into(), vec![PictureInput::Seek(4)]),
+        ("p".into(), vec![PictureInput::PlayPause]),
         (" ".into(), vec![PictureInput::Show(Side::A)]),
         (
             "o".into(),

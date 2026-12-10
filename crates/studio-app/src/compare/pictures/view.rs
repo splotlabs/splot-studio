@@ -4,7 +4,10 @@
 //! What the picture area of Compare shows, as plain values and strings.
 
 use slint::{Rgb8Pixel, SharedPixelBuffer};
-use studio_domain::compare::{PairContent, Position, Side};
+use studio_domain::compare::{
+    PairClockSource, PairContent, PairPlaybackState, Position, Side, WaitingSide,
+};
+use studio_domain::job::Rational;
 use studio_domain::preview::{PictureSurface, PictureView, SamplePlane};
 
 use super::{GAINS, Mode, Pictures, SampleState, WIPE_STEPS};
@@ -98,6 +101,16 @@ pub struct PicturesView {
     pub row: u64,
     /// The number of rows.
     pub rows: u64,
+    /// Whether continuous paired playback can start from the current state.
+    pub can_play: bool,
+    /// Whether continuous paired playback is currently active.
+    pub playing: bool,
+    /// Whether paired playback is buffering past a presentation deadline.
+    pub buffering: bool,
+    /// Playback status, buffering state, assumed timing note, or stop reason.
+    pub playback_status: String,
+    /// Whether `playback_status` highlights buffering or a stop/error condition.
+    pub playback_problem: bool,
     /// "Row 3 of 10".
     pub row_text: String,
     /// Which outputs the row holds and whether they match.
@@ -179,7 +192,67 @@ fn fraction(at: u32, origin: u32, visible: u32) -> Option<f32> {
     Some((offset as f32 + 0.5) / visible as f32)
 }
 
+fn format_rate(rate: Rational) -> String {
+    if rate.den == 1 {
+        format!("{} fps", rate.num)
+    } else {
+        format!("{}/{} fps", rate.num, rate.den)
+    }
+}
+
+fn skipped_phrase(dropped: u64) -> String {
+    match dropped {
+        0 => String::new(),
+        1 => " 1 late pair skipped to stay aligned.".to_owned(),
+        n => format!(" {n} late pairs skipped to stay aligned."),
+    }
+}
+
 impl Pictures {
+    fn playback_status_line(&self) -> (bool, String, bool) {
+        let (_, dropped) = self.playback_counts();
+        let assumed = self.clock_source().and_then(PairClockSource::assumed_rate);
+        if self.is_playing() {
+            if let Some(PairPlaybackState::Buffering { waiting_for }) = self.playback_state() {
+                let side = match waiting_for {
+                    WaitingSide::SideA => "side A",
+                    WaitingSide::SideB => "side B",
+                    WaitingSide::Both => "both sides",
+                };
+                let timing = assumed.map_or_else(String::new, |rate| {
+                    format!(" (assumed {})", format_rate(rate))
+                });
+                let skipped = skipped_phrase(dropped);
+                return (true, format!("Buffering {side}{timing}.{skipped}"), true);
+            }
+            let base = match assumed {
+                Some(rate) => format!(
+                    "Playing paired outputs at assumed {} (stream timing unavailable).",
+                    format_rate(rate)
+                ),
+                None => "Playing paired outputs.".to_owned(),
+            };
+            let skipped = skipped_phrase(dropped);
+            return (false, format!("{base}{skipped}"), false);
+        }
+        if let Some(note) = self.playback_note() {
+            return (false, note.to_owned(), true);
+        }
+        if self.can_play()
+            && let Some(rate) = assumed
+        {
+            return (
+                false,
+                format!(
+                    "Playback uses {} because stream timing is unavailable.",
+                    format_rate(rate)
+                ),
+                false,
+            );
+        }
+        (false, String::new(), false)
+    }
+
     fn notes(&self) -> Vec<String> {
         let mut notes: Vec<String> = self.view_note.iter().cloned().collect();
         let Some(plan) = &self.plan else {
@@ -381,6 +454,7 @@ impl Pictures {
         let modes = self.modes();
         let surfaces = self.surfaces();
         let (sample_lines, sample_problem) = self.sample_lines();
+        let (buffering, playback_status, playback_problem) = self.playback_status_line();
         let mut view = PicturesView {
             available: true,
             mode: modes
@@ -423,6 +497,11 @@ impl Pictures {
             wipe: f32::from(self.wipe) / f32::from(WIPE_STEPS),
             row: self.row,
             rows,
+            can_play: self.can_play(),
+            playing: self.is_playing(),
+            buffering,
+            playback_status,
+            playback_problem,
             notes: self.notes(),
             sample_lines,
             sample_problem,
@@ -531,13 +610,22 @@ pub fn view(pictures: &Pictures) -> PicturesView {
                 .map(|pane| pane.label.trim_end_matches('.'))
                 .filter(|label| !label.is_empty())
                 .collect();
+            let playback = if view.playing || view.buffering {
+                view.playback_status.as_str()
+            } else {
+                ""
+            };
             format!(
-                "{}. {}. {} {}",
+                "{}. {}. {} {} {}",
                 view.row_text,
                 labels.join(". "),
                 view.row_status,
+                playback,
                 view.message
             )
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
         }
         _ => view.message.clone(),
     };

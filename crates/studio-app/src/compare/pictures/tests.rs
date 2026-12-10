@@ -1942,3 +1942,60 @@ fn paired_playback_coalesces_seeks_invalidates_policy_reads_samples_on_pause_and
     let _ = pictures.sync(Some(&alike(1)), true, &ChangedFiles::default());
     assert!(!pictures.is_playing());
 }
+
+#[test]
+fn playback_view_exposes_controls_assumed_rate_buffering_and_stop_reason() {
+    use studio_domain::compare::WaitingSide;
+
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    let paused = view(&pictures);
+    assert!(paused.can_play);
+    assert!(!paused.playing);
+    assert!(!paused.buffering);
+    assert!(!paused.playback_problem);
+    assert!(
+        paused.playback_status.contains("30 fps"),
+        "{}",
+        paused.playback_status
+    );
+
+    let (gen1, req1) = asked_play(&pictures.input(Input::PlayPause));
+    let playing = view(&pictures);
+    assert!(playing.playing);
+    assert!(!playing.buffering);
+    assert!(playing.playback_status.contains("assumed 30 fps"));
+    assert!(playing.spoken.contains("Playing paired outputs"));
+
+    pictures.playback_status(
+        gen1,
+        1,
+        PairPlaybackState::Buffering {
+            waiting_for: WaitingSide::SideB,
+        },
+        1,
+        1,
+    );
+    let buffering = view(&pictures);
+    assert!(buffering.buffering);
+    assert!(buffering.playback_problem);
+    assert!(
+        buffering.playback_status.contains("Buffering side B")
+            && buffering.playback_status.contains("1 late pair skipped"),
+        "{}",
+        buffering.playback_status
+    );
+    assert!(buffering.spoken.contains("Buffering side B"));
+
+    let _ = pictures.pictures(play_answer(&req1, 1, Some(1), Some(1)));
+    let _ = pictures.playback_ended(gen1, Some(1), PairPlaybackEndReason::UnmatchedTail, 2, 1);
+    let stopped = view(&pictures);
+    assert!(!stopped.playing);
+    assert!(!stopped.buffering);
+    assert!(stopped.playback_problem);
+    assert!(
+        stopped.playback_status.contains("unmatched row"),
+        "{}",
+        stopped.playback_status
+    );
+}

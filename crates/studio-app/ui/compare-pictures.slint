@@ -55,6 +55,11 @@ export global ComparePictures {
 
     in property <int> row;
     in property <int> rows;
+    in property <bool> can-play;
+    in property <bool> playing;
+    in property <bool> buffering;
+    in property <string> playback-status;
+    in property <bool> playback-problem;
     in property <string> row-text;
     in property <string> row-status;
     in property <bool> row-unmatched;
@@ -87,6 +92,7 @@ export global ComparePictures {
     callback choose-gain(int);
     callback step(int);
     callback seek(int);
+    callback play-pause();
     // The area and the gap between two pictures, in physical pixels.
     callback resized(int, int, int);
     callback pick(int, int, int, int);
@@ -217,6 +223,7 @@ component PictureArea inherits PressFocus {
     accessible-role: image;
     accessible-label: ComparePictures.spoken;
     accessible-description: "Left and Right step one row. Page Up and Page Down step ten rows. Home and End go to the first and the last row."
+        + (ComparePictures.can-play || ComparePictures.playing ? (ComparePictures.single ? " Press P to play or pause." : " Press Space or P to play or pause.") : "")
         + (ComparePictures.single ? " Space shows the other side. Hold O to see the other side for a moment." : "")
         + (root.wiping ? " The square bracket keys move the wipe line." : "")
         + (root.zoomed ? (ComparePictures.tool == 1 ? " Drag or press W, A, S or D to pan." : " Press W, A, S or D to pan.") : "")
@@ -233,6 +240,11 @@ component PictureArea inherits PressFocus {
             ComparePictures.focus-viewer = false;
             return accept;
         }
+        if (event.text == "p" || event.text == "P") && (ComparePictures.can-play || ComparePictures.playing) {
+            root.keyboard-used();
+            ComparePictures.play-pause();
+            return accept;
+        }
         if (event.text == "o" || event.text == "O") && (ComparePictures.single || root.key-held) {
             root.keyboard-used();
             if !root.key-held {
@@ -241,10 +253,17 @@ component PictureArea inherits PressFocus {
             }
             return accept;
         }
-        if event.text == " " && ComparePictures.single {
-            root.keyboard-used();
-            ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
-            return accept;
+        if event.text == " " {
+            if ComparePictures.single {
+                root.keyboard-used();
+                ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
+                return accept;
+            }
+            if ComparePictures.can-play || ComparePictures.playing {
+                root.keyboard-used();
+                ComparePictures.play-pause();
+                return accept;
+            }
         }
         if root.wiping && (event.text == "[" || event.text == "]") {
             root.keyboard-used();
@@ -410,13 +429,13 @@ component PictureArea inherits PressFocus {
             accessible-role: none;
         }
 
-        // The engine decodes the selected row. The pictures on screen keep
-        // their own labels until it answers.
-        if root.shown && ComparePictures.message != "": Badge {
+        // The engine decodes or buffers the selected row. The pictures on
+        // screen keep their own labels until an aligned pair answers.
+        if root.shown && (ComparePictures.message != "" || ComparePictures.buffering): Badge {
             limit: parent.width - 2 * Tokens.space-2;
             x: parent.width - self.width - Tokens.space-2;
             y: parent.height - self.height - Tokens.space-2;
-            text: ComparePictures.message;
+            text: ComparePictures.message != "" ? ComparePictures.message : ComparePictures.playback-status;
         }
     }
 
@@ -862,7 +881,7 @@ export component ComparePicturesPanel inherits FocusScope {
         }
     }
 
-    // One transport for both sides: it selects a row of the alignment.
+    // One transport for both sides: it plays, steps, or seeks rows of the alignment.
     if ComparePictures.rows > 0: HorizontalLayout {
         spacing: Tokens.space-1;
 
@@ -874,6 +893,20 @@ export component ComparePicturesPanel inherits FocusScope {
             icon: "M 3 3 L 4.8 3 L 4.8 13 L 3 13 Z M 13 3 L 13 13 L 6.2 8 Z";
             clicked => {
                 ComparePictures.step(-1);
+            }
+        }
+
+        IconButton {
+            label: ComparePictures.playing ? "Pause" : "Play";
+            description: ComparePictures.single
+                ? "Play or pause paired outputs without sound. Press P on the picture."
+                : "Play or pause paired outputs without sound. Press Space or P on the picture.";
+            enabled: ComparePictures.can-play || ComparePictures.playing;
+            icon: ComparePictures.playing
+                ? "M 3.5 2.5 L 6.6 2.5 L 6.6 13.5 L 3.5 13.5 Z M 9.4 2.5 L 12.5 2.5 L 12.5 13.5 L 9.4 13.5 Z"
+                : "M 4.2 2.4 L 13.6 8 L 4.2 13.6 Z";
+            clicked => {
+                ComparePictures.play-pause();
             }
         }
 
@@ -916,6 +949,15 @@ export component ComparePicturesPanel inherits FocusScope {
     if ComparePictures.row-status != "": Text {
         text: ComparePictures.row-status;
         color: ComparePictures.row-unmatched ? Tokens.warning : Tokens.text;
+        font-size: Tokens.type-caption * 1rem;
+        wrap: word-wrap;
+        accessible-role: text;
+        accessible-live-region: polite;
+    }
+
+    if ComparePictures.playback-status != "": Text {
+        text: ComparePictures.playback-status;
+        color: ComparePictures.playback-problem ? Tokens.warning : Tokens.text-secondary;
         font-size: Tokens.type-caption * 1rem;
         wrap: word-wrap;
         accessible-role: text;
