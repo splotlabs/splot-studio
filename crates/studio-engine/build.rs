@@ -208,10 +208,42 @@ fn is_sha256_hex(value: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn extract_object_body<'a>(json: &'a str, section_key: &str) -> Option<&'a str> {
+    let after_key = json.split_once(section_key)?.1;
+    let open = after_key.find('{')?;
+    let mut depth = 0_usize;
+    let mut in_string = false;
+    let mut escaped = false;
+    for (idx, byte) in after_key[open..].bytes().enumerate() {
+        if in_string {
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                in_string = false;
+            }
+            continue;
+        }
+        match byte {
+            b'"' => in_string = true,
+            b'{' => depth += 1,
+            b'}' => {
+                depth = depth.checked_sub(1)?;
+                if depth == 0 {
+                    return Some(&after_key[open..=open + idx]);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 fn extract_section_string(json: &str, section_key: &str, key: &str) -> Option<String> {
-    let after_section = json.split_once(section_key)?.1;
+    let object = extract_object_body(json, section_key)?;
     let needle = format!("\"{key}\": \"");
-    let after = after_section.split_once(&needle)?.1;
+    let after = object.split_once(&needle)?.1;
     let value = after.split_once('"')?.0;
     if value.is_empty() || value.contains(['\n', '\r', '\\']) {
         None
@@ -221,9 +253,9 @@ fn extract_section_string(json: &str, section_key: &str, key: &str) -> Option<St
 }
 
 fn extract_library_sha256(json: &str, lib_file: &str) -> Option<String> {
-    let after_libs = json.split_once("\"libraries\"")?.1;
+    let libs = extract_object_body(json, "\"libraries\"")?;
     let lib_key = format!("\"{lib_file}\"");
-    extract_section_string(after_libs, &lib_key, "sha256")
+    extract_section_string(libs, &lib_key, "sha256")
 }
 
 const SHA256_K: [u32; 64] = [

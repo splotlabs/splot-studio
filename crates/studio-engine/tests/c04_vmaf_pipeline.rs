@@ -981,7 +981,8 @@ fn source_replacement_cancellation_and_worker_death_yield_no_complete_result() -
     assert_eq!(after_rows.len(), 4);
     assert!(after_runtime.is_some());
 
-    // 4. SourceChanged takes precedence over missing VMAF models.
+    // 4. SourceChanged takes precedence over missing VMAF models even when
+    // length and mtime stay unchanged (so VMAF setup runs before digest verification).
     let empty_dir = dir.path().join("precedence-empty-models");
     fs::create_dir(&empty_dir)?;
     let mut inspect_precedence = InspectProcess::spawn(Some(&empty_dir))?;
@@ -1000,7 +1001,28 @@ fn source_replacement_cancellation_and_worker_death_yield_no_complete_result() -
         MetricRange::All,
         Some(VmafRequest::new(VmafModel::VmafV061)),
     )?;
-    fs::copy(&ivf_a, &ivf_prec)?;
+    // Unchanged file first hits Missing model.
+    let (_, _, missing_end, _) = inspect_precedence.measure(&prec_req)?;
+    assert!(
+        matches!(
+            missing_end,
+            MetricEnd::Failed {
+                code: AnalysisFailure::Missing,
+                ..
+            }
+        ),
+        "unchanged file should fail with Missing, got {missing_end:?}"
+    );
+    // Flip a byte in-place and restore mtime so VerifiedFile::open passes and
+    // digest verification overrides Missing with SourceChanged.
+    let orig_mtime = fs::metadata(&ivf_prec)?.modified()?;
+    let mut altered = fs::read(&ivf_prec)?;
+    let last_byte = altered.last_mut().ok_or("empty ivf")?;
+    *last_byte ^= 0x01;
+    let file = fs::OpenOptions::new().write(true).open(&ivf_prec)?;
+    fs::write(&ivf_prec, &altered)?;
+    file.set_modified(orig_mtime)?;
+    drop(file);
     let (_, prec_rows, prec_end, prec_runtime) = inspect_precedence.measure(&prec_req)?;
     assert_eq!(prec_rows, []);
     assert!(prec_runtime.is_none());

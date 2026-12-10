@@ -492,7 +492,13 @@ fn finish_vmaf(
         ));
     }
     for row in pending {
+        if cancelled() {
+            return Err(cancelled_read());
+        }
         on_row(row);
+    }
+    if cancelled() {
+        return Err(cancelled_read());
     }
     Ok(Some(runtime))
 }

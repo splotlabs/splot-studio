@@ -239,6 +239,9 @@ pub enum MetricRefusal {
     /// The range holds more pairs than one measurement covers.
     #[error("One measurement covers at most {MAX_METRIC_PAIRS} pairs. Use a smaller range.")]
     TooManyPairs,
+    /// The range holds more pairs than one VMAF measurement covers.
+    #[error("One VMAF measurement covers at most {VMAF_MAX_PAIRS} pairs. Use a smaller range.")]
+    VmafTooManyPairs,
 }
 
 /// One immutable measurement request.
@@ -386,8 +389,10 @@ impl MetricRequest {
                 Segment::OnlyB { .. } => coverage.only_b += taken,
             }
         }
-        if coverage.pairs > MAX_METRIC_PAIRS || (vmaf.is_some() && coverage.pairs > VMAF_MAX_PAIRS)
-        {
+        if vmaf.is_some() && coverage.pairs > VMAF_MAX_PAIRS {
+            return Err(MetricRefusal::VmafTooManyPairs);
+        }
+        if coverage.pairs > MAX_METRIC_PAIRS {
             return Err(MetricRefusal::TooManyPairs);
         }
         let format = PictureFormat::of(&a);

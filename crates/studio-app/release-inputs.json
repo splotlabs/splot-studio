@@ -11,7 +11,7 @@
     "native/ffmpeg/build.sh": "f99ce8a237e73e1395c5cc45b5d9e14f79ee1361c546383d146d3f5ef12da195",
     "native/ffmpeg/versions.env": "a76fb6bfd02c4116ee4c12b06899f7f0162d15cfe8e78dca87ab5745ce0d4bc7",
     "native/vmaf/README.md": "cc77ef4dcfa468cb2fa22cf5689ee610fd90411fbc8c7de8ee9607a2fd626fa7",
-    "native/vmaf/build.sh": "fae6534407386f842911feeeeb3ec15b1def69edc63c8127155803f658175d04",
+    "native/vmaf/build.sh": "773836fb01591a1c3a376b2798f465264271979c8157805db809007f35d99639",
     "native/vmaf/versions.env": "04205e1c712569e3a81dae3d42486a365e729b3397cdddc55cbd03ce3b722598",
     "packaging/icons/splot-studio.png": "f18ebfd26b0b892f90863cf10630541877ac1ed230e1c03d99e53664e4d05033",
     "packaging/macos/AppIcon.icns": "24b74dd92a7a27e60e438f0b905d819f5943c359839ab292850089921545913d",

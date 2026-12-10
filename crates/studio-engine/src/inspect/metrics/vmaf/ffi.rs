@@ -520,6 +520,10 @@ impl Session {
             mean: pool(VMAF_POOL_METHOD_MEAN)?,
             harmonic_mean: pool(VMAF_POOL_METHOD_HARMONIC_MEAN)?,
         };
+        drop(self);
+        if cancelled() {
+            return Err(FfiError::Cancelled);
+        }
         Ok((scores, pooled))
     }
 

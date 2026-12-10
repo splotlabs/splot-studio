@@ -274,7 +274,7 @@ SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 2. Image Quality Assessment (libvmaf/src/feature/iqa/)
 EOF
-    sed -n '1,30p' "$vmaf_src/libvmaf/src/feature/iqa/ssim_tools.c"
+    sed -n '1,32p' "$vmaf_src/libvmaf/src/feature/iqa/ssim_tools.c"
     printf '\n3. Xiph.Org PSNR-HVS (libvmaf/src/feature/third_party/xiph/psnr_hvs.c)\n'
     sed -n '1,27p' "$vmaf_src/libvmaf/src/feature/third_party/xiph/psnr_hvs.c"
     cat <<'EOF'
