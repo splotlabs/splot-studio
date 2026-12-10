@@ -85,6 +85,83 @@ impl Clock {
             }],
         }
     }
+
+    /// Whether this clock is an exact clock with a non-zero time base and
+    /// strictly increasing, non-overlapping runs within [`MAX_CLOCK_RUNS`].
+    #[must_use]
+    pub fn is_valid_exact(&self) -> bool {
+        let Self::Exact { tick, runs } = self else {
+            return false;
+        };
+        if tick.num == 0
+            || tick.den == 0
+            || runs.is_empty()
+            || runs.len() > MAX_CLOCK_RUNS
+            || runs[0].first != 0
+        {
+            return false;
+        }
+        let mut after: Option<u64> = None;
+        for (at, run) in runs.iter().enumerate() {
+            if let Some(next) = runs.get(at + 1) {
+                let Some(count) = next.first.checked_sub(run.first).filter(|n| *n > 0) else {
+                    return false;
+                };
+                if count > 1 && run.step == 0 {
+                    return false;
+                }
+                let Some(last) = run
+                    .step
+                    .checked_mul(count - 1)
+                    .and_then(|span| run.start.checked_add(span))
+                else {
+                    return false;
+                };
+                if after.is_some_and(|prev| run.start <= prev) {
+                    return false;
+                }
+                after = Some(last);
+            } else if after.is_some_and(|prev| run.start <= prev) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The time base and exact tick timestamp of `ordinal` when this clock is
+    /// a valid [`Self::Exact`] clock.
+    #[must_use]
+    pub fn ticks_at(&self, ordinal: u64) -> Option<(Rational, u64)> {
+        if !self.is_valid_exact() {
+            return None;
+        }
+        let Self::Exact { tick, runs } = self else {
+            return None;
+        };
+        let idx = runs
+            .partition_point(|run| run.first <= ordinal)
+            .checked_sub(1)?;
+        let run = runs.get(idx)?;
+        let within = ordinal.checked_sub(run.first)?;
+        if within > 0 && run.step == 0 {
+            return None;
+        }
+        let ticks = run
+            .step
+            .checked_mul(within)
+            .and_then(|span| run.start.checked_add(span))?;
+        Some((*tick, ticks))
+    }
+
+    /// Whether this clock is a valid exact clock that assigns a timestamp to
+    /// every ordinal in `0..outputs`.
+    #[must_use]
+    pub fn covers_outputs(&self, outputs: u64) -> bool {
+        if !self.is_valid_exact() {
+            return false;
+        }
+        outputs == 0 || self.ticks_at(outputs - 1).is_some()
+    }
 }
 
 /// Collects the timestamps of consecutive outputs into a [`Clock`].
@@ -177,7 +254,8 @@ impl ClockBuilder {
 }
 
 /// A run of output ordinals in a [`Mapping`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Segment {
     /// Outputs `a + n` and `b + n` match for `n` below `count`.
     Matched {
@@ -206,13 +284,66 @@ pub enum Segment {
 
 /// The alignment of every output of both sides. Each ordinal of each side is
 /// in exactly one segment, and the ordinals of each side increase.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mapping {
     /// The segments in presentation order.
     pub segments: Vec<Segment>,
 }
 
 impl Mapping {
+    /// Whether the segments stay within [`MAX_ALIGNMENT_SEGMENTS`], hold at
+    /// least one row each, and cover `0..outputs` on each side without gaps or
+    /// arithmetic overflow.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        if self.segments.len() > MAX_ALIGNMENT_SEGMENTS {
+            return false;
+        }
+        let mut expected_a: u64 = 0;
+        let mut expected_b: u64 = 0;
+        let mut total_rows: u64 = 0;
+        for segment in &self.segments {
+            let count = match *segment {
+                Segment::Matched { a, b, count } => {
+                    if count == 0 || a != expected_a || b != expected_b {
+                        return false;
+                    }
+                    let (Some(end_a), Some(end_b)) = (a.checked_add(count), b.checked_add(count))
+                    else {
+                        return false;
+                    };
+                    expected_a = end_a;
+                    expected_b = end_b;
+                    count
+                }
+                Segment::OnlyA { first, count } => {
+                    if count == 0 || first != expected_a {
+                        return false;
+                    }
+                    let Some(end_a) = first.checked_add(count) else {
+                        return false;
+                    };
+                    expected_a = end_a;
+                    count
+                }
+                Segment::OnlyB { first, count } => {
+                    if count == 0 || first != expected_b {
+                        return false;
+                    }
+                    let Some(end_b) = first.checked_add(count) else {
+                        return false;
+                    };
+                    expected_b = end_b;
+                    count
+                }
+            };
+            let Some(sum) = total_rows.checked_add(count) else {
+                return false;
+            };
+            total_rows = sum;
+        }
+        true
+    }
     /// The number of matched pairs.
     #[must_use]
     pub fn matched(&self) -> u64 {

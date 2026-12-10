@@ -202,6 +202,7 @@ fn side(asked: &Asked, ordinal: u64, frame: (u32, u32)) -> Box<PictureHeader> {
 fn answer(asked: &Asked, frame: (u32, u32)) -> PairPictures {
     let mut header = PairHeader {
         generation: asked.generation,
+        row: None,
         a: None,
         b: None,
         difference: None,
@@ -475,6 +476,7 @@ fn zoom_and_pan_move_both_sides_in_one_request() {
     // An answer whose sides have two origins is refused.
     let mut split = PairHeader {
         generation: request.generation,
+        row: None,
         a: Some(side(&request, 0, frame)),
         b: Some(side(&request, 0, frame)),
         difference: None,
@@ -644,6 +646,7 @@ fn incompatible_sides_get_pictures_and_never_a_difference() {
     // The two pictures of an answer may then have two sizes.
     let header = PairHeader {
         generation: request.generation,
+        row: None,
         a: Some(side(&request, 0, (64, 48))),
         b: Some(side(&request, 0, (128, 96))),
         difference: None,
@@ -1270,6 +1273,7 @@ fn a_reference_picture_reports_its_imported_grain_variant() {
     };
     let mut header = PairHeader {
         generation: *generation,
+        row: None,
         a: request.a.map(|ordinal| side(&request, ordinal, FRAME)),
         b: request.b.map(|ordinal| side(&request, ordinal, FRAME)),
         difference: None,
@@ -1290,6 +1294,7 @@ fn a_reference_picture_reports_its_imported_grain_variant() {
 fn without_side_a(asked: &Asked) -> PairPictures {
     built(PairHeader {
         generation: asked.generation,
+        row: None,
         a: None,
         b: asked.b.map(|ordinal| side(asked, ordinal, FRAME)),
         difference: None,
@@ -1668,6 +1673,7 @@ fn a_wipe_of_a_row_with_a_refused_side_b_only_names_side_b() {
     // none, and the view must not name a side that the row does not hold.
     let refused_b = |asked: &Asked| PairPictures {
         generation: asked.generation,
+        row: None,
         a: None,
         b: None,
         difference: None,
@@ -1699,4 +1705,240 @@ fn a_wipe_of_a_row_with_a_refused_side_b_only_names_side_b() {
         "{}",
         wipe.spoken
     );
+}
+
+fn asked_play(effects: &[Effect]) -> (u64, Box<ComparePlayRequest>) {
+    effects
+        .iter()
+        .rev()
+        .find_map(|effect| match effect {
+            Effect::Send(id, Command::ComparePlay { request }) => {
+                assert_eq!(*id, request.generation);
+                Some((*id, request.clone()))
+            }
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("no ComparePlay request in {effects:?}"))
+}
+
+fn play_answer(
+    request: &ComparePlayRequest,
+    row: u64,
+    a: Option<u64>,
+    b: Option<u64>,
+) -> PairPictures {
+    let asked = Asked {
+        generation: request.generation,
+        a,
+        b,
+        surface: request.surface,
+        content: request.content,
+        view: request.view,
+        size: request.size,
+        grain: request.grain,
+    };
+    let mut header = PairHeader {
+        generation: request.generation,
+        row: Some(row),
+        a: None,
+        b: None,
+        difference: None,
+        refused: [None, None],
+    };
+    match request.content {
+        PairContent::Sides => {
+            header.a = a.map(|ordinal| side(&asked, ordinal, FRAME));
+            header.b = b.map(|ordinal| side(&asked, ordinal, FRAME));
+        }
+        PairContent::Difference { display } => {
+            header.difference = Some(DifferenceHeader {
+                plane: plane(request.surface),
+                bit_depth: 10,
+                display,
+                width: 64,
+                height: 48,
+                frame_width: 64,
+                frame_height: 48,
+                view: PictureView::Fit,
+            });
+        }
+    }
+    built(header)
+}
+
+#[test]
+fn paired_playback_advances_aligned_rows_and_rejects_stale_or_mismatched_pairs() {
+    use studio_domain::compare::{PairClockSource, WaitingSide};
+
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    assert!(pictures.can_play());
+    assert!(!pictures.is_playing());
+    // Clock::Absent on both sides reports an explicit 30 fps assumption.
+    assert_eq!(
+        pictures.clock_source(),
+        Some(PairClockSource::AssumedRate {
+            rate: ASSUMED_PLAYBACK_RATE
+        })
+    );
+
+    let (gen1, req1) = asked_play(&pictures.input(Input::PlayPause));
+    assert!(pictures.is_playing());
+    assert_eq!(req1.from, 0);
+
+    // Buffering status updates for active generation; stale generation is ignored.
+    pictures.playback_status(
+        gen1,
+        1,
+        PairPlaybackState::Buffering {
+            waiting_for: WaitingSide::SideB,
+        },
+        1,
+        0,
+    );
+    assert_eq!(
+        pictures.playback_state(),
+        Some(PairPlaybackState::Buffering {
+            waiting_for: WaitingSide::SideB,
+        })
+    );
+    pictures.playback_status(gen1 + 99, 1, PairPlaybackState::Playing, 9, 9);
+    assert_eq!(pictures.playback_counts(), (1, 0));
+
+    // Aligned pair for row 1 advances the selected row without restarting playback.
+    assert_eq!(
+        pictures.pictures(play_answer(&req1, 1, Some(1), Some(1))),
+        []
+    );
+    assert_eq!(
+        pictures.position(),
+        Some(Position {
+            a: Some(1),
+            b: Some(1),
+        })
+    );
+    assert!(pictures.picture_bytes() <= studio_domain::compare::MAX_PAIR_BYTES as usize);
+
+    // Switching Single <-> Wipe and moving the wipe line keeps the same ComparePlay generation.
+    assert_eq!(pictures.input(mode(Mode::Wipe, &pictures)), []);
+    assert_eq!(pictures.input(Input::Wipe(300)), []);
+    assert!(pictures.is_playing());
+
+    // Stale generation answer is ignored.
+    let mut stale = play_answer(&req1, 2, Some(2), Some(2));
+    stale.generation = gen1 - 1;
+    assert_eq!(pictures.pictures(stale), []);
+    assert_eq!(
+        pictures.position(),
+        Some(Position {
+            a: Some(1),
+            b: Some(1),
+        })
+    );
+
+    // Misaligned ordinals A(2)/B(1) for row 2 are rejected immediately: never displayed.
+    let effects = pictures.pictures(play_answer(&req1, 2, Some(2), Some(1)));
+    assert!(!pictures.is_playing());
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Send(_, Command::StopPlayback)))
+    );
+    assert_eq!(view(&pictures).stage, Stage::Unavailable);
+}
+
+#[test]
+fn paired_playback_coalesces_seeks_invalidates_policy_reads_samples_on_pause_and_releases_when_hidden()
+ {
+    let (mut pictures, effects) = shown(&alike(0));
+    show(&mut pictures, &effects);
+    // Select a sample before playing so pausing reads exact native values.
+    let _ = pictures.input(Input::Sample(Some(10), Some(12)));
+    let (gen1, req1) = asked_play(&pictures.input(Input::PlayPause));
+    assert_eq!(req1.from, 0);
+
+    // Rapid seeks coalesce by issuing increasing ComparePlay generations.
+    let (gen2, req2) = asked_play(&pictures.input(Input::Seek(3)));
+    let (gen3, req3) = asked_play(&pictures.input(Input::Seek(2)));
+    assert!(gen3 > gen2 && gen2 > gen1);
+    assert_eq!(req2.from, 3);
+    assert_eq!(req3.from, 2);
+
+    // Answer from superseded seek generation is ignored.
+    assert_eq!(
+        pictures.pictures(play_answer(&req1, 1, Some(1), Some(1))),
+        []
+    );
+    assert_eq!(
+        pictures.pictures(play_answer(&req3, 2, Some(2), Some(2))),
+        []
+    );
+    assert_eq!(
+        pictures.position(),
+        Some(Position {
+            a: Some(2),
+            b: Some(2),
+        })
+    );
+
+    // Switching to Difference restarts playback with a new generation and StopBeforeUnmatched policy.
+    let (gen4, req4) = asked_play(&pictures.input(mode(Mode::Difference, &pictures)));
+    assert!(gen4 > gen3);
+    assert_eq!(
+        req4.policy.tail,
+        studio_domain::compare::UnmatchedTailPolicy::StopBeforeUnmatched
+    );
+    assert_eq!(
+        pictures.pictures(play_answer(&req4, 2, Some(2), Some(2))),
+        []
+    );
+
+    // Pause stops playback; once ComparePlaybackEnded arrives, exact sample readout fires immediately.
+    let pause_effects = pictures.input(Input::PlayPause);
+    assert!(!pictures.is_playing());
+    assert!(
+        pause_effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::Send(id, Command::StopPlayback) if *id == gen4))
+    );
+    let end_effects = pictures.playback_ended(gen4, Some(2), PairPlaybackEndReason::Stopped, 1, 0);
+    assert!(
+        end_effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send(
+                _,
+                Command::CompareSample {
+                    a: Some(PairedOutput { ordinal: 2, .. }),
+                    b: Some(PairedOutput { ordinal: 2, .. }),
+                    point: SamplePoint {
+                        plane: SamplePlane::Y,
+                        x: 10,
+                        y: 12,
+                    },
+                    difference: true,
+                    ..
+                }
+            )
+        )),
+        "expected exact CompareSample readout after pause, got {end_effects:?}"
+    );
+
+    // Restart playback, then hide window: stops playback and releases process with zero pictures kept.
+    let (gen5, _) = asked_play(&pictures.input(Input::PlayPause));
+    assert!(gen5 > gen4 && pictures.is_playing());
+    let hide_effects = pictures.input(Input::Visible(false));
+    assert!(!pictures.is_playing());
+    assert_eq!(pictures.picture_bytes(), 0);
+    assert_eq!(hide_effects, [Effect::Release]);
+
+    // Restoring window resumes paused single-row view without auto-playing.
+    let show_effects = pictures.input(Input::Visible(true));
+    assert!(!pictures.is_playing());
+    let _ = asked(&show_effects);
+
+    // Operating-point / session change stops active playback cleanly.
+    let _ = asked_play(&pictures.input(Input::PlayPause));
+    assert!(pictures.is_playing());
+    let _ = pictures.sync(Some(&alike(1)), true, &ChangedFiles::default());
+    assert!(!pictures.is_playing());
 }

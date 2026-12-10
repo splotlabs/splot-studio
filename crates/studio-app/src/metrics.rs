@@ -863,11 +863,13 @@ impl Metrics {
     /// views show. A position that no measured row holds clears the selection.
     pub(crate) fn follow(&mut self, position: Option<Position>) {
         let at = position.and_then(|position| {
-            self.measurement
-                .as_ref()?
-                .rows
-                .iter()
-                .position(|row| position.a == Some(row.a) && position.b == Some(row.b))
+            let (Some(a), Some(b)) = (position.a, position.b) else {
+                return None;
+            };
+            let rows = &self.measurement.as_ref()?.rows;
+            // Measured rows arrive in increasing (a, b) mapping order.
+            rows.binary_search_by_key(&(a, b), |row| (row.a, row.b))
+                .ok()
         });
         if self.selected != at {
             self.selected = at;
