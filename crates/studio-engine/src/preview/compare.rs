@@ -824,6 +824,16 @@ impl Previews {
                     if let Some(stopped) = unverified {
                         return Err(stopped);
                     }
+                    // Honor the row's scheduled presentation deadline so a
+                    // partial row does not cut short the preceding aligned row.
+                    if !context.wait_until(row_due) {
+                        return Err(Stopped::Superseded);
+                    }
+                    let unverified = self.verify_opened(&sides, opened)?;
+                    context.check()?;
+                    if let Some(stopped) = unverified {
+                        return Err(stopped);
+                    }
                     context.pair(header, pixels);
                     *summary = PlaySummary {
                         last_row: Some(row),
@@ -1266,7 +1276,10 @@ impl DeadlineWatch {
             let left = watch.due.saturating_duration_since(Instant::now());
             if left.is_zero() {
                 state.notified = true;
-                drop(state);
+                // Keep `state` locked while publishing so `clear()` cannot
+                // overtake an in-flight Buffering status with a later Playing
+                // status for the same row. `Shared::compare_status` never
+                // acquires `DeadlineWatch::state`.
                 shared.compare_status(
                     serial,
                     request_id,
@@ -1278,7 +1291,6 @@ impl DeadlineWatch {
                     watch.displayed,
                     watch.dropped,
                 );
-                state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             } else {
                 state = self
                     .changed

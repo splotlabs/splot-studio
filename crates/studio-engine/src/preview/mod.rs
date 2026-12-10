@@ -534,6 +534,9 @@ impl Shared {
             self.serial.fetch_add(1, Ordering::SeqCst);
             state.discard_pair();
             state.discard_document_update();
+            if let Some(killer) = state.abort.take() {
+                killer.kill();
+            }
         }
         // At most the open targets and the active request can need closure.
         if (active_matches || state.open_documents.contains(&document))
@@ -900,7 +903,6 @@ impl Context<'_> {
                 generation,
                 row,
                 displayed,
-                dropped,
                 ..
             } = &mut event
             {
@@ -913,7 +915,6 @@ impl Context<'_> {
                     .filter(|(g, _)| *g == *generation)
                     .map_or(0, |(_, count)| count);
                 *displayed = displayed.saturating_sub(overwritten);
-                *dropped = dropped.saturating_add(overwritten);
             }
             state.push(Envelope::new(self.request_id, event));
         }
