@@ -11,7 +11,7 @@ use studio_domain::compare::baseline::{
     Baseline, BaselineError, ComparisonIdentity, Measurement, MeasurementEnd, PsnrValue,
 };
 use studio_domain::compare::metrics::{
-    Coverage, MetricRange, MetricRefusal, MetricRequest, MetricRow, VmafRequest,
+    Coverage, MetricEnd, MetricRange, MetricRefusal, MetricRequest, MetricRow, VmafRequest,
 };
 use studio_domain::compare::task::{ComparisonSummary, MetricDiagnostic, MetricResult};
 use studio_domain::compare::{
@@ -408,6 +408,9 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
                 ..
             } if measured <= rows.len() as u64 => {
                 rows.truncate(usize::try_from(measured).map_err(|_| MetricDiagnostic::Worker)?);
+                if let MetricEnd::Failed { ref message, .. } = end {
+                    report_error(message);
+                }
                 let measurement = Measurement::from_rows_with_vmaf(
                     request,
                     &rows,

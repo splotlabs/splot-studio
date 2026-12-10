@@ -193,7 +193,7 @@ impl Session {
             format,
             codec,
             structural: self.lab.next_metric.structural(),
-            vmaf: self.lab.next_metric.vmaf().map(VmafRequest::new),
+            vmaf: self.lab.next_metric.vmaf_request(),
             jobs,
             omits: facts.omissions.any(),
         })
@@ -525,7 +525,12 @@ impl Session {
             changed = true;
         }
         if idle && self.lab.measuring.is_none() {
+            let vmaf_known = self.metrics.vmaf_capability().is_some();
             let next = self.lab.experiment.as_ref().and_then(|e| {
+                // Wait for the engine handshake before attempting a pending VMAF trial.
+                if e.vmaf.is_some() && !vmaf_known {
+                    return None;
+                }
                 let trial = e.next_to_measure()?;
                 Some((trial, e.trials[trial].result()?.clone(), e.metric_choice()))
             });

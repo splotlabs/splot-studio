@@ -560,8 +560,11 @@ impl Session {
                 capabilities,
             } => {
                 self.engine_version = Some(engine.version.clone());
-                self.metrics
-                    .set_vmaf_capability(capabilities.vmaf.as_deref().cloned());
+                let vmaf_cap = capabilities.vmaf.as_deref().cloned();
+                self.metrics.set_vmaf_capability(vmaf_cap.clone());
+                if let Some(measuring) = &mut self.lab.measuring {
+                    measuring.metrics.set_vmaf_capability(vmaf_cap);
+                }
                 Ok(capabilities.clone())
             }
             EngineStatus::NotFound(path) => Err(format!(

@@ -46,20 +46,20 @@ pub enum MetricChoice {
     SampleError,
     /// Native sample error plus a deterministic structural metric.
     Structural(StructuralMetric),
-    /// Native sample error plus a pinned local VMAF model on SDR luma.
-    Vmaf(VmafModel),
+    /// Native sample error plus a pinned local VMAF request on SDR luma.
+    Vmaf(VmafRequest),
 }
 
 impl MetricChoice {
-    /// All built-in choices in deterministic display order.
+    /// All built-in default choices in deterministic display order.
     pub const ALL: [Self; 7] = [
         Self::SampleError,
         Self::Structural(StructuralMetric::SsimWang2004Gaussian11V1),
         Self::Structural(StructuralMetric::MsSsimWang2003Gaussian11V1),
-        Self::Vmaf(VmafModel::VmafV061),
-        Self::Vmaf(VmafModel::VmafV061Neg),
-        Self::Vmaf(VmafModel::Vmaf4kV061),
-        Self::Vmaf(VmafModel::Vmaf4kV061Neg),
+        Self::Vmaf(VmafRequest::new(VmafModel::VmafV061)),
+        Self::Vmaf(VmafRequest::new(VmafModel::VmafV061Neg)),
+        Self::Vmaf(VmafRequest::new(VmafModel::Vmaf4kV061)),
+        Self::Vmaf(VmafRequest::new(VmafModel::Vmaf4kV061Neg)),
     ];
 
     /// Choices that are currently executable under `vmaf_capability`.
@@ -75,17 +75,18 @@ impl MetricChoice {
             && cap.available
         {
             for &model in &cap.available_models {
-                choices.push(Self::Vmaf(model));
+                choices.push(Self::Vmaf(VmafRequest::new(model)));
             }
         }
         choices
     }
 
-    /// Reconstructs the choice from a measurement request.
+    /// Reconstructs the exact choice (including VMAF `cpumask` and `threads`)
+    /// from a measurement request.
     #[must_use]
     pub const fn from_request(request: &MetricRequest) -> Self {
         if let Some(vmaf) = request.vmaf {
-            Self::Vmaf(vmaf.model)
+            Self::Vmaf(vmaf)
         } else if let Some(structural) = request.structural {
             Self::Structural(structural)
         } else {
@@ -106,7 +107,16 @@ impl MetricChoice {
     #[must_use]
     pub const fn vmaf(self) -> Option<VmafModel> {
         match self {
-            Self::Vmaf(model) => Some(model),
+            Self::Vmaf(req) => Some(req.model),
+            Self::SampleError | Self::Structural(_) => None,
+        }
+    }
+
+    /// The complete VMAF request (model, `cpumask`, `threads`), if selected.
+    #[must_use]
+    pub const fn vmaf_request(self) -> Option<VmafRequest> {
+        match self {
+            Self::Vmaf(req) => Some(req),
             Self::SampleError | Self::Structural(_) => None,
         }
     }
@@ -118,10 +128,22 @@ impl MetricChoice {
             Self::SampleError => "MSE and PSNR",
             Self::Structural(StructuralMetric::SsimWang2004Gaussian11V1) => "SSIM",
             Self::Structural(StructuralMetric::MsSsimWang2003Gaussian11V1) => "MS-SSIM",
-            Self::Vmaf(VmafModel::VmafV061) => "VMAF v0.6.1",
-            Self::Vmaf(VmafModel::VmafV061Neg) => "VMAF v0.6.1 NEG",
-            Self::Vmaf(VmafModel::Vmaf4kV061) => "VMAF 4K v0.6.1",
-            Self::Vmaf(VmafModel::Vmaf4kV061Neg) => "VMAF 4K v0.6.1 NEG",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::VmafV061,
+                ..
+            }) => "VMAF v0.6.1",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::VmafV061Neg,
+                ..
+            }) => "VMAF v0.6.1 NEG",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::Vmaf4kV061,
+                ..
+            }) => "VMAF 4K v0.6.1",
+            Self::Vmaf(VmafRequest {
+                model: VmafModel::Vmaf4kV061Neg,
+                ..
+            }) => "VMAF 4K v0.6.1 NEG",
         }
     }
 }
@@ -400,9 +422,10 @@ impl SavedMetrics {
             _ => return Err("The structural scores do not fit the request."),
         }
         match (self.request.vmaf, self.vmaf, &self.vmaf_runtime) {
-            (Some(req), Some(_), Some(runtime))
+            (Some(req), Some(scores), Some(runtime))
                 if self.end == MetricEnd::Complete
                     && self.measured > 0
+                    && scores.is_consistent()
                     && runtime.model == req.model
                     && runtime.model_sha256 == req.model.sha256()
                     && runtime.cpumask == req.cpumask
@@ -645,8 +668,8 @@ impl Metrics {
         if self.measurement.as_ref().is_some_and(Measurement::active) || self.choice == choice {
             return;
         }
-        if let MetricChoice::Vmaf(model) = choice
-            && self.vmaf_unavailable_reason(model).is_some()
+        if let MetricChoice::Vmaf(req) = choice
+            && self.vmaf_unavailable_reason(req.model).is_some()
         {
             return;
         }
@@ -655,7 +678,7 @@ impl Metrics {
     }
 
     /// Forces the metric policy (for example when reproducing an experiment's
-    /// recorded policy without silently substituting another model).
+    /// recorded policy without silently substituting another model or execution parameter).
     pub(crate) fn set_policy(&mut self, choice: MetricChoice) {
         if !self.measurement.as_ref().is_some_and(Measurement::active) && self.choice != choice {
             self.choice = choice;
@@ -672,7 +695,7 @@ impl Metrics {
             session,
             MetricRange::All,
             self.choice.structural(),
-            self.choice.vmaf().map(VmafRequest::new),
+            self.choice.vmaf_request(),
         )
     }
 

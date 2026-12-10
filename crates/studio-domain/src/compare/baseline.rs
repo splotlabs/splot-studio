@@ -382,8 +382,11 @@ impl Measurement {
             _ => return Err(BaselineError::Scores),
         }
         match (self.identity.vmaf, self.vmaf) {
-            (Some(_), Some(_))
-                if complete && self.measured > 0 && self.identity.vmaf_runtime.is_some() => {}
+            (Some(_), Some(scores))
+                if complete
+                    && self.measured > 0
+                    && self.identity.vmaf_runtime.is_some()
+                    && scores.is_consistent() => {}
             (_, None) if self.measured == 0 && self.identity.vmaf_runtime.is_none() => {}
             (None, None) => {}
             _ => return Err(BaselineError::Scores),
@@ -743,7 +746,8 @@ impl Baseline {
             return Err(BaselineError::ExpectedSse);
         }
         match (self.identity.vmaf, self.reference_vmaf, self.threshold) {
-            (Some(_), Some(_), _) if self.identity.vmaf_runtime.is_some() => {}
+            (Some(_), Some(scores), _)
+                if self.identity.vmaf_runtime.is_some() && scores.is_consistent() => {}
             (None, None, Threshold::MaxVmafLoss { .. }) => return Err(BaselineError::Threshold),
             (None, None, _) => {}
             _ => return Err(BaselineError::Identity),

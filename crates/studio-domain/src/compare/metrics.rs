@@ -573,6 +573,9 @@ pub(super) fn validate_extended_metrics(
     grain: GrainPolicy,
     reference_grain: Option<GrainPolicy>,
 ) -> Result<(), &'static str> {
+    if structural.is_some() && vmaf.is_some() {
+        return Err("Request either a structural metric or VMAF, not both.");
+    }
     let needs_domains = structural.is_some() || vmaf.is_some();
     match (needs_domains, native_domains) {
         (false, None) => {}

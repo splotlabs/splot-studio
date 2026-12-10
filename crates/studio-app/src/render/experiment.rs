@@ -117,7 +117,7 @@ fn quality_name(choice: MetricChoice) -> &'static str {
     match choice {
         MetricChoice::SampleError => "PSNR",
         MetricChoice::Structural(metric) => structural_label(metric),
-        MetricChoice::Vmaf(model) => vmaf_label(model),
+        MetricChoice::Vmaf(req) => vmaf_label(req.model),
     }
 }
 
@@ -539,7 +539,7 @@ fn detail_text(
         let name = match choice {
             MetricChoice::SampleError => "PSNR (dB)",
             MetricChoice::Structural(metric) => metric.name(),
-            MetricChoice::Vmaf(model) => model.name(),
+            MetricChoice::Vmaf(req) => req.model.name(),
         };
         let scope = if choice.vmaf().is_some() {
             "luma Y"
@@ -693,7 +693,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
         match choice {
             MetricChoice::SampleError => "MSE and PSNR",
             MetricChoice::Structural(metric) => metric.name(),
-            MetricChoice::Vmaf(model) => model.name(),
+            MetricChoice::Vmaf(req) => req.model.name(),
         }
         .into(),
     );

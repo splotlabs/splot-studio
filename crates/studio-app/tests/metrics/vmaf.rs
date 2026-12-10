@@ -5,7 +5,7 @@ use std::process::Command;
 
 use serde_json::Value;
 use studio_app::metrics::MetricChoice;
-use studio_domain::compare::metrics::{VmafCapability, VmafModel};
+use studio_domain::compare::metrics::{VmafCapability, VmafModel, VmafRequest};
 
 use super::*;
 
@@ -67,7 +67,7 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
         .map(Into::into)
         .collect();
 
-    if !vmaf_cap.as_ref().is_some_and(|cap| cap.available) {
+    let Some(cap) = vmaf_cap.filter(|cap| cap.available) else {
         // Unavailable VMAF lane: never expose an enabled dead VMAF option.
         assert_eq!(choices, ["MSE and PSNR", "SSIM", "MS-SSIM"]);
         let status = rig.metrics().get_vmaf_status();
@@ -76,21 +76,28 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
             "expected actionable VMAF unavailability notice, got {status:?}"
         );
         return;
-    }
+    };
 
-    assert_eq!(
-        choices,
-        [
-            "MSE and PSNR",
-            "SSIM",
-            "MS-SSIM",
-            "VMAF v0.6.1",
-            "VMAF v0.6.1 NEG",
-            "VMAF 4K v0.6.1",
-            "VMAF 4K v0.6.1 NEG",
-        ]
-    );
-    assert_eq!(rig.metrics().get_vmaf_status(), "");
+    let expected_choices: Vec<String> = MetricChoice::available(Some(&cap))
+        .into_iter()
+        .map(|choice| choice.label().to_owned())
+        .collect();
+    assert_eq!(choices, expected_choices);
+    if cap.available_models.len() == VmafModel::ALL.len() {
+        assert_eq!(rig.metrics().get_vmaf_status(), "");
+    } else {
+        assert!(
+            rig.metrics()
+                .get_vmaf_status()
+                .contains("Unavailable VMAF models")
+        );
+    }
+    let Some(vmaf_v061_index) = MetricChoice::available(Some(&cap))
+        .iter()
+        .position(|choice| *choice == MetricChoice::Vmaf(VmafRequest::new(VmafModel::VmafV061)))
+    else {
+        return;
+    };
 
     let fixtures =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/c04-vmaf-reference");
@@ -109,13 +116,16 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
     );
     open_pair(rig, &ref_ivf, &blur_ivf);
 
-    // Choose VMAF v0.6.1 (index 3) and measure through the real engine.
-    rig.send("choose VMAF v0.6.1", Input::ChooseIndex(3));
+    // Choose VMAF v0.6.1 and measure through the real engine.
+    rig.send("choose VMAF v0.6.1", Input::ChooseIndex(vmaf_v061_index));
     assert_eq!(
         rig.session.metrics().choice(),
-        MetricChoice::Vmaf(VmafModel::VmafV061)
+        MetricChoice::Vmaf(VmafRequest::new(VmafModel::VmafV061))
     );
-    assert_eq!(rig.metrics().get_metric_choice(), 3);
+    assert_eq!(
+        rig.metrics().get_metric_choice(),
+        i32::try_from(vmaf_v061_index).unwrap_or(-1)
+    );
     assert!(
         rig.metrics().get_can_measure(),
         "status={:?} refusal={:?} vmaf_status={:?}",
@@ -348,7 +358,10 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
     let mutated = scratch.0.join("c04-mutated.ivf");
     fs::copy(&blur_ivf, &mutated).unwrap_or_else(|e| unreachable!("{e}"));
     open_pair(rig, &ref_ivf, &mutated);
-    rig.send("choose VMAF for mutation check", Input::ChooseIndex(3));
+    rig.send(
+        "choose VMAF for mutation check",
+        Input::ChooseIndex(vmaf_v061_index),
+    );
     let mut altered = fs::read(&mutated).unwrap_or_else(|e| unreachable!("{e}"));
     if let Some(last) = altered.last_mut() {
         *last ^= 0x01;
@@ -368,7 +381,10 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
 
     // Cancellation on VMAF never leaks partial VMAF scores.
     open_pair(rig, &ref_ivf, &blur_ivf);
-    rig.send("choose VMAF for cancel check", Input::ChooseIndex(3));
+    rig.send(
+        "choose VMAF for cancel check",
+        Input::ChooseIndex(vmaf_v061_index),
+    );
     rig.measured("cancel VMAF", &[Input::Measure, Input::Stop]);
     let cancelled_m = rig
         .session
@@ -396,7 +412,10 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
     )
     .unwrap_or_else(|e| unreachable!("{e}"));
     open_pair(rig, &tiny, &tiny);
-    rig.send("choose VMAF on tiny clip", Input::ChooseIndex(3));
+    rig.send(
+        "choose VMAF on tiny clip",
+        Input::ChooseIndex(vmaf_v061_index),
+    );
     assert!(!rig.metrics().get_can_measure());
     assert!(
         rig.metrics().get_status().contains("34 × 34"),

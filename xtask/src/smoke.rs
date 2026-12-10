@@ -335,7 +335,142 @@ fn vmaf_offline_available(
         ));
     }
     println!("ok: offline packaged VMAF v0.6.1 scored {mean:.4} with verified SHA-256");
-    verify_corrupt_vmaf_model(env, engine, base, clip_a)
+    verify_reference_vector_vmaf(env, engine, base)?;
+    verify_moved_and_corrupt_vmaf_models(env, engine, base, clip_a)
+}
+
+fn encode_reference_yuv(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    fixtures: &Path,
+    yuv: &str,
+    stem: &str,
+) -> Result<PathBuf, String> {
+    let raw =
+        fs::read(fixtures.join(yuv)).map_err(|e| format!("cannot read fixture {yuv}: {e}"))?;
+    let frame_bytes = 64 * 48 * 3 / 2;
+    if raw.len() != 4 * frame_bytes {
+        return Err(format!("unexpected byte length for {yuv}"));
+    }
+    let media = base.join("media ä");
+    let y4m = media.join(format!("{stem}.y4m"));
+    let mut buf = Vec::with_capacity(64 + raw.len() + 24);
+    buf.extend_from_slice(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n");
+    for chunk in raw.chunks_exact(frame_bytes) {
+        buf.extend_from_slice(b"FRAME\n");
+        buf.extend_from_slice(chunk);
+    }
+    fs::write(&y4m, buf).map_err(|e| format!("cannot write {}: {e}", y4m.display()))?;
+    let ivf = media.join(format!("{stem}.ivf"));
+    let (ok, out) = env.output(
+        engine,
+        &[
+            "encode".as_ref(),
+            y4m.as_os_str(),
+            ivf.as_os_str(),
+            "--preset".as_ref(),
+            "10".as_ref(),
+            "--option".as_ref(),
+            "rate_control".as_ref(),
+            r#"{"mode":"constant_qp","qp":0}"#.as_ref(),
+        ],
+        base,
+    )?;
+    if !ok {
+        return Err(format!("lossless encode of {yuv} failed:\n{out}"));
+    }
+    Ok(ivf)
+}
+
+fn verify_reference_vector_vmaf(env: &CleanEnv, engine: &Path, base: &Path) -> Result<(), String> {
+    let fixtures = root().join("tests/fixtures/c04-vmaf-reference");
+    let manifest_bytes = fs::read(fixtures.join("manifest.json"))
+        .map_err(|e| format!("cannot read c04-vmaf-reference manifest: {e}"))?;
+    let manifest: Value = serde_json::from_slice(&manifest_bytes)
+        .map_err(|e| format!("cannot parse c04-vmaf-reference manifest: {e}"))?;
+    let tol = manifest
+        .pointer("/tolerances/cross_isa_simd_8bit_abs_max")
+        .and_then(Value::as_f64)
+        .ok_or("missing cross_isa_simd_8bit_abs_max in c04-vmaf-reference manifest")?;
+    let ref_case = manifest["reference_cases"]
+        .as_array()
+        .and_then(|cases| {
+            cases
+                .iter()
+                .find(|case| case["id"] == "blurred-edge-8bit-vmaf_v0.6.1")
+        })
+        .ok_or("missing blurred-edge-8bit-vmaf_v0.6.1 in c04-vmaf-reference manifest")?;
+
+    let ref_ivf = encode_reference_yuv(env, engine, base, &fixtures, "ref-8bit.yuv", "c04-ref8")?;
+    let blur_ivf = encode_reference_yuv(
+        env,
+        engine,
+        base,
+        &fixtures,
+        "blurred-edge-8bit.yuv",
+        "c04-blur8",
+    )?;
+    let (ok, text) = env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            ref_ivf.as_os_str(),
+            blur_ivf.as_os_str(),
+            "--metric".as_ref(),
+            "vmaf".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if !ok {
+        return Err(format!(
+            "offline #290 reference VMAF measure failed:\n{text}"
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("offline #290 VMAF JSON parse failed: {e}\n{text}"))?;
+    let got_mean = parsed
+        .pointer("/result/measurement/vmaf/mean")
+        .and_then(Value::as_f64)
+        .ok_or("missing #290 pooled VMAF mean")?;
+    let want_mean = ref_case
+        .pointer("/scalar_reference/pooled/mean")
+        .and_then(Value::as_f64)
+        .ok_or("missing expected #290 mean")?;
+    if (got_mean - want_mean).abs() > tol {
+        return Err(format!(
+            "offline #290 VMAF mean {got_mean} diverged from reference {want_mean} (tol {tol})"
+        ));
+    }
+    let got_rows = parsed
+        .pointer("/result/rows")
+        .and_then(Value::as_array)
+        .ok_or("missing #290 per-frame rows")?;
+    let want_frames = ref_case
+        .pointer("/scalar_reference/per_frame")
+        .and_then(Value::as_array)
+        .ok_or("missing expected #290 per_frame")?;
+    if got_rows.len() != want_frames.len() {
+        return Err(format!(
+            "offline #290 frame count {} != {}",
+            got_rows.len(),
+            want_frames.len()
+        ));
+    }
+    for (row, exp) in got_rows.iter().zip(want_frames) {
+        let got = row["vmaf"].as_f64().ok_or("missing per-frame VMAF")?;
+        let want = exp.as_f64().ok_or("missing expected frame VMAF")?;
+        if (got - want).abs() > tol {
+            return Err(format!(
+                "offline #290 frame VMAF {got} diverged from {want} (tol {tol})"
+            ));
+        }
+    }
+    println!(
+        "ok: offline packaged #290 reference pair matched expected VMAF ({got_mean:.4} vs {want_mean:.4})"
+    );
+    Ok(())
 }
 
 fn verify_staged_vmaf_assets(layout: &Layout) -> Result<(), String> {
@@ -359,12 +494,40 @@ fn verify_staged_vmaf_assets(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-fn verify_corrupt_vmaf_model(
+fn verify_moved_and_corrupt_vmaf_models(
     env: &CleanEnv,
     engine: &Path,
     base: &Path,
     clip_a: &Path,
 ) -> Result<(), String> {
+    // 1. Moved/missing model directory must refuse VMAF while MSE/PSNR and SSIM still pass.
+    let moved_dir = base.join("moved-vmaf-models");
+    fs::create_dir_all(&moved_dir)
+        .map_err(|e| format!("cannot create {}: {e}", moved_dir.display()))?;
+    let mut moved_env = CleanEnv {
+        vars: env.vars.clone(),
+    };
+    moved_env.vars.push((
+        "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
+        moved_dir.display().to_string(),
+    ));
+    let (moved_ok, moved_out) = moved_env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--metric".as_ref(),
+            "vmaf".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if moved_ok {
+        return Err(format!("moved VMAF model was not refused:\n{moved_out}"));
+    }
+
+    // 2. Corrupt model file must refuse VMAF while MSE/PSNR and SSIM still pass.
     let corrupt_dir = base.join("corrupt-vmaf-models");
     fs::create_dir_all(&corrupt_dir)
         .map_err(|e| format!("cannot create {}: {e}", corrupt_dir.display()))?;
@@ -409,7 +572,7 @@ fn verify_corrupt_vmaf_model(
             "SSIM failed when VMAF models were corrupt:\n{ssim_out}"
         ));
     }
-    println!("ok: corrupt VMAF model refused while MSE/PSNR and SSIM remained usable");
+    println!("ok: moved and corrupt VMAF models refused while MSE/PSNR and SSIM remained usable");
     Ok(())
 }
 

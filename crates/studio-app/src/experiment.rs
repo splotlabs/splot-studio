@@ -166,7 +166,7 @@ impl Experiment {
     #[must_use]
     pub const fn metric_choice(&self) -> MetricChoice {
         if let Some(vmaf) = self.vmaf {
-            MetricChoice::Vmaf(vmaf.model)
+            MetricChoice::Vmaf(vmaf)
         } else if let Some(structural) = self.structural {
             MetricChoice::Structural(structural)
         } else {
@@ -517,9 +517,6 @@ impl Experiment {
         metrics.request.validate()?;
         if metrics.request.structural != self.structural || metrics.request.vmaf != self.vmaf {
             Err("Another metric policy measured it.".into())
-        } else if self.vmaf.is_some() && (metrics.vmaf.is_none() || metrics.vmaf_runtime.is_none())
-        {
-            Err("The VMAF measurement did not produce a verified score.".into())
         } else if trial.job.identity.as_ref() != Some(&self.codec) {
             Err("Another encoder revision encoded it.".into())
         } else if trial.job.fingerprint != self.source.fingerprint
@@ -538,6 +535,9 @@ impl Experiment {
                 "The measurement covers {} of {} pairs.",
                 metrics.measured, coverage.pairs
             ))
+        } else if self.vmaf.is_some() && (metrics.vmaf.is_none() || metrics.vmaf_runtime.is_none())
+        {
+            Err("The VMAF measurement did not produce a verified score.".into())
         } else if coverage.pairs == 0
             || frames != Some(coverage.pairs)
             || metrics.request.range != MetricRange::All

@@ -344,6 +344,109 @@ fn structural_trials_keep_their_policy_scores_and_refusals() {
         rows.iter().collect::<Vec<_>>()
     );
     check_reopened_trial(&mut session, &rx);
+    check_vmaf_experiment(&mut session, &window, &rx, &scratch);
+}
+
+fn check_vmaf_experiment(
+    session: &mut Session,
+    window: &AppWindow,
+    rx: &Receiver<(Route, Delivery)>,
+    scratch: &Scratch,
+) {
+    use studio_app::metrics::MetricChoice;
+    use studio_domain::compare::metrics::{VmafModel, VmafRequest};
+
+    let Some(cap) = session.metrics().vmaf_capability().cloned() else {
+        return;
+    };
+    if !cap.available || !cap.available_models.contains(&VmafModel::VmafV061) {
+        return;
+    }
+
+    // Wrap #290's pinned 64x48 8-bit reference stream as Y4M and run a 2-trial VMAF experiment.
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures/c04-vmaf-reference/ref-8bit.yuv");
+    let raw = fs::read(&fixture).unwrap_or_else(|e| unreachable!("{e}"));
+    let frame_bytes = 64 * 48 * 3 / 2;
+    assert_eq!(raw.len(), 4 * frame_bytes);
+    let ref_y4m = scratch.0.join("c04-ref8.y4m");
+    let mut y4m = Vec::with_capacity(64 + raw.len() + 24);
+    y4m.extend_from_slice(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n");
+    for chunk in raw.chunks_exact(frame_bytes) {
+        y4m.extend_from_slice(b"FRAME\n");
+        y4m.extend_from_slice(chunk);
+    }
+    fs::write(&ref_y4m, y4m).unwrap_or_else(|e| unreachable!("{e}"));
+
+    let _ = session.dispatch(Intent::FilesOpened(vec![ref_y4m]), Instant::now());
+    settle(session, rx, "the #290 VMAF source check", None, |s| {
+        s.state()
+            .items()
+            .iter()
+            .all(|i| i.state() != ItemState::Probing)
+    });
+    let at = i32::try_from(session.state().items().len() - 1).unwrap_or_default();
+    let _ = session.dispatch(Intent::RowSelected(at), Instant::now());
+    let _ = session.experiment_input(
+        ExperimentInput::ChooseMetric(MetricChoice::Vmaf(VmafRequest::new(VmafModel::VmafV061))),
+        Instant::now(),
+    );
+    let _ = session.experiment_input(
+        ExperimentInput::Typed("15, 50".into(), "10".into()),
+        Instant::now(),
+    );
+    measure_trials(session, rx);
+    studio_app::render_experiment(window, session);
+
+    let panel = window.global::<Experiment>();
+    assert_eq!(panel.get_quality_name(), "VMAF 0.6.1");
+    assert_eq!(panel.get_policy_name(), VmafModel::VmafV061.name());
+    assert!(panel.get_plot_caption().contains("VMAF 0.6.1 (luma Y)"));
+    assert!(
+        panel
+            .get_policy()
+            .iter()
+            .any(|line| line.contains(VmafModel::VmafV061.sha256()))
+    );
+    let experiment = session
+        .experiment()
+        .experiment()
+        .unwrap_or_else(|| unreachable!("VMAF experiment"));
+    assert_eq!(experiment.vmaf, Some(VmafRequest::new(VmafModel::VmafV061)));
+    let rows = experiment.rows(studio_app::experiment::Sort::Quality);
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0].rank.is_ok() && rows[1].rank.is_ok());
+    // CRF 15 (trial 0) must score higher VMAF than CRF 50 (trial 1).
+    let q0 = rows[0]
+        .rank
+        .as_ref()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .quality;
+    let q1 = rows[1]
+        .rank
+        .as_ref()
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .quality;
+    assert!(q0 >= q1, "expected higher VMAF ranked first: {q0} vs {q1}");
+    assert_eq!(rows[0].index, 0);
+    for trial in &experiment.trials {
+        let saved = trial.metrics.as_ref().unwrap_or_else(|| unreachable!());
+        let rt = saved
+            .vmaf_runtime
+            .as_ref()
+            .unwrap_or_else(|| unreachable!());
+        assert_eq!(rt.model, VmafModel::VmafV061);
+        assert_eq!(rt.model_sha256, VmafModel::VmafV061.sha256());
+    }
+    let inv_path = scratch.0.join("vmaf-experiment.json");
+    studio_app::investigation::save(&inv_path, session.investigation_snapshot(), None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let loaded = studio_app::investigation::load(&inv_path).unwrap_or_else(|e| unreachable!("{e}"));
+    let mut expected_experiment = experiment.clone();
+    for trial in &mut expected_experiment.trials {
+        trial.item = None;
+    }
+    assert_eq!(loaded.view.experiment.as_ref(), Some(&expected_experiment));
 }
 
 fn check_reopened_trial(session: &mut Session, rx: &Receiver<(Route, Delivery)>) {

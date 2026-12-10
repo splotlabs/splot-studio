@@ -290,6 +290,7 @@ fn malformed_and_incomplete_records_cannot_pass() -> TestResult {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn vmaf_baseline_enforces_identity_and_loss_threshold() -> TestResult {
     use crate::compare::SampleDomain;
     use crate::compare::metrics::{
@@ -393,6 +394,21 @@ fn vmaf_baseline_enforces_identity_and_loss_threshold() -> TestResult {
             CoveragePolicy::WholeStreams
         ),
         Err(BaselineError::Threshold)
+    );
+
+    // Inconsistent pooled VMAF values (min > max) are rejected in Measurement and Baseline.
+    let mut bad_measurement = expected.clone();
+    if let Some(ref mut vmaf) = bad_measurement.vmaf {
+        vmaf.min = VmafScore::try_from(99.0)?;
+        vmaf.max = VmafScore::try_from(1.0)?;
+    }
+    assert_eq!(bad_measurement.validate(), Err(BaselineError::Scores));
+    let mut bad_baseline_json = serde_json::to_value(&baseline)?;
+    bad_baseline_json["reference_vmaf"]["min"] = serde_json::json!(99.0);
+    bad_baseline_json["reference_vmaf"]["max"] = serde_json::json!(1.0);
+    assert_eq!(
+        serde_json::from_value::<Baseline>(bad_baseline_json)?.validate(),
+        Err(BaselineError::Identity)
     );
     Ok(())
 }
