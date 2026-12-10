@@ -56,7 +56,7 @@ enum Job {
 #[derive(Debug)]
 enum Done {
     Failed(String),
-    Saved(Result<(Record, Option<Experiment>, Saved), String>),
+    Saved(Result<Box<(Record, Option<Experiment>, Saved)>, String>),
     Opened(Result<OpenFile, String>),
     Relinked(usize, Result<(), RelinkError>),
     Reported(Result<Saved, String>),
@@ -72,7 +72,11 @@ fn work(job: Job) -> Done {
                 snapshot.view.experiment.clone(),
             );
             let saved = investigation::save(&path, *snapshot, staging.as_ref());
-            Done::Saved(saved.map(|saved| (record, experiment, saved)).map_err(text))
+            Done::Saved(
+                saved
+                    .map(|saved| Box::new((record, experiment, saved)))
+                    .map_err(text),
+            )
         }
         Job::Open(path, cancelled) => Done::Opened(
             investigation::read_open_with_cancel(&path, &|| cancelled.load(Ordering::Relaxed))
@@ -428,7 +432,8 @@ impl Controller {
                     session.investigation_said(error, true);
                 }
                 Done::Saved(Err(error)) => session.investigation_saved(Err(error)),
-                Done::Saved(Ok((record, experiment, saved))) => {
+                Done::Saved(Ok(boxed)) => {
+                    let (record, experiment, saved) = *boxed;
                     session.investigation_saved(Ok((record, experiment)));
                     // The same notice, with the caution about the journal when there is one.
                     session.investigation_said(saved.say("Studio saved the investigation."), false);

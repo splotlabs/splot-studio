@@ -560,6 +560,11 @@ impl Session {
                 capabilities,
             } => {
                 self.engine_version = Some(engine.version.clone());
+                let vmaf_cap = capabilities.vmaf.as_deref().cloned();
+                self.metrics.set_vmaf_capability(vmaf_cap.clone());
+                if let Some(measuring) = &mut self.lab.measuring {
+                    measuring.metrics.set_vmaf_capability(vmaf_cap);
+                }
                 Ok(capabilities.clone())
             }
             EngineStatus::NotFound(path) => Err(format!(
@@ -572,6 +577,8 @@ impl Session {
             EngineStatus::Failed(why) => Err(format!("The encoding engine did not start: {why}.")),
         };
         let mut outcome = self.dispatch(Intent::EngineAnswered(answer), now);
+        outcome.compare |= self.metrics.take_dirty();
+        outcome.experiment = true;
         outcome.ui.insert(0, UiEffect::Engine(status));
         outcome
     }

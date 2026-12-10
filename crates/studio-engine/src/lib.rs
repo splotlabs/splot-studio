@@ -70,6 +70,6 @@ pub fn capabilities() -> Capabilities {
         analysis_framings: vec![Framing::Ivf, Framing::AnnexB],
         analysis_evidence: None,
         options: None,
-        vmaf: None,
+        vmaf: Some(Box::new(inspect::vmaf_capability())),
     }
 }

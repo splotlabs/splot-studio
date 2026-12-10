@@ -42,8 +42,16 @@ impl Session {
             Input::Select(_) | Input::SelectAt(_) | Input::SelectLowest | Input::Step(_)
         );
         let effects = match input {
-            Input::ChooseStructural(metric) => {
-                self.metrics.choose_structural(metric);
+            Input::Choose(choice) => {
+                self.metrics.choose(choice);
+                Vec::new()
+            }
+            Input::ChooseIndex(index) => {
+                let choices =
+                    crate::metrics::MetricChoice::available(self.metrics.vmaf_capability());
+                if let Some(&choice) = choices.get(index) {
+                    self.metrics.choose(choice);
+                }
                 Vec::new()
             }
             Input::Measure => {

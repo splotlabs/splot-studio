@@ -178,6 +178,28 @@ jobs:
         shell: msys2 {0}
         run: native/ffmpeg/build.sh ${{ matrix.name }}
 
+      - name: Cache the VMAF build
+        id: vmaf-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: native/vmaf/out/${{ matrix.name }}
+          key: vmaf-${{ matrix.name }}-${{ matrix.runner }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh') }}
+
+      - name: Build static libvmaf from source (Linux, macOS)
+        if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
+        run: native/vmaf/build.sh ${{ matrix.name }}
+
+      - name: Build static libvmaf from source (Windows)
+        if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
+          if not defined VSINSTALL exit /b 1
+          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
+          if errorlevel 1 exit /b 1
+          set "PATH=%PATH%;C:\msys64\ucrt64\bin;C:\msys64\usr\bin"
+          C:\msys64\usr\bin\bash.exe -c "native/vmaf/build.sh ${{ matrix.name }}"
+
       - name: Package
         env:
           SPLOT_STUDIO_UPDATE_KEYS: ${{ inputs.update-keys }}

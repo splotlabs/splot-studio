@@ -6,7 +6,8 @@
 // page of the table. Rust owns every value, every string and the path of
 // the graph. This view computes no number.
 
-import { ActionButton, Caption, SectionTitle, Segmented } from "controls.slint";
+import { ComboBox } from "std-widgets.slint";
+import { ActionButton, Caption, SectionTitle } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -35,8 +36,11 @@ export struct MetricFrame {
 export global QualityMetrics {
     in property <string> status;
     in property <string> refusal;
-    in property <int> metric-choice;
+    in property <string> vmaf-status;
+    in property <[string]> metric-choices;
+    in-out property <int> metric-choice;
     in property <string> result-metric;
+    in property <bool> vmaf-result;
     in property <bool> can-select-lowest;
     in property <bool> problem;
     in property <bool> can-measure;
@@ -71,7 +75,7 @@ export global QualityMetrics {
     in property <bool> can-export;
     in property <string> notice;
 
-    callback choose-structural(int);
+    callback choose-metric(int);
     callback measure();
     callback stop();
     // The index of a pair in the measurement.
@@ -148,16 +152,21 @@ export component MetricsSection inherits VerticalLayout {
             accessible-role: none;
         }
 
-        Segmented {
-            width: 22rem;
-            options: ["MSE / PSNR", "SSIM", "MS-SSIM"];
-            label: "Metric for the next measurement";
-            selected: QualityMetrics.metric-choice;
+        ComboBox {
+            model: QualityMetrics.metric-choices;
+            current-index <=> QualityMetrics.metric-choice;
+            accessible-label: "Metric for the next measurement";
             enabled: !QualityMetrics.running;
-            chosen(index) => {
-                QualityMetrics.choose-structural(index);
+            selected => {
+                QualityMetrics.choose-metric(self.current-index);
             }
         }
+    }
+
+    if QualityMetrics.vmaf-status != "": Caption {
+        text: QualityMetrics.vmaf-status;
+        accessible-role: text;
+        accessible-label: self.text;
     }
 
     Text {
@@ -332,10 +341,10 @@ export component MetricsSection inherits VerticalLayout {
         frame: {
             a: "Side A",
             b: "Side B",
-            y: QualityMetrics.result-metric == "" ? "Y (dB)" : "Y",
+            y: QualityMetrics.vmaf-result ? "Y PSNR (dB)" : QualityMetrics.result-metric == "" ? "Y (dB)" : "Y",
             u: QualityMetrics.result-metric == "" ? "U (dB)" : "U",
             v: QualityMetrics.result-metric == "" ? "V (dB)" : "V",
-            all: QualityMetrics.result-metric == "" ? "All (dB)" : "All planes",
+            all: QualityMetrics.vmaf-result ? QualityMetrics.result-metric : QualityMetrics.result-metric == "" ? "All (dB)" : "All planes",
             mse: "MSE, all",
         };
     }

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(vmaf)* ship Compare/Experiment UI, CLI baselines, and offline packaging ([#292](https://github.com/splotlabs/splot-studio/pull/292)) ([#401](https://github.com/splotlabs/splot-studio/pull/401))
 - *(metrics)* run bounded VMAF jobs through the native metric pipeline ([#291](https://github.com/splotlabs/splot-studio/pull/291)) ([#400](https://github.com/splotlabs/splot-studio/pull/400))
 - *(ui)* consolidate Slint controls and add dev-only component gallery ([#372](https://github.com/splotlabs/splot-studio/pull/372)) ([#393](https://github.com/splotlabs/splot-studio/pull/393))
 - *(ui)* define DESIGN.md contract and reference exemplars ([#371](https://github.com/splotlabs/splot-studio/pull/371)) ([#392](https://github.com/splotlabs/splot-studio/pull/392))

@@ -73,7 +73,7 @@ export global Experiment {
 
     callback close();
     callback edited(string, string);
-    callback choose-structural(int);
+    callback choose-metric(int);
     callback queue();
     callback stop();
     callback continue-run();
@@ -247,7 +247,7 @@ export component ExperimentPanel inherits Rectangle {
                             current-index <=> Experiment.metric-choice;
                             accessible-label: "Quality measure for the next trials";
                             selected => {
-                                Experiment.choose-structural(self.current-index);
+                                Experiment.choose-metric(self.current-index);
                             }
                         }
                     }

@@ -382,6 +382,24 @@ impl VmafPooledScores {
             harmonic_mean: VmafScore::try_from(harmonic_mean).ok()?,
         })
     }
+
+    /// Checks mathematical ordering between the four temporal pools.
+    ///
+    /// Rejects corrupted or fabricated pools such as `min > max` or `mean`
+    /// outside `[min, max]` while allowing tiny floating-point rounding slack.
+    #[must_use]
+    pub fn is_consistent(self) -> bool {
+        const EPS: f64 = 1e-9;
+        let min = self.min.value();
+        let max = self.max.value();
+        let mean = self.mean.value();
+        let hm = self.harmonic_mean.value();
+        min <= max + EPS
+            && mean + EPS >= min
+            && mean <= max + EPS
+            && hm + EPS >= min
+            && hm <= mean + EPS
+    }
 }
 
 /// Whether an H.273 transfer characteristic code is accepted for SDR VMAF models.

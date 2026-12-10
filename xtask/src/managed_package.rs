@@ -749,6 +749,11 @@ fn verify_payload(
             compare_resource(input, payload, &format!("{directory}/{file}"))?;
         }
     }
+    if input.resources.join("vmaf").is_dir() {
+        for file in package::hashes(&input.resources.join("vmaf"))?.keys() {
+            compare_resource(input, payload, &format!("vmaf/{file}"))?;
+        }
+    }
     Ok(())
 }
 
