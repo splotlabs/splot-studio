@@ -177,9 +177,6 @@ pub fn stage_build(
     let app_version = release::executable_version(&app, "splot-studio")?;
     release::executable_version(&engine, "splot-studio-engine")?;
     check_cpu_list(target, &app_version)?;
-    if let Some(payload) = &vmaf {
-        payload.verify_linked(&engine)?;
-    }
 
     let (layout, written, signing) =
         stage_folder(target, stage, [&app, &engine], &ffmpeg, vmaf.as_ref())?;
@@ -244,10 +241,13 @@ fn stage_folder(
         mkdir(dir)?;
     }
     copy(app, &layout.bin.join(target.exe("splot-studio")))?;
-    copy(engine, &layout.bin.join(target.exe("splot-studio-engine")))?;
+    let staged_engine = layout.bin.join(target.exe("splot-studio-engine"));
+    copy(engine, &staged_engine)?;
     ffmpeg.stage(target, &layout)?;
     if let Some(vmaf) = vmaf {
         vmaf.stage(&layout)?;
+        // Verify the staged engine executable itself links libvmaf and resolves the staged models.
+        vmaf.verify_linked(&staged_engine, &layout.resources.join("vmaf/models"))?;
     }
     copy(
         &root.join("LICENSE.md"),
@@ -856,10 +856,10 @@ impl VmafPayload {
         }))
     }
 
-    fn verify_linked(&self, engine: &Path) -> Result<(), String> {
+    fn verify_linked(&self, engine: &Path, models_dir: &Path) -> Result<(), String> {
         let output = Command::new(engine)
             .arg("--version")
-            .env("SPLOT_STUDIO_VMAF_MODELS_DIR", &self.models)
+            .env("SPLOT_STUDIO_VMAF_MODELS_DIR", models_dir)
             .output()
             .map_err(|e| format!("cannot run {} --version: {e}", engine.display()))?;
         if !output.status.success() {

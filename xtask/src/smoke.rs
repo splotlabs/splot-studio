@@ -83,7 +83,13 @@ fn smoke(target: &Target, archive: &Path, base: &Path) -> Result<(), String> {
     encodes(&env, &engine, base)?;
     vmaf_offline(&env, &engine, Some(&layout), &build, base)?;
     let placeholder = build.pointer("/ffmpeg/placeholder") != Some(&Value::Bool(false));
-    binaries(target, &layout, &folder, placeholder)
+    binaries(target, &layout, &folder, placeholder)?;
+    // After binary/signature checks pass on the intact bundle, mutate the unpacked
+    // bundled models in-place (with no env override) to exercise default package lookup failure.
+    if build.pointer("/vmaf/available") == Some(&Value::Bool(true)) {
+        verify_bundled_vmaf_loss_in_place(&env, &engine, &layout, base)?;
+    }
+    Ok(())
 }
 
 /// Verifies a native installation with the same media and process checks as
@@ -390,6 +396,25 @@ fn encode_reference_yuv(
     Ok(ivf)
 }
 
+const REQUIRED_VMAF_REFERENCE_CASES: &[&str] = &[
+    "identity-8bit-vmaf_v0.6.1",
+    "identity-8bit-vmaf_v0.6.1neg",
+    "blurred-edge-8bit-vmaf_v0.6.1",
+    "blurred-edge-8bit-vmaf_v0.6.1neg",
+    "ringing-8bit-vmaf_v0.6.1",
+    "ringing-8bit-vmaf_v0.6.1neg",
+    "one-bad-frame-8bit-vmaf_v0.6.1",
+    "one-bad-frame-8bit-vmaf_v0.6.1neg",
+    "identity-10bit-vmaf_v0.6.1",
+    "identity-10bit-vmaf_v0.6.1neg",
+    "blurred-edge-10bit-vmaf_v0.6.1",
+    "blurred-edge-10bit-vmaf_v0.6.1neg",
+    "ringing-10bit-vmaf_v0.6.1",
+    "ringing-10bit-vmaf_v0.6.1neg",
+    "one-bad-frame-10bit-vmaf_v0.6.1",
+    "one-bad-frame-10bit-vmaf_v0.6.1neg",
+];
+
 fn verify_reference_vector_vmaf(env: &CleanEnv, engine: &Path, base: &Path) -> Result<(), String> {
     let fixtures = root().join("tests/fixtures/c04-vmaf-reference");
     let manifest_bytes = fs::read(fixtures.join("manifest.json"))
@@ -407,6 +432,16 @@ fn verify_reference_vector_vmaf(env: &CleanEnv, engine: &Path, base: &Path) -> R
     let cases = manifest["reference_cases"]
         .as_array()
         .ok_or("missing reference_cases in c04-vmaf-reference manifest")?;
+    for &required_id in REQUIRED_VMAF_REFERENCE_CASES {
+        if !cases
+            .iter()
+            .any(|case| case["id"].as_str() == Some(required_id))
+        {
+            return Err(format!(
+                "c04-vmaf-reference manifest is missing required case {required_id}"
+            ));
+        }
+    }
 
     let mut encoded: std::collections::BTreeMap<String, PathBuf> =
         std::collections::BTreeMap::new();
@@ -440,8 +475,13 @@ fn verify_reference_vector_vmaf(env: &CleanEnv, engine: &Path, base: &Path) -> R
             tol,
         )?;
     }
+    let mode = if env.network_isolated() {
+        "offline (network-denied)"
+    } else {
+        "clean-environment (network isolation not enforced by host)"
+    };
     println!(
-        "ok: offline packaged #290 reference suite passed all {} cases (8-bit and 10-bit)",
+        "ok: {mode} packaged #290 reference suite passed all {} cases (8-bit and 10-bit)",
         cases.len()
     );
     Ok(())
@@ -551,23 +591,16 @@ fn verify_staged_vmaf_assets(layout: &Layout) -> Result<(), String> {
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-fn verify_vmaf_override_refusal(
+fn verify_vmaf_refusal_output(
     env: &CleanEnv,
     engine: &Path,
     base: &Path,
     clip_a: &Path,
-    models_dir: &Path,
     expected_code: &str,
     expected_diagnostic: &str,
     label: &str,
 ) -> Result<(), String> {
-    let mut override_env = env.clone();
-    override_env.vars.push((
-        "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
-        models_dir.display().to_string(),
-    ));
-    let (vmaf_ok, vmaf_out) = override_env.output_offline(
+    let (vmaf_ok, vmaf_out) = env.output_offline(
         engine,
         &[
             "measure".as_ref(),
@@ -612,13 +645,79 @@ fn verify_vmaf_override_refusal(
             "--json".as_ref(),
         ];
         args.extend(extra_args.iter().map(std::ffi::OsStr::new));
-        let (ok, out) = override_env.output_offline(engine, &args, base)?;
+        let (ok, out) = env.output_offline(engine, &args, base)?;
         if !ok {
-            return Err(format!(
-                "{name} failed under {label} VMAF model override:\n{out}"
-            ));
+            return Err(format!("{name} failed under {label} VMAF test:\n{out}"));
         }
     }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn verify_vmaf_override_refusal(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    clip_a: &Path,
+    models_dir: &Path,
+    expected_code: &str,
+    expected_diagnostic: &str,
+    label: &str,
+) -> Result<(), String> {
+    let mut override_env = env.clone();
+    override_env.vars.push((
+        "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
+        models_dir.display().to_string(),
+    ));
+    verify_vmaf_refusal_output(
+        &override_env,
+        engine,
+        base,
+        clip_a,
+        expected_code,
+        expected_diagnostic,
+        label,
+    )
+}
+
+fn verify_bundled_vmaf_loss_in_place(
+    env: &CleanEnv,
+    engine: &Path,
+    layout: &Layout,
+    base: &Path,
+) -> Result<(), String> {
+    let clip_a = base.join("media ä").join("clip 8-bit ü out.ivf");
+    let bundled_model = layout.resources.join("vmaf/models/vmaf_v0.6.1.json");
+    let relocated = base.join("relocated-vmaf_v0.6.1.json");
+    fs::rename(&bundled_model, &relocated)
+        .map_err(|e| format!("cannot move bundled model {}: {e}", bundled_model.display()))?;
+    verify_vmaf_refusal_output(
+        env,
+        engine,
+        base,
+        &clip_a,
+        "missing",
+        "is missing.",
+        "bundled-moved",
+    )?;
+    fs::write(&bundled_model, b"{\"corrupt\":true}").map_err(|e| {
+        format!(
+            "cannot corrupt bundled model {}: {e}",
+            bundled_model.display()
+        )
+    })?;
+    verify_vmaf_refusal_output(
+        env,
+        engine,
+        base,
+        &clip_a,
+        "unsupported",
+        "failed SHA-256 verification",
+        "bundled-corrupt",
+    )?;
+    println!(
+        "ok: default bundled lookup path refused moved and corrupt VMAF models while MSE/PSNR and SSIM remained usable"
+    );
     Ok(())
 }
 
@@ -669,37 +768,18 @@ fn vmaf_offline_unavailable(
     base: &Path,
     clip_a: &Path,
 ) -> Result<(), String> {
-    let (vmaf_ok, vmaf_out) = env.output(
+    verify_vmaf_refusal_output(
+        env,
         engine,
-        &[
-            "measure".as_ref(),
-            clip_a.as_os_str(),
-            clip_a.as_os_str(),
-            "--metric".as_ref(),
-            "vmaf".as_ref(),
-            "--json".as_ref(),
-        ],
         base,
+        clip_a,
+        "unsupported",
+        "VMAF runtime is not linked",
+        "unavailable-lane",
     )?;
-    if vmaf_ok {
-        return Err(format!(
-            "VMAF unexpectedly succeeded in non-VMAF package:\n{vmaf_out}"
-        ));
-    }
-    let (psnr_ok, psnr_out) = env.output(
-        engine,
-        &[
-            "measure".as_ref(),
-            clip_a.as_os_str(),
-            clip_a.as_os_str(),
-            "--json".as_ref(),
-        ],
-        base,
-    )?;
-    if !psnr_ok {
-        return Err(format!("MSE/PSNR failed in non-VMAF package:\n{psnr_out}"));
-    }
-    println!("ok: non-VMAF package truthfully refuses VMAF while MSE/PSNR remains usable");
+    println!(
+        "ok: non-VMAF package truthfully refuses VMAF with typed diagnostic while MSE/PSNR and SSIM remain usable"
+    );
     Ok(())
 }
 
@@ -1041,6 +1121,11 @@ impl CleanEnv {
         Self { os, vars }
     }
 
+    /// Whether this host enforces kernel-level network denial during offline smoke checks.
+    fn network_isolated(&self) -> bool {
+        self.os == Os::Macos && Path::new("/usr/bin/sandbox-exec").is_file()
+    }
+
     /// Runs `program` with kernel networking denied on macOS (`sandbox-exec`),
     /// and under `CleanEnv` on all targets.
     fn output_offline(
@@ -1049,7 +1134,7 @@ impl CleanEnv {
         args: &[&std::ffi::OsStr],
         cwd: &Path,
     ) -> Result<(bool, String), String> {
-        let mut command = if self.os == Os::Macos && Path::new("/usr/bin/sandbox-exec").is_file() {
+        let mut command = if self.network_isolated() {
             let mut c = Command::new("/usr/bin/sandbox-exec");
             c.args(["-p", "(version 1)(allow default)(deny network*)"])
                 .arg(program)

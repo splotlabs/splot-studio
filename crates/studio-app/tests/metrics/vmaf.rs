@@ -27,13 +27,19 @@ fn open_pair(rig: &mut Rig, a: &Path, b: &Path) {
     assert!(matches!(rig.session.compare().status(), Status::Ready(_)));
 }
 
-fn encode_reference_ivf(yuv_path: &Path, out_dir: &Path, stem: &str) -> PathBuf {
+fn encode_reference_ivf(yuv_path: &Path, bit_depth: u8, out_dir: &Path, stem: &str) -> PathBuf {
     let raw = fs::read(yuv_path).unwrap_or_else(|e| unreachable!("read fixture: {e}"));
-    let frame_bytes = 64 * 48 * 3 / 2;
+    let sample_bytes = if bit_depth == 10 { 2 } else { 1 };
+    let frame_bytes = 64 * 48 * 3 / 2 * sample_bytes;
     assert_eq!(raw.len(), 4 * frame_bytes);
+    let colour = if bit_depth == 10 {
+        "C420p10"
+    } else {
+        "C420jpeg"
+    };
     let y4m = out_dir.join(format!("{stem}.y4m"));
     let mut buf = Vec::with_capacity(64 + raw.len() + 4 * 6);
-    buf.extend_from_slice(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n");
+    buf.extend_from_slice(format!("YUV4MPEG2 W64 H48 F24:1 Ip A1:1 {colour}\n").as_bytes());
     for chunk in raw.chunks_exact(frame_bytes) {
         buf.extend_from_slice(b"FRAME\n");
         buf.extend_from_slice(chunk);
@@ -108,9 +114,10 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
     let simd_tol = manifest["tolerances"]["cross_isa_simd_8bit_abs_max"]
         .as_f64()
         .unwrap_or_else(|| unreachable!());
-    let ref_ivf = encode_reference_ivf(&fixtures.join("ref-8bit.yuv"), &scratch.0, "c04-ref8");
+    let ref_ivf = encode_reference_ivf(&fixtures.join("ref-8bit.yuv"), 8, &scratch.0, "c04-ref8");
     let blur_ivf = encode_reference_ivf(
         &fixtures.join("blurred-edge-8bit.yuv"),
+        8,
         &scratch.0,
         "c04-blur8",
     );
@@ -402,6 +409,55 @@ pub(super) fn check(rig: &mut Rig, scratch: &Scratch) {
             assert!(cancelled_m.vmaf_runtime().is_some());
         }
         other => unreachable!("unexpected cancel outcome: {other:?}"),
+    }
+
+    // Verify 10-bit #290 reference pair with vmaf_v0.6.1neg in the compiled UI.
+    if let Some(neg_index) = MetricChoice::available(Some(&cap))
+        .iter()
+        .position(|choice| *choice == MetricChoice::Vmaf(VmafRequest::new(VmafModel::VmafV061Neg)))
+    {
+        let ref10 = encode_reference_ivf(
+            &fixtures.join("ref-10bit-le.yuv"),
+            10,
+            &scratch.0,
+            "c04-ref10",
+        );
+        let blur10 = encode_reference_ivf(
+            &fixtures.join("blurred-edge-10bit-le.yuv"),
+            10,
+            &scratch.0,
+            "c04-blur10",
+        );
+        open_pair(rig, &ref10, &blur10);
+        rig.send("choose VMAF v0.6.1 NEG", Input::ChooseIndex(neg_index));
+        rig.measured("10-bit VMAF NEG reference pair", &[Input::Measure]);
+        let m10 = rig
+            .session
+            .metrics()
+            .measurement()
+            .unwrap_or_else(|| unreachable!("10-bit VMAF measurement"));
+        assert_eq!(m10.end(), Some(&MetricEnd::Complete));
+        let p10 = m10.vmaf_scores().unwrap_or_else(|| unreachable!());
+        let rt10 = m10.vmaf_runtime().unwrap_or_else(|| unreachable!());
+        assert_eq!(rt10.model, VmafModel::VmafV061Neg);
+        assert_eq!(rt10.model_sha256, VmafModel::VmafV061Neg.sha256());
+        let tol10 = manifest["tolerances"]["cross_isa_simd_10bit_abs_max"]
+            .as_f64()
+            .unwrap_or_else(|| unreachable!());
+        let case10 = manifest["reference_cases"]
+            .as_array()
+            .unwrap_or_else(|| unreachable!())
+            .iter()
+            .find(|case| case["id"] == "blurred-edge-10bit-vmaf_v0.6.1neg")
+            .unwrap_or_else(|| unreachable!());
+        let want10 = case10["scalar_reference"]["pooled"]["mean"]
+            .as_f64()
+            .unwrap_or_else(|| unreachable!());
+        assert!(
+            (p10.mean.value() - want10).abs() <= tol10,
+            "10-bit UI VMAF NEG mean {} != {want10} (tol {tol10})",
+            p10.mean.value()
+        );
     }
 
     // Verify tiny (< 34x34) clips refuse VMAF with actionable size message.
