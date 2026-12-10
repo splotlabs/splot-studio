@@ -1,0 +1,44 @@
+{
+  "width": 64,
+  "height": 48,
+  "sample_format": {
+    "bit_depth": 10,
+    "chroma": "yuv420"
+  },
+  "storage_bits": 16,
+  "endianness": "little",
+  "planes": [
+    {
+      "name": "y",
+      "width": 64,
+      "height": 48,
+      "row_bytes": 128
+    },
+    {
+      "name": "u",
+      "width": 32,
+      "height": 24,
+      "row_bytes": 64
+    },
+    {
+      "name": "v",
+      "width": 32,
+      "height": 24,
+      "row_bytes": 64
+    }
+  ],
+  "frame_bytes": 9216,
+  "frames": 4,
+  "frame_rate": {
+    "num": 24,
+    "den": 1
+  },
+  "primaries": 9,
+  "transfer": 18,
+  "matrix": 9,
+  "full_range": false,
+  "chroma_position": [
+    1,
+    1
+  ]
+}

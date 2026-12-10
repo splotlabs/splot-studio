@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-09
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-10
 
 ### Added
 
@@ -35,6 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - *(app)* expect a refused write to a held stream on Windows ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#389](https://github.com/splotlabs/splot-studio/pull/389))
 - *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
 - Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
+- *(metrics)* qualify C04.1 VMAF runtime/model contract and reference vector ([#290](https://github.com/splotlabs/splot-studio/pull/290)) ([#399](https://github.com/splotlabs/splot-studio/pull/399))
 - Add native measure, compare and regression commands ([#358](https://github.com/splotlabs/splot-studio/pull/358))
 
 ## [0.2.0](https://github.com/splotlabs/splot-studio/compare/v0.1.0...v0.2.0) - 2026-12-03
