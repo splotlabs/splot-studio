@@ -187,21 +187,32 @@ impl Preview {
         }
     }
 
-    /// Closes the input and waits for a clean exit.
+    /// Closes the input, drains remaining output so a full pipe cannot block
+    /// the engine's writer, and waits for a clean exit.
     fn finish(mut self) -> TestResult {
         drop(self.stdin.take());
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                assert!(status.success(), "{status}");
-                return Ok(());
-            }
-            if Instant::now() > deadline {
-                let _ = self.child.kill();
-                return Err("the preview did not exit at the end of its input".into());
-            }
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        let stdout = &mut self.stdout;
+        let child = &mut self.child;
+        std::thread::scope(|scope| {
+            let drain = scope.spawn(|| {
+                let mut sink = std::io::sink();
+                let _ = std::io::copy(stdout, &mut sink);
+            });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let outcome = loop {
+                if let Some(status) = child.try_wait()? {
+                    assert!(status.success(), "{status}");
+                    break Ok(());
+                }
+                if Instant::now() > deadline {
+                    let _ = child.kill();
+                    break Err("the preview did not exit at the end of its input".into());
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _ = drain.join();
+            outcome
+        })
     }
 }
 

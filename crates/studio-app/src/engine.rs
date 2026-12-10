@@ -127,6 +127,8 @@ impl std::fmt::Debug for Picture {
 pub struct PairPictures {
     /// The generation of the request they answer.
     pub generation: u64,
+    /// For paired playback, the row index in the verified mapping.
+    pub row: Option<u64>,
     /// The picture of side A.
     pub a: Option<Picture>,
     /// The picture of side B.
@@ -171,6 +173,7 @@ impl PairPictures {
         };
         Some(Self {
             generation: header.generation,
+            row: header.row,
             a: side(header.a, first)?,
             b: side(header.b, second)?,
             difference: header.difference.map(|header| DifferencePicture {
@@ -918,6 +921,7 @@ mod tests {
         let slot = PairSlot::default();
         let row = || PairPictures {
             generation: 1,
+            row: None,
             a: None,
             b: None,
             difference: None,

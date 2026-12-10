@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(compare)* schedule paired playback with one clock and bounded backpressure ([#293](https://github.com/splotlabs/splot-studio/pull/293)) ([#402](https://github.com/splotlabs/splot-studio/pull/402))
 - *(vmaf)* ship Compare/Experiment UI, CLI baselines, and offline packaging ([#292](https://github.com/splotlabs/splot-studio/pull/292)) ([#401](https://github.com/splotlabs/splot-studio/pull/401))
 - *(metrics)* run bounded VMAF jobs through the native metric pipeline ([#291](https://github.com/splotlabs/splot-studio/pull/291)) ([#400](https://github.com/splotlabs/splot-studio/pull/400))
 - *(ui)* consolidate Slint controls and add dev-only component gallery ([#372](https://github.com/splotlabs/splot-studio/pull/372)) ([#393](https://github.com/splotlabs/splot-studio/pull/393))

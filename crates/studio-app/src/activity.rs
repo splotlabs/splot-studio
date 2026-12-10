@@ -293,6 +293,8 @@ impl Activity {
             | Event::PictureSample { .. }
             | Event::ComparePictures { .. }
             | Event::CompareSample { .. }
+            | Event::ComparePlaybackStatus { .. }
+            | Event::ComparePlaybackEnded { .. }
             | Event::PlaybackEnded { .. }
             | Event::AnalysisOpened { .. }
             | Event::AnalysisChanged { .. }
