@@ -14,7 +14,8 @@ use thiserror::Error;
 use super::metrics::{
     Coverage, METRICS_IMPLEMENTATION, METRICS_SCHEMA, MetricEnd, MetricRange, MetricRequest,
     MetricRow, PairRun, PictureFormat, STRUCTURAL_METRICS_SCHEMA, Scope, StructuralMetric,
-    StructuralScores, coverage_scope, pairs_from, validate_shape, validate_structural,
+    StructuralScores, VMAF_MAX_PAIRS, VMAF_METRICS_SCHEMA, VmafPooledScores, VmafRequest,
+    VmafRuntimeIdentity, coverage_scope, pairs_from, validate_extended_metrics, validate_shape,
 };
 use super::{
     AlignmentBasis, COMPARE_SCHEMA, DescribeInput, EvidenceIdentity, InputIdentity, SampleDomain,
@@ -133,7 +134,16 @@ pub struct MeasurementIdentity {
     /// The serialized policy of the structural metric at the native bit depth.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural_policy: Option<serde_json::Value>,
-    /// Both native sample domains for a structural measurement.
+    /// The exact VMAF model and execution parameters, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafRequest>,
+    /// The serialized VMAF policy at the native bit depth and execution parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf_policy: Option<serde_json::Value>,
+    /// The verified VMAF runtime and model digest, when a VMAF run completed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf_runtime: Option<VmafRuntimeIdentity>,
+    /// Both native sample domains for a structural or VMAF measurement.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_domains: Option<[SampleDomain; 2]>,
     /// The native picture format.
@@ -158,8 +168,12 @@ impl MeasurementIdentity {
             return Err(BaselineError::Identity);
         }
         validate_shape(&self.format, &self.runs, coverage.pairs).map_err(BaselineError::Request)?;
-        validate_structural(
+        if self.vmaf.is_some() && coverage.pairs > VMAF_MAX_PAIRS {
+            return Err(BaselineError::Coverage);
+        }
+        validate_extended_metrics(
             self.structural,
+            self.vmaf,
             self.native_domains,
             &self.format,
             self.comparison.grain,
@@ -168,6 +182,24 @@ impl MeasurementIdentity {
         .map_err(BaselineError::Request)?;
         if self.structural_policy != encoded_structural_policy(self.structural, &self.format)? {
             return Err(BaselineError::Identity);
+        }
+        if self.vmaf_policy
+            != encoded_vmaf_policy(self.vmaf, self.vmaf_runtime.as_ref(), &self.format)?
+        {
+            return Err(BaselineError::Identity);
+        }
+        if let Some(runtime) = &self.vmaf_runtime {
+            let Some(vmaf_req) = self.vmaf else {
+                return Err(BaselineError::Identity);
+            };
+            if runtime.model != vmaf_req.model
+                || runtime.model_sha256 != vmaf_req.model.sha256()
+                || runtime.cpumask != vmaf_req.cpumask
+                || runtime.threads == 0
+                || runtime.threads > vmaf_req.threads
+            {
+                return Err(BaselineError::Identity);
+            }
         }
         let rows = coverage
             .pairs
@@ -241,6 +273,9 @@ pub struct Measurement {
     /// Aggregate structural scores from the measured prefix, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub structural: Option<StructuralScores>,
+    /// Pooled VMAF scores from a completed VMAF run, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vmaf: Option<VmafPooledScores>,
 }
 
 impl Measurement {
@@ -253,13 +288,34 @@ impl Measurement {
         rows: &[MetricRow],
         end: MetricEnd,
     ) -> Result<Self, BaselineError> {
+        Self::from_rows_with_vmaf(request, rows, end, None)
+    }
+
+    /// Aggregates the terminal rows of a native metric job on two streams,
+    /// binding optional verified VMAF runtime identity.
+    ///
+    /// # Errors
+    /// The request, digest, measured rows or terminal state is inconsistent.
+    pub fn from_rows_with_vmaf(
+        request: &MetricRequest,
+        rows: &[MetricRow],
+        end: MetricEnd,
+        vmaf_runtime: Option<VmafRuntimeIdentity>,
+    ) -> Result<Self, BaselineError> {
         request.validate().map_err(BaselineError::Request)?;
         let measured = rows.len() as u64;
         if measured > request.coverage.pairs {
             return Err(BaselineError::Scores);
         }
-        let (scores, structural) =
-            row_scores(rows, &request.format, &request.runs, request.structural)?;
+        let (scores, structural, vmaf) = row_scores(
+            rows,
+            &request.format,
+            &request.runs,
+            request.structural,
+            request.vmaf,
+        )?;
+        let vmaf_policy =
+            encoded_vmaf_policy(request.vmaf, vmaf_runtime.as_ref(), &request.format)?;
         let measurement = Self {
             identity: MeasurementIdentity {
                 comparison: ComparisonIdentity::of(&request.identity)?,
@@ -267,6 +323,9 @@ impl Measurement {
                 metric_implementation: METRICS_IMPLEMENTATION.into(),
                 structural: request.structural,
                 structural_policy: encoded_structural_policy(request.structural, &request.format)?,
+                vmaf: request.vmaf,
+                vmaf_policy,
+                vmaf_runtime,
                 native_domains: request.native_domains,
                 format: request.format,
                 range: request.range,
@@ -278,6 +337,7 @@ impl Measurement {
             end: end.into(),
             scores,
             structural,
+            vmaf,
         };
         measurement.validate()?;
         Ok(measurement)
@@ -289,7 +349,9 @@ impl Measurement {
     /// The record has an unsupported identity or an inconsistent result.
     pub fn validate(&self) -> Result<(), BaselineError> {
         self.identity.validate(self.coverage)?;
-        let schema = if self.identity.structural.is_some() {
+        let schema = if self.identity.vmaf.is_some() {
+            VMAF_METRICS_SCHEMA
+        } else if self.identity.structural.is_some() {
             STRUCTURAL_METRICS_SCHEMA
         } else {
             METRICS_SCHEMA
@@ -319,6 +381,13 @@ impl Measurement {
             (None, None) => {}
             _ => return Err(BaselineError::Scores),
         }
+        match (self.identity.vmaf, self.vmaf) {
+            (Some(_), Some(_))
+                if complete && self.measured > 0 && self.identity.vmaf_runtime.is_some() => {}
+            (_, None) if self.measured == 0 && self.identity.vmaf_runtime.is_none() => {}
+            (None, None) => {}
+            _ => return Err(BaselineError::Scores),
+        }
         self.scores.validate(self.measured, &self.identity.format)
     }
 
@@ -331,13 +400,14 @@ impl Measurement {
         if rows.len() as u64 != self.measured {
             return Err(BaselineError::Coverage);
         }
-        let (scores, structural) = row_scores(
+        let (scores, structural, vmaf) = row_scores(
             rows,
             &self.identity.format,
             &self.identity.runs,
             self.identity.structural,
+            self.identity.vmaf,
         )?;
-        if !self.scores.same_error(&scores) || self.structural != structural {
+        if !self.scores.same_error(&scores) || self.structural != structural || self.vmaf != vmaf {
             return Err(BaselineError::Scores);
         }
         Ok(())
@@ -354,12 +424,33 @@ fn encoded_structural_policy(
         .map_err(|_| BaselineError::Identity)
 }
 
+fn encoded_vmaf_policy(
+    vmaf: Option<VmafRequest>,
+    runtime: Option<&VmafRuntimeIdentity>,
+    format: &PictureFormat,
+) -> Result<Option<serde_json::Value>, BaselineError> {
+    vmaf.map(|req| {
+        let threads = runtime.map_or(req.threads, |rt| rt.threads);
+        serde_json::to_value(req.model.policy(format, req.cpumask, threads))
+    })
+    .transpose()
+    .map_err(|_| BaselineError::Identity)
+}
+
 fn row_scores(
     rows: &[MetricRow],
     format: &PictureFormat,
     runs: &[PairRun],
     metric: Option<StructuralMetric>,
-) -> Result<(MeasurementScores, Option<StructuralScores>), BaselineError> {
+    vmaf: Option<VmafRequest>,
+) -> Result<
+    (
+        MeasurementScores,
+        Option<StructuralScores>,
+        Option<VmafPooledScores>,
+    ),
+    BaselineError,
+> {
     let maxima = format
         .plane_samples()
         .map(|samples| samples * u64::from(format.peak()).pow(2));
@@ -375,7 +466,14 @@ fn row_scores(
         _ if rows.iter().all(|row| row.structural.is_none()) => None,
         _ => return Err(BaselineError::Scores),
     };
-    Ok((MeasurementScores::of(rows, format), structural))
+    let vmaf_pooled = match vmaf {
+        Some(_) if !rows.is_empty() => {
+            Some(VmafPooledScores::of(rows).ok_or(BaselineError::Scores)?)
+        }
+        _ if rows.iter().all(|row| row.vmaf.is_none()) => None,
+        _ => return Err(BaselineError::Scores),
+    };
+    Ok((MeasurementScores::of(rows, format), structural, vmaf_pooled))
 }
 
 /// The coverage required for a baseline to pass.
@@ -409,6 +507,11 @@ pub enum Threshold {
         /// The maximum loss in dB. The boundary passes.
         decibels: f64,
     },
+    /// Permit this loss of pooled mean VMAF score.
+    MaxVmafLoss {
+        /// The maximum drop in VMAF points. The boundary passes.
+        points: f64,
+    },
 }
 
 impl Threshold {
@@ -418,6 +521,7 @@ impl Threshold {
                 squared_code_values,
             } => squared_code_values,
             Self::MaxPsnrLoss { decibels } => decibels,
+            Self::MaxVmafLoss { points } => points,
         };
         if !value.is_finite() || value < 0.0 {
             return Err(BaselineError::Threshold);
@@ -434,6 +538,7 @@ impl Threshold {
                 squared_code_values,
             } => ratio_at_most(increase, samples, squared_code_values),
             Self::MaxPsnrLoss { decibels } => psnr_loss_at_most(expected, observed, decibels),
+            Self::MaxVmafLoss { .. } => false,
         }
     }
 }
@@ -511,6 +616,8 @@ pub struct Baseline {
     reference_kind: ReferenceKind,
     #[serde(with = "values::sum")]
     reference_sse: u128,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reference_vmaf: Option<VmafPooledScores>,
     threshold: Threshold,
     coverage_policy: CoveragePolicy,
 }
@@ -571,6 +678,7 @@ impl Baseline {
             coverage: measurement.coverage,
             reference_kind,
             reference_sse,
+            reference_vmaf: measurement.vmaf,
             threshold,
             coverage_policy,
         };
@@ -594,6 +702,12 @@ impl Baseline {
     #[must_use]
     pub const fn structural_metric(&self) -> Option<StructuralMetric> {
         self.identity.structural
+    }
+
+    /// The VMAF model and execution parameters that the measurement must use.
+    #[must_use]
+    pub const fn vmaf_request(&self) -> Option<VmafRequest> {
+        self.identity.vmaf
     }
 
     /// The coverage that a result must have.
@@ -628,6 +742,12 @@ impl Baseline {
         if self.reference_sse > maximum {
             return Err(BaselineError::ExpectedSse);
         }
+        match (self.identity.vmaf, self.reference_vmaf, self.threshold) {
+            (Some(_), Some(_), _) if self.identity.vmaf_runtime.is_some() => {}
+            (None, None, Threshold::MaxVmafLoss { .. }) => return Err(BaselineError::Threshold),
+            (None, None, _) => {}
+            _ => return Err(BaselineError::Identity),
+        }
         Ok(())
     }
 
@@ -652,6 +772,17 @@ impl Baseline {
             || !self.coverage_policy.accepts(measurement.scope)
         {
             return Regression::Incomparable;
+        }
+        if let Threshold::MaxVmafLoss { points } = self.threshold {
+            let (Some(expected), Some(observed)) = (self.reference_vmaf, measurement.vmaf) else {
+                return Regression::InfrastructureError;
+            };
+            let loss = expected.mean.value() - observed.mean.value();
+            return if loss <= points {
+                Regression::Pass
+            } else {
+                Regression::MetricRegression
+            };
         }
         let scores = &measurement.scores.all;
         if self

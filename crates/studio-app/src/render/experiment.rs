@@ -6,17 +6,18 @@
 
 use std::fmt::Write as _;
 
-use slint::{ComponentHandle, Model, SharedString};
-use studio_domain::compare::metrics::{Psnr, StructuralMetric};
+use slint::{ComponentHandle, SharedString};
+use studio_domain::compare::metrics::{Psnr, VmafCapability};
 use studio_domain::job::JobTiming;
 
-use super::model;
+use super::{model, refill};
 use crate::experiment::{Experiment, Row, Sort, Trial, TrialOutcome, quality_value};
-use crate::metrics::STRUCTURAL_CHOICES;
+use crate::metrics::MetricChoice;
 use crate::present::{
     self,
     metrics::{
         policy_lines, psnr_text, structural_label, structural_policy_lines, structural_text,
+        vmaf_label, vmaf_policy_lines, vmaf_text,
     },
 };
 use crate::queue::ItemState;
@@ -112,20 +113,26 @@ fn coverage(trial: &Trial) -> String {
     }
 }
 
-fn quality_name(structural: Option<StructuralMetric>) -> &'static str {
-    structural.map_or("PSNR", structural_label)
+fn quality_name(choice: MetricChoice) -> &'static str {
+    match choice {
+        MetricChoice::SampleError => "PSNR",
+        MetricChoice::Structural(metric) => structural_label(metric),
+        MetricChoice::Vmaf(model) => vmaf_label(model),
+    }
 }
 
-fn quality_text(value: f64, structural: Option<StructuralMetric>) -> String {
-    if structural.is_some() {
-        structural_text(value)
-    } else {
-        let psnr = if value.is_infinite() {
-            Psnr::Infinite
-        } else {
-            Psnr::Decibels(value)
-        };
-        psnr_text(psnr)
+fn quality_text(value: f64, choice: MetricChoice) -> String {
+    match choice {
+        MetricChoice::Vmaf(_) => vmaf_text(value),
+        MetricChoice::Structural(_) => structural_text(value),
+        MetricChoice::SampleError => {
+            let psnr = if value.is_infinite() {
+                Psnr::Infinite
+            } else {
+                Psnr::Decibels(value)
+            };
+            psnr_text(psnr)
+        }
     }
 }
 
@@ -136,12 +143,15 @@ fn row_of(
     measuring: Option<usize>,
 ) -> TrialRow {
     let trial = &experiment.trials[row.index];
+    let choice = experiment.metric_choice();
     let quality = trial
         .metrics
         .as_ref()
-        .filter(|m| m.request.structural == experiment.structural)
+        .filter(|m| {
+            m.request.structural == experiment.structural && m.request.vmaf == experiment.vmaf
+        })
         .and_then(quality_value)
-        .map(|value| quality_text(value, experiment.structural));
+        .map(|value| quality_text(value, choice));
     let size = trial.bytes().map(present::bytes);
     let timing = match &trial.outcome {
         Some(TrialOutcome::Completed {
@@ -163,13 +173,18 @@ fn row_of(
         let _ = write!(label, " Size {size}.");
     }
     if let Some(quality) = &quality {
-        let metric = quality_name(experiment.structural);
-        let unit = if experiment.structural.is_none() {
+        let metric = quality_name(choice);
+        let scope = if choice.vmaf().is_some() {
+            " (luma Y)"
+        } else {
+            " of all planes"
+        };
+        let unit = if choice == MetricChoice::SampleError {
             " decibels"
         } else {
             ""
         };
-        let _ = write!(label, " {metric} of all planes {quality}{unit}.");
+        let _ = write!(label, " {metric}{scope} {quality}{unit}.");
     }
     let measured = coverage(trial);
     let _ = write!(label, " Measured {measured}.");
@@ -201,7 +216,7 @@ fn row_of(
 fn plot(
     rows: &[Row],
     selected: Option<usize>,
-    structural: Option<StructuralMetric>,
+    choice: MetricChoice,
 ) -> (String, String, Option<(f32, f32)>) {
     let points: Vec<(usize, u64, f64)> = rows
         .iter()
@@ -262,10 +277,19 @@ fn plot(
             marker = Some((x / PLOT.0, y / PLOT.1));
         }
     }
-    let metric = quality_name(structural);
-    let unit = if structural.is_none() { " dB" } else { "" };
+    let metric = quality_name(choice);
+    let scope = if choice.vmaf().is_some() {
+        " (luma Y)"
+    } else {
+        " of all planes"
+    };
+    let unit = if choice == MetricChoice::SampleError {
+        " dB"
+    } else {
+        ""
+    };
     let mut caption = format!(
-        "Size against {metric} of all planes for {} ranked trials. Each cross is one trial.",
+        "Size against {metric}{scope} for {} ranked trials. Each cross is one trial.",
         points.len(),
     );
     if low == high {
@@ -278,8 +302,8 @@ fn plot(
             present::bytes(high),
         );
     }
-    let bottom = quality_text(bottom, structural);
-    let top = quality_text(top, structural);
+    let bottom = quality_text(bottom, choice);
+    let top = quality_text(top, choice);
     if bottom == top {
         let _ = write!(caption, " Each {metric} score rounds to {bottom}{unit}.");
     } else {
@@ -383,9 +407,16 @@ fn plan_lines(session: &Session) -> (Vec<String>, bool, String, (String, bool)) 
                     let minimum = metric.minimum_plane_side();
                     lines.push(format!(
                         "{0} requires each plane to be at least {minimum} × {minimum}. Studio can encode these trials, but their {0} scores will be unavailable.",
-                        quality_name(Some(metric)),
+                        quality_name(MetricChoice::Structural(metric)),
                     ));
                 }
+            } else if let Some(vmaf) = plan.vmaf {
+                let sha = vmaf.model.sha256();
+                let prefix = sha.get(..12).unwrap_or(sha);
+                lines.push(format!(
+                    "Quality policy {} (luma Y, SHA-256 {prefix}).",
+                    vmaf.model.name()
+                ));
             }
             let names: Vec<String> = plan
                 .jobs
@@ -504,14 +535,21 @@ fn detail_text(
         _ => String::new(),
     };
     let metric = trial.metrics.as_ref().map_or_else(String::new, |metrics| {
-        let structural = metrics.request.structural;
-        let name = structural.map_or("PSNR (dB)", StructuralMetric::name);
-        let score = quality_value(metrics).map_or_else(
-            || "Unavailable".into(),
-            |value| quality_text(value, structural),
-        );
+        let choice = MetricChoice::from_request(&metrics.request);
+        let name = match choice {
+            MetricChoice::SampleError => "PSNR (dB)",
+            MetricChoice::Structural(metric) => metric.name(),
+            MetricChoice::Vmaf(model) => model.name(),
+        };
+        let scope = if choice.vmaf().is_some() {
+            "luma Y"
+        } else {
+            "all planes"
+        };
+        let value_text = quality_value(metrics)
+            .map_or_else(|| "Unavailable".into(), |value| quality_text(value, choice));
         format!(
-            " Measured quality of all planes ({name}) {score}. Coverage is {}.",
+            " Measured quality of {scope} ({name}) {value_text}. Coverage is {}.",
             coverage(trial)
         )
     });
@@ -540,13 +578,17 @@ fn experiment_policy(experiment: &Experiment, rows: &[Row]) -> Vec<SharedString>
             ),
         ),
     ];
-    let ranked_request = rows
+    let ranked_metrics = rows
         .iter()
         .find(|row| row.rank.is_ok())
-        .and_then(|row| experiment.trials[row.index].metrics.as_ref())
-        .map(|metrics| &metrics.request);
-    if let Some(request) = ranked_request {
-        policy.extend(policy_lines(request));
+        .and_then(|row| experiment.trials[row.index].metrics.as_ref());
+    if let Some(metrics) = ranked_metrics {
+        policy.extend(policy_lines(
+            &metrics.request,
+            metrics.vmaf_runtime.as_ref(),
+        ));
+    } else if let Some(vmaf) = experiment.vmaf {
+        policy.extend(vmaf_policy_lines(vmaf, None, &experiment.format));
     } else if let Some(metric) = experiment.structural {
         policy.extend(structural_policy_lines(metric, &experiment.format));
     } else {
@@ -574,20 +616,21 @@ fn clear(global: &Panel<'_>) {
     global.set_detail(SharedString::new());
 }
 
-fn render_metric_choices(global: &Panel<'_>, selected: Option<StructuralMetric>) {
-    if global.get_metric_choices().row_count() == 0 {
-        global.set_metric_choices(model(
-            STRUCTURAL_CHOICES
-                .iter()
-                .map(|choice| choice.map_or("MSE and PSNR", structural_label).into())
-                .collect(),
-        ));
+fn render_metric_choices(
+    global: &Panel<'_>,
+    selected: MetricChoice,
+    vmaf: Option<&VmafCapability>,
+) {
+    let choices = MetricChoice::available(vmaf);
+    let labels: Vec<SharedString> = choices.iter().map(|choice| choice.label().into()).collect();
+    if let Some(updated) = refill(&global.get_metric_choices(), labels) {
+        global.set_metric_choices(updated);
     }
-    let choice = STRUCTURAL_CHOICES
+    let choice = choices
         .iter()
         .position(|&choice| choice == selected)
         .and_then(|index| i32::try_from(index).ok())
-        .unwrap_or_default();
+        .unwrap_or(-1);
     if global.get_metric_choice() != choice {
         global.set_metric_choice(choice);
     }
@@ -599,7 +642,11 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let state = session.state();
     let global = window.global::<Panel>();
     global.set_shown(lab.shown());
-    render_metric_choices(&global, lab.next_structural);
+    render_metric_choices(
+        &global,
+        lab.next_metric,
+        session.metrics().vmaf_capability(),
+    );
     let (crfs, presets) = lab.typed();
     if global.get_crfs() != crfs {
         global.set_crfs(crfs.into());
@@ -640,12 +687,15 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let rows = experiment.rows(lab.sort());
     let measuring = lab.measuring();
     global.set_summary(summary(experiment, &rows, measuring, lab.source_changed()).into());
-    global.set_quality_name(quality_name(experiment.structural).into());
+    let choice = experiment.metric_choice();
+    global.set_quality_name(quality_name(choice).into());
     global.set_policy_name(
-        experiment
-            .structural
-            .map_or("MSE and PSNR", StructuralMetric::name)
-            .into(),
+        match choice {
+            MetricChoice::SampleError => "MSE and PSNR",
+            MetricChoice::Structural(metric) => metric.name(),
+            MetricChoice::Vmaf(model) => model.name(),
+        }
+        .into(),
     );
     global.set_policy(model(experiment_policy(experiment, &rows)));
     let selected = lab.selected();
@@ -672,7 +722,7 @@ pub fn render_experiment(window: &AppWindow, session: &Session) {
     let job = session.trial_job();
     global.set_can_clone(job.is_ok());
     global.set_clone_reason(job.err().unwrap_or_default().into());
-    let (commands, caption, marker) = plot(&rows, selected, experiment.structural);
+    let (commands, caption, marker) = plot(&rows, selected, choice);
     global.set_plot_width(PLOT.0);
     global.set_plot_height(PLOT.1);
     global.set_plot_commands(commands.into());
@@ -711,7 +761,7 @@ mod tests {
                 }),
             },
         ];
-        let (commands, caption, marker) = plot(&rows, Some(1), None);
+        let (commands, caption, marker) = plot(&rows, Some(1), MetricChoice::SampleError);
         // Two crosses of two strokes each.
         assert_eq!(commands.matches('M').count(), 4);
         assert!(caption.contains("2 ranked trials"), "{caption}");
@@ -723,7 +773,7 @@ mod tests {
         let (x, y) = marker.unwrap_or_default();
         assert!(x > 0.9 && y < 0.1, "{x} {y}");
         // One point is not a plot.
-        assert_eq!(plot(&rows[..1], None, None).0, "");
+        assert_eq!(plot(&rows[..1], None, MetricChoice::SampleError).0, "");
     }
 
     #[test]

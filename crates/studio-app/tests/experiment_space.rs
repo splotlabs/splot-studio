@@ -269,7 +269,7 @@ fn structural_trials_keep_their_policy_scores_and_refusals() {
     press(&window, Key::Tab);
     press(&window, Key::DownArrow);
     let got = inputs.take();
-    assert_eq!(got, [ExperimentInput::ChooseStructural(Some(ssim))]);
+    assert_eq!(got, [ExperimentInput::ChooseMetricIndex(1)]);
     let _ = session.experiment_input(got[0].clone(), Instant::now());
     measure_trials(&mut session, &rx);
     check_structure(&session, ssim);
@@ -277,7 +277,7 @@ fn structural_trials_keep_their_policy_scores_and_refusals() {
     // Select MS-SSIM while the previous experiment exists. Its policy stays fixed.
     press(&window, Key::DownArrow);
     let got = inputs.take();
-    assert_eq!(got, [ExperimentInput::ChooseStructural(Some(ms_ssim))]);
+    assert_eq!(got, [ExperimentInput::ChooseMetricIndex(2)]);
     let _ = session.experiment_input(got[0].clone(), Instant::now());
     check_structure(&session, ssim);
     measure_trials(&mut session, &rx);

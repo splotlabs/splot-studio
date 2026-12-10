@@ -11,7 +11,7 @@ use studio_domain::compare::baseline::{
     Baseline, BaselineError, ComparisonIdentity, Measurement, MeasurementEnd, PsnrValue,
 };
 use studio_domain::compare::metrics::{
-    Coverage, MetricRange, MetricRefusal, MetricRequest, MetricRow,
+    Coverage, MetricRange, MetricRefusal, MetricRequest, MetricRow, VmafRequest,
 };
 use studio_domain::compare::task::{ComparisonSummary, MetricDiagnostic, MetricResult};
 use studio_domain::compare::{
@@ -35,7 +35,12 @@ pub(super) fn run(options: &MetricCommand) -> ExitCode {
     let mut sources = vec![options.reference.as_path(), options.candidate.as_path()];
     sources.extend(baseline);
     let baseline = match baseline.map(read_baseline) {
-        Some(Ok(Some(value))) if value.structural_metric() == options.structural => Some(value),
+        Some(Ok(Some(value)))
+            if value.structural_metric() == options.structural
+                && value.vmaf_request().map(|req| req.model) == options.vmaf =>
+        {
+            Some(value)
+        }
         Some(Ok(Some(value))) => {
             return finish(
                 command,
@@ -44,6 +49,8 @@ pub(super) fn run(options: &MetricCommand) -> ExitCode {
                 Err(MetricDiagnostic::BaselineMetric {
                     expected: value.structural_metric(),
                     requested: options.structural,
+                    expected_vmaf: value.vmaf_request().map(|req| req.model),
+                    requested_vmaf: options.vmaf,
                 }),
                 &|| false,
             );
@@ -192,6 +199,28 @@ fn render(
                     }
                 }
             }
+            if let Some(vmaf) = measurement.vmaf
+                && let Some(req) = measurement.identity.vmaf
+            {
+                writeln!(
+                    out,
+                    "{} mean {} (harmonic_mean {}, min {}, max {}).",
+                    req.model.id(),
+                    vmaf.mean.value(),
+                    vmaf.harmonic_mean.value(),
+                    vmaf.min.value(),
+                    vmaf.max.value(),
+                )?;
+                if let Some(runtime) = &measurement.identity.vmaf_runtime {
+                    writeln!(
+                        out,
+                        "VMAF runtime libvmaf {} ({}) model SHA-256 {}.",
+                        runtime.build.library_version,
+                        runtime.build.source_tag,
+                        runtime.model_sha256,
+                    )?;
+                }
+            }
             let scores = &measurement.scores.all;
             writeln!(out, "Samples {}. SSE {}.", scores.samples, scores.sse)?;
             if let Some(mse) = scores.mse {
@@ -214,6 +243,18 @@ fn render(
         } => writeln!(
             out,
             "The selected metric needs at least {minimum} samples on each side of each plane."
+        )?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::VmafSize { minimum },
+        } => writeln!(
+            out,
+            "VMAF needs at least {minimum} samples on each side of the visible luma plane."
+        )?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::VmafUnsupportedTransfer { transfer },
+        } => writeln!(
+            out,
+            "VMAF SDR models do not support transfer characteristic {transfer}. Studio applies no tone mapping."
         )?,
         MetricResult::Failure { diagnostic } => writeln!(out, "{diagnostic:?}")?,
     }
@@ -253,20 +294,27 @@ fn inspect(worker: &mut Worker, options: &MetricCommand) -> Result<Evidence, Met
     if matches!(options.operation, MetricOperation::Compare) {
         return compare(&session);
     }
-    let request = MetricRequest::of_with_structural(&session, options.range, options.structural)
-        .map_err(|error| match error {
-            MetricRefusal::Unsupported => MetricDiagnostic::UnsupportedMeasurement,
-            MetricRefusal::StructuralSize { minimum } => {
-                MetricDiagnostic::StructuralSize { minimum }
-            }
-            MetricRefusal::TooManyPairs | MetricRefusal::VmafTooManyPairs => {
-                MetricDiagnostic::MeasurementLimit
-            }
-            MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
-                MetricDiagnostic::RangeIncomplete
-            }
-            _ => MetricDiagnostic::MeasurementRefused,
-        })?;
+    let request = MetricRequest::of_with_metrics(
+        &session,
+        options.range,
+        options.structural,
+        options.vmaf.map(VmafRequest::new),
+    )
+    .map_err(|error| match error {
+        MetricRefusal::Unsupported => MetricDiagnostic::UnsupportedMeasurement,
+        MetricRefusal::StructuralSize { minimum } => MetricDiagnostic::StructuralSize { minimum },
+        MetricRefusal::VmafSize { minimum } => MetricDiagnostic::VmafSize { minimum },
+        MetricRefusal::VmafUnsupportedTransfer { transfer } => {
+            MetricDiagnostic::VmafUnsupportedTransfer { transfer }
+        }
+        MetricRefusal::TooManyPairs | MetricRefusal::VmafTooManyPairs => {
+            MetricDiagnostic::MeasurementLimit
+        }
+        MetricRefusal::NoPairs if matches!(options.range, MetricRange::Rows { .. }) => {
+            MetricDiagnostic::RangeIncomplete
+        }
+        _ => MetricDiagnostic::MeasurementRefused,
+    })?;
     if let MetricRange::Rows { first, last } = options.range
         && request.coverage.rows != last - first + 1
     {
@@ -353,10 +401,20 @@ fn measure(worker: &mut Worker, request: &MetricRequest) -> Result<Evidence, Met
             {
                 rows.extend(page);
             }
-            Event::CompareMeasured { measured, end, .. } if measured <= rows.len() as u64 => {
+            Event::CompareMeasured {
+                measured,
+                end,
+                vmaf_runtime,
+                ..
+            } if measured <= rows.len() as u64 => {
                 rows.truncate(usize::try_from(measured).map_err(|_| MetricDiagnostic::Worker)?);
-                let measurement = Measurement::from_rows(request, &rows, end)
-                    .map_err(|_| MetricDiagnostic::Worker)?;
+                let measurement = Measurement::from_rows_with_vmaf(
+                    request,
+                    &rows,
+                    end,
+                    vmaf_runtime.map(|rt| *rt),
+                )
+                .map_err(|_| MetricDiagnostic::Worker)?;
                 return Ok(Evidence::Measurement(Box::new(measurement), rows));
             }
             _ => return Err(MetricDiagnostic::Worker),

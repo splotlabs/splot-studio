@@ -863,6 +863,12 @@ fn queue_trace<W: Write>(
     }
 }
 
+/// Reports VMAF runtime and verified local model availability.
+#[must_use]
+pub fn vmaf_capability() -> studio_domain::compare::metrics::VmafCapability {
+    metrics::vmaf::capability()
+}
+
 fn analysis_hello() -> Event {
     Event::Hello {
         engine: build_identity(),
@@ -872,7 +878,6 @@ fn analysis_hello() -> Event {
                 validation_schema: VALIDATION_SCHEMA,
                 codec_revision: env!("SPLOT_CODEC_REVISION").into(),
             }),
-            vmaf: Some(Box::new(metrics::vmaf::capability())),
             ..capabilities()
         },
     }

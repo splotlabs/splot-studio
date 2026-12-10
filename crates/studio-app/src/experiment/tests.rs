@@ -122,6 +122,7 @@ fn experiment(trials: &[(u8, u8)]) -> Experiment {
         },
         codec: codec(),
         structural: None,
+        vmaf: None,
         estimate: None,
         trials: trials
             .iter()
@@ -597,6 +598,98 @@ fn an_experiment_from_a_file_must_be_a_matrix_of_trials_of_its_source() {
     // An unknown field is refused.
     let extra = text.replacen("\"codec\"", "\"extra\":1,\"codec\"", 1);
     assert!(serde_json::from_str::<Experiment>(&extra).is_err());
+}
+
+#[test]
+fn vmaf_experiment_ranks_only_comparable_verified_trials() {
+    use studio_domain::compare::metrics::{
+        VMAF_METRICS_SCHEMA, VmafBuildIdentity, VmafModel, VmafPooledScores, VmafRequest,
+        VmafRuntimeIdentity, VmafScore,
+    };
+
+    let score = |v: f64| VmafScore::try_from(v).unwrap_or_else(|e| unreachable!("{e}"));
+    let pooled = |mean: f64| VmafPooledScores {
+        min: score(mean - 1.0),
+        max: score(mean + 1.0),
+        mean: score(mean),
+        harmonic_mean: score(mean - 0.1),
+    };
+    let runtime = |model: VmafModel, threads: u32| VmafRuntimeIdentity {
+        build: VmafBuildIdentity {
+            source_tag: "v3.2.1".into(),
+            source_archive_sha256: "a".repeat(64),
+            library_sha256: "b".repeat(64),
+            library_version: "3.2.0".into(),
+        },
+        model,
+        model_sha256: model.sha256().into(),
+        cpumask: 0,
+        threads,
+    };
+
+    let mut exp = completed(&[(900, 10), (300, 400)]);
+    let req = VmafRequest::new(VmafModel::VmafV061);
+    exp.vmaf = Some(req);
+    let domain = SampleDomain {
+        width: 64,
+        height: 64,
+        bit_depth: 10,
+        chroma: ChromaLayout::Yuv420,
+        full_range: Some(false),
+        primaries: Some(1),
+        transfer: Some(1),
+        matrix: Some(1),
+        chroma_position: None,
+        film_grain: false,
+    };
+    for (trial, mean) in exp.trials.iter_mut().zip([88.5, 94.25]) {
+        let m = trial.metrics.as_mut().unwrap_or_else(|| unreachable!());
+        m.request.schema = VMAF_METRICS_SCHEMA;
+        m.request.vmaf = Some(req);
+        m.request.native_domains = Some([domain, domain]);
+        m.vmaf = Some(pooled(mean));
+        m.vmaf_runtime = Some(runtime(VmafModel::VmafV061, 1));
+    }
+    assert_eq!(exp.validate(), Ok(()));
+
+    // Higher VMAF mean ranks first under Sort::Quality.
+    let rows = exp.rows(Sort::Quality);
+    assert_eq!(rows[0].index, 1);
+    assert_eq!(rows[1].index, 0);
+    assert!(rows[0].rank.is_ok() && rows[1].rank.is_ok());
+
+    // Different verified runtime library hash makes trial 1 incomparable with trial 0.
+    let mut mixed_runtime = exp.clone();
+    mixed_runtime.trials[1]
+        .metrics
+        .as_mut()
+        .unwrap_or_else(|| unreachable!())
+        .vmaf_runtime
+        .as_mut()
+        .unwrap_or_else(|| unreachable!())
+        .build
+        .library_sha256 = "c".repeat(64);
+    let rows = mixed_runtime.rows(Sort::Quality);
+    assert!(rows[0].rank.is_ok());
+    assert!(rows[1].rank.is_err());
+
+    // Different model policy is refused for ranking.
+    let mut mixed_model = exp.clone();
+    let neg_req = VmafRequest::new(VmafModel::VmafV061Neg);
+    let m1 = mixed_model.trials[1]
+        .metrics
+        .as_mut()
+        .unwrap_or_else(|| unreachable!());
+    m1.request.vmaf = Some(neg_req);
+    m1.vmaf_runtime = Some(runtime(VmafModel::VmafV061Neg, 1));
+    let rows = mixed_model.rows(Sort::Quality);
+    assert!(rows[0].rank.is_ok());
+    assert!(rows[1].rank.is_err());
+
+    // Setting both structural and VMAF is rejected by validation.
+    let mut both = exp;
+    both.structural = Some(StructuralMetric::SsimWang2004Gaussian11V1);
+    assert!(both.validate().is_err());
 }
 
 #[test]

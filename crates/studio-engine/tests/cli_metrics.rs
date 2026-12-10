@@ -259,6 +259,7 @@ fn structural_variants_match_native_flat_field_oracle_at_both_depths() -> TestRe
 }
 
 #[test]
+#[allow(clippy::too_many_lines)]
 fn structural_baseline_requires_the_same_metric() -> TestResult {
     let dir = tempfile::tempdir()?;
     let path = dir.path();
@@ -306,6 +307,8 @@ fn structural_baseline_requires_the_same_metric() -> TestResult {
                 diagnostic: MetricDiagnostic::BaselineMetric {
                     expected: Some(StructuralMetric::SsimWang2004Gaussian11V1),
                     requested: actual,
+                    expected_vmaf: None,
+                    requested_vmaf: None,
                 }
             } if actual == requested
         ));
@@ -674,6 +677,234 @@ fn explicit_partial_policy_and_invalid_baselines_are_distinct() -> TestResult {
         130,
     )?;
     report(&out, TaskStatus::Cancelled)?;
+    Ok(())
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn vmaf_cli_measures_reference_pair_enforces_baselines_and_handles_corrupt_models() -> TestResult {
+    use studio_domain::compare::metrics::VmafModel;
+
+    let version_out = Command::new(ENGINE).arg("--version").output()?;
+    assert!(version_out.status.success());
+    let version_text = String::from_utf8_lossy(&version_out.stdout);
+    let vmaf_available = version_text.contains("vmaf: libvmaf ");
+
+    let dir = tempfile::tempdir()?;
+    let path = dir.path();
+
+    // Reject --max-vmaf-loss without a VMAF --metric.
+    run(
+        path,
+        &[
+            "measure",
+            REFERENCE,
+            CHANGED,
+            "--write-baseline",
+            "bad.json",
+            "--max-vmaf-loss",
+            "0.5",
+        ],
+        2,
+    )?;
+
+    if !vmaf_available {
+        assert!(
+            version_text.contains("vmaf: unavailable ("),
+            "unexpected --version output: {version_text}"
+        );
+        return Ok(());
+    }
+
+    assert!(
+        version_text.contains(
+            "4 verified models: vmaf_v0.6.1, vmaf_v0.6.1neg, vmaf_4k_v0.6.1, vmaf_4k_v0.6.1neg"
+        ),
+        "missing verified models in --version: {version_text}"
+    );
+
+    // Encode #290's pinned 8-bit 64x48 reference pair lossless into IVF files.
+    let fixtures =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/c04-vmaf-reference");
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(fixtures.join("manifest.json"))?)?;
+    let simd_tol = manifest["tolerances"]["cross_isa_simd_8bit_abs_max"]
+        .as_f64()
+        .ok_or("tolerance")?;
+    let encode_raw = |yuv: &str, name: &str| -> TestResult<std::path::PathBuf> {
+        let raw = fs::read(fixtures.join(yuv))?;
+        let y4m = path.join(format!("{name}.y4m"));
+        let frame_bytes = 64 * 48 * 3 / 2;
+        assert_eq!(raw.len(), 4 * frame_bytes);
+        let mut buf = Vec::with_capacity(64 + raw.len() + 4 * 6);
+        buf.extend_from_slice(b"YUV4MPEG2 W64 H48 F24:1 Ip A1:1 C420jpeg\n");
+        for chunk in raw.chunks_exact(frame_bytes) {
+            buf.extend_from_slice(b"FRAME\n");
+            buf.extend_from_slice(chunk);
+        }
+        fs::write(&y4m, buf)?;
+        let ivf = path.join(format!("{name}.ivf"));
+        let status = Command::new(ENGINE)
+            .args([
+                "encode",
+                y4m.to_str().ok_or("utf8")?,
+                ivf.to_str().ok_or("utf8")?,
+                "--preset",
+                "10",
+                "--option",
+                "rate_control",
+                r#"{"mode":"constant_qp","qp":0}"#,
+            ])
+            .status()?;
+        assert!(status.success(), "lossless encode of {yuv} failed");
+        Ok(ivf)
+    };
+    let ref_ivf = encode_raw("ref-8bit.yuv", "ref8")?;
+    let blur_ivf = encode_raw("blurred-edge-8bit.yuv", "blur8")?;
+
+    // Measure with pinned vmaf_v0.6.1 and verify exact agreement with #290 reference scores.
+    let out = run(
+        path,
+        &[
+            "measure",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--metric",
+            "vmaf",
+            "--json",
+        ],
+        0,
+    )?;
+    let MetricResult::Measurement { measurement, rows } = report(&out, TaskStatus::Complete)?
+    else {
+        return Err("Expected VMAF measurement report".into());
+    };
+    let rt = measurement
+        .identity
+        .vmaf_runtime
+        .as_ref()
+        .ok_or("missing vmaf_runtime")?;
+    assert_eq!(rt.model, VmafModel::VmafV061);
+    assert_eq!(rt.model_sha256, VmafModel::VmafV061.sha256());
+    let pooled = measurement.vmaf.ok_or("missing pooled VMAF")?;
+    let ref_entry = manifest["reference_cases"]
+        .as_array()
+        .ok_or("reference_cases")?
+        .iter()
+        .find(|case| case["id"] == "blurred-edge-8bit-vmaf_v0.6.1")
+        .ok_or("blurred-edge-8bit-vmaf_v0.6.1 case")?;
+    let ref_mean = ref_entry["scalar_reference"]["pooled"]["mean"]
+        .as_f64()
+        .ok_or("expected mean")?;
+    assert!(
+        (pooled.mean.value() - ref_mean).abs() <= simd_tol,
+        "CLI VMAF mean {} diverged from #290 reference {ref_mean} (tol {simd_tol})",
+        pooled.mean.value()
+    );
+    let ref_frames = ref_entry["scalar_reference"]["per_frame"]
+        .as_array()
+        .ok_or("expected frames")?;
+    assert_eq!(rows.len(), ref_frames.len());
+    for (row, exp) in rows.iter().zip(ref_frames) {
+        let got = row.vmaf.ok_or("missing frame VMAF")?.value();
+        let want = exp.as_f64().ok_or("frame score")?;
+        assert!(
+            (got - want).abs() <= simd_tol,
+            "frame VMAF {got} != {want} (tol {simd_tol})"
+        );
+    }
+
+    // Write a VMAF NEG baseline and test pass + mismatched metric refusal.
+    run(
+        path,
+        &[
+            "measure",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--metric",
+            "vmaf-neg",
+            "--write-baseline",
+            "vmaf-neg.json",
+            "--max-vmaf-loss",
+            "0.0",
+            "--json",
+        ],
+        0,
+    )?;
+    let pass = run(
+        path,
+        &[
+            "regress",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--baseline",
+            "vmaf-neg.json",
+            "--metric",
+            "vmaf-neg",
+            "--json",
+        ],
+        0,
+    )?;
+    assert!(matches!(
+        report(&pass, TaskStatus::Complete)?,
+        MetricResult::Regression {
+            regression: Regression::Pass,
+            ..
+        }
+    ));
+    let wrong_model = run(
+        path,
+        &[
+            "regress",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--baseline",
+            "vmaf-neg.json",
+            "--metric",
+            "vmaf",
+            "--json",
+        ],
+        5,
+    )?;
+    assert!(matches!(
+        report(&wrong_model, TaskStatus::Incomparable)?,
+        MetricResult::Failure {
+            diagnostic: MetricDiagnostic::BaselineMetric {
+                expected_vmaf: Some(VmafModel::VmafV061Neg),
+                requested_vmaf: Some(VmafModel::VmafV061),
+                ..
+            }
+        }
+    ));
+
+    // Corrupt model directory refuses VMAF cleanly while MSE/PSNR & SSIM still pass.
+    let corrupt_dir = path.join("corrupt-models");
+    fs::create_dir(&corrupt_dir)?;
+    fs::write(corrupt_dir.join("vmaf_v0.6.1.json"), b"{}")?;
+    let corrupt_out = command(path)
+        .env("SPLOT_STUDIO_VMAF_MODELS_DIR", &corrupt_dir)
+        .args([
+            "measure",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--metric",
+            "vmaf",
+            "--json",
+        ])
+        .output()?;
+    assert_ne!(corrupt_out.status.code(), Some(0));
+    let ssim_out = command(path)
+        .env("SPLOT_STUDIO_VMAF_MODELS_DIR", &corrupt_dir)
+        .args([
+            "measure",
+            ref_ivf.to_str().ok_or("utf8")?,
+            blur_ivf.to_str().ok_or("utf8")?,
+            "--metric",
+            "ssim",
+            "--json",
+        ])
+        .output()?;
+    assert_eq!(ssim_out.status.code(), Some(0));
     Ok(())
 }
 

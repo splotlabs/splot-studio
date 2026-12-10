@@ -48,7 +48,7 @@ use studio_app::{
     WorkspaceView,
 };
 use studio_app::{journal, present};
-use studio_domain::compare::metrics::{MetricRange, MetricRequest, StructuralMetric};
+use studio_domain::compare::metrics::{MetricRange, MetricRequest};
 use studio_domain::compare::{
     AlignmentBasis, ComparisonSession, Compatibility, ConfigComparison, DomainMismatch,
     DomainProperty, RawReferenceLayout, ReferenceEndianness, ReferencePlane, Side,
@@ -828,13 +828,8 @@ fn encodes_pair_with_their_source_and_with_each_other_in_the_running_window() {
     assert_eq!(rig.back(Key::Return), []);
     assert_eq!(*metric_inputs.borrow(), [MetricInput::Measure]);
     metric_inputs.borrow_mut().clear();
-    assert_eq!(rig.back(Key::RightArrow), []);
-    assert_eq!(
-        *metric_inputs.borrow(),
-        [MetricInput::ChooseStructural(Some(
-            StructuralMetric::SsimWang2004Gaussian11V1
-        ))]
-    );
+    assert_eq!(rig.back(Key::DownArrow), []);
+    assert_eq!(*metric_inputs.borrow(), [MetricInput::ChooseIndex(1)]);
     assert_eq!(rig.back(Key::DownArrow), [Input::Basis(1)]);
     assert_eq!(rig.back(" "), [Input::Grain(false)]);
     // Further back: the actions of side B and its Choose File. Side A is the

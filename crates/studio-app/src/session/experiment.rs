@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use studio_domain::compare::metrics::{PictureFormat, StructuralMetric};
+use studio_domain::compare::metrics::{PictureFormat, StructuralMetric, VmafRequest};
 use studio_domain::compare::{ComparisonSetup, Reference, StreamInput};
 use studio_domain::file_key::file_key;
 use studio_domain::job::{JobPurpose, JobSpec, SourceFacts, WirePath};
@@ -32,7 +32,7 @@ use crate::experiment::{
     parse_values,
 };
 use crate::free_space;
-use crate::metrics::{self, Phase};
+use crate::metrics::{self, MetricChoice, Phase};
 use crate::queue::{ItemId, ItemState};
 use crate::recovery::{Disk, FileState, RealDisk};
 use crate::state::{RelatedAction, Trials};
@@ -47,7 +47,9 @@ pub enum Input {
     /// The matrix as typed: the rate factors, then the speed presets.
     Typed(String, String),
     /// Select a quality policy for the next experiment.
-    ChooseStructural(Option<StructuralMetric>),
+    ChooseMetric(MetricChoice),
+    /// Select a quality policy by index in the available choices list.
+    ChooseMetricIndex(usize),
     /// Queue the previewed trials and run them.
     Queue,
     /// Stop the running trial and the trials that wait.
@@ -79,6 +81,8 @@ pub struct Plan {
     pub codec: OptionsIdentity,
     /// The structural policy that each trial will use, when selected.
     pub structural: Option<StructuralMetric>,
+    /// The VMAF policy that each trial will use, when selected.
+    pub vmaf: Option<VmafRequest>,
     /// The jobs: each speed preset from the fastest, with each rate factor.
     pub jobs: Vec<JobSpec>,
     /// The upper storage estimate of all outputs.
@@ -170,12 +174,26 @@ impl Session {
             }
         }
         let format = format_of(facts);
+        if let Some(model) = self.lab.next_metric.vmaf() {
+            if let Some(reason) = self.metrics.vmaf_unavailable_reason(model) {
+                return Err(reason);
+            }
+            if !model.supports(&format) {
+                return Err(format!(
+                    "{} requires visible luma of at least {} × {} samples.",
+                    model.name(),
+                    studio_domain::compare::metrics::VMAF_MINIMUM_LUMA_SIDE,
+                    studio_domain::compare::metrics::VMAF_MINIMUM_LUMA_SIDE,
+                ));
+            }
+        }
         Ok(Plan {
             estimate: estimate(&format, facts.frame_count, &jobs),
             source,
             format,
             codec,
-            structural: self.lab.next_structural,
+            structural: self.lab.next_metric.structural(),
+            vmaf: self.lab.next_metric.vmaf().map(VmafRequest::new),
             jobs,
             omits: facts.omissions.any(),
         })
@@ -199,7 +217,20 @@ impl Session {
                 self.lab.typed = (crfs, presets);
                 self.lab.notice = None;
             }
-            Input::ChooseStructural(structural) => self.lab.next_structural = structural,
+            Input::ChooseMetric(choice) => {
+                if choice
+                    .vmaf()
+                    .is_none_or(|model| self.metrics.vmaf_unavailable_reason(model).is_none())
+                {
+                    self.lab.next_metric = choice;
+                }
+            }
+            Input::ChooseMetricIndex(index) => {
+                let choices = MetricChoice::available(self.metrics.vmaf_capability());
+                if let Some(&choice) = choices.get(index) {
+                    self.lab.next_metric = choice;
+                }
+            }
             Input::Queue => outcome = self.queue_experiment(now),
             Input::Stop => outcome = self.stop_experiment(now),
             Input::Continue => {
@@ -278,6 +309,7 @@ impl Session {
             format: plan.format,
             codec: plan.codec,
             structural: plan.structural,
+            vmaf: plan.vmaf,
             estimate: plan.estimate,
             trials,
         });
@@ -399,8 +431,9 @@ impl Session {
         self.lab.shown = false;
         let Some(saved) = saved else {
             let mut outcome = self.pair_result(result, now);
-            self.metrics
-                .choose_structural(self.lab.experiment.as_ref().and_then(|e| e.structural));
+            if let Some(choice) = self.lab.experiment.as_ref().map(Experiment::metric_choice) {
+                self.metrics.set_policy(choice);
+            }
             outcome.compare |= self.metrics.take_dirty();
             return outcome;
         };
@@ -494,14 +527,17 @@ impl Session {
         if idle && self.lab.measuring.is_none() {
             let next = self.lab.experiment.as_ref().and_then(|e| {
                 let trial = e.next_to_measure()?;
-                Some((trial, e.trials[trial].result()?.clone(), e.structural))
+                Some((trial, e.trials[trial].result()?.clone(), e.metric_choice()))
             });
-            if let Some((trial, result, structural)) = next {
+            if let Some((trial, result, choice)) = next {
                 let mut measuring = Measuring {
                     trial,
                     ..Measuring::default()
                 };
-                measuring.metrics.choose_structural(structural);
+                measuring
+                    .metrics
+                    .set_vmaf_capability(self.metrics.vmaf_capability().cloned());
+                measuring.metrics.set_policy(choice);
                 let effects = measuring.compare.pair_encode(result);
                 self.lab.measuring = Some(measuring);
                 self.run_trial_read(effects, now);
@@ -740,7 +776,7 @@ impl Session {
         // trial of a file has no queue item. They end as not run before the
         // copy that the file holds is kept, so the next Open does not ask.
         experiment.follow(&[], Instant::now());
-        self.lab.next_structural = experiment.structural;
+        self.lab.next_metric = experiment.metric_choice();
         self.lab.filed = Some(experiment.clone());
         self.lab.experiment = Some(experiment);
         self.lab.selected = None;

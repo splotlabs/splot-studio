@@ -101,9 +101,10 @@ use crate::workspace::Workspace;
 const PRE_REFERENCE_VERSION: u32 = 22;
 const EXTERNAL_REFERENCE_VERSION: u32 = 23;
 const MISMATCH_BOOKMARK_VERSION: u32 = 24;
+const VMAF_METRICS_VERSION: u32 = 25;
 
 /// The newest journal format this build reads.
-pub const VERSION: u32 = MISMATCH_BOOKMARK_VERSION;
+pub const VERSION: u32 = VMAF_METRICS_VERSION;
 
 /// The oldest journal format this build reads and migrates.
 pub const OLDEST_VERSION: u32 = 1;
@@ -151,8 +152,14 @@ impl Journal {
         self.view.has_external_reference() || self.earlier_metrics.iter().any(external_metrics)
     }
 
+    fn has_vmaf_metrics(&self) -> bool {
+        self.view.has_vmaf_metrics() || self.earlier_metrics.iter().any(vmaf_metrics)
+    }
+
     fn write_version(&self) -> u32 {
-        if self.view.investigation.has_mismatch_bookmark() {
+        if self.has_vmaf_metrics() {
+            VMAF_METRICS_VERSION
+        } else if self.view.investigation.has_mismatch_bookmark() {
             MISMATCH_BOOKMARK_VERSION
         } else if self.has_external_reference() {
             EXTERNAL_REFERENCE_VERSION
@@ -161,7 +168,7 @@ impl Journal {
         }
     }
 
-    /// Refuses external reference data and a mismatch bookmark in a journal
+    /// Refuses external reference data, mismatch bookmarks and VMAF metrics in a journal
     /// of an earlier `version`. No Studio writes them there, so they are
     /// damage, as for an investigation file. The load rules then keep the
     /// queue without the view when they can, or move the journal aside.
@@ -174,6 +181,11 @@ impl Journal {
         if version < MISMATCH_BOOKMARK_VERSION && self.view.investigation.has_mismatch_bookmark() {
             return Err(serde::de::Error::custom(
                 "a first-difference bookmark in a format that has none",
+            ));
+        }
+        if version < VMAF_METRICS_VERSION && self.has_vmaf_metrics() {
+            return Err(serde::de::Error::custom(
+                "a VMAF measurement in a format that has none",
             ));
         }
         Ok(self)
@@ -347,6 +359,18 @@ impl JournalView {
                         .any(structural_metrics)
             })
     }
+
+    pub(crate) fn has_vmaf_metrics(&self) -> bool {
+        self.metrics.as_ref().is_some_and(vmaf_metrics)
+            || self.experiment.as_ref().is_some_and(|experiment| {
+                experiment.vmaf.is_some()
+                    || experiment
+                        .trials
+                        .iter()
+                        .filter_map(|trial| trial.metrics.as_ref())
+                        .any(vmaf_metrics)
+            })
+    }
 }
 
 fn identity_references(identity: &EvidenceIdentity) -> impl Iterator<Item = &ExternalReference> {
@@ -366,6 +390,10 @@ fn external_metrics(metrics: &SavedMetrics) -> bool {
 
 fn structural_metrics(metrics: &SavedMetrics) -> bool {
     metrics.request.structural.is_some()
+}
+
+fn vmaf_metrics(metrics: &SavedMetrics) -> bool {
+    metrics.request.vmaf.is_some() || metrics.vmaf.is_some() || metrics.vmaf_runtime.is_some()
 }
 
 /// A [`Workspace`] that has a flow.

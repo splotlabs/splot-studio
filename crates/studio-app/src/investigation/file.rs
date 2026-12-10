@@ -60,6 +60,7 @@ use crate::recovery::{self, RestoredView};
 const PRE_REFERENCE_VERSION: u32 = 9;
 const EXTERNAL_REFERENCE_VERSION: u32 = 10;
 const FIRST_DIFFERENCE_VERSION: u32 = 11;
+const VMAF_METRICS_VERSION: u32 = 12;
 
 /// The newest investigation file format this build reads. Format 2 adds the
 /// selected position of the comparison. Format 3 adds the last quality
@@ -73,8 +74,9 @@ const FIRST_DIFFERENCE_VERSION: u32 = 11;
 /// native identity and digest. Format 9 adds structural quality policies
 /// and measurements to Compare and experiments. Format 10 adds external
 /// reference inputs. Format 11 adds first-difference results and bookmarks.
+/// Format 12 adds VMAF quality policies, runtime identities and pooled scores.
 /// Studio writes format 9 unless the data requires a newer format.
-pub const VERSION: u32 = FIRST_DIFFERENCE_VERSION;
+pub const VERSION: u32 = VMAF_METRICS_VERSION;
 
 /// The oldest investigation file format this build reads.
 pub const OLDEST_VERSION: u32 = 1;
@@ -270,7 +272,9 @@ pub fn save(
         trial.item = None;
     }
     let file = InvestigationFile {
-        version: if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
+        version: if view.has_vmaf_metrics() {
+            VMAF_METRICS_VERSION
+        } else if first_difference.is_some() || view.investigation.has_mismatch_bookmark() {
             FIRST_DIFFERENCE_VERSION
         } else if view.has_external_reference() {
             EXTERNAL_REFERENCE_VERSION
@@ -632,6 +636,11 @@ fn check_format(version: u32, bytes: &[u8], file: &InvestigationFile) -> Result<
             "a first-difference result or bookmark in a format that has none",
         ));
     }
+    if version < VMAF_METRICS_VERSION && file.view.has_vmaf_metrics() {
+        return Err(FileError::Limit(
+            "a VMAF quality measurement in a format that has none",
+        ));
+    }
     Ok(())
 }
 
@@ -966,6 +975,23 @@ fn check_metrics(
         && long(message, MAX_MESSAGE)
     {
         return Err(FileError::Limit("a measurement message that is too long"));
+    }
+    if let Some(runtime) = &saved.vmaf_runtime {
+        let hex64 = |s: &str| {
+            s.len() == 64
+                && s.bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        };
+        if long(&runtime.build.source_tag, MAX_REVISION)
+            || long(&runtime.build.library_version, MAX_REVISION)
+            || !hex64(&runtime.build.source_archive_sha256)
+            || !hex64(&runtime.build.library_sha256)
+            || !hex64(&runtime.model_sha256)
+        {
+            return Err(FileError::Limit(
+                "a VMAF runtime identity outside its limits",
+            ));
+        }
     }
     saved
         .validate()

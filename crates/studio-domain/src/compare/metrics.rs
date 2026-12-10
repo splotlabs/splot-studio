@@ -565,24 +565,7 @@ fn validate_mapping_shape(
     Ok(())
 }
 
-pub(super) fn validate_structural(
-    structural: Option<StructuralMetric>,
-    native_domains: Option<[SampleDomain; 2]>,
-    format: &PictureFormat,
-    grain: GrainPolicy,
-    reference_grain: Option<GrainPolicy>,
-) -> Result<(), &'static str> {
-    validate_extended_metrics(
-        structural,
-        None,
-        native_domains,
-        format,
-        grain,
-        reference_grain,
-    )
-}
-
-fn validate_extended_metrics(
+pub(super) fn validate_extended_metrics(
     structural: Option<StructuralMetric>,
     vmaf: Option<VmafRequest>,
     native_domains: Option<[SampleDomain; 2]>,

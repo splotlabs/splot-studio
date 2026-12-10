@@ -279,7 +279,9 @@ impl Imported {
         format!("{command} · {status}")
     }
 
-    pub(crate) fn summary(&self) -> &str {
+    /// The rendered summary text of the imported CLI evidence.
+    #[must_use]
+    pub fn summary(&self) -> &str {
         &self.summary
     }
 

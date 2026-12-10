@@ -365,12 +365,14 @@ USAGE:
                               print its events
     {ENGINE_NAME} compare <reference> <candidate> [--report FILE]
     {ENGINE_NAME} measure <reference> <candidate> [--range FIRST:LAST]
-                       [--metric ssim|ms-ssim]
+                       [--metric ssim|ms-ssim|vmaf|vmaf-neg|vmaf-4k|vmaf-4k-neg]
                        [--report FILE | --write-baseline FILE
-                        (--max-mse-increase N | --max-psnr-loss N)
+                        (--max-mse-increase N | --max-psnr-loss N | --max-vmaf-loss N)
                         [--coverage whole-streams|matched-pairs] [--expected-sse N]]
     {ENGINE_NAME} regress <reference> <candidate> --baseline FILE
-                       [--range FIRST:LAST] [--metric ssim|ms-ssim] [--report FILE]
+                       [--range FIRST:LAST]
+                       [--metric ssim|ms-ssim|vmaf|vmaf-neg|vmaf-4k|vmaf-4k-neg]
+                       [--report FILE]
     {ENGINE_NAME} --version    print build and protocol identity
     {ENGINE_NAME} --help       print this help
 
@@ -414,8 +416,12 @@ By default the engine uses exact timestamps and applies film grain. Supply
 --offset N to pair reference output n with candidate output n + N.
 --range selects inclusive, zero-based alignment rows.
 'measure' computes MSE and PSNR from native samples. Use --metric ssim or
---metric ms-ssim to also compute a structural score. Supply the same metric
-option to 'regress'. When creating a baseline, supply one threshold. Use squared code values for MSE increase or dB for PSNR loss.
+--metric ms-ssim to also compute a structural score, or --metric vmaf,
+vmaf-neg, vmaf-4k or vmaf-4k-neg (or exact model IDs such as vmaf_v0.6.1) to
+compute a pinned local VMAF score on SDR luma. Supply the same metric option
+to 'regress'. When creating a baseline, supply one threshold: squared code
+values for --max-mse-increase, dB for --max-psnr-loss, or VMAF points for
+--max-vmaf-loss (with a VMAF --metric).
 The baseline uses both whole streams and the measured SSE by default.
 'regress' uses the baseline to check the same stream pair and measurement policy.
 
@@ -432,11 +438,35 @@ header facts, exact byte spans and the regions that did not parse.
 /// The `--version` text.
 #[must_use]
 pub fn version_text() -> String {
+    let vmaf = crate::inspect::vmaf_capability();
+    let vmaf_line = if vmaf.available
+        && let Some(runtime) = &vmaf.runtime
+    {
+        let models: Vec<&str> = vmaf
+            .available_models
+            .iter()
+            .map(|model| model.id())
+            .collect();
+        format!(
+            "\nvmaf: libvmaf {} ({}) ({} verified models: {})",
+            runtime.library_version,
+            runtime.source_tag,
+            models.len(),
+            models.join(", ")
+        )
+    } else {
+        format!(
+            "\nvmaf: unavailable ({})",
+            vmaf.unavailable_reason
+                .as_deref()
+                .unwrap_or("runtime or pinned models missing")
+        )
+    };
     format!(
         "\
 {ENGINE_NAME} {}
 protocol version: {PROTOCOL_VERSION}
-encoding: {} and {}, from 8-bit or 10-bit Y4M{}
+encoding: {} and {}, from 8-bit or 10-bit Y4M{}{}
 ",
         env!("CARGO_PKG_VERSION"),
         OutputKind::Ivf.label(),
@@ -449,7 +479,8 @@ encoding: {} and {}, from 8-bit or 10-bit Y4M{}
                 tool.ffmpeg.display()
             ),
             Err(stop) => format!(" only\nmedia files: not readable: {stop}"),
-        }
+        },
+        vmaf_line,
     )
 }
 

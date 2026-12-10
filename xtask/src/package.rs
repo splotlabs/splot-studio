@@ -150,6 +150,13 @@ pub fn stage_build(
     let placeholder = ffmpeg_dir.is_some();
     let tools_from = ffmpeg_dir.unwrap_or_else(|| root.join("native/ffmpeg/out").join(target.name));
     let ffmpeg = Ffmpeg::inspect(target, &tools_from, placeholder)?;
+    let vmaf_from = std::env::var_os("SPLOT_STUDIO_VMAF_DIR")
+        .filter(|value| !value.is_empty())
+        .map_or_else(
+            || root.join("native/vmaf/out").join(target.name),
+            PathBuf::from,
+        );
+    let vmaf = VmafPayload::inspect(&vmaf_from)?;
 
     let build_commit = if dirty {
         format!("{commit}-dirty")
@@ -168,8 +175,19 @@ pub fn stage_build(
     release::executable_version(&engine, "splot-studio-engine")?;
     check_cpu_list(target, &app_version)?;
 
-    let (layout, written, signing) = stage_folder(target, stage, [&app, &engine], &ffmpeg)?;
+    let (layout, written, signing) =
+        stage_folder(target, stage, [&app, &engine], &ffmpeg, vmaf.as_ref())?;
     let (executables, platform) = executables(target, stage, &layout, placeholder)?;
+    let vmaf_record = match &vmaf {
+        Some(payload) => payload.record(&root),
+        None => json!({
+            "available": false,
+            "reason": format!(
+                "native/vmaf/out/{} was not present during package build",
+                target.name
+            ),
+        }),
+    };
     let build = json!({
         "name": "Splot Studio",
         "version": VERSION,
@@ -190,6 +208,7 @@ pub fn stage_build(
         "executables": executables,
         "platform": platform,
         "ffmpeg": ffmpeg.record(&root),
+        "vmaf": vmaf_record,
         "rust_crates": written.crates,
         "rust_crates_without_licence_file": written.without_text,
     });
@@ -208,6 +227,7 @@ fn stage_folder(
     stage: &Path,
     [app, engine]: [&Path; 2],
     ffmpeg: &Ffmpeg,
+    vmaf: Option<&VmafPayload>,
 ) -> Result<(Layout, notices::Written, &'static str), String> {
     let root = root();
     if stage.exists() {
@@ -220,6 +240,9 @@ fn stage_folder(
     copy(app, &layout.bin.join(target.exe("splot-studio")))?;
     copy(engine, &layout.bin.join(target.exe("splot-studio-engine")))?;
     ffmpeg.stage(target, &layout)?;
+    if let Some(vmaf) = vmaf {
+        vmaf.stage(&layout)?;
+    }
     copy(
         &root.join("LICENSE.md"),
         &layout.resources.join("LICENSE.md"),
@@ -669,6 +692,122 @@ impl Ffmpeg {
             "version": self.version,
             "configuration": self.configuration,
             "manifest_sha256": digest(&self.manifest),
+        })
+    }
+}
+
+const PINNED_VMAF_MODELS: &[(&str, &str)] = &[
+    (
+        "vmaf_v0.6.1.json",
+        "5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3",
+    ),
+    (
+        "vmaf_v0.6.1neg.json",
+        "1fcda193aaa2a3136471b7516b3c5dc344546c05fcde2d58609f8c60a2387392",
+    ),
+    (
+        "vmaf_4k_v0.6.1.json",
+        "73b187001309703c89d57cf58baab01660bd11e4ea6fac62bc064c5f5da6dac8",
+    ),
+    (
+        "vmaf_4k_v0.6.1neg.json",
+        "f92048bf94401a5b915f551eb248709275c61df5f20d062a3ae010dcf4d4e8fc",
+    ),
+];
+
+/// Pinned VMAF models, manifest and licence notices staged from `native/vmaf/out/<target>/`.
+struct VmafPayload {
+    dir: PathBuf,
+    manifest: PathBuf,
+    models: PathBuf,
+    licenses: PathBuf,
+    tag: String,
+    version: String,
+    reported_version: String,
+    manifest_sha256: String,
+}
+
+impl VmafPayload {
+    fn inspect(dir: &Path) -> Result<Option<Self>, String> {
+        let manifest = dir.join("MANIFEST.json");
+        if !manifest.is_file() {
+            return Ok(None);
+        }
+        let text = fs::read_to_string(&manifest)
+            .map_err(|e| format!("cannot read {}: {e}", manifest.display()))?;
+        let parsed: Value = serde_json::from_str(&text)
+            .map_err(|e| format!("{} is not JSON: {e}", manifest.display()))?;
+        let field = |ptr: &str| -> Result<String, String> {
+            parsed
+                .pointer(ptr)
+                .and_then(Value::as_str)
+                .filter(|value| !value.is_empty())
+                .map(ToOwned::to_owned)
+                .ok_or_else(|| format!("{} is missing {ptr}", manifest.display()))
+        };
+        let tag = field("/vmaf/tag")?;
+        let version = field("/vmaf/version")?;
+        let reported_version = field("/vmaf/reported_version")?;
+        let models = dir.join("models");
+        for &(filename, expected_sha) in PINNED_VMAF_MODELS {
+            let path = models.join(filename);
+            if !path.is_file() {
+                return Err(format!("missing pinned VMAF model {}", path.display()));
+            }
+            let actual_sha = sha256::file(&path)?;
+            if actual_sha != expected_sha {
+                return Err(format!(
+                    "VMAF model {} has SHA-256 {actual_sha}, expected {expected_sha}",
+                    path.display()
+                ));
+            }
+        }
+        let licenses = dir.join("licenses");
+        for required in ["SOURCE.md", "vmaf/LICENSE", "vmaf/THIRD-PARTY.txt"] {
+            let path = licenses.join(required);
+            if !path.is_file() {
+                return Err(format!("missing VMAF notice file {}", path.display()));
+            }
+        }
+        let manifest_sha256 = sha256::file(&manifest)?;
+        Ok(Some(Self {
+            dir: dir.to_path_buf(),
+            manifest,
+            models,
+            licenses,
+            tag,
+            version,
+            reported_version,
+            manifest_sha256,
+        }))
+    }
+
+    fn stage(&self, layout: &Layout) -> Result<(), String> {
+        let resources = layout.resources.join("vmaf");
+        mkdir(&resources)?;
+        copy(&self.manifest, &resources.join("MANIFEST.json"))?;
+        let staged_models = resources.join("models");
+        mkdir(&staged_models)?;
+        for &(filename, _) in PINNED_VMAF_MODELS {
+            copy(&self.models.join(filename), &staged_models.join(filename))?;
+        }
+        copy_tree(&self.licenses, &resources.join("licenses"))?;
+        Ok(())
+    }
+
+    fn record(&self, root: &Path) -> Value {
+        let models: BTreeMap<&str, &str> = PINNED_VMAF_MODELS.iter().copied().collect();
+        json!({
+            "available": true,
+            "from": self.dir.strip_prefix(root).map_or_else(
+                |_| "a directory given with SPLOT_STUDIO_VMAF_DIR".to_owned(),
+                |p| p.display().to_string().replace('\\', "/"),
+            ),
+            "tag": self.tag,
+            "version": self.version,
+            "reported_version": self.reported_version,
+            "manifest_sha256": self.manifest_sha256,
+            "models": models,
         })
     }
 }

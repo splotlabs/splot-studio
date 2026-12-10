@@ -81,6 +81,7 @@ fn smoke(target: &Target, archive: &Path, base: &Path) -> Result<(), String> {
 
     identity(target, &env, [&app, &engine], &build, base)?;
     encodes(&env, &engine, base)?;
+    vmaf_offline(&env, &engine, Some(&layout), &build, base)?;
     let placeholder = build.pointer("/ffmpeg/placeholder") != Some(&Value::Bool(false));
     binaries(target, &layout, &folder, placeholder)
 }
@@ -109,6 +110,7 @@ pub fn installed(bin: &Path, manifest: &Path, scratch: &Path, hashes: &Path) -> 
 
     identity(target, &env, [&app, &engine], &build, &scratch)?;
     encodes(&env, &engine, &scratch)?;
+    vmaf_offline(&env, &engine, None, &build, &scratch)?;
     let mut outputs = std::collections::BTreeMap::new();
     for output in [
         "clip 8-bit ü out.ivf",
@@ -167,6 +169,20 @@ fn identity(
         &format!("media files: FFmpeg {ffmpeg_version} (Bundled, "),
         "engine uses the bundled FFmpeg",
     )?;
+    if build.pointer("/vmaf/available") == Some(&Value::Bool(true)) {
+        expect(&shown, "vmaf: libvmaf ", "engine links static libvmaf")?;
+        expect(
+            &shown,
+            "4 verified models: vmaf_v0.6.1, vmaf_v0.6.1neg, vmaf_4k_v0.6.1, vmaf_4k_v0.6.1neg",
+            "engine verifies all four bundled VMAF models",
+        )?;
+    } else {
+        expect(
+            &shown,
+            "vmaf: unavailable (",
+            "engine truthfully reports unavailable VMAF",
+        )?;
+    }
 
     let shown = env.run(app, &["--version"], base)?;
     expect(&shown, &format!("splot-studio {version}\n"), "app version")?;
@@ -250,6 +266,190 @@ fn encodes(env: &CleanEnv, engine: &Path, base: &Path) -> Result<(), String> {
         return Err(format!("files left behind: {leftovers:?}"));
     }
 
+    Ok(())
+}
+
+/// Offline VMAF qualification under `CleanEnv`: verifies bundled models and
+/// notices, runs `measure --metric vmaf --json` with zero dev env vars, and
+/// checks corrupt-model refusal while MSE/PSNR and SSIM remain usable.
+fn vmaf_offline(
+    env: &CleanEnv,
+    engine: &Path,
+    layout: Option<&Layout>,
+    build: &Value,
+    base: &Path,
+) -> Result<(), String> {
+    let clip_a = base.join("media ä").join("clip 8-bit ü out.ivf");
+    if build.pointer("/vmaf/available") == Some(&Value::Bool(true)) {
+        vmaf_offline_available(env, engine, layout, base, &clip_a)
+    } else {
+        vmaf_offline_unavailable(env, engine, base, &clip_a)
+    }
+}
+
+fn vmaf_offline_available(
+    env: &CleanEnv,
+    engine: &Path,
+    layout: Option<&Layout>,
+    base: &Path,
+    clip_a: &Path,
+) -> Result<(), String> {
+    if let Some(layout) = layout {
+        verify_staged_vmaf_assets(layout)?;
+    }
+    let (ok, text) = env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--metric".as_ref(),
+            "vmaf".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if !ok {
+        return Err(format!("offline packaged VMAF measure failed:\n{text}"));
+    }
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|e| format!("offline packaged VMAF JSON parse failed: {e}\n{text}"))?;
+    if parsed.pointer("/status").and_then(Value::as_str) != Some("complete") {
+        return Err(format!("offline packaged VMAF did not complete:\n{text}"));
+    }
+    let sha = parsed
+        .pointer("/result/measurement/identity/vmaf_runtime/model_sha256")
+        .and_then(Value::as_str);
+    if sha != Some("5950d61fa1f861bd45d8149d80539ed9f3376cfc2495b8f0fa8e9f57cb131ee3") {
+        return Err(format!(
+            "offline packaged VMAF model SHA-256 mismatch: {sha:?}"
+        ));
+    }
+    let mean = parsed
+        .pointer("/result/measurement/vmaf/mean")
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("missing pooled VMAF mean in:\n{text}"))?;
+    if !(95.0..=100.0).contains(&mean) {
+        return Err(format!(
+            "unexpected identical-clip VMAF mean {mean} (expected >= 95.0)"
+        ));
+    }
+    println!("ok: offline packaged VMAF v0.6.1 scored {mean:.4} with verified SHA-256");
+    verify_corrupt_vmaf_model(env, engine, base, clip_a)
+}
+
+fn verify_staged_vmaf_assets(layout: &Layout) -> Result<(), String> {
+    let vmaf_root = layout.resources.join("vmaf");
+    for required in [
+        "MANIFEST.json",
+        "models/vmaf_v0.6.1.json",
+        "models/vmaf_v0.6.1neg.json",
+        "models/vmaf_4k_v0.6.1.json",
+        "models/vmaf_4k_v0.6.1neg.json",
+        "licenses/SOURCE.md",
+        "licenses/vmaf/LICENSE",
+        "licenses/vmaf/THIRD-PARTY.txt",
+    ] {
+        let path = vmaf_root.join(required);
+        if !path.is_file() {
+            return Err(format!("missing staged VMAF asset {}", path.display()));
+        }
+    }
+    println!("ok: staged VMAF models, manifest and notices are complete");
+    Ok(())
+}
+
+fn verify_corrupt_vmaf_model(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    clip_a: &Path,
+) -> Result<(), String> {
+    let corrupt_dir = base.join("corrupt-vmaf-models");
+    fs::create_dir_all(&corrupt_dir)
+        .map_err(|e| format!("cannot create {}: {e}", corrupt_dir.display()))?;
+    fs::write(corrupt_dir.join("vmaf_v0.6.1.json"), b"{\"corrupt\":true}")
+        .map_err(|e| format!("cannot write corrupt model: {e}"))?;
+    let mut corrupt_env = CleanEnv {
+        vars: env.vars.clone(),
+    };
+    corrupt_env.vars.push((
+        "SPLOT_STUDIO_VMAF_MODELS_DIR".to_owned(),
+        corrupt_dir.display().to_string(),
+    ));
+    let (vmaf_ok, vmaf_out) = corrupt_env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--metric".as_ref(),
+            "vmaf".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if vmaf_ok {
+        return Err(format!("corrupt VMAF model was not refused:\n{vmaf_out}"));
+    }
+    let (ssim_ok, ssim_out) = corrupt_env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--metric".as_ref(),
+            "ssim".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if !ssim_ok {
+        return Err(format!(
+            "SSIM failed when VMAF models were corrupt:\n{ssim_out}"
+        ));
+    }
+    println!("ok: corrupt VMAF model refused while MSE/PSNR and SSIM remained usable");
+    Ok(())
+}
+
+fn vmaf_offline_unavailable(
+    env: &CleanEnv,
+    engine: &Path,
+    base: &Path,
+    clip_a: &Path,
+) -> Result<(), String> {
+    let (vmaf_ok, vmaf_out) = env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--metric".as_ref(),
+            "vmaf".as_ref(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if vmaf_ok {
+        return Err(format!(
+            "VMAF unexpectedly succeeded in non-VMAF package:\n{vmaf_out}"
+        ));
+    }
+    let (psnr_ok, psnr_out) = env.output(
+        engine,
+        &[
+            "measure".as_ref(),
+            clip_a.as_os_str(),
+            clip_a.as_os_str(),
+            "--json".as_ref(),
+        ],
+        base,
+    )?;
+    if !psnr_ok {
+        return Err(format!("MSE/PSNR failed in non-VMAF package:\n{psnr_out}"));
+    }
+    println!("ok: non-VMAF package truthfully refuses VMAF while MSE/PSNR remains usable");
     Ok(())
 }
 
