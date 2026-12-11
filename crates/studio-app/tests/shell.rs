@@ -26,14 +26,19 @@ use slint::{
     ComponentHandle, EventLoopError, LogicalPosition, PhysicalSize, PlatformError, Rgb8Pixel,
     SharedString,
 };
+use studio_app::activity::Input as JobInput;
 use studio_app::analysis::Analysis;
 use studio_app::recovery::{Disk, Kind};
+use studio_app::source::ProbeFailure;
 use studio_app::state::{AppState, Effect, Intent};
 use studio_app::workspace::Workspace;
 use studio_app::{AppWindow, WorkspaceView};
 use studio_domain::job::{
-    ChromaLayout, Omissions, Rational, SourceColor, SourceFacts, SourceFingerprint, SourceReader,
+    ChromaLayout, FailureCode, Omissions, Progress, Rational, SourceColor, SourceFacts,
+    SourceFingerprint, SourceReader, Stage,
 };
+use studio_domain::protocol::{Capabilities, Event, MediaTool, MediaToolOrigin};
+use studio_domain::settings::OutputKind;
 
 struct Headless(Rc<MinimalSoftwareWindow>, Arc<AtomicUsize>);
 
@@ -127,18 +132,55 @@ fn eight_files() -> AppState {
 }
 
 const SIZE: (u32, u32) = (900, 680);
-// Light colours: the focus ring and the selected row.
+// Light and Dark focus rings, and Light selected row.
 const RING: Rgb8Pixel = Rgb8Pixel::new(0x0B, 0x72, 0xA8);
+const DARK_RING: Rgb8Pixel = Rgb8Pixel::new(0x5E, 0xE7, 0xFF);
 const SELECTED_ROW: Rgb8Pixel = Rgb8Pixel::new(0xE9, 0xE4, 0xFB);
+
+/// Renders the window into a fresh buffer of `(width, height)`.
+fn pixels_sized(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    width: u32,
+    height: u32,
+) -> Vec<Rgb8Pixel> {
+    window.window().request_redraw();
+    let mut buffer = vec![Rgb8Pixel::default(); (width * height) as usize];
+    platform.draw_if_needed(|renderer| {
+        renderer.render(&mut buffer, width as usize);
+    });
+    buffer
+}
 
 /// Renders the window into a fresh buffer.
 fn pixels(platform: &MinimalSoftwareWindow, window: &AppWindow) -> Vec<Rgb8Pixel> {
-    window.window().request_redraw();
-    let mut buffer = vec![Rgb8Pixel::default(); (SIZE.0 * SIZE.1) as usize];
-    platform.draw_if_needed(|renderer| {
-        renderer.render(&mut buffer, SIZE.0 as usize);
-    });
-    buffer
+    pixels_sized(platform, window, SIZE.0, SIZE.1)
+}
+
+/// The box (left, top, right, bottom) of the pixels of `color` in a frame of `width`,
+/// or `None` when no pixel has `color`.
+fn try_spot_in(
+    frame: &[Rgb8Pixel],
+    width: usize,
+    color: Rgb8Pixel,
+) -> Option<(usize, usize, usize, usize)> {
+    let spots: Vec<(usize, usize)> = frame
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == color)
+        .map(|(at, _)| (at % width, at / width))
+        .collect();
+    let left = spots.iter().map(|s| s.0).min()?;
+    let top = spots.iter().map(|s| s.1).min()?;
+    let right = spots.iter().map(|s| s.0).max()?;
+    let bottom = spots.iter().map(|s| s.1).max()?;
+    Some((left, top, right, bottom))
+}
+
+/// The box (left, top, right, bottom) of the pixels of `color` in a frame of `width`.
+fn spot_in(frame: &[Rgb8Pixel], width: usize, color: Rgb8Pixel) -> (usize, usize, usize, usize) {
+    try_spot_in(frame, width, color)
+        .unwrap_or_else(|| unreachable!("no pixel has the colour {color:?}"))
 }
 
 /// The box (left, top, right, bottom) of the pixels of `color`.
@@ -147,21 +189,8 @@ fn spot(
     window: &AppWindow,
     color: Rgb8Pixel,
 ) -> (usize, usize, usize, usize) {
-    let width = SIZE.0 as usize;
-    let spots: Vec<(usize, usize)> = pixels(platform, window)
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| **p == color)
-        .map(|(at, _)| (at % width, at / width))
-        .collect();
-    let left = spots.iter().map(|s| s.0).min();
-    let top = spots.iter().map(|s| s.1).min();
-    let right = spots.iter().map(|s| s.0).max();
-    let bottom = spots.iter().map(|s| s.1).max();
-    match (left, top, right, bottom) {
-        (Some(left), Some(top), Some(right), Some(bottom)) => (left, top, right, bottom),
-        _ => unreachable!("no pixel has the colour {color:?}"),
-    }
+    let frame = pixels(platform, window);
+    spot_in(&frame, SIZE.0 as usize, color)
 }
 
 /// Runs the animations of the window, a smooth scroll among them, to their
@@ -309,14 +338,957 @@ fn the_switch_leads_the_keys_and_a_round_trip_keeps_encode() {
     clicks_at_the_page_end_keep_the_page(&platform, &window, &mut state);
 
     update_controls_use_the_keyboard(&window);
+    transients_dismiss_on_escape_and_restore_invoker(&platform, &window);
+    disabled_convert_cannot_invoke(&window);
+    live_progress_keeps_focus_and_dark_contrast(&platform, &window);
+    compact_long_path_and_nondefault_dpi(&platform, &window);
 
     assert_eq!(studio_app::APP_ID, "io.github.splotlabs.studio");
     drop(window);
-    assert!(
-        studio_app::NoticeWindow::new().is_ok(),
-        "NoticeWindow with embedded icon did not build"
-    );
+    notice_window_accepts_escape_return_and_space();
     closing_studio_requests_event_loop_exit(&exit_requests);
+}
+
+fn notice_window_accepts_escape_return_and_space() {
+    let notice = studio_app::NoticeWindow::new()
+        .unwrap_or_else(|e| unreachable!("NoticeWindow with embedded icon did not build: {e}"));
+    notice.set_heading(studio_app::ALREADY_OPEN.0.into());
+    notice.set_message(studio_app::ALREADY_OPEN.1.into());
+    let quits = Rc::new(Cell::new(0_usize));
+    notice.on_quit_requested({
+        let quits = quits.clone();
+        move || quits.set(quits.get() + 1)
+    });
+    notice.show().unwrap_or_else(|e| unreachable!("{e}"));
+    for key in [
+        Key::Escape.into(),
+        Key::Return.into(),
+        SharedString::from(" "),
+    ] {
+        notice
+            .window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.clone() });
+        notice
+            .window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key });
+    }
+    assert_eq!(
+        quits.get(),
+        3,
+        "NoticeWindow must dismiss on Escape, Return, and Space"
+    );
+}
+
+fn transients_dismiss_on_escape_and_restore_invoker(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    let mut state = AppState::default();
+    let now = Instant::now();
+    state.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: Some(MediaTool {
+                version: "8.0".into(),
+                origin: MediaToolOrigin::System,
+            }),
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    studio_app::render(window, &state, now);
+    // Move keyboard focus onto the chrome bar: Investigation toolbar button.
+    // Account for in-window MenuBar height across native styles (cupertino ~24px, fluent ~32-40px).
+    let mut inv_box = None;
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        let frame = pixels(platform, window);
+        if let Some(box_pos) = try_spot_in(&frame, SIZE.0 as usize, RING)
+            && box_pos.1 < 96
+            && box_pos.0 > 450
+        {
+            inv_box = Some(box_pos);
+            break;
+        }
+    }
+    let inv_box = inv_box
+        .unwrap_or_else(|| unreachable!("expected keyboard focus on Investigation toolbar button"));
+    let before_inv = pixels(platform, window);
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) != before_inv,
+        "Return on Investigation did not open the popup"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_inv,
+        "Escape on Investigation did not dismiss popup and restore focus ring"
+    );
+    assert_eq!(
+        spot(platform, window, RING),
+        inv_box,
+        "Escape did not restore focus to Investigation invoker"
+    );
+
+    // Tab advances directly from Investigation to Jobs; Space opens Jobs and Escape restores Jobs.
+    press(window, Key::Tab);
+    let jobs_box = spot(platform, window, RING);
+    assert!(
+        jobs_box.0 > inv_box.0 && jobs_box.1 == inv_box.1,
+        "Tab after Investigation should land on Jobs: inv={inv_box:?} jobs={jobs_box:?}"
+    );
+    let before_jobs = pixels(platform, window);
+    press(window, " ");
+    assert!(
+        pixels(platform, window) != before_jobs,
+        "Space on Jobs did not open the Jobs popup"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_jobs,
+        "Escape on Jobs did not dismiss popup and restore focus ring"
+    );
+    assert_eq!(
+        spot(platform, window, RING),
+        jobs_box,
+        "Escape did not restore focus to Jobs invoker"
+    );
+
+    stale_toolbar_invoker_not_restored_after_outside_click(platform, window, inv_box, jobs_box);
+    experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
+        platform, window, jobs_box,
+    );
+
+    // About popup opens with Close focused and dismisses cleanly on Escape and Return.
+    let before_about = pixels(platform, window);
+    window.invoke_show_about();
+    assert!(
+        pixels(platform, window) != before_about,
+        "About popup did not open"
+    );
+    press(window, Key::Escape);
+    assert!(
+        pixels(platform, window) == before_about,
+        "Escape did not dismiss About popup"
+    );
+    window.invoke_show_about();
+    assert!(
+        pixels(platform, window) != before_about,
+        "About popup did not re-open"
+    );
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) == before_about,
+        "Return on About's initial Close focus did not dismiss About popup"
+    );
+}
+
+fn stale_toolbar_invoker_not_restored_after_outside_click(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    inv_box: (usize, usize, usize, usize),
+    jobs_box: (usize, usize, usize, usize),
+) {
+    // If Investigation was opened from the toolbar, dismissed via outside click,
+    // and then later opened via show_investigation() (menu/shortcut) while focus
+    // is on Jobs, Escape must NOT restore the stale Investigation toolbar invoker.
+    press(window, Key::Backtab);
+    assert_eq!(spot(platform, window, RING), inv_box);
+    press(window, Key::Return);
+    let outside = LogicalPosition::new(20.0, 620.0);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: outside,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: outside,
+            button: PointerEventButton::Left,
+        });
+    press(window, Key::Tab);
+    assert_eq!(spot(platform, window, RING), jobs_box);
+    window.invoke_show_investigation();
+    press(window, Key::Escape);
+    // Also verify clicking outside Investigation dismisses it cleanly via
+    // close-on-click-outside (Slint consumes the dismissing click without
+    // firing InvestigationPanel.close), and focusing Jobs afterward is never
+    // overridden back to Investigation.
+    press(window, Key::Backtab);
+    assert_eq!(spot(platform, window, RING), inv_box);
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    let before_inv = animate(platform, window);
+    press(window, Key::Return);
+    assert!(
+        pixels(platform, window) != before_inv,
+        "Investigation popup did not open before outside click"
+    );
+    #[allow(clippy::cast_precision_loss)]
+    let jobs_center = LogicalPosition::new(
+        usize::midpoint(jobs_box.0, jobs_box.2) as f32,
+        usize::midpoint(jobs_box.1, jobs_box.3) as f32,
+    );
+    window.window().dispatch_event(WindowEvent::PointerMoved {
+        position: jobs_center,
+    });
+    window.window().dispatch_event(WindowEvent::PointerPressed {
+        position: jobs_center,
+        button: PointerEventButton::Left,
+    });
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerReleased {
+            position: jobs_center,
+            button: PointerEventButton::Left,
+        });
+    // Move pointer off Jobs and finish its short hover fade-out animation so
+    // the frame matches `before_inv`.
+    window
+        .window()
+        .dispatch_event(WindowEvent::PointerMoved { position: outside });
+    assert!(
+        animate(platform, window) == before_inv,
+        "outside click must dismiss Investigation popup cleanly"
+    );
+    // Advance to Jobs so subsequent toolbar assertions start from Jobs.
+    press(window, Key::Tab);
+    assert_eq!(spot(platform, window, RING), jobs_box);
+}
+
+fn experiment_invoker_restores_in_both_toolbar_tiers_and_not_on_navigation(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    jobs_box: (usize, usize, usize, usize),
+) {
+    window.on_experiment_requested({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::Experiment>().set_shown(true);
+            }
+        }
+    });
+    window.global::<studio_app::Experiment>().on_close({
+        let weak = window.as_weak();
+        move || {
+            if let Some(w) = weak.upgrade() {
+                w.global::<studio_app::Experiment>().set_shown(false);
+            }
+        }
+    });
+
+    // Standard toolbar tier (>= 640px): Tab from Jobs lands on Experiment;
+    // Return opens ExperimentPanel, Escape dismisses and restores focus to Experiment.
+    press(window, Key::Tab);
+    let exp_box = spot(platform, window, RING);
+    assert!(
+        exp_box.0 > jobs_box.0 && exp_box.1 == jobs_box.1,
+        "Tab after Jobs should land on Experiment: jobs={jobs_box:?} exp={exp_box:?}"
+    );
+    let before_exp = pixels(platform, window);
+    press(window, Key::Return);
+    assert!(
+        window.global::<studio_app::Experiment>().get_shown(),
+        "Return on Experiment did not open ExperimentPanel"
+    );
+    assert!(
+        pixels(platform, window) != before_exp,
+        "ExperimentPanel did not render when opened"
+    );
+    press(window, Key::Escape);
+    assert!(
+        !window.global::<studio_app::Experiment>().get_shown(),
+        "Escape did not close ExperimentPanel"
+    );
+    assert_eq!(
+        spot(platform, window, RING),
+        exp_box,
+        "Escape on Experiment did not restore focus to standard toolbar invoker"
+    );
+
+    // Non-dismissal close (e.g. Clone Settings opens Jobs first, then closes
+    // Experiment without firing ExperimentPanel.close) must keep keyboard focus
+    // inside the destination popup rather than stealing focus back to Experiment.
+    let closed_all = animate(platform, window);
+    press(window, Key::Return);
+    assert!(window.global::<studio_app::Experiment>().get_shown());
+    window.invoke_show_jobs();
+    window.global::<studio_app::Experiment>().set_shown(false);
+    assert!(
+        animate(platform, window) != closed_all,
+        "Jobs popup should remain open when Experiment closes for Clone Settings"
+    );
+    // Escape must reach JobsPanel (proving Experiment close did NOT steal focus back to toolbar).
+    press(window, Key::Escape);
+    assert!(
+        animate(platform, window) == closed_all,
+        "Escape must dismiss Jobs popup because Experiment non-dismissal close did not steal focus"
+    );
+
+    experiment_invoker_restores_in_compact_toolbar_tier(platform, window);
+}
+
+fn experiment_invoker_restores_in_compact_toolbar_tier(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    // Compact toolbar tier (< 640px): open Experiment via keyboard and verify
+    // Escape restores focus to the compact-row Experiment button.
+    let (compact_w, compact_h) = (520_u32, 680_u32);
+    window
+        .window()
+        .set_size(PhysicalSize::new(compact_w, compact_h));
+    // Locate compact WorkspaceSwitch, then Tab 3 times to compact Experiment.
+    let mut found_switch = false;
+    for _ in 0..16 {
+        press(window, Key::Tab);
+        let frame = pixels_sized(platform, window, compact_w, compact_h);
+        if let Some(ring) = try_spot_in(&frame, compact_w as usize, RING)
+            && ring.2.saturating_sub(ring.0) > 200
+            && ring.1 < 96
+        {
+            found_switch = true;
+            break;
+        }
+    }
+    assert!(
+        found_switch,
+        "could not focus WorkspaceSwitch in compact toolbar tier"
+    );
+    press(window, Key::Tab);
+    let compact_inv = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Investigation focus ring"));
+    press(window, Key::Tab);
+    let compact_jobs = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Jobs focus ring"));
+    press(window, Key::Tab);
+    let compact_exp = try_spot_in(
+        &pixels_sized(platform, window, compact_w, compact_h),
+        compact_w as usize,
+        RING,
+    )
+    .unwrap_or_else(|| unreachable!("expected compact Experiment focus ring"));
+    assert!(
+        compact_exp.0 > compact_jobs.0 && compact_exp.1 == compact_inv.1,
+        "compact toolbar row must order Investigation -> Jobs -> Experiment: inv={compact_inv:?} jobs={compact_jobs:?} exp={compact_exp:?}"
+    );
+    press(window, Key::Return);
+    assert!(
+        window.global::<studio_app::Experiment>().get_shown(),
+        "Return on compact Experiment did not open ExperimentPanel"
+    );
+    press(window, Key::Escape);
+    assert!(
+        !window.global::<studio_app::Experiment>().get_shown(),
+        "Escape did not close compact ExperimentPanel"
+    );
+    assert_eq!(
+        try_spot_in(
+            &pixels_sized(platform, window, compact_w, compact_h),
+            compact_w as usize,
+            RING,
+        ),
+        Some(compact_exp),
+        "Escape on Experiment did not restore focus to compact toolbar invoker"
+    );
+
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn srgb_luminance(px: Rgb8Pixel) -> f64 {
+    let lin = |c: u8| {
+        let v = f64::from(c) / 255.0;
+        if v <= 0.04045 {
+            v / 12.92
+        } else {
+            ((v + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(px.r) + 0.7152 * lin(px.g) + 0.0722 * lin(px.b)
+}
+
+fn contrast_ratio(a: Rgb8Pixel, b: Rgb8Pixel) -> f64 {
+    let l1 = srgb_luminance(a);
+    let l2 = srgb_luminance(b);
+    (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+}
+
+fn disabled_convert_cannot_invoke(window: &AppWindow) {
+    let now = Instant::now();
+    let mut refused = AppState::default();
+    refused.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: None,
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    let effects = refused.apply(
+        Intent::FilesOpened(vec![PathBuf::from("/media/hdr.mov")]),
+        now,
+    );
+    let request = effects
+        .effects
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::Probe { request } => Some(request),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("FilesOpened must emit Effect::Probe for HDR refusal"));
+    refused.apply(
+        Intent::ProbeAnswered {
+            id: request.id,
+            result: Err(ProbeFailure {
+                code: Some(FailureCode::UnsupportedSource),
+                message: "The video is HDR (PQ transfer). Only SDR video is encoded.".into(),
+            }),
+        },
+        now,
+    );
+    let encode_clicks = Rc::new(Cell::new(0_usize));
+    window.on_encode_requested({
+        let encode_clicks = encode_clicks.clone();
+        move || encode_clicks.set(encode_clicks.get() + 1)
+    });
+    studio_app::render(window, &refused, now);
+    assert_eq!(
+        window.get_source_view(),
+        studio_app::SourceView::Unreadable,
+        "unsupported HDR probe failure must put Encode into Unreadable refused state"
+    );
+    assert!(
+        window.get_source_problem().contains("HDR"),
+        "HDR refusal reason must be displayed, got: {:?}",
+        window.get_source_problem()
+    );
+    assert!(
+        !window.get_can_encode(),
+        "unsupported HDR source must keep Convert disabled"
+    );
+    for _ in 0..10 {
+        press(window, Key::Tab);
+        press(window, Key::Return);
+        press(window, " ");
+        press(window, Key::Escape);
+    }
+    assert_eq!(
+        encode_clicks.get(),
+        0,
+        "disabled Convert button must never invoke encode_requested"
+    );
+}
+
+fn start_first_encode_job(now: Instant) -> (AppState, u64) {
+    let mut running = eight_files();
+    running.apply(
+        Intent::EngineAnswered(Ok(Capabilities {
+            encode_outputs: OutputKind::ALL.to_vec(),
+            media_tool: None,
+            analysis_framings: Vec::new(),
+            analysis_evidence: None,
+            options: None,
+        })),
+        now,
+    );
+    let mut start_effects = running.apply(Intent::ConvertRequested, now).effects;
+    while let Some(idx) = start_effects
+        .iter()
+        .position(|e| matches!(e, Effect::CheckDestinations { .. }))
+    {
+        if let Effect::CheckDestinations { id, check } = start_effects.remove(idx) {
+            start_effects.extend(
+                running
+                    .apply(
+                        Intent::DestinationsChecked {
+                            id,
+                            result: Ok(check.run(&NoFiles)),
+                        },
+                        now,
+                    )
+                    .effects,
+            );
+        }
+    }
+    let job_id = start_effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::Start { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap_or_else(|| unreachable!("convert did not start a job"));
+    running.apply(
+        Intent::Job {
+            id: job_id,
+            input: JobInput::Event(Event::Stage {
+                stage: Stage::Encoding,
+            }),
+        },
+        now,
+    );
+    (running, job_id)
+}
+
+fn live_progress_keeps_focus_and_dark_contrast(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+) {
+    let now = Instant::now();
+    // Live progress updates must never steal focus from another interactive control.
+    let (mut running, job_id) = start_first_encode_job(now);
+    studio_app::render(window, &running, now);
+    studio_app::render_jobs(window, &studio_app::jobs::list(&running, &Analysis::new()));
+
+    // Focus a toolbar ActionButton while an encode is running, then stream live progress updates.
+    let mut focused_before = None;
+    for _ in 0..30 {
+        press(window, Key::Tab);
+        let frame = pixels(platform, window);
+        if let Some(ring) = try_spot_in(&frame, SIZE.0 as usize, RING)
+            && ring.1 < 96
+            && ring.0 > 450
+        {
+            focused_before = Some(ring);
+            break;
+        }
+    }
+    let focused_before = focused_before
+        .unwrap_or_else(|| unreachable!("expected keyboard focus on a chrome toolbar control"));
+    for encoded in [2_u64, 4, 6, 8] {
+        running.apply(
+            Intent::Job {
+                id: job_id,
+                input: JobInput::Event(Event::Progress {
+                    progress: Progress {
+                        frames_read: encoded + 1,
+                        frames_encoded: encoded,
+                        bytes_written: encoded * 120_000,
+                        frames_coded_milli: encoded * 1000,
+                    },
+                }),
+            },
+            now,
+        );
+        studio_app::render(window, &running, now);
+        studio_app::render_jobs(window, &studio_app::jobs::list(&running, &Analysis::new()));
+    }
+    assert_eq!(
+        spot(platform, window, RING),
+        focused_before,
+        "live progress updates must not steal keyboard focus"
+    );
+
+    assert_rendered_appearance_contrasts(platform, window, focused_before);
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+}
+
+fn assert_rendered_appearance_contrasts(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    focused_before: (usize, usize, usize, usize),
+) {
+    let w = SIZE.0 as usize;
+    let h = SIZE.1 as usize;
+    let schemes = [
+        (
+            slint::language::ColorScheme::Light,
+            RING,
+            Rgb8Pixel::new(0x63, 0x42, 0xD6),
+            true,
+        ),
+        (
+            slint::language::ColorScheme::Dark,
+            DARK_RING,
+            Rgb8Pixel::new(0xA7, 0x8B, 0xFA),
+            false,
+        ),
+    ];
+
+    for (scheme, ring_color, accent_color, is_light) in schemes {
+        window
+            .global::<studio_app::Palette>()
+            .set_color_scheme(scheme);
+        // Settle theme-transition background animations (`ActionButton`, `WorkspaceSwitch`).
+        let frame = animate(platform, window);
+        let ring_spots: Vec<(usize, usize)> = (focused_before.1..=focused_before.3)
+            .flat_map(|y| (focused_before.0..=focused_before.2).map(move |x| (x, y)))
+            .filter(|&(x, y)| frame[y * w + x] == ring_color)
+            .collect();
+        assert!(
+            ring_spots.len() >= 100,
+            "{scheme:?} focus ring should render around the exact same focused control, found {} pixels",
+            ring_spots.len()
+        );
+        let (rl, rt, rr, rb) = (
+            ring_spots.iter().map(|s| s.0).min().unwrap_or(0),
+            ring_spots.iter().map(|s| s.1).min().unwrap_or(0),
+            ring_spots.iter().map(|s| s.0).max().unwrap_or(0),
+            ring_spots.iter().map(|s| s.1).max().unwrap_or(0),
+        );
+
+        // 1. Rendered focus-ring contrast (>= 3.0:1) against adjacent chrome pixels.
+        let sample_coords = [
+            (rl.saturating_sub(2), usize::midpoint(rt, rb)),
+            ((rr + 2).min(w - 1), usize::midpoint(rt, rb)),
+            (usize::midpoint(rl, rr), rt.saturating_sub(2)),
+            (usize::midpoint(rl, rr), (rb + 2).min(h - 1)),
+        ];
+        let mut rendered_chrome_samples = 0_usize;
+        for (sx, sy) in sample_coords {
+            let bg = frame[sy * w + sx];
+            if bg != ring_color {
+                rendered_chrome_samples += 1;
+                if is_light {
+                    assert!(
+                        srgb_luminance(bg) > 0.75,
+                        "expected light rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
+                    );
+                } else {
+                    assert!(
+                        srgb_luminance(bg) < 0.1,
+                        "expected dark rendered chrome pixel adjacent to focus ring at ({sx}, {sy}), got {bg:?}"
+                    );
+                }
+                let ratio = contrast_ratio(ring_color, bg);
+                assert!(
+                    ratio >= 3.0,
+                    "{scheme:?} focus ring contrast against rendered chrome pixel {bg:?} at ({sx}, {sy}) must be >= 3.0:1, got {ratio:.2}"
+                );
+            }
+        }
+        assert!(
+            rendered_chrome_samples >= 3,
+            "expected at least 3 rendered {scheme:?} chrome samples adjacent to focus ring, got {rendered_chrome_samples}"
+        );
+
+        // 2. Rendered control label text contrast (>= 4.5:1) against its button fill.
+        let fill_bg = frame[(rt + 7) * w + (rl + 7)];
+        let high_contrast_label_pixels = ((rt + 6)..(rb.saturating_sub(5)))
+            .flat_map(|y| ((rl + 6)..(rr.saturating_sub(5))).map(move |x| (x, y)))
+            .filter(|&(x, y)| contrast_ratio(frame[y * w + x], fill_bg) >= 4.5)
+            .count();
+        assert!(
+            high_contrast_label_pixels >= 15,
+            "expected readable >= 4.5:1 label text inside focused {scheme:?} toolbar control against fill {fill_bg:?}, found {high_contrast_label_pixels} pixels"
+        );
+
+        // 3. Rendered active accent control / indicator contrast (>= 3.0:1) against adjacent surface.
+        let accent_px = frame
+            .iter()
+            .enumerate()
+            .find_map(|(idx, &px)| {
+                let y = idx / w;
+                (px == accent_color && (10..120).contains(&y)).then_some((idx % w, y))
+            })
+            .unwrap_or_else(|| {
+                unreachable!("expected rendered {scheme:?} accent indicator in top chrome")
+            });
+        let adj_bg = frame[accent_px.1.saturating_sub(3) * w + accent_px.0];
+        let control_ratio = contrast_ratio(accent_color, adj_bg);
+        assert!(
+            control_ratio >= 3.0,
+            "{scheme:?} active accent control contrast against adjacent rendered pixel {adj_bg:?} must be >= 3.0:1, got {control_ratio:.2}"
+        );
+    }
+}
+
+/// Verifies that a rendered `FocusRing` outline is completely unclipped on all
+/// four sides (strict interior margin + continuous top, bottom, left, and right
+/// border spans). Returns `Err` if any side is missing or clipped to an edge.
+fn verify_complete_focus_outline(
+    frame: &[Rgb8Pixel],
+    width: usize,
+    height: usize,
+    ring_color: Rgb8Pixel,
+    min_x_filter: usize,
+) -> Result<(usize, usize, usize, usize), String> {
+    let spots: Vec<(usize, usize)> = frame
+        .iter()
+        .enumerate()
+        .filter(|(idx, p)| **p == ring_color && (*idx % width) >= min_x_filter)
+        .map(|(idx, _)| (idx % width, idx / width))
+        .collect();
+    let (Some(left), Some(top), Some(right), Some(bottom)) = (
+        spots.iter().map(|s| s.0).min(),
+        spots.iter().map(|s| s.1).min(),
+        spots.iter().map(|s| s.0).max(),
+        spots.iter().map(|s| s.1).max(),
+    ) else {
+        return Err("no focus ring pixels found".into());
+    };
+    if left == 0 || top == 0 || right + 1 >= width || bottom + 1 >= height {
+        return Err(format!(
+            "focus ring touches or clips viewport boundary: ({left}, {top})..=({right}, {bottom}) in {width}x{height}"
+        ));
+    }
+    let span_w = right.saturating_sub(left) + 1;
+    let span_h = bottom.saturating_sub(top) + 1;
+    if span_w < 16 || span_h < 16 {
+        return Err(format!("focus ring outline too small: {span_w}x{span_h}"));
+    }
+    let inset_x = (span_w / 4).min(16);
+    let inset_y = (span_h / 4).min(16);
+    let top_cols: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(_, y)| y <= top + 2)
+        .map(|&(x, _)| x)
+        .collect();
+    let bottom_cols: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(_, y)| y + 2 >= bottom)
+        .map(|&(x, _)| x)
+        .collect();
+    let left_rows: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(x, _)| x <= left + 2)
+        .map(|&(_, y)| y)
+        .collect();
+    let right_rows: std::collections::BTreeSet<usize> = spots
+        .iter()
+        .filter(|&&(x, _)| x + 2 >= right)
+        .map(|&(_, y)| y)
+        .collect();
+
+    let top_missing = (left + inset_x..=right - inset_x).find(|x| !top_cols.contains(x));
+    let bottom_missing = (left + inset_x..=right - inset_x).find(|x| !bottom_cols.contains(x));
+    let left_missing = (top + inset_y..=bottom - inset_y).find(|y| !left_rows.contains(y));
+    let right_missing = (top + inset_y..=bottom - inset_y).find(|y| !right_rows.contains(y));
+    if top_missing.is_some()
+        || bottom_missing.is_some()
+        || left_missing.is_some()
+        || right_missing.is_some()
+    {
+        return Err(format!(
+            "discontinuous or clipped focus ring border (missing top={top_missing:?}, bottom={bottom_missing:?}, left={left_missing:?}, right={right_missing:?} for ({left},{top})..=({right},{bottom}))"
+        ));
+    }
+    Ok((left, top, right, bottom))
+}
+
+fn assert_focus_outline_negative_checks() {
+    // Negative self-check 1: a focus outline clipped on its right edge must be rejected.
+    let mut clipped_frame = vec![Rgb8Pixel::new(255, 255, 255); 100 * 60];
+    for x in 60..100 {
+        clipped_frame[10 * 100 + x] = RING;
+        clipped_frame[40 * 100 + x] = RING;
+    }
+    for y in 10..=40 {
+        clipped_frame[y * 100 + 60] = RING;
+    }
+    assert!(
+        verify_complete_focus_outline(&clipped_frame, 100, 60, RING, 0).is_err(),
+        "verify_complete_focus_outline must reject a right-edge-clipped outline"
+    );
+
+    // Negative self-check 2: a 2px-thick interior outline with only the left half
+    // of its top edge drawn (still > span_w/2 raw pixels) must be rejected.
+    let mut partial_top = vec![Rgb8Pixel::new(255, 255, 255); 100 * 60];
+    for x in 10..=50 {
+        partial_top[10 * 100 + x] = RING;
+        partial_top[11 * 100 + x] = RING;
+    }
+    for x in 10..=80 {
+        partial_top[40 * 100 + x] = RING;
+        partial_top[41 * 100 + x] = RING;
+    }
+    for y in 10..=41 {
+        partial_top[y * 100 + 10] = RING;
+        partial_top[y * 100 + 11] = RING;
+        partial_top[y * 100 + 79] = RING;
+        partial_top[y * 100 + 80] = RING;
+    }
+    assert!(
+        verify_complete_focus_outline(&partial_top, 100, 60, RING, 0).is_err(),
+        "verify_complete_focus_outline must reject a partly drawn top border"
+    );
+}
+
+fn compact_long_path_and_nondefault_dpi(platform: &MinimalSoftwareWindow, window: &AppWindow) {
+    assert_focus_outline_negative_checks();
+
+    let now = Instant::now();
+    let long_path = PathBuf::from(
+        "/home/user/Videos/2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m",
+    );
+    let mut state = AppState::default();
+    let mut effects = state
+        .apply(Intent::FilesOpened(vec![long_path]), now)
+        .effects;
+    while let Some(effect) = effects.pop() {
+        let answer = match effect {
+            Effect::Probe { request } => Intent::ProbeAnswered {
+                id: request.id,
+                result: Ok(facts()),
+            },
+            Effect::CheckDestinations { id, check } => Intent::DestinationsChecked {
+                id,
+                result: Ok(check.run(&NoFiles)),
+            },
+            _ => continue,
+        };
+        effects.extend(state.apply(answer, now).effects);
+    }
+    studio_app::render(window, &state, now);
+    let expected_name = "2026-12-07-ultra-long-av2-verification-sequence-4k-sdr-drone-jetty-pass-final-revision-12.y4m";
+    assert_eq!(
+        window.get_source_name().as_str(),
+        expected_name,
+        "long source filename must remain exposed on the compact SourcePane"
+    );
+    assert!(
+        window.get_source_path().contains(expected_name),
+        "full long source path must remain exposed on AppWindow"
+    );
+    assert!(
+        !window.get_destination_line().is_empty(),
+        "destination summary line must remain exposed for the long-path source"
+    );
+
+    let change_clicks = Rc::new(Cell::new(0_usize));
+    window.on_change_requested({
+        let clicks = change_clicks.clone();
+        move || clicks.set(clicks.get() + 1)
+    });
+
+    // Compact minimum logical dimensions (460x540) at non-default 1.5x DPI -> 690x810 physical.
+    // Note: at 460px logical width (< 760px), Wordmark is hidden so DARK_RING (#5EE7FF)
+    // appears exclusively on FocusRing.
+    let (phys_w, phys_h) = (690_u32, 810_u32);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.5 });
+    window.window().set_size(PhysicalSize::new(phys_w, phys_h));
+
+    // Align focus deterministically to WorkspaceSwitch (the wide pill switch in row 1).
+    let mut on_switch = false;
+    for _ in 0..20 {
+        press(window, Key::Tab);
+        let frame = pixels_sized(platform, window, phys_w, phys_h);
+        if let Some(ring) = try_spot_in(&frame, phys_w as usize, RING)
+            && ring.2.saturating_sub(ring.0) > 300
+            && ring.1 < 140
+        {
+            on_switch = true;
+            break;
+        }
+    }
+    assert!(
+        on_switch,
+        "could not align focus to WorkspaceSwitch at compact 460x540 1.5x DPI"
+    );
+
+    verify_compact_above_the_fold_stops(platform, window, phys_w, phys_h, &change_clicks);
+
+    // Restore default scale, size, and Light appearance.
+    window
+        .global::<studio_app::Palette>()
+        .set_color_scheme(slint::language::ColorScheme::Light);
+    window
+        .window()
+        .dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: 1.0 });
+    window.window().set_size(PhysicalSize::new(SIZE.0, SIZE.1));
+}
+
+fn verify_compact_above_the_fold_stops(
+    platform: &MinimalSoftwareWindow,
+    window: &AppWindow,
+    phys_w: u32,
+    phys_h: u32,
+    change_clicks: &Cell<usize>,
+) {
+    // Check 6 deterministic above-the-fold controls in order across Light and Dark:
+    // 0: WorkspaceSwitch, 1: Investigation, 2: Jobs, 3: Experiment,
+    // 4: SourcePane Change… (paired with the 116-char long path), 5: Quality Segmented.
+    // All 6 stay comfortably above the bottom fold of narrow-scroll across macOS and Linux.
+    let mut expected_change_clicks = 0_usize;
+    for (scheme, ring_color) in [
+        (slint::language::ColorScheme::Light, RING),
+        (slint::language::ColorScheme::Dark, DARK_RING),
+    ] {
+        window
+            .global::<studio_app::Palette>()
+            .set_color_scheme(scheme);
+        let mut exp_bottom = 0_usize;
+        for stop in 0..6_usize {
+            if stop > 0 {
+                press(window, Key::Tab);
+            }
+            let frame = pixels_sized(platform, window, phys_w, phys_h);
+            let ring_box = verify_complete_focus_outline(
+                &frame,
+                phys_w as usize,
+                phys_h as usize,
+                ring_color,
+                0,
+            )
+            .unwrap_or_else(|e| {
+                unreachable!(
+                    "focus ring clipped at compact 460x540 1.5x DPI ({scheme:?}, stop {stop}): {e}"
+                )
+            });
+            if stop == 3 {
+                exp_bottom = ring_box.3;
+            }
+            if stop == 4 {
+                assert!(
+                    ring_box.1 > exp_bottom,
+                    "stop 4 must be SourcePane Change… below chrome-bar: change={ring_box:?} exp_bottom={exp_bottom}"
+                );
+                // Confirm elided long-path text visibly renders left of Change… inside the SourcePane card.
+                let card_bg = frame[ring_box.1 * phys_w as usize + 40];
+                let title_left = 48_usize;
+                let title_right = ring_box.0.saturating_sub(12);
+                assert!(
+                    title_right > title_left + 120,
+                    "long-path title area left of Change… was squeezed too narrow: {title_left}..{title_right}"
+                );
+                let high_contrast_text_pixels = (ring_box.1..=ring_box.3)
+                    .flat_map(|y| (title_left..title_right).map(move |x| (x, y)))
+                    .filter(|&(x, y)| {
+                        contrast_ratio(frame[y * phys_w as usize + x], card_bg) >= 4.5
+                    })
+                    .count();
+                assert!(
+                    high_contrast_text_pixels >= 40,
+                    "expected visible long-path text pixels beside Change… at compact 460x540 1.5x DPI ({scheme:?}), found {high_contrast_text_pixels}"
+                );
+                // Confirm the paired Change… action next to the long path is keyboard-reachable.
+                press(window, Key::Return);
+                expected_change_clicks += 1;
+                assert_eq!(
+                    change_clicks.get(),
+                    expected_change_clicks,
+                    "Return on Change… beside long path must invoke change_requested ({scheme:?})"
+                );
+            }
+        }
+        // Step back to WorkspaceSwitch so the next appearance starts from the exact same control.
+        for _ in 0..5 {
+            press(window, Key::Backtab);
+        }
+    }
 }
 
 fn closing_studio_requests_event_loop_exit(exit_requests: &AtomicUsize) {

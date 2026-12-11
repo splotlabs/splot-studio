@@ -1,0 +1,1324 @@
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+// SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+//! Static off-system styling and accessibility-semantics guard for Splot Studio
+//! Slint sources (DS05), backed by `i-slint-compiler` 1.19.1's real CST and
+//! type-resolved object tree.
+//!
+//! Enforces five narrow, high-signal rules across `crates/studio-app/ui/` and
+//! `crates/studio-app/examples/gallery/`:
+//! 1. `chrome-color-literal`: zero raw hex/functional/named chrome colors or
+//!    direct `Palette.*` color accesses outside `tokens.slint` and the
+//!    DS02-approved data-overlay files (`block-overlay.slint`,
+//!    `compare-pictures.slint`). `transparent` remains permitted.
+//! 2. `brand-wordmark-only`: `@linear-gradient`, `@radial-gradient`, and
+//!    `@conic-gradient` stay inside `tokens.slint`, and `Tokens.brand` stays
+//!    inside the exported `Wordmark` component in `controls.slint`.
+//! 3. `typography-token`: `font-size` and `font-weight` bindings use
+//!    `Tokens.type-*` and `Tokens.weight-*` (with `Wordmark` allowed to bind
+//!    `root.size`).
+//! 4. `accessible-control-semantics`: exported shared primitives in
+//!    `controls.slint` and `Scrubber` in `stage.slint` keep explicit root
+//!    roles/labels/states/live-regions/non-color indicators, and every
+//!    `IconButton` instantiation supplies a non-empty `label:`.
+//! 5. `raw-std-widget-import`: `Button`, `LineEdit`, and `CheckBox` from
+//!    `"std-widgets.slint"` are blocked in all new/migrated files and locked to
+//!    the shrinking pre-migration repair ledger (`#376`–`#379`).
+
+#![forbid(unsafe_code)]
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fs;
+use std::future::Future;
+use std::path::Path;
+use std::pin::pin;
+use std::rc::Rc;
+use std::task::{Context, Poll, Waker};
+
+use i_slint_compiler::builtin_functions::BuiltinFunction;
+use i_slint_compiler::diagnostics::{
+    BuildDiagnostics, ByteFormat, DiagnosticLevel, SourceLocation, Spanned,
+};
+use i_slint_compiler::element_type::ElementType;
+use i_slint_compiler::expression_tree::{BindingExpression, Callable, Expression};
+use i_slint_compiler::expression_types::Unit;
+use i_slint_compiler::generator::OutputFormat;
+use i_slint_compiler::langtype::Type;
+use i_slint_compiler::namedreference::NamedReference;
+use i_slint_compiler::object_tree::{self, Component, Document, ElementRc, ExportedName};
+use i_slint_compiler::parser::SyntaxKind;
+use i_slint_compiler::source_path::SourcePath;
+use i_slint_compiler::typeloader::{ImportKind, ImportedName, TypeLoader};
+use i_slint_compiler::{CompilerConfiguration, EmbedResourcesKind};
+
+use crate::run::{capture, root};
+
+const TOKENS_FILE: &str = "crates/studio-app/ui/tokens.slint";
+const CONTROLS_FILE: &str = "crates/studio-app/ui/controls.slint";
+const STAGE_FILE: &str = "crates/studio-app/ui/stage.slint";
+
+/// Files explicitly permitted to use literal signal colors for bitstream/pixel
+/// overlays under `DESIGN.md` §3 Rule 5 (approved in DS02 `#371`).
+const DATA_OVERLAY_FILES: &[&str] = &[
+    "crates/studio-app/ui/block-overlay.slint",
+    "crates/studio-app/ui/compare-pictures.slint",
+];
+
+const RAW_STD_WIDGETS: &[&str] = &["Button", "LineEdit", "CheckBox"];
+
+/// Pre-migration `std-widgets.slint` control imports with linked repair issues
+/// (`#376`–`#379`). No new entries may be added without explicit maintainer
+/// approval (`DESIGN.md` §9); entries must be removed as each file migrates.
+const PRE_MIGRATION_STD_WIDGETS: &[(&str, &str, &str)] = &[
+    ("crates/studio-app/ui/app-window.slint", "Button", "#376"),
+    ("crates/studio-app/ui/app-window.slint", "CheckBox", "#376"),
+    ("crates/studio-app/ui/jobs-panel.slint", "Button", "#376"),
+    ("crates/studio-app/ui/investigation.slint", "Button", "#376"),
+    (
+        "crates/studio-app/ui/investigation.slint",
+        "LineEdit",
+        "#376",
+    ),
+    (
+        "crates/studio-app/ui/validation-setup.slint",
+        "Button",
+        "#376",
+    ),
+    ("crates/studio-app/ui/export-setup.slint", "Button", "#376"),
+    (
+        "crates/studio-app/ui/export-setup.slint",
+        "CheckBox",
+        "#376",
+    ),
+    (
+        "crates/studio-app/ui/export-setup.slint",
+        "LineEdit",
+        "#376",
+    ),
+    ("crates/studio-app/ui/encode.slint", "Button", "#377"),
+    ("crates/studio-app/ui/advanced.slint", "Button", "#377"),
+    ("crates/studio-app/ui/advanced.slint", "CheckBox", "#377"),
+    ("crates/studio-app/ui/advanced.slint", "LineEdit", "#377"),
+    ("crates/studio-app/ui/experiment.slint", "LineEdit", "#377"),
+    ("crates/studio-app/ui/analyze.slint", "LineEdit", "#378"),
+    (
+        "crates/studio-app/ui/analyze-inspect.slint",
+        "LineEdit",
+        "#378",
+    ),
+    ("crates/studio-app/ui/entropy.slint", "LineEdit", "#378"),
+    ("crates/studio-app/ui/timeline.slint", "LineEdit", "#378"),
+    ("crates/studio-app/ui/decisions.slint", "Button", "#378"),
+    ("crates/studio-app/ui/trace.slint", "CheckBox", "#378"),
+    ("crates/studio-app/ui/trace.slint", "LineEdit", "#378"),
+    ("crates/studio-app/ui/compare.slint", "CheckBox", "#379"),
+    (
+        "crates/studio-app/ui/compare-pictures.slint",
+        "CheckBox",
+        "#379",
+    ),
+];
+
+/// Shared primitives in `controls.slint` whose root element must declare a
+/// non-`none` `accessible-role`, a non-empty `accessible-label`, and the listed
+/// accessible state/value bindings.
+const ROOT_SEMANTIC_SPECS: &[(&str, &[&str])] = &[
+    ("ActionButton", &["accessible-enabled"]),
+    ("PrimaryButton", &["accessible-enabled"]),
+    ("LinkButton", &["accessible-enabled"]),
+    ("IconButton", &["accessible-enabled"]),
+    (
+        "ToggleChip",
+        &[
+            "accessible-enabled",
+            "accessible-checkable",
+            "accessible-checked",
+        ],
+    ),
+    (
+        "CheckField",
+        &[
+            "accessible-enabled",
+            "accessible-checkable",
+            "accessible-checked",
+        ],
+    ),
+    (
+        "TextField",
+        &[
+            "accessible-enabled",
+            "accessible-read-only",
+            "accessible-value",
+        ],
+    ),
+    ("WorkspaceSwitch", &[]),
+    ("Segmented", &["accessible-enabled"]),
+    ("InspectorTabs", &[]),
+    ("FactRow", &[]),
+    (
+        "Bar",
+        &[
+            "accessible-value",
+            "accessible-value-minimum",
+            "accessible-value-maximum",
+        ],
+    ),
+    ("StatusBadge", &[]),
+];
+
+/// Polls a synchronous `i-slint-compiler` future to completion using the
+/// standard-library noop waker (no async runtime crate required).
+fn spin_on<F: Future>(future: F) -> F::Output {
+    let mut fut = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    loop {
+        if let Poll::Ready(value) = fut.as_mut().poll(&mut cx) {
+            return value;
+        }
+        std::hint::spin_loop();
+    }
+}
+
+/// Runs the DS05 off-system styling and accessibility-semantics guard across
+/// all tracked/unignored `.slint` files in `studio-app`.
+pub fn check() -> Result<(), String> {
+    println!("\n==> check: UI styling and accessibility semantics");
+    let listing = capture(
+        "git",
+        &[
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "--",
+            "crates/studio-app/ui",
+            "crates/studio-app/examples/gallery",
+        ],
+    )?;
+
+    let mut files = Vec::new();
+    for rel in listing.split('\0').filter(|s| !s.is_empty()) {
+        if Path::new(rel)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("slint"))
+        {
+            let full = root().join(rel);
+            if !full.exists() {
+                continue;
+            }
+            let src = fs::read_to_string(&full).map_err(|e| format!("cannot read {rel}: {e}"))?;
+            files.push((rel.to_owned(), src));
+        }
+    }
+    if files.is_empty() {
+        return Err("no .slint files found under crates/studio-app".into());
+    }
+
+    let violations = check_sources(&files);
+    if violations.is_empty() {
+        println!(
+            "ok: {} .slint files pass styling, token, and accessibility-semantics checks",
+            files.len()
+        );
+        Ok(())
+    } else {
+        Err(format!(
+            "UI styling/semantics guard failed ({} violation(s)):\n  {}",
+            violations.len(),
+            violations.join("\n  ")
+        ))
+    }
+}
+
+fn source_path_for(rel: &str) -> SourcePath {
+    SourcePath::new(root().join(rel))
+}
+
+fn check_sources(files: &[(String, String)]) -> Vec<String> {
+    let mut overlay_map = HashMap::with_capacity(files.len());
+    let mut paths = Vec::with_capacity(files.len());
+    for (rel, src) in files {
+        let sp = source_path_for(rel);
+        overlay_map.insert(sp.clone(), src.clone());
+        paths.push((rel.as_str(), sp, src.as_str()));
+    }
+    let overlay = Rc::new(overlay_map);
+
+    let mut config = CompilerConfiguration::new(OutputFormat::Interpreter);
+    config.style = Some("fluent".into());
+    config.inline_all_elements = false;
+    config.embed_resources = EmbedResourcesKind::Nothing;
+    config.accessibility = true;
+    config.open_import_callback = Some(Rc::new(move |path: SourcePath| {
+        let content = overlay.get(&path).cloned().map(Ok);
+        Box::pin(std::future::ready(content))
+    }));
+
+    let mut diag = BuildDiagnostics::default();
+    let mut loader = TypeLoader::new(config, &mut diag);
+    for &(_, ref sp, src) in &paths {
+        if loader.get_document(sp).is_none() {
+            spin_on(loader.load_file(sp, src.to_owned(), false, &mut diag));
+        }
+    }
+
+    let mut violations = Vec::new();
+    if diag.has_errors() {
+        let repo_root = root();
+        for d in diag.iter() {
+            if d.level() != DiagnosticLevel::Error {
+                continue;
+            }
+            let (file, line) = Spanned::source_file(d).map_or_else(
+                || ("<unknown>".to_owned(), 1_usize),
+                |sf| {
+                    let display = sf
+                        .path()
+                        .to_string()
+                        .strip_prefix(&format!("{}/", repo_root.display()))
+                        .map_or_else(|| sf.path().to_string(), str::to_owned);
+                    let line = sf.line_column(d.span().offset, ByteFormat::Utf8).0.max(1);
+                    (display, line)
+                },
+            );
+            violations.push(format!(
+                "{file}:{line}: [slint-compile-error] {}. Recommended fix: resolve the Slint syntax or type error.",
+                d.message()
+            ));
+        }
+        return violations;
+    }
+
+    let mut seen_std_widgets: BTreeSet<(String, String)> = BTreeSet::new();
+    for &(rel, ref sp, _) in &paths {
+        let Some(doc) = loader.get_document(sp) else {
+            violations.push(format!(
+                "{rel}:1: [slint-compile-error] compiled document missing from TypeLoader. Recommended fix: verify file parses cleanly."
+            ));
+            continue;
+        };
+        check_document(rel, doc, &mut seen_std_widgets, &mut violations);
+    }
+
+    let present_files: BTreeSet<&str> = files.iter().map(|(p, _)| p.as_str()).collect();
+    for &(file, widget, issue) in PRE_MIGRATION_STD_WIDGETS {
+        if present_files.contains(file)
+            && !seen_std_widgets.contains(&(file.to_owned(), widget.to_owned()))
+        {
+            violations.push(format!(
+                "{file}:1: [raw-std-widget-import] stale pre-migration ledger entry for `{widget}` ({issue}). Recommended fix: remove ({file:?}, {widget:?}, {issue:?}) from PRE_MIGRATION_STD_WIDGETS in xtask/src/ui_guard.rs."
+            ));
+        }
+    }
+
+    violations
+}
+
+fn check_document(
+    rel: &str,
+    doc: &Document,
+    seen_std_widgets: &mut BTreeSet<(String, String)>,
+    violations: &mut Vec<String>,
+) {
+    let is_tokens = rel == TOKENS_FILE;
+    let is_data_overlay = DATA_OVERLAY_FILES.contains(&rel);
+    let is_controls = rel == CONTROLS_FILE;
+
+    if !is_tokens {
+        check_brand_and_gradients(rel, doc, is_controls, violations);
+        check_typography(rel, doc, is_controls, violations);
+    }
+    if !is_tokens && !is_data_overlay {
+        check_chrome_colors(rel, doc, violations);
+    }
+    check_std_widget_imports(rel, doc, seen_std_widgets, violations);
+    check_icon_button_labels(rel, doc, violations);
+    if is_controls {
+        check_controls_semantics(rel, doc, violations);
+    }
+    if rel == STAGE_FILE {
+        check_stage_semantics(rel, doc, violations);
+    }
+}
+
+fn line_of_location(loc: Option<&SourceLocation>, fallback: &dyn Spanned) -> usize {
+    if let Some(loc) = loc
+        && let Some(sf) = loc.source_file()
+    {
+        let line = sf.line_column(loc.span().offset, ByteFormat::Utf8).0;
+        if line > 0 {
+            return line;
+        }
+    }
+    fallback.source_file().map_or(1, |sf| {
+        sf.line_column(fallback.span().offset, ByteFormat::Utf8)
+            .0
+            .max(1)
+    })
+}
+
+fn is_source_binding(binding: &BindingExpression) -> bool {
+    binding.has_binding() && binding.from_source && binding.priority != i32::MAX
+}
+
+fn is_exported_wordmark(doc: &Document, comp: &Rc<Component>, is_controls: bool) -> bool {
+    is_controls && comp.id == "Wordmark" && doc.export_names(comp).iter().any(|n| n == "Wordmark")
+}
+
+/// Visits every source-written top-level expression inside `comp`, skipping
+/// compiler-synthesized builtin defaults (`!from_source` / `priority == i32::MAX`).
+fn visit_component_source_exprs(
+    comp: &Rc<Component>,
+    mut visit: impl FnMut(&ElementRc, Option<&str>, &Expression, Option<&SourceLocation>),
+) {
+    object_tree::recurse_elem(&comp.root_element, &(), &mut |elem, ()| {
+        let borrow = elem.borrow();
+        if let Some(rep) = &borrow.repeated {
+            visit(elem, None, &rep.model, rep.model_location.as_ref());
+        }
+        for (prop, cell) in borrow.real_bindings() {
+            let b = cell.borrow();
+            if is_source_binding(&b) && !matches!(b.expression, Expression::Invalid) {
+                visit(elem, Some(prop.as_str()), &b.expression, b.span.as_ref());
+            }
+        }
+        for state in &borrow.states {
+            if let Some(cond) = &state.condition {
+                visit(elem, None, cond, None);
+            }
+            for (nr, expr, change_node) in &state.property_changes {
+                let name = nr.declared_name();
+                let loc = change_node.to_source_location();
+                visit(elem, Some(name.as_str()), expr, Some(&loc));
+            }
+        }
+        for cb_cell in borrow.change_callbacks.values() {
+            for expr in &*cb_cell.borrow() {
+                visit(elem, None, expr, None);
+            }
+        }
+    });
+}
+
+fn is_global_named(nr: &NamedReference, global_id: &str) -> bool {
+    nr.element()
+        .borrow()
+        .enclosing_component
+        .upgrade()
+        .is_some_and(|c| c.is_global() && c.id == global_id)
+}
+
+fn is_tokens_prop(nr: &NamedReference, target: &str, exact: bool) -> bool {
+    if !is_global_named(nr, "Tokens") {
+        return false;
+    }
+    let name = nr.declared_name();
+    if exact {
+        name.as_str() == target
+    } else {
+        name.starts_with(target)
+    }
+}
+
+fn as_number_literal(expr: &Expression) -> Option<(f64, Unit)> {
+    match expr {
+        Expression::NumberLiteral(v, u) => Some((*v, *u)),
+        Expression::UnaryOp { sub, op: '-' } => as_number_literal(sub).map(|(v, u)| (-v, u)),
+        Expression::UnaryOp { sub, op: '+' } => as_number_literal(sub),
+        _ => None,
+    }
+}
+
+fn is_zero_hex_color_token(text: &str) -> bool {
+    let Some(hex) = text.strip_prefix('#') else {
+        return false;
+    };
+    matches!(hex.len(), 4 | 8) && hex.bytes().all(|b| b == b'0')
+}
+
+fn check_chrome_colors(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    // Transparent hex literals (`#0000`, `#00000000`) compile to `0x00000000`
+    // just like `transparent`; catch them directly from Slint's real lexer tokens.
+    if let Some(doc_node) = &doc.node {
+        for element in doc_node.descendants_with_tokens() {
+            if let Some(tok) = element.into_token()
+                && tok.kind() == SyntaxKind::ColorLiteral
+                && is_zero_hex_color_token(tok.text())
+            {
+                let line = doc_node
+                    .source_file
+                    .line_column(usize::from(tok.text_range().start()), ByteFormat::Utf8)
+                    .0
+                    .max(1);
+                violations.push(format!(
+                    "{rel}:{line}: [chrome-color-literal] raw hex color `{}` outside tokens/data-overlay boundary. Recommended fix: use `transparent` or a semantic `Tokens.*` color from `{TOKENS_FILE}`.",
+                    tok.text()
+                ));
+            }
+        }
+    }
+
+    for comp in &doc.inner_components {
+        visit_component_source_exprs(comp, |elem, prop, expr, loc| {
+            let line = line_of_location(loc, &*elem.borrow());
+            let prop_desc = prop.unwrap_or("<expr>");
+            expr.visit_recursive(&mut |sub| match sub {
+                Expression::Cast {
+                    from,
+                    to: Type::Color,
+                } if as_number_literal(from)
+                    .is_some_and(|(v, u)| u == Unit::None && v != 0.0) =>
+                {
+                    violations.push(format!(
+                        "{rel}:{line}: [chrome-color-literal] raw color literal in `{prop_desc}` outside tokens/data-overlay boundary. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`."
+                    ));
+                }
+                Expression::FunctionCall {
+                    function:
+                        Callable::Builtin(
+                            BuiltinFunction::Rgb | BuiltinFunction::Hsv | BuiltinFunction::Oklch,
+                        ),
+                    source_location,
+                    ..
+                } => {
+                    let call_line = line_of_location(source_location.as_ref().or(loc), &*elem.borrow());
+                    violations.push(format!(
+                        "{rel}:{call_line}: [chrome-color-literal] raw color constructor in `{prop_desc}` outside tokens/data-overlay boundary. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`."
+                    ));
+                }
+                Expression::PropertyReference(nr)
+                    if is_global_named(nr, "Palette")
+                        && matches!(nr.ty(), Type::Color | Type::Brush) =>
+                {
+                    violations.push(format!(
+                        "{rel}:{line}: [chrome-color-literal] direct `Palette.{}` color in `{prop_desc}` outside `{TOKENS_FILE}`. Recommended fix: replace with a semantic `Tokens.*` color from `{TOKENS_FILE}`.",
+                        nr.declared_name()
+                    ));
+                }
+                _ => {}
+            });
+        });
+    }
+}
+
+fn check_brand_and_gradients(
+    rel: &str,
+    doc: &Document,
+    is_controls: bool,
+    violations: &mut Vec<String>,
+) {
+    for comp in &doc.inner_components {
+        let allow_brand = is_exported_wordmark(doc, comp, is_controls);
+        visit_component_source_exprs(comp, |elem, _, expr, loc| {
+            let line = line_of_location(loc, &*elem.borrow());
+            expr.visit_recursive(&mut |sub| match sub {
+                Expression::LinearGradient { .. }
+                | Expression::RadialGradient { .. }
+                | Expression::ConicGradient { .. } => {
+                    violations.push(format!(
+                        "{rel}:{line}: [brand-wordmark-only] raw gradient outside `{TOKENS_FILE}`. Recommended fix: remove decorative gradients; only `Wordmark` uses `Tokens.brand`."
+                    ));
+                }
+                Expression::PropertyReference(nr)
+                    if !allow_brand && is_tokens_prop(nr, "brand", true) =>
+                {
+                    violations.push(format!(
+                        "{rel}:{line}: [brand-wordmark-only] `Tokens.brand` used outside `Wordmark` in `{CONTROLS_FILE}`. Recommended fix: use `Tokens.accent` for interactive highlights or `Tokens.surface` for chrome."
+                    ));
+                }
+                _ => {}
+            });
+        });
+    }
+}
+
+fn eval_const_bool(expr: &Expression) -> Option<bool> {
+    match expr {
+        Expression::BoolLiteral(b) => Some(*b),
+        Expression::UnaryOp { sub, op: '!' } => eval_const_bool(sub).map(|b| !b),
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            eval_const_bool(from)
+        }
+        Expression::CodeBlock(stmts) => stmts.last().and_then(eval_const_bool),
+        _ => None,
+    }
+}
+
+fn eval_const_number(expr: &Expression) -> Option<(f64, Unit)> {
+    match expr {
+        Expression::NumberLiteral(v, u) => Some((*v, *u)),
+        Expression::UnaryOp { sub, op: '-' } => eval_const_number(sub).map(|(v, u)| (-v, u)),
+        Expression::UnaryOp { sub, op: '+' }
+        | Expression::Cast { from: sub, .. }
+        | Expression::ReturnStatement(Some(sub)) => eval_const_number(sub),
+        Expression::CodeBlock(stmts) => stmts.last().and_then(eval_const_number),
+        _ => None,
+    }
+}
+
+fn is_zero_literal(expr: &Expression) -> bool {
+    eval_const_number(expr).is_some_and(|(v, _)| v == 0.0)
+}
+
+fn expr_is_neutral_scale(
+    expr: &Expression,
+    token_prefix: &str,
+    locals: &BTreeMap<String, &Expression>,
+) -> bool {
+    match expr {
+        Expression::NumberLiteral(_, Unit::None) => true,
+        Expression::NumberLiteral(v, Unit::Rem) => {
+            token_prefix == "type-" && (*v - 1.0).abs() < 1e-9
+        }
+        Expression::FunctionCall {
+            function: Callable::Builtin(BuiltinFunction::GetWindowDefaultFontSize),
+            ..
+        } => token_prefix == "type-",
+        Expression::UnaryOp { sub, op: '+' | '-' }
+        | Expression::Cast { from: sub, .. }
+        | Expression::ReturnStatement(Some(sub)) => {
+            expr_is_neutral_scale(sub, token_prefix, locals)
+        }
+        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner_locals| {
+            expr_is_neutral_scale(last, token_prefix, inner_locals)
+        }),
+        Expression::ReadLocalVariable { name, .. } => locals
+            .get(name.as_str())
+            .is_some_and(|val| expr_is_neutral_scale(val, token_prefix, locals)),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_is_neutral_scale(true_expr, token_prefix, locals),
+            Some(false) => expr_is_neutral_scale(false_expr, token_prefix, locals),
+            None => {
+                expr_is_neutral_scale(true_expr, token_prefix, locals)
+                    && expr_is_neutral_scale(false_expr, token_prefix, locals)
+            }
+        },
+        Expression::BinaryExpression {
+            lhs,
+            rhs,
+            op: '+' | '-' | '*' | '/',
+            ..
+        } => {
+            expr_is_neutral_scale(lhs, token_prefix, locals)
+                && expr_is_neutral_scale(rhs, token_prefix, locals)
+        }
+        Expression::PropertyReference(nr) => matches!(nr.ty(), Type::Float32 | Type::Int32),
+        _ => false,
+    }
+}
+
+fn eval_codeblock<'a>(
+    stmts: &'a [Expression],
+    outer: &BTreeMap<String, &'a Expression>,
+    check_last: impl FnOnce(&'a Expression, &BTreeMap<String, &'a Expression>) -> bool,
+) -> bool {
+    let Some((last, prefix)) = stmts.split_last() else {
+        return false;
+    };
+    let mut locals = outer.clone();
+    for stmt in prefix {
+        if let Expression::StoreLocalVariable { name, value } = stmt {
+            locals.insert(name.to_string(), value);
+        }
+    }
+    check_last(last, &locals)
+}
+
+fn expr_array_all_use_token<'a>(
+    expr: &'a Expression,
+    token_prefix: &str,
+    wordmark_root: Option<&ElementRc>,
+    locals: &BTreeMap<String, &'a Expression>,
+) -> bool {
+    match expr {
+        Expression::Array { values, .. } => {
+            !values.is_empty()
+                && values
+                    .iter()
+                    .all(|v| expr_uses_typography_token(v, token_prefix, wordmark_root, locals))
+        }
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_array_all_use_token(true_expr, token_prefix, wordmark_root, locals),
+            Some(false) => {
+                expr_array_all_use_token(false_expr, token_prefix, wordmark_root, locals)
+            }
+            None => {
+                expr_array_all_use_token(true_expr, token_prefix, wordmark_root, locals)
+                    && expr_array_all_use_token(false_expr, token_prefix, wordmark_root, locals)
+            }
+        },
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_array_all_use_token(from, token_prefix, wordmark_root, locals)
+        }
+        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner| {
+            expr_array_all_use_token(last, token_prefix, wordmark_root, inner)
+        }),
+        _ => false,
+    }
+}
+
+fn expr_uses_typography_token<'a>(
+    expr: &'a Expression,
+    token_prefix: &str,
+    wordmark_root: Option<&ElementRc>,
+    locals: &BTreeMap<String, &'a Expression>,
+) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => {
+            is_tokens_prop(nr, token_prefix, false)
+                || wordmark_root.is_some_and(|root_el| {
+                    Rc::ptr_eq(&nr.element(), root_el) && nr.declared_name() == "size"
+                })
+        }
+        Expression::Cast { from, .. }
+        | Expression::ReturnStatement(Some(from))
+        | Expression::UnaryOp { sub: from, op: '+' } => {
+            expr_uses_typography_token(from, token_prefix, wordmark_root, locals)
+        }
+        Expression::CodeBlock(stmts) => eval_codeblock(stmts, locals, |last, inner| {
+            expr_uses_typography_token(last, token_prefix, wordmark_root, inner)
+        }),
+        Expression::ReadLocalVariable { name, .. } => {
+            locals.get(name.as_str()).is_some_and(|val| {
+                expr_uses_typography_token(val, token_prefix, wordmark_root, locals)
+            })
+        }
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => {
+                expr_uses_typography_token(true_expr, token_prefix, wordmark_root, locals)
+            }
+            Some(false) => {
+                expr_uses_typography_token(false_expr, token_prefix, wordmark_root, locals)
+            }
+            None => {
+                expr_uses_typography_token(true_expr, token_prefix, wordmark_root, locals)
+                    && expr_uses_typography_token(false_expr, token_prefix, wordmark_root, locals)
+            }
+        },
+        Expression::ArrayIndex { array, .. } => {
+            expr_array_all_use_token(array, token_prefix, wordmark_root, locals)
+        }
+        Expression::BinaryExpression {
+            lhs,
+            rhs,
+            op: '*' | '/',
+            ..
+        } => {
+            (expr_uses_typography_token(lhs, token_prefix, wordmark_root, locals)
+                && expr_is_neutral_scale(rhs, token_prefix, locals))
+                || (expr_uses_typography_token(rhs, token_prefix, wordmark_root, locals)
+                    && expr_is_neutral_scale(lhs, token_prefix, locals))
+        }
+        Expression::BinaryExpression {
+            lhs,
+            rhs,
+            op: '+' | '-',
+            ..
+        } => {
+            (is_zero_literal(lhs)
+                && expr_uses_typography_token(rhs, token_prefix, wordmark_root, locals))
+                || (is_zero_literal(rhs)
+                    && expr_uses_typography_token(lhs, token_prefix, wordmark_root, locals))
+                || (expr_uses_typography_token(lhs, token_prefix, wordmark_root, locals)
+                    && expr_uses_typography_token(rhs, token_prefix, wordmark_root, locals))
+        }
+        _ => false,
+    }
+}
+
+fn check_typography(rel: &str, doc: &Document, is_controls: bool, violations: &mut Vec<String>) {
+    let empty_locals = BTreeMap::new();
+    for comp in &doc.inner_components {
+        let wordmark_root =
+            is_exported_wordmark(doc, comp, is_controls).then_some(&comp.root_element);
+        visit_component_source_exprs(comp, |elem, prop, expr, loc| {
+            let line = line_of_location(loc, &*elem.borrow());
+            if prop == Some("font-size")
+                && !expr_uses_typography_token(expr, "type-", wordmark_root, &empty_locals)
+            {
+                violations.push(format!(
+                    "{rel}:{line}: [typography-token] untokenized `font-size` binding. Recommended fix: bind `Tokens.type-* * 1rem` from `{TOKENS_FILE}`."
+                ));
+            } else if prop == Some("font-weight")
+                && !expr_uses_typography_token(expr, "weight-", None, &empty_locals)
+            {
+                violations.push(format!(
+                    "{rel}:{line}: [typography-token] untokenized `font-weight` binding. Recommended fix: bind `Tokens.weight-regular`, `Tokens.weight-semibold`, or `Tokens.weight-bold` from `{TOKENS_FILE}`."
+                ));
+            }
+        });
+    }
+}
+
+fn check_std_widget_imports(
+    rel: &str,
+    doc: &Document,
+    seen_std_widgets: &mut BTreeSet<(String, String)>,
+    violations: &mut Vec<String>,
+) {
+    for import in &doc.imports {
+        if import.file != "std-widgets.slint" {
+            continue;
+        }
+        let line_no = import
+            .import_uri_token
+            .source_file
+            .line_column(import.import_uri_token.span().offset, ByteFormat::Utf8)
+            .0
+            .max(1);
+        let widgets: Vec<String> = match &import.import_kind {
+            ImportKind::ImportList(list) => ImportedName::extract_imported_names(list)
+                .map(|n| n.external_name.to_string())
+                .collect(),
+            ImportKind::ModuleReexport(exports_list) => {
+                if exports_list
+                    .ExportModule()
+                    .and_then(|m| m.child_token(SyntaxKind::Star))
+                    .is_some()
+                {
+                    RAW_STD_WIDGETS.iter().map(|s| (*s).to_owned()).collect()
+                } else {
+                    exports_list
+                        .ExportSpecifier()
+                        .map(|s| ExportedName::from_export_specifier(&s).0.to_string())
+                        .collect()
+                }
+            }
+            ImportKind::FileImport => Vec::new(),
+        };
+        for widget in widgets {
+            if !RAW_STD_WIDGETS.contains(&widget.as_str()) {
+                continue;
+            }
+            seen_std_widgets.insert((rel.to_owned(), widget.clone()));
+            let allowed = PRE_MIGRATION_STD_WIDGETS
+                .iter()
+                .any(|&(f, w, _)| f == rel && w == widget);
+            if !allowed {
+                let replacement = match widget.as_str() {
+                    "Button" => "`ActionButton` or `PrimaryButton`",
+                    "LineEdit" => "`TextField`",
+                    _ => "`CheckField`",
+                };
+                violations.push(format!(
+                    "{rel}:{line_no}: [raw-std-widget-import] raw `std-widgets` `{widget}` import outside pre-migration repair ledger. Recommended fix: use {replacement} from `{CONTROLS_FILE}`."
+                ));
+            }
+        }
+    }
+}
+
+fn expr_is_non_empty_string(expr: &Expression) -> bool {
+    match expr {
+        Expression::Invalid => false,
+        Expression::StringLiteral(s) => !s.trim().is_empty(),
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_non_empty_string(from)
+        }
+        Expression::CodeBlock(stmts) => stmts.last().is_some_and(expr_is_non_empty_string),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_is_non_empty_string(true_expr),
+            Some(false) => expr_is_non_empty_string(false_expr),
+            None => expr_is_non_empty_string(true_expr) && expr_is_non_empty_string(false_expr),
+        },
+        Expression::BinaryExpression {
+            lhs, rhs, op: '+', ..
+        } => expr_is_non_empty_string(lhs) || expr_is_non_empty_string(rhs),
+        _ => true,
+    }
+}
+
+fn binding_has_non_empty_string(binding: &BindingExpression) -> bool {
+    if !is_source_binding(binding) {
+        return false;
+    }
+    if !binding.two_way_bindings.is_empty() {
+        return true;
+    }
+    expr_is_non_empty_string(&binding.expression)
+}
+
+fn extract_enum_value(expr: &Expression, enum_name: &str) -> Option<String> {
+    match expr {
+        Expression::EnumerationValue(ev) if ev.enumeration.name == enum_name => {
+            ev.enumeration.values.get(ev.value).map(ToString::to_string)
+        }
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            extract_enum_value(from, enum_name)
+        }
+        Expression::CodeBlock(stmts) => stmts.last().and_then(|e| extract_enum_value(e, enum_name)),
+        _ => None,
+    }
+}
+
+fn binding_enum_value(binding: &BindingExpression, enum_name: &str) -> Option<String> {
+    if !is_source_binding(binding) {
+        return None;
+    }
+    extract_enum_value(&binding.expression, enum_name)
+}
+
+fn find_exported_component(doc: &Document, name: &str) -> Option<Rc<Component>> {
+    doc.exports.find(name)?.left()
+}
+
+fn element_inherits_component(elem: &ElementRc, target_id: &str) -> bool {
+    let mut base = elem.borrow().base_type.clone();
+    while let ElementType::Component(comp) = base {
+        if comp.id == target_id {
+            return true;
+        }
+        base = comp.root_element.borrow().base_type.clone();
+    }
+    false
+}
+
+fn check_icon_button_labels(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    for comp in &doc.inner_components {
+        object_tree::recurse_elem(&comp.root_element, &(), &mut |elem, ()| {
+            if Rc::ptr_eq(elem, &comp.root_element) && comp.id == "IconButton" {
+                return;
+            }
+            if !element_inherits_component(elem, "IconButton") {
+                return;
+            }
+            let borrow = elem.borrow();
+            let has_label = borrow
+                .binding("label")
+                .is_some_and(|b| binding_has_non_empty_string(&b));
+            if !has_label {
+                let line = line_of_location(None, &*borrow);
+                violations.push(format!(
+                    "{rel}:{line}: [accessible-control-semantics] `IconButton` instantiation is missing a non-empty `label:`. Recommended fix: set an explicit non-empty `label:` string so `accessible-label` is never empty."
+                ));
+            }
+        });
+    }
+}
+
+fn is_element_statically_hidden(elem: &ElementRc) -> bool {
+    let borrow = elem.borrow();
+    if let Some(rep) = &borrow.repeated
+        && rep.is_conditional_element
+        && eval_const_bool(&rep.model) == Some(false)
+    {
+        return true;
+    }
+    if borrow
+        .binding("visible")
+        .is_some_and(|b| is_source_binding(&b) && eval_const_bool(&b.expression) == Some(false))
+    {
+        return true;
+    }
+    if borrow.binding("opacity").is_some_and(|b| {
+        is_source_binding(&b) && eval_const_number(&b.expression).is_some_and(|(v, _)| v <= 0.0)
+    }) {
+        return true;
+    }
+    for dim in ["width", "height"] {
+        if borrow.binding(dim).is_some_and(|b| {
+            is_source_binding(&b) && eval_const_number(&b.expression).is_some_and(|(v, _)| v <= 0.0)
+        }) {
+            return true;
+        }
+    }
+    false
+}
+
+fn expr_displays_root_prop(expr: &Expression, comp_root: &ElementRc, prop_name: &str) -> bool {
+    match expr {
+        Expression::PropertyReference(nr) => {
+            Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == prop_name
+        }
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_displays_root_prop(from, comp_root, prop_name)
+        }
+        Expression::CodeBlock(stmts) => stmts
+            .last()
+            .is_some_and(|e| expr_displays_root_prop(e, comp_root, prop_name)),
+        Expression::Condition {
+            condition,
+            true_expr,
+            false_expr,
+            ..
+        } => match eval_const_bool(condition) {
+            Some(true) => expr_displays_root_prop(true_expr, comp_root, prop_name),
+            Some(false) => expr_displays_root_prop(false_expr, comp_root, prop_name),
+            None => {
+                expr_displays_root_prop(true_expr, comp_root, prop_name)
+                    && expr_displays_root_prop(false_expr, comp_root, prop_name)
+            }
+        },
+        Expression::BinaryExpression {
+            lhs, rhs, op: '+', ..
+        } => {
+            expr_displays_root_prop(lhs, comp_root, prop_name)
+                || expr_displays_root_prop(rhs, comp_root, prop_name)
+        }
+        _ => false,
+    }
+}
+
+fn binding_displays_root_prop(
+    binding: &BindingExpression,
+    comp_root: &ElementRc,
+    prop_name: &str,
+) -> bool {
+    if !is_source_binding(binding) {
+        return false;
+    }
+    if binding.two_way_bindings.iter().any(|tw| {
+        tw.property().is_some_and(|nr| {
+            Rc::ptr_eq(&nr.element(), comp_root) && nr.declared_name() == prop_name
+        })
+    }) {
+        return true;
+    }
+    expr_displays_root_prop(&binding.expression, comp_root, prop_name)
+}
+
+fn expr_is_transparent_color(expr: &Expression) -> bool {
+    match expr {
+        Expression::Cast {
+            from,
+            to: Type::Color,
+        } => as_number_literal(from).is_some_and(|(v, u)| u == Unit::None && v == 0.0),
+        Expression::Cast { from, .. } | Expression::ReturnStatement(Some(from)) => {
+            expr_is_transparent_color(from)
+        }
+        Expression::CodeBlock(stmts) => stmts.last().is_some_and(expr_is_transparent_color),
+        _ => false,
+    }
+}
+
+fn visit_unhidden_elements(elem: &ElementRc, f: &mut impl FnMut(&ElementRc)) {
+    if is_element_statically_hidden(elem) {
+        return;
+    }
+    f(elem);
+    let children = elem.borrow().children.clone();
+    for child in &children {
+        visit_unhidden_elements(child, f);
+    }
+}
+
+fn check_controls_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    for &(component, required_root_props) in ROOT_SEMANTIC_SPECS {
+        let Some(comp) = find_exported_component(doc, component) else {
+            violations.push(format!(
+                "{rel}:1: [accessible-control-semantics] expected exported component `{component}` in `{CONTROLS_FILE}`. Recommended fix: restore `{component}` with explicit root `accessible-role` and `accessible-label`."
+            ));
+            continue;
+        };
+        let root_el = comp.root_element.borrow();
+        let line = line_of_location(None, &*root_el);
+        let has_root_role = root_el
+            .binding("accessible-role")
+            .is_some_and(|b| binding_enum_value(&b, "AccessibleRole").is_some_and(|r| r != "none"));
+        let has_root_label = root_el
+            .binding("accessible-label")
+            .is_some_and(|b| binding_has_non_empty_string(&b));
+        if !has_root_role || !has_root_label {
+            violations.push(format!(
+                "{rel}:{line}: [accessible-control-semantics] `{component}` root must declare non-`none` `accessible-role:` and non-empty `accessible-label:`. Recommended fix: bind semantic role and non-empty label on the component root in `{CONTROLS_FILE}`."
+            ));
+        }
+        for &prop in required_root_props {
+            let ok = root_el.binding(prop).is_some_and(|b| {
+                is_source_binding(&b)
+                    && if prop == "accessible-checkable" {
+                        eval_const_bool(&b.expression) == Some(true)
+                    } else {
+                        true
+                    }
+            });
+            if !ok {
+                violations.push(format!(
+                    "{rel}:{line}: [accessible-control-semantics] `{component}` root is missing state/value binding `{prop}:`. Recommended fix: preserve `{prop}` on the component root in `{CONTROLS_FILE}`."
+                ));
+            }
+        }
+    }
+
+    check_compound_item_semantics(
+        rel,
+        doc,
+        "Segmented",
+        "radio-button",
+        &[
+            ("accessible-checkable", Some(true)),
+            ("accessible-checked", None),
+            ("accessible-enabled", None),
+        ],
+        violations,
+    );
+    for tab_component in ["WorkspaceSwitch", "InspectorTabs"] {
+        check_compound_item_semantics(
+            rel,
+            doc,
+            tab_component,
+            "tab",
+            &[
+                ("accessible-item-selectable", Some(true)),
+                ("accessible-item-selected", None),
+            ],
+            violations,
+        );
+    }
+    check_dialog_and_status_semantics(rel, doc, violations);
+}
+
+fn check_dialog_and_status_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    // DialogCard wraps an inner card Rectangle (direct child of root) inside a
+    // transparent centering wrapper; require role + label on the inner card itself.
+    if let Some(comp) = find_exported_component(doc, "DialogCard") {
+        let root_el = comp.root_element.borrow();
+        let line = line_of_location(None, &*root_el);
+        let has_labeled_card = root_el.children.iter().any(|child| {
+            if is_element_statically_hidden(child) {
+                return false;
+            }
+            let cb = child.borrow();
+            let has_role = cb.binding("accessible-role").is_some_and(|b| {
+                binding_enum_value(&b, "AccessibleRole").is_some_and(|r| r != "none")
+            });
+            let has_label = cb
+                .binding("accessible-label")
+                .is_some_and(|b| binding_has_non_empty_string(&b));
+            has_role && has_label
+        });
+        if !has_labeled_card {
+            violations.push(format!(
+                "{rel}:{line}: [accessible-control-semantics] `DialogCard` inner card must declare non-`none` `accessible-role:` and non-empty `accessible-label:` on the same card element. Recommended fix: preserve `accessible-role: groupbox` and `accessible-label: root.title` on the inner card."
+            ));
+        }
+    } else {
+        violations.push(format!(
+            "{rel}:1: [accessible-control-semantics] expected exported component `DialogCard` in `{CONTROLS_FILE}`. Recommended fix: restore `DialogCard`."
+        ));
+    }
+
+    if let Some(comp) = find_exported_component(doc, "InlineNotice") {
+        let line = line_of_location(None, &*comp.root_element.borrow());
+        let mut has_dot = false;
+        let mut has_text = false;
+        let mut has_live = false;
+        visit_unhidden_elements(&comp.root_element, &mut |el| {
+            if element_inherits_component(el, "StatusDot") {
+                has_dot = true;
+            }
+            let b = el.borrow();
+            if b.builtin_type().is_some_and(|bt| bt.name == "Text")
+                && b.binding("text").is_some_and(|bind| {
+                    binding_displays_root_prop(&bind, &comp.root_element, "text")
+                })
+            {
+                has_text = true;
+            }
+            if b.binding("accessible-live-region").is_some_and(|bind| {
+                binding_enum_value(&bind, "AccessibleLiveness").as_deref() == Some("polite")
+            }) {
+                has_live = true;
+            }
+        });
+        if !has_dot || !has_text || !has_live {
+            violations.push(format!(
+                "{rel}:{line}: [accessible-control-semantics] `InlineNotice` must pair `StatusDot` + visible `Text` bound to `root.text` and `accessible-live-region: polite`. Recommended fix: preserve non-color indicator, visible message text, and polite live announcement."
+            ));
+        }
+    }
+
+    if let Some(comp) = find_exported_component(doc, "StatusBadge") {
+        let line = line_of_location(None, &*comp.root_element.borrow());
+        let mut has_text = false;
+        let mut has_indicator = false;
+        visit_unhidden_elements(&comp.root_element, &mut |el| {
+            if Rc::ptr_eq(el, &comp.root_element) {
+                return;
+            }
+            let b = el.borrow();
+            let builtin_name = b.builtin_type().map(|bt| bt.name.clone());
+            if builtin_name.as_deref() == Some("Text")
+                && b.binding("text").is_some_and(|bind| {
+                    binding_displays_root_prop(&bind, &comp.root_element, "text")
+                })
+            {
+                has_text = true;
+            }
+            if element_inherits_component(el, "StatusDot")
+                || builtin_name.as_deref() == Some("Path")
+            {
+                has_indicator = true;
+            } else if builtin_name.as_deref() == Some("Rectangle") {
+                let has_w = b.binding("width").is_some_and(|w| {
+                    is_source_binding(&w)
+                        && eval_const_number(&w.expression).is_none_or(|(v, _)| v > 0.0)
+                });
+                let has_h = b.binding("height").is_some_and(|h| {
+                    is_source_binding(&h)
+                        && eval_const_number(&h.expression).is_none_or(|(v, _)| v > 0.0)
+                });
+                let has_bg = b.binding("background").is_some_and(|bg| {
+                    is_source_binding(&bg) && !expr_is_transparent_color(&bg.expression)
+                });
+                if has_w && has_h && has_bg {
+                    has_indicator = true;
+                }
+            }
+        });
+        if !has_text || !has_indicator {
+            violations.push(format!(
+                "{rel}:{line}: [accessible-control-semantics] `StatusBadge` must render an unhidden indicator alongside an unhidden `Text` element displaying `root.text`. Recommended fix: preserve both the status indicator and visible label text."
+            ));
+        }
+    }
+}
+
+fn is_purely_decorative_subtree(elem: &ElementRc) -> bool {
+    let mut decorative = true;
+    object_tree::recurse_elem(elem, &(), &mut |el, ()| {
+        let b = el.borrow();
+        if b.builtin_type()
+            .is_some_and(|bt| matches!(bt.name.as_str(), "TouchArea" | "FocusScope" | "TextInput"))
+        {
+            decorative = false;
+        }
+        for (prop, cell) in b.real_bindings() {
+            let bind = cell.borrow();
+            if !is_source_binding(&bind) {
+                continue;
+            }
+            if prop.starts_with("accessible-") {
+                let is_role_none = prop == "accessible-role"
+                    && binding_enum_value(&bind, "AccessibleRole").as_deref() == Some("none");
+                if !is_role_none {
+                    decorative = false;
+                }
+            } else if matches!(prop.as_str(), "clicked" | "key-pressed" | "pointer-event") {
+                decorative = false;
+            }
+        }
+    });
+    decorative
+}
+
+fn check_compound_item_semantics(
+    rel: &str,
+    doc: &Document,
+    component: &str,
+    expected_item_role: &str,
+    required_props: &[(&str, Option<bool>)],
+    violations: &mut Vec<String>,
+) {
+    let Some(comp) = find_exported_component(doc, component) else {
+        return;
+    };
+    let line = line_of_location(None, &*comp.root_element.borrow());
+    let is_complete_item = |elem: &ElementRc| -> bool {
+        let b = elem.borrow();
+        let has_role = b.binding("accessible-role").is_some_and(|bind| {
+            binding_enum_value(&bind, "AccessibleRole").as_deref() == Some(expected_item_role)
+        });
+        let has_label = b
+            .binding("accessible-label")
+            .is_some_and(|bind| binding_has_non_empty_string(&bind));
+        let has_all_props = required_props.iter().all(|&(prop, expected_bool)| {
+            b.binding(prop).is_some_and(|bind| {
+                is_source_binding(&bind)
+                    && expected_bool.is_none_or(|v| eval_const_bool(&bind.expression) == Some(v))
+            })
+        });
+        has_role && has_label && has_all_props
+    };
+
+    let mut complete_count = 0_usize;
+    let mut all_item_repeaters_complete = true;
+    object_tree::recurse_elem(
+        &comp.root_element,
+        &false,
+        &mut |elem, &has_complete_ancestor| {
+            let is_repeater = elem
+                .borrow()
+                .repeated
+                .as_ref()
+                .is_some_and(|r| !r.is_conditional_element);
+            if is_repeater {
+                if is_complete_item(elem) {
+                    complete_count += 1;
+                    return true;
+                }
+                if !(has_complete_ancestor && is_purely_decorative_subtree(elem)) {
+                    all_item_repeaters_complete = false;
+                }
+            }
+            has_complete_ancestor
+        },
+    );
+
+    if complete_count == 0 || !all_item_repeaters_complete {
+        let prop_names: Vec<&str> = required_props.iter().map(|&(p, _)| p).collect();
+        violations.push(format!(
+            "{rel}:{line}: [accessible-control-semantics] every `{component}` repeated item template must declare `accessible-role: {expected_item_role}`, non-empty `accessible-label:`, and {} on the item element itself. Recommended fix: preserve item role, label, and state bindings on every repeated item in `{CONTROLS_FILE}`.",
+            prop_names.join(", ")
+        ));
+    }
+}
+
+fn check_stage_semantics(rel: &str, doc: &Document, violations: &mut Vec<String>) {
+    let Some(comp) = find_exported_component(doc, "Scrubber") else {
+        violations.push(format!(
+            "{rel}:1: [accessible-control-semantics] expected exported component `Scrubber` in `{STAGE_FILE}`. Recommended fix: restore `Scrubber` with slider role, label, and value semantics."
+        ));
+        return;
+    };
+    let root_el = comp.root_element.borrow();
+    let line = line_of_location(None, &*root_el);
+    let has_role = root_el
+        .binding("accessible-role")
+        .is_some_and(|b| binding_enum_value(&b, "AccessibleRole").as_deref() == Some("slider"));
+    let has_label = root_el
+        .binding("accessible-label")
+        .is_some_and(|b| binding_has_non_empty_string(&b));
+    if !has_role || !has_label {
+        violations.push(format!(
+            "{rel}:{line}: [accessible-control-semantics] `Scrubber` root must declare `accessible-role: slider` and non-empty `accessible-label:`. Recommended fix: preserve slider role and label in `{STAGE_FILE}`."
+        ));
+    }
+    for prop in [
+        "accessible-enabled",
+        "accessible-value",
+        "accessible-value-minimum",
+        "accessible-value-maximum",
+        "accessible-value-step",
+    ] {
+        if !root_el.binding(prop).is_some_and(|b| is_source_binding(&b)) {
+            violations.push(format!(
+                "{rel}:{line}: [accessible-control-semantics] `Scrubber` root is missing state/value binding `{prop}:`. Recommended fix: preserve `{prop}` on `Scrubber` in `{STAGE_FILE}`."
+            ));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

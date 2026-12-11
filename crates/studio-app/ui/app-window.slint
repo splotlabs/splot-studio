@@ -52,6 +52,86 @@ export { CheckRow, Fact, JobAction, JobRow, JobView, Notice, QueueRow, RowState,
 
 export enum WorkspaceView { encode, analyze, compare }
 
+enum TransientInvoker { none, investigation, jobs, experiment }
+
+component ChromeActions inherits HorizontalLayout {
+    in property <string> investigation-label;
+    in property <string> investigation-description;
+    in property <string> jobs-label;
+    in property <string> jobs-description;
+    in property <string> experiment-description;
+    in property <bool> actions-enabled;
+    in property <int> restore-seq;
+    in property <TransientInvoker> restore-target;
+    in property <bool> restore-ring;
+    callback open-investigation(bool);
+    callback open-jobs(bool);
+    callback open-experiment(bool);
+
+    spacing: Tokens.space-2;
+
+    changed restore-seq => {
+        if root.restore-target == TransientInvoker.investigation {
+            if root.restore-ring {
+                inv-btn.focus-visible();
+            } else {
+                inv-btn.focus();
+            }
+        } else if root.restore-target == TransientInvoker.jobs {
+            if root.restore-ring {
+                jobs-btn.focus-visible();
+            } else {
+                jobs-btn.focus();
+            }
+        } else if root.restore-target == TransientInvoker.experiment {
+            if root.restore-ring {
+                exp-btn.focus-visible();
+            } else {
+                exp-btn.focus();
+            }
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        inv-btn := ActionButton {
+            compact: true;
+            text: root.investigation-label;
+            description: root.investigation-description;
+            enabled: root.actions-enabled;
+            clicked => {
+                root.open-investigation(self.ring);
+            }
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        jobs-btn := ActionButton {
+            compact: true;
+            text: root.jobs-label;
+            description: root.jobs-description;
+            enabled: root.actions-enabled;
+            clicked => {
+                root.open-jobs(self.ring);
+            }
+        }
+    }
+
+    VerticalLayout {
+        alignment: center;
+        exp-btn := ActionButton {
+            compact: true;
+            text: "Experiment";
+            description: root.experiment-description;
+            enabled: root.actions-enabled;
+            clicked => {
+                root.open-experiment(self.ring);
+            }
+        }
+    }
+}
+
 export component AppWindow inherits Window {
     // Identity
     in property <string> app-version;
@@ -327,19 +407,42 @@ export component AppWindow inherits Window {
     }
 
     public function show-jobs() {
+        root.transient-invoker = TransientInvoker.none;
         jobs-popup.show();
     }
 
     public function show-investigation() {
+        root.transient-invoker = TransientInvoker.none;
         investigation-popup.show();
     }
 
+    property <TransientInvoker> transient-invoker: TransientInvoker.none;
+    property <bool> transient-from-keyboard: false;
+    property <int> transient-restore-seq: 0;
+    property <TransientInvoker> transient-restore-target: TransientInvoker.none;
+
+    function restore-transient-invoker(which: TransientInvoker) {
+        if root.transient-invoker == which {
+            root.transient-invoker = TransientInvoker.none;
+            root.transient-restore-target = which;
+            root.transient-restore-seq += 1;
+        }
+    }
+
     property <bool> experiment-open: Experiment.shown;
+    property <bool> experiment-dismissing: false;
     changed experiment-open => {
         if root.experiment-open {
+            root.experiment-dismissing = false;
             experiment-popup.show();
         } else {
             experiment-popup.close();
+            if root.experiment-dismissing {
+                root.experiment-dismissing = false;
+                root.restore-transient-invoker(TransientInvoker.experiment);
+            } else {
+                root.transient-invoker = TransientInvoker.none;
+            }
         }
     }
     callback experiment-requested();
@@ -453,6 +556,7 @@ export component AppWindow inherits Window {
                 shortcut: root.experiment-keys;
                 enabled: !root.sheet-open && !root.validation-open && !root.export-open;
                 activated => {
+                    root.transient-invoker = TransientInvoker.none;
                     root.experiment-requested();
                 }
             }
@@ -587,82 +691,59 @@ export component AppWindow inherits Window {
                         horizontal-stretch: 1;
                     }
 
-                    if root.width >= 640px: HorizontalLayout {
-                        spacing: Tokens.space-2;
-
-                        VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                compact: true;
-                                text: Investigation.label;
-                                description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
-                                enabled: !root.sheet-open;
-                                clicked => {
-                                    root.show-investigation();
-                                }
-                            }
+                    if root.width >= 640px: ChromeActions {
+                        investigation-label: Investigation.label;
+                        investigation-description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
+                        jobs-label: root.jobs-label;
+                        jobs-description: root.jobs-description;
+                        experiment-description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                        actions-enabled: !root.sheet-open;
+                        restore-seq: root.transient-restore-seq;
+                        restore-target: root.transient-restore-target;
+                        restore-ring: root.transient-from-keyboard;
+                        open-investigation(from-keyboard) => {
+                            root.transient-from-keyboard = from-keyboard;
+                            root.transient-invoker = TransientInvoker.investigation;
+                            investigation-popup.show();
                         }
-
-                        VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                compact: true;
-                                text: root.jobs-label;
-                                description: root.jobs-description;
-                                enabled: !root.sheet-open;
-                                clicked => {
-                                    root.show-jobs();
-                                }
-                            }
+                        open-jobs(from-keyboard) => {
+                            root.transient-from-keyboard = from-keyboard;
+                            root.transient-invoker = TransientInvoker.jobs;
+                            jobs-popup.show();
                         }
-
-                        VerticalLayout {
-                            alignment: center;
-                            ActionButton {
-                                compact: true;
-                                text: "Experiment";
-                                description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
-                                enabled: !root.sheet-open;
-                                clicked => {
-                                    root.experiment-requested();
-                                }
-                            }
+                        open-experiment(from-keyboard) => {
+                            root.transient-from-keyboard = from-keyboard;
+                            root.transient-invoker = TransientInvoker.experiment;
+                            root.experiment-requested();
                         }
                     }
                 }
 
-                if root.width < 640px: HorizontalLayout {
+                if root.width < 640px: ChromeActions {
                     alignment: start;
-                    spacing: Tokens.space-2;
-
-                    ActionButton {
-                        compact: true;
-                        text: Investigation.label;
-                        description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
-                        enabled: !root.sheet-open;
-                        clicked => {
-                            root.show-investigation();
-                        }
+                    investigation-label: Investigation.label;
+                    investigation-description: "Notes, bookmarks and the investigation file (" + root.investigation-keys.to-string() + ")";
+                    jobs-label: root.jobs-label;
+                    jobs-description: root.jobs-description;
+                    experiment-description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
+                    actions-enabled: !root.sheet-open;
+                    restore-seq: root.transient-restore-seq;
+                    restore-target: root.transient-restore-target;
+                    restore-ring: root.transient-from-keyboard;
+                    open-investigation(from-keyboard) => {
+                        root.transient-from-keyboard = from-keyboard;
+                        root.transient-invoker = TransientInvoker.investigation;
+                        investigation-popup.show();
                     }
-
-                    ActionButton {
-                        compact: true;
-                        text: root.jobs-label;
-                        description: root.jobs-description;
-                        enabled: !root.sheet-open;
-                        clicked => {
-                            root.show-jobs();
-                        }
+                    open-jobs(from-keyboard) => {
+                        root.transient-from-keyboard = from-keyboard;
+                        root.transient-invoker = TransientInvoker.jobs;
+                        jobs-popup.show();
                     }
-
-                    ActionButton {
-                        compact: true;
-                        text: "Experiment";
-                        description: "Encode one source with a small matrix of settings and compare the results (" + root.experiment-keys.to-string() + ")";
-                        enabled: !root.sheet-open;
-                        clicked => {
-                            root.experiment-requested();
-                        }
+                    open-experiment(from-keyboard) => {
+                        root.transient-from-keyboard = from-keyboard;
+                        root.transient-invoker = TransientInvoker.experiment;
+                        root.experiment-requested();
                     }
                 }
             }
@@ -1013,6 +1094,7 @@ export component AppWindow inherits Window {
             }
             close => {
                 investigation-popup.close();
+                root.restore-transient-invoker(TransientInvoker.investigation);
             }
         }
     }
@@ -1029,6 +1111,7 @@ export component AppWindow inherits Window {
                 self.focus-start();
             }
             close => {
+                root.experiment-dismissing = true;
                 Experiment.close();
             }
         }
@@ -1075,12 +1158,21 @@ export component AppWindow inherits Window {
             validation-job-notice: root.validation-job-notice;
             export-job-notice: DecodeExport.job-notice;
             export-active: DecodeExport.active;
-            close => { jobs-popup.close(); }
-            show(i) => { root.job-show(i); }
+            close => {
+                jobs-popup.close();
+                root.restore-transient-invoker(TransientInvoker.jobs);
+            }
+            show(i) => {
+                root.transient-invoker = TransientInvoker.none;
+                root.job-show(i);
+            }
             cancel(i) => { root.job-cancel(i); }
             export-report(i, json) => { root.job-export(i, json); }
             remove(i) => { root.job-remove(i); }
-            action(i, act) => { root.job-action(i, act); }
+            action(i, act) => {
+                root.transient-invoker = TransientInvoker.none;
+                root.job-action(i, act);
+            }
             generate-pass => { root.job-generate-pass(); }
             related-approve => { root.job-related-approve(); }
             related-decline => { root.job-related-decline(); }
@@ -1197,6 +1289,7 @@ export component AppWindow inherits Window {
 
     about := PopupWindow {
         close-policy: close-on-click-outside;
+        forward-focus: close-about;
         width: min(460px, root.width - 2 * Tokens.space-3);
         x: (root.width - self.width) / 2;
         y: max(0px, (root.height - self.height) / 3);
@@ -1212,50 +1305,62 @@ export component AppWindow inherits Window {
             accessible-role: groupbox;
             accessible-label: "About Splot Studio";
 
-            VerticalLayout {
-                padding: Tokens.space-6;
-                spacing: Tokens.space-3;
-
-                Wordmark {
-                    size: Tokens.type-display * 1rem;
-                    alignment: center;
+            FocusScope {
+                focus-on-tab-navigation: false;
+                focus-on-click: false;
+                key-pressed(event) => {
+                    if event.text == Key.Escape {
+                        about.close();
+                        return accept;
+                    }
+                    reject
                 }
 
-                Text {
-                    text: "Splot Studio " + root.app-version;
-                    color: Tokens.text;
-                    font-size: Tokens.type-body * 1rem;
-                    font-weight: Tokens.weight-semibold;
-                    horizontal-alignment: center;
-                }
+                VerticalLayout {
+                    padding: Tokens.space-6;
+                    spacing: Tokens.space-3;
 
-                Text {
-                    text: "Copyright © 2026 Bartosz Tomczyk. Licensed under the PolyForm Noncommercial License 1.0.0 (polyformproject.org/licenses/noncommercial/1.0.0). Source-available, not open source. Commercial use requires a separate written commercial license from Bartosz Tomczyk.";
-                    color: Tokens.text-secondary;
-                    font-size: Tokens.type-caption * 1rem;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
+                    Wordmark {
+                        size: Tokens.type-display * 1rem;
+                        alignment: center;
+                    }
 
-                Text {
-                    text: "Third-party components keep their own licenses.";
-                    color: Tokens.text-secondary;
-                    font-size: Tokens.type-caption * 1rem;
-                    horizontal-alignment: center;
-                    wrap: word-wrap;
-                }
+                    Text {
+                        text: "Splot Studio " + root.app-version;
+                        color: Tokens.text;
+                        font-size: Tokens.type-body * 1rem;
+                        font-weight: Tokens.weight-semibold;
+                        horizontal-alignment: center;
+                    }
 
-                AboutSlint {
-                    preferred-height: self.min-height;
-                }
+                    Text {
+                        text: "Copyright © 2026 Bartosz Tomczyk. Licensed under the PolyForm Noncommercial License 1.0.0 (polyformproject.org/licenses/noncommercial/1.0.0). Source-available, not open source. Commercial use requires a separate written commercial license from Bartosz Tomczyk.";
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-caption * 1rem;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
 
-                HorizontalLayout {
-                    alignment: end;
+                    Text {
+                        text: "Third-party components keep their own licenses.";
+                        color: Tokens.text-secondary;
+                        font-size: Tokens.type-caption * 1rem;
+                        horizontal-alignment: center;
+                        wrap: word-wrap;
+                    }
 
-                    Button {
-                        text: "Close";
-                        clicked => {
-                            about.close();
+                    AboutSlint {
+                        preferred-height: self.min-height;
+                    }
+
+                    HorizontalLayout {
+                        alignment: end;
+
+                        close-about := Button {
+                            text: "Close";
+                            clicked => {
+                                about.close();
+                            }
                         }
                     }
                 }
@@ -1272,46 +1377,59 @@ export component NoticeWindow inherits Window {
     icon: @image-url("../../../packaging/icons/splot-studio.png");
     title: "Splot Studio";
     background: Tokens.raised;
+    forward-focus: notice-quit;
     min-width: 420px;
     max-width: 420px;
     min-height: card.preferred-height;
     max-height: card.preferred-height;
 
-    card := VerticalLayout {
-        padding: Tokens.space-6;
-        spacing: Tokens.space-3;
-
-        HorizontalLayout {
-            alignment: start;
-
-            Wordmark { }
+    FocusScope {
+        focus-on-tab-navigation: false;
+        focus-on-click: false;
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.quit-requested();
+                return accept;
+            }
+            reject
         }
 
-        Text {
-            text: root.heading;
-            color: Tokens.text;
-            font-size: Tokens.type-title * 1rem;
-            font-weight: Tokens.weight-semibold;
-            wrap: word-wrap;
-            accessible-live-region: polite;
-        }
+        card := VerticalLayout {
+            padding: Tokens.space-6;
+            spacing: Tokens.space-3;
 
-        Caption {
-            text: root.message;
-        }
+            HorizontalLayout {
+                alignment: start;
 
-        HorizontalLayout {
-            alignment: end;
-            padding-top: Tokens.space-2;
+                Wordmark { }
+            }
 
-            Button {
-                text: "Quit";
-                accessible-description: "Close this window";
-                init => {
-                    self.focus();
-                }
-                clicked => {
-                    root.quit-requested();
+            Text {
+                text: root.heading;
+                color: Tokens.text;
+                font-size: Tokens.type-title * 1rem;
+                font-weight: Tokens.weight-semibold;
+                wrap: word-wrap;
+                accessible-live-region: polite;
+            }
+
+            Caption {
+                text: root.message;
+            }
+
+            HorizontalLayout {
+                alignment: end;
+                padding-top: Tokens.space-2;
+
+                notice-quit := Button {
+                    text: "Quit";
+                    accessible-description: "Close this window";
+                    init => {
+                        self.focus();
+                    }
+                    clicked => {
+                        root.quit-requested();
+                    }
                 }
             }
         }
