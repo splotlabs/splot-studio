@@ -309,6 +309,8 @@ pub struct Document {
     /// The view to restore when the file is read again; while open, a
     /// restored view the read could not apply.
     pub(super) restore: Option<Restore>,
+    /// While relinking, wait for the engine to confirm the held file or a new read.
+    pub(crate) relinking: Option<SourceDigest>,
     /// The output picture that Compare asked for and that is not selected yet.
     pub(super) output_target: Option<super::OutputTarget>,
     /// Zero-click open initialization state for this read.
@@ -370,6 +372,7 @@ impl Document {
             notice: None,
             caution: None,
             restore,
+            relinking: None,
             output_target: None,
             auto_init: AutoInit::Pending,
             user_selected: false,
@@ -494,6 +497,7 @@ impl Document {
     /// The read ended without facts: keeps the view for the next read.
     pub(super) fn fail(&mut self, message: String, by: ReadEnd) {
         self.pending_batch = None;
+        self.relinking = None;
         self.stages = super::stages::Stages::default();
         self.blocks = super::blocks::Blocks::default();
         self.references = super::references::References::default();

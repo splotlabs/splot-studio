@@ -1011,16 +1011,104 @@ fn a_byte_only_finding_keeps_both_offsets(rig: &mut Rig, scratch: &Scratch) {
     assert!(byte.is_some_and(|cell| cell.cursor && !cell.evidence));
 }
 
-fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
-    use studio_app::investigation::{offline::Visit, read_open};
-    let file = scratch.0.join("finding.html");
+/// Activate the actual panel control in keyboard order, by accessible name.
+fn press_report_button(rig: &Rig, label: &str) {
+    use slint::private_unstable_api::re_exports::{AccessibleStringProperty, ItemRc, WindowInner};
+
+    // Standard buttons delegate focus to an inner item. Their accessible
+    // names belong to the button, not necessarily to that item.
+    fn contains_focus(item: &ItemRc, focus: &ItemRc, label: Option<&str>) -> bool {
+        let label = label.filter(|label| {
+            item.accessible_string_property(AccessibleStringProperty::Label)
+                .is_none_or(|text| text != *label)
+        });
+        if item == focus {
+            return label.is_none();
+        }
+        let mut child = item.first_child();
+        while let Some(next) = child {
+            if contains_focus(&next, focus, label) {
+                return true;
+            }
+            child = next.next_sibling();
+        }
+        false
+    }
+
+    studio_app::render_investigation(&rig.window, &rig.session);
+    let native = rig.window.window();
+    let inner = WindowInner::from_pub(native);
+    for _ in 0..32 {
+        slint::platform::update_timers_and_animations();
+        let size = native.size();
+        native.request_redraw();
+        rig.platform.draw_if_needed(|renderer| {
+            let mut pixels = vec![Rgb8Pixel::default(); (size.width * size.height) as usize];
+            renderer.render(&mut pixels, size.width as usize);
+        });
+        let focused = inner.focus_item.borrow().upgrade();
+        if focused.is_some_and(|focus| {
+            inner.active_popups().iter().any(|popup| {
+                contains_focus(
+                    &ItemRc::new_root(popup.component.clone()),
+                    &focus,
+                    Some(label),
+                )
+            })
+        }) {
+            rig.press(Key::Return);
+            return;
+        }
+        rig.press(Key::Tab);
+    }
+    unreachable!("Keyboard focus did not reach {label}");
+}
+
+fn export_finding(
+    rig: &mut Rig,
+    file: &std::path::Path,
+) -> Rc<std::cell::Cell<Option<studio_app::investigation::offline::Visit>>> {
+    use std::cell::Cell;
+    use studio_app::investigation::offline::Format;
+
+    let input = Rc::new(RefCell::new(None));
+    let event = input.clone();
+    studio_app::bind_investigation(&rig.window, move |action| {
+        *event.borrow_mut() = Some(action);
+    });
+    let export = Rc::new(Cell::new(None));
+    let format = export.clone();
+    let visit = Rc::new(Cell::new(None));
+    let action = visit.clone();
+    studio_app::bind_report_files(
+        &rig.window,
+        move |choice| format.set(Some(choice)),
+        move |choice| action.set(Some(choice)),
+    );
+    rig.window.invoke_show_investigation();
+    press_report_button(rig, "Export Investigation Report");
+    let input = input.borrow_mut().take().unwrap_or_else(|| unreachable!());
+    rig.session.investigation_input(input, Instant::now());
+    press_report_button(rig, "Save HTML…");
+    let format = export.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(format, Format::Html { crop: false });
     let report = rig
         .session
-        .offline_report()
+        .take_report_preview()
+        .unwrap_or_else(|| unreachable!());
+    format
+        .save(&report, file, None)
         .unwrap_or_else(|e| unreachable!("{e}"));
-    report
-        .save(&file, None)
-        .unwrap_or_else(|e| unreachable!("{e}"));
+    studio_app::render_investigation(&rig.window, &rig.session);
+    rig.press(Key::Escape);
+    visit
+}
+
+fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
+    use std::cell::Cell;
+    use studio_app::investigation::{offline::Visit, read_open};
+    let file = scratch.0.join("finding.html");
+    let visit = export_finding(rig, &file);
     let doc = rig
         .session
         .analysis()
@@ -1039,24 +1127,34 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
             .map(studio_app::analysis::Document::id)
     };
     let stale = document(rig);
+    let chosen = Rc::new(Cell::new(false));
+    let picker = chosen.clone();
+    rig.window
+        .global::<studio_app::Investigation>()
+        .on_open(move || picker.set(true));
+    rig.window.invoke_show_investigation();
+    press_report_button(rig, "Open Investigation");
+    assert!(chosen.get());
     let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session
         .investigation_file_opened(opened, Instant::now());
-    let check = |rig: &Rig, action, selected| {
-        rig.session
-            .prepare_report_visit(action, selected)
-            .unwrap_or_else(|e| unreachable!("{e}"))
-            .run(&|| false)
+    let choose = |rig: &Rig, label, expected| {
+        press_report_button(rig, label);
+        let action = visit.take().unwrap_or_else(|| unreachable!());
+        assert_eq!(action, expected);
+        action
     };
-    assert!(check(rig, Visit::Relink, Some(scratch.0.join("absent.obu"))).is_err());
-    assert!(check(rig, Visit::Relink, Some(moved.clone())).is_err());
+    assert!(check_report(rig, Visit::Relink, Some(scratch.0.join("absent.obu"))).is_err());
+    assert!(check_report(rig, Visit::Relink, Some(moved.clone())).is_err());
     fs::copy(&source, &moved).unwrap_or_else(|e| unreachable!("{e}"));
+    let action = choose(rig, "Relink…", Visit::Relink);
     let checked =
-        check(rig, Visit::Relink, Some(moved.clone())).unwrap_or_else(|e| unreachable!("{e}"));
+        check_report(rig, action, Some(moved.clone())).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.visit_report(checked, Instant::now());
     rig.idle("the relocated source");
     assert_ne!(document(rig), stale);
-    let checked = check(rig, Visit::Finding, None).unwrap_or_else(|e| unreachable!("{e}"));
+    let action = choose(rig, "Finding", Visit::Finding);
+    let checked = check_report(rig, action, None).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.visit_report(checked, Instant::now());
     assert!(
         rig.session
@@ -1064,16 +1162,21 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
             .status()
             .is_some_and(|(s, problem)| problem && s.contains("Validate"))
     );
+    rig.press(Key::Escape);
     rig.global().invoke_validate_stream();
     rig.idle("fresh findings");
     let validated = document(rig);
-    let checked = check(rig, Visit::Relink, Some(moved)).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.window.invoke_show_investigation();
+    let action = choose(rig, "Relink…", Visit::Relink);
+    let checked = check_report(rig, action, Some(moved)).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.visit_report(checked, Instant::now());
     rig.idle("reuse the validated source");
     assert_eq!(document(rig), validated);
-    let checked = check(rig, Visit::Finding, None).unwrap_or_else(|e| unreachable!("{e}"));
+    let action = choose(rig, "Finding", Visit::Finding);
+    let checked = check_report(rig, action, None).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.visit_report(checked, Instant::now());
     rig.idle("the matching report finding");
+    rig.press(Key::Escape);
     assert!(rig.global().get_evidence_note().contains("File byte 1"));
     assert!(
         rig.global()
@@ -1083,8 +1186,83 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
             .is_some_and(|cell| cell.cursor && !cell.evidence)
     );
     assert_eq!(rig.selected(), Some((0, Position::Row(0))));
+    #[cfg(unix)]
+    check_replaced_handle(rig, &source);
+    check_changed_before_open(rig, source);
+}
+
+fn check_report(
+    rig: &Rig,
+    action: studio_app::investigation::offline::Visit,
+    selected: Option<PathBuf>,
+) -> Result<studio_app::investigation::offline::Checked, studio_app::investigation::RelinkError> {
+    rig.session
+        .prepare_report_visit(action, selected)
+        .unwrap_or_else(|e| unreachable!("{e}"))
+        .run(&|| false)
+}
+
+fn check_changed_before_open(rig: &mut Rig, source: PathBuf) {
+    use studio_app::investigation::offline::Visit;
+    let checked = check_report(rig, Visit::Relink, Some(source.clone()))
+        .unwrap_or_else(|e| unreachable!("{e}"));
     fs::write(&source, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(check(rig, Visit::Relink, Some(source)).is_err());
+    assert!(check_report(rig, Visit::Relink, Some(source)).is_err());
+    rig.session.visit_report(checked, Instant::now());
+    rig.settle(
+        "source replaced between verification and Analyze open",
+        |session| {
+            !session.analysis().waiting()
+                && session
+                    .analysis()
+                    .shown()
+                    .is_some_and(studio_app::analysis::Document::source_changed)
+        },
+    );
+    assert!(
+        rig.session
+            .analysis()
+            .shown()
+            .and_then(studio_app::analysis::Document::digest)
+            .is_none()
+    );
+    rig.session.analysis_input(Input::Close);
+}
+
+#[cfg(unix)]
+fn check_replaced_handle(rig: &mut Rig, copy: &std::path::Path) {
+    use studio_app::investigation::offline::Visit;
+    let current = |rig: &Rig| {
+        rig.session
+            .analysis()
+            .shown()
+            .map(studio_app::analysis::Document::id)
+    };
+    let id = current(rig);
+    let path = rig
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!())
+        .path()
+        .to_owned();
+    let replacement = path.with_extension("replacement");
+    fs::copy(copy, &replacement).unwrap_or_else(|e| unreachable!("{e}"));
+    fs::rename(replacement, &path).unwrap_or_else(|e| unreachable!("{e}"));
+    let checked =
+        check_report(rig, Visit::Relink, Some(path)).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
+    assert!(
+        rig.session
+            .prepare_report_visit(Visit::Element, None)
+            .is_err()
+    );
+    rig.idle("the identical copy at the same path");
+    assert_ne!(current(rig), id);
+    let checked = check_report(rig, Visit::Element, None).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
+    rig.idle("the element in the replacement");
+    assert_eq!(rig.selected(), Some((0, Position::Row(0))));
 }
 
 /// An offset of 16 hex digits, the most a `u64` has, is drawn whole in the

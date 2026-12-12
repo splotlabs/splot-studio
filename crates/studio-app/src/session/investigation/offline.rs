@@ -26,7 +26,10 @@ impl Session {
             .iter()
             .enumerate()
             .filter(|(_, doc)| {
-                doc.digest().is_some() && doc.digest() == report.source() && !doc.source_changed()
+                doc.relinking.is_none()
+                    && doc.digest().is_some()
+                    && doc.digest() == report.source()
+                    && !doc.source_changed()
             })
             .max_by_key(|(index, _)| *index == self.analysis.shown_index());
         let locator = report.for_source(
@@ -84,14 +87,14 @@ impl Session {
         }
         if action == Visit::Relink {
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
-            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, source.clone())));
-            if self.analysis.shown().and_then(analysis::Document::digest) == Some(&source) {
-                self.investigation
-                    .say("The open stream matches the report.", false);
-            } else if let Some(why) = self.analysis.notice() {
+            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, source)));
+            if let Some(why) = self.analysis.notice() {
                 self.investigation.say(why.to_owned(), true);
             } else {
-                self.investigation.say("Studio checked the source. Wait for Analyze to read it. For a finding, run Validate.", false);
+                self.investigation.say(
+                    "For a finding, run Validate if Analyze has no current findings.",
+                    false,
+                );
             }
             return outcome;
         }

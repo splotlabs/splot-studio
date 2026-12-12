@@ -323,6 +323,7 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Asked {
     Open,
+    VerifySource,
     Evidence(EvidenceRequest),
     Timeline(TimelineRequest),
     Layers(layers::Request),
@@ -649,7 +650,7 @@ impl Analysis {
                     self.open(path, Origin::File, &mut out);
                 }
             }
-            Input::OpenVerified(path, digest) => self.open_verified(path, &digest, &mut out),
+            Input::OpenVerified(path, digest) => self.open_verified(path, digest, &mut out),
             Input::OpenResult(result) => {
                 let path = result.output.clone();
                 self.open(path, Origin::Result(result), &mut out);
@@ -1084,28 +1085,82 @@ impl Analysis {
     fn open_verified(
         &mut self,
         path: PathBuf,
-        digest: &studio_domain::analysis::SourceDigest,
+        digest: studio_domain::analysis::SourceDigest,
         out: &mut Vec<Effect>,
     ) {
+        self.notice = None;
         let Some(at) = self
             .document_of(&path)
             .or_else(|| self.documents.iter().position(|doc| doc.path == path))
         else {
+            let at = self.documents.len();
             self.open(path, Origin::File, out);
+            if let Some(doc) = self.documents.get_mut(at) {
+                doc.relinking = Some(digest);
+            }
             return;
         };
-        // Relink can replace the bytes at a path already in Analyze. Keep the
-        // tab, but never carry the previous file's view, job or pending reads.
-        if self.documents[at].digest() != Some(digest) {
-            self.clear_frame_evidence(at, out);
-            let old = std::mem::replace(
-                &mut self.documents[at],
-                Document::new(path, Origin::File, None),
-            );
-            self.release_document(&old, out);
-            self.read(at, out);
+        let doc = &mut self.documents[at];
+        if doc.relinking.is_some() {
+            self.notice = Some("Wait for the current source check.".into());
+            return;
+        }
+        // Even identical bytes can belong to a replacement file. A fresh
+        // engine byte request checks the held handle and change stamp twice.
+        if doc.digest().is_some_and(|d| d.bytes > 0) {
+            doc.relinking = Some(digest);
+            let id = doc.id;
+            self.send(id, Asked::VerifySource, out, |document| {
+                Command::AnalysisBytes {
+                    document,
+                    offset: 0,
+                    len: 1,
+                }
+            });
+        } else {
+            self.read_relinked(at, digest, out);
         }
         self.show_document(at, out);
+    }
+
+    fn read_relinked(
+        &mut self,
+        at: usize,
+        digest: studio_domain::analysis::SourceDigest,
+        out: &mut Vec<Effect>,
+    ) {
+        self.clear_frame_evidence(at, out);
+        let fresh = Document::new(self.documents[at].path.clone(), Origin::File, None);
+        let old = std::mem::replace(&mut self.documents[at], fresh);
+        self.release_document(&old, out);
+        self.read(at, out);
+        self.documents[at].relinking = Some(digest);
+    }
+
+    fn checked_source(&mut self, at: usize, event: Event, out: &mut Vec<Effect>) {
+        let doc = &mut self.documents[at];
+        let Some(expected) = doc.relinking.take() else {
+            return;
+        };
+        match event {
+            Event::AnalysisBytes { bytes, .. } if bytes.len() == 1 => {
+                if doc.digest() != Some(&expected) {
+                    doc.notice = Some(
+                        "The open stream differs from the report. Check the source again.".into(),
+                    );
+                }
+            }
+            Event::AnalysisFailed {
+                code: AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument,
+                ..
+            } => {
+                self.read_relinked(at, expected, out);
+            }
+            Event::AnalysisFailed { message, .. } | Event::Error { message, .. } => {
+                doc.notice = Some(message);
+            }
+            _ => self.broken(at, "an invalid source check", out),
+        }
     }
 
     /// Opens `path`, or shows it when it is already open or opening, also
@@ -1310,7 +1365,9 @@ impl Analysis {
             return out;
         };
         self.dirty = true;
-        if let Asked::Entropy(query) = asked {
+        if asked == Asked::VerifySource {
+            self.checked_source(at, event, &mut out);
+        } else if let Asked::Entropy(query) = asked {
             self.entropy_event(at, request_id, query, event, &mut out);
         } else {
             self.event_for_document(at, request_id, asked, event, &mut out);
@@ -1335,6 +1392,7 @@ impl Analysis {
             (Asked::Open, Event::AnalysisOpenProgress { summary, .. }) => {
                 let doc = &mut self.documents[at];
                 if doc.in_engine()
+                    && doc.relinking.is_none()
                     && doc
                         .restore
                         .as_ref()
@@ -1469,6 +1527,18 @@ impl Analysis {
             return;
         }
         let document = doc.id;
+        if let Some(expected) = doc.relinking.take()
+            && whole_digest(&summary) != Some(&expected)
+        {
+            doc.fail(
+                "Analyze could not verify the entire report source. Relink it again.".into(),
+                ReadEnd::SourceChanged,
+            );
+            self.send(document, Asked::Close, out, |document| {
+                Command::AnalysisClose { document }
+            });
+            return;
+        }
         let partial = doc.partial.take().is_some();
         let batch = doc.pending_batch.take();
         doc.found = whole_digest(&summary).cloned();
@@ -1654,18 +1724,21 @@ impl Analysis {
             Some(AnalysisFailure::SourceChanged | AnalysisFailure::UnknownDocument)
         );
         match asked {
-            Asked::Open => match code {
-                Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
-                Some(AnalysisFailure::Cancelled) => doc.fail(
-                    "Reading was cancelled before anything was read.".to_owned(),
-                    ReadEnd::Cancel,
-                ),
-                Some(AnalysisFailure::SourceChanged) => {
-                    doc.changed_on_disk = true;
-                    doc.fail(message, ReadEnd::SourceChanged);
+            Asked::Open => {
+                doc.relinking = None;
+                match code {
+                    Some(AnalysisFailure::Missing) => doc.phase = Phase::Missing,
+                    Some(AnalysisFailure::Cancelled) => doc.fail(
+                        "Reading was cancelled before anything was read.".to_owned(),
+                        ReadEnd::Cancel,
+                    ),
+                    Some(AnalysisFailure::SourceChanged) => {
+                        doc.changed_on_disk = true;
+                        doc.fail(message, ReadEnd::SourceChanged);
+                    }
+                    _ => doc.fail(message, ReadEnd::Failure),
                 }
-                _ => doc.fail(message, ReadEnd::Failure),
-            },
+            }
             Asked::Page { generation, first } => {
                 doc.asked.retain(|a| *a != (generation, first));
                 fail_or_notice(doc, code, &message);
@@ -1738,7 +1811,11 @@ impl Analysis {
                     self.fail_reference_preview(at, request_id, message);
                 }
             }
-            Asked::Cancel | Asked::Close | Asked::CancelLayers | Asked::Entropy(_) => {}
+            Asked::VerifySource
+            | Asked::Cancel
+            | Asked::Close
+            | Asked::CancelLayers
+            | Asked::Entropy(_) => {}
         }
     }
 
