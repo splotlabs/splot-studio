@@ -28,6 +28,7 @@ const FILES: &[&str] = &[
     "native/ffmpeg/versions.env",
     "native/vmaf/README.md",
     "native/vmaf/build.sh",
+    "native/vmaf/msvc/leading_zeros.h",
     "native/vmaf/msvc/model_path.h",
     "native/vmaf/msvc/prepare.py",
     "native/vmaf/msvc/pthread.h",

@@ -17,7 +17,7 @@ def replace(file, old, new, count=1):
 
 
 src = Path(sys.argv[1]) / "src"
-for header in ("pthread.h", "model_path.h"):
+for header in ("pthread.h", "model_path.h", "leading_zeros.h"):
     shutil.copyfile(Path(__file__).with_name(header), src / header)
 replace("thread_pool.c", "static void *vmaf_thread_pool_runner", "static int vmaf_thread_pool_runner")
 replace("thread_pool.c", "    return NULL;\n}", "    return 0;\n}")
@@ -49,8 +49,13 @@ for file in ("feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
         for vector in (f"r2_{axis}", f"{axis}_r2"):
             replace(file, f"{vector}[0] + {vector}[1]",
                     f"{vector}.m128i_i64[0] + {vector}.m128i_i64[1]", 2)
+# Use the same baseline bit scans in ADM and in the MSVC branch of VIF.
+replace("feature/integer_adm.h", '#include "mem.h"', '#include "mem.h"\n#include "leading_zeros.h"')
 for file in ("feature/integer_adm.c", "feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
-    replace(file, "__builtin_clz(temp)", "__lzcnt(temp)")
+    replace(file, "__builtin_clz(temp)", "vmaf_clz32(temp)")
+replace("feature/integer_vif.h", "#include <intrin.h>", '#include "leading_zeros.h"')
+replace("feature/integer_vif.h", "(int)__lzcnt(x)", "vmaf_clz32(x)")
+replace("feature/integer_vif.h", "(int)__lzcnt64(x)", "vmaf_clz64(x)")
 
 # MSVC has no variable-length arrays. Keep the upstream lengths and release
 # both buffers on every exit from the model collection functions.
