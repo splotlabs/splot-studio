@@ -617,13 +617,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
     rig.open_compare_with_source(item_8);
     #[cfg(unix)]
     {
-        rig.picture_inputs
-            .borrow_mut()
-            .push(PictureInput::PlayPause);
-        rig.settle("playing before kill", PLAY_TIMEOUT, |s| {
-            s.compare_pictures().is_playing() && s.comparing_pictures()
-        });
-        load::kill_preview();
+        load::kill_during_playback(&mut rig);
         rig.settle("worker death handled", ANSWER_TIMEOUT, |s| {
             !s.compare_pictures().is_playing()
                 && s.compare_pictures()
