@@ -22,7 +22,11 @@ use studio_domain::syntax::{SYNTAX_SCHEMA, SyntaxValue};
 
 use super::{Inspect, TestResult};
 
-fn query(engine: &mut Inspect, a: &Path, b: &Path) -> Result<HeaderQuery, Box<dyn Error>> {
+pub(super) fn query(
+    engine: &mut Inspect,
+    a: &Path,
+    b: &Path,
+) -> Result<HeaderQuery, Box<dyn Error>> {
     let stream = |path| StreamInput {
         path: WirePath::from_path(path),
         selection: LayerDecodeSelection::Default,
@@ -78,7 +82,10 @@ fn command(q: &HeaderQuery) -> Command {
     }
 }
 
-fn compare(engine: &mut Inspect, q: &HeaderQuery) -> Result<HeaderReport, Box<dyn Error>> {
+pub(super) fn compare(
+    engine: &mut Inspect,
+    q: &HeaderQuery,
+) -> Result<HeaderReport, Box<dyn Error>> {
     match engine.ask(command(q))? {
         Event::HeadersCompared { report } => Ok(*report),
         event => Err(format!("Expected header comparison, received {event:?}").into()),

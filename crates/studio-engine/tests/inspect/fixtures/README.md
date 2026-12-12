@@ -237,3 +237,34 @@ The unit tests in `inspect::headers` also use synthetic observation pairs.
 They change one signaled mode and the provenance of a zero flag, reverse
 loop order and test opaque, repeated and missing observations. These
 observations test the comparison rules. They make no decoding claim.
+
+## c07-block-diff
+
+Use the original files from [Block records](#block-records),
+[Layer and metadata fixtures](#layer-and-metadata-fixtures) and
+[Structural quality metrics](#structural-quality-metrics). Those sections give
+the source revisions, recipes and input hashes. Use the default operating
+point, skip grain and align output zero to zero. The rectangles below use
+luma samples. Splot block evidence supplies the native facts. The overlap
+expectations follow from the listed rectangles, independently of the matcher.
+
+| Inputs and output | Expected comparison |
+| --- | --- |
+| `syn-output-ci-2frame` and `syn-hrect`, 8-bit I420, output 0 | At coded offsets 83 and 60, one 64 × 64 leaf at (0, 0) overlaps two 64 × 32 leaves at (0, 0) and (0, 32). Qindex changes from 21 to 120. Segment 0 stays the same. Reverse the inputs to check two to one. The transform shapes differ. No coefficient pair is valid. |
+| Same pair, U plane | The separate chroma leaf overlaps both shared leaves. All 32 × 32 reference samples equal 128 on both sides. |
+| `syn-lossless-sdp` and `syn-hrect`, output 0 | The 10-bit I420 luma and chroma trees cover the same area. Each selected tree has two overlaps with the 8-bit shared tree. Compare structure only. |
+| `c03-ui-metrics-a` and `-b`, output 1 | At (0, 0), the 64 × 64 luma mode changes from D45 to Dc. Qindex stays at 0. |
+| `syn-2frame-sameref-compound`, output 1 | Change the second observed reference slot from 0 to 1 in one reply. Only the reference comparison changes. Duplicate that leaf to make its ownership ambiguous. |
+| `syn-mrl-padded`, 10-bit 4:4:4, output 0 | The 16 × 8 leaf at (32, 64) covers 16 × 3 visible samples. |
+| `syn-gdf-xtile`, output 0 | The 512 × 256 request exceeds the 64-record limit. All relations remain unknown. |
+
+For the cell tests, open the same input as two documents. Select Y at
+(64, 0) on output 0 of the 8-bit two-tile fixture. The 32 × 32 grid starts
+with −1 and −312 before and after dequantization. Select U at luma (128, 0)
+on output 1 of the [10-bit 4:2:2 fixture](../../preview/fixtures/README.md)
+`syn-3frame-padded-filters-422-134x69-10bit-q150.ivf` (input SHA-256
+`81b16691fe5feef6ac15bf3e7bd20c0586df974ec4af11e354cc515440d4f7ad`).
+The 4 × 16 grid starts with −18 and −27072. These are the native values
+from the coefficient replay tests. Both pairs have zero changed cells.
+The tests also alter individual reply fields to isolate scan, scale,
+coverage and signed arithmetic checks. These changes do not modify media.

@@ -37,6 +37,7 @@ mod pictures;
 pub mod playback;
 mod position;
 mod reference;
+pub mod regions;
 pub mod scan;
 pub mod task;
 

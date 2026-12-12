@@ -19,6 +19,8 @@ mod headers;
 mod layers;
 #[path = "inspect/metrics.rs"]
 mod metrics;
+#[path = "inspect/regions.rs"]
+mod regions;
 #[path = "inspect/scan.rs"]
 mod scan;
 #[path = "inspect/stages.rs"]
