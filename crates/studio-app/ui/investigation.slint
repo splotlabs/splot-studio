@@ -5,7 +5,7 @@
 // save, open and report an investigation. Rust owns every value and string.
 // The window shows the panel in a popup over the shown workspace.
 
-import { Button, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
+import { Button, CheckBox, LineEdit, ScrollView, TextEdit } from "std-widgets.slint";
 import { ActionButton, Caption, Label, SectionTitle } from "controls.slint";
 import { Tokens } from "tokens.slint";
 
@@ -66,10 +66,163 @@ export global Investigation {
     callback save();
     callback open();
     callback confirm-open-answer(bool);
+    in property <string> preview-text;
+    in property <string> crop-caption;
+    in property <image> crop-picture;
+    in property <bool> html-fits;
+    in property <bool> crop-fits;
+    in property <string> offline-status;
+    in property <string> offline-notes;
+    in property <bool> can-relink-report;
+    in property <bool> has-report-finding;
+    in property <bool> has-report-element;
+    in property <bool> has-report-sample;
+    callback preview-report(bool);
+    callback export-offline(bool);
+    callback relink-report();
+    callback report-element();
+    callback report-finding();
+    callback report-sample();
     callback export-report();
     callback relink-result(int);
     callback cancel-result-relink();
     callback step-result(bool);
+}
+
+component ReportPreview inherits VerticalLayout {
+    padding: Tokens.space-4;
+    spacing: Tokens.space-3;
+    Text {
+        text: "Report preview";
+        color: Tokens.text;
+        font-size: Tokens.type-title * 1rem;
+        font-weight: Tokens.weight-semibold;
+    }
+
+    Caption {
+        text: "Check file names, hashes, notes and evidence before you share this report. Studio omits media paths. Only HTML includes links for Studio.";
+        wrap: word-wrap;
+    }
+
+    TextEdit {
+        accessible-label: "Report text";
+        text: Investigation.preview-text;
+        read-only: true;
+        wrap: word-wrap;
+        min-height: 48px;
+        vertical-stretch: 1;
+    }
+
+    crop := CheckBox {
+        text: "Include the rendered crop in this HTML file";
+        enabled: Investigation.crop-fits;
+        accessible-description: Investigation.crop-caption;
+    }
+
+    if !Investigation.html-fits || (Investigation.crop-caption != "" && !Investigation.crop-fits): Caption {
+        text: !Investigation.html-fits ? "The HTML file exceeds 1 MiB. Save the text or shorten the report." : "The crop would exceed the 1 MiB limit. Save without the crop.";
+        accessible-live-region: polite;
+    }
+    if Investigation.html-fits && Investigation.crop-caption == "": Caption {
+        text: "To include a crop, pause a picture in Analyze and read a sample.";
+    }
+
+    if crop.checked: HorizontalLayout {
+        spacing: Tokens.space-2;
+        Image {
+            source: Investigation.crop-picture;
+            width: 96px;
+            height: 96px;
+            image-fit: contain;
+            image-rendering: pixelated;
+            accessible-role: image;
+            accessible-label: "Rendered RGB8 crop";
+        }
+        TextEdit {
+            height: min(164px, max(96px, root.height * 0.26));
+            accessible-label: "Crop details";
+            text: Investigation.crop-caption;
+            read-only: true;
+            wrap: word-wrap;
+        }
+    }
+
+    HorizontalLayout {
+        spacing: Tokens.space-2;
+        Button {
+            text: "Cancel";
+            init => { self.focus(); }
+            clicked => { Investigation.preview-report(false); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Button {
+            text: "Save Text…";
+            enabled: !crop.checked && !Investigation.busy;
+            clicked => { Investigation.export-report(); }
+        }
+        Button {
+            text: "Save HTML…";
+            enabled: !Investigation.busy && Investigation.html-fits && (!crop.checked || Investigation.crop-fits);
+            clicked => { Investigation.export-offline(crop.checked); }
+        }
+    }
+}
+
+component OfflineEvidence inherits VerticalLayout {
+    spacing: Tokens.space-2;
+    SectionTitle { text: "Offline report"; }
+    Caption {
+        text: "The origin of this report is unverified. Report notes stay separate from your notes.";
+    }
+    Label {
+        wrap: char-wrap;
+        text: Investigation.offline-status;
+        accessible-live-region: polite;
+    }
+    if Investigation.offline-notes != "": TextEdit {
+        height: 88px;
+        accessible-label: "Report notes";
+        read-only: true;
+        wrap: char-wrap;
+        text: Investigation.offline-notes;
+    }
+    if Investigation.can-relink-report: HorizontalLayout {
+        spacing: Tokens.space-2;
+        alignment: start;
+        ActionButton {
+            compact: true;
+            text: "Relink…";
+            description: "Choose a local stream and check its SHA-256";
+            enabled: !Investigation.busy;
+            clicked => { Investigation.relink-report(); }
+        }
+        if Investigation.result-relinking: ActionButton {
+            compact: true;
+            text: "Stop check";
+            clicked => { Investigation.cancel-result-relink(); }
+        }
+        if Investigation.has-report-element: ActionButton {
+            compact: true;
+            text: "Element";
+            description: "Select the reported element in Analyze";
+            enabled: !Investigation.busy;
+            clicked => { Investigation.report-element(); }
+        }
+        if Investigation.has-report-finding: ActionButton {
+            compact: true;
+            text: "Finding";
+            description: "Select the matching validation finding in Analyze";
+            enabled: !Investigation.busy;
+            clicked => { Investigation.report-finding(); }
+        }
+        if Investigation.has-report-sample: ActionButton {
+            compact: true;
+            text: "Sample";
+            description: "Read the native sample again in Analyze";
+            enabled: !Investigation.busy;
+            clicked => { Investigation.report-sample(); }
+        }
+    }
 }
 
 export component InvestigationPanel inherits Rectangle {
@@ -79,10 +232,15 @@ export component InvestigationPanel inherits Rectangle {
         notes.focus();
     }
 
+    private property <bool> previewing: Investigation.preview-text != "";
+    changed previewing => {
+        if !self.previewing { report-button.focus(); }
+    }
+
     private property <int> open-generation: Investigation.generation;
     changed open-generation => {
         Investigation.result-policy-open = false;
-        if Investigation.result-verdict != "" {
+        if Investigation.result-verdict != "" || Investigation.offline-status != "" {
             panel-focus.focus();
             viewport.content-y = 0px;
         }
@@ -104,13 +262,20 @@ export component InvestigationPanel inherits Rectangle {
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == Key.Escape {
-                root.close();
+                if root.previewing {
+                    Investigation.preview-report(false);
+                } else {
+                    root.close();
+                }
                 return accept;
             }
             reject
         }
 
+        if root.previewing: ReportPreview { }
+
         VerticalLayout {
+            visible: !root.previewing;
             padding: Tokens.space-4;
             spacing: Tokens.space-3;
 
@@ -134,7 +299,7 @@ export component InvestigationPanel inherits Rectangle {
                     spacing: Tokens.space-2;
                     padding-right: Tokens.space-4;
 
-                    if Investigation.result-verdict == "": Caption {
+                    if Investigation.result-verdict == "" && Investigation.offline-status == "": Caption {
                         text: "Studio keeps the notes and bookmarks with this window. Save them to an investigation file to keep or share them. The file names your media files. It does not contain them.";
                     }
 
@@ -160,7 +325,7 @@ export component InvestigationPanel inherits Rectangle {
                                 compact: true;
                                 primary: true;
                                 text: "Replace and Open…";
-                                description: "Choose an investigation or a CLI result.";
+                                description: "Choose an investigation, an offline report or a CLI result.";
                                 clicked => {
                                     Investigation.confirm-open-answer(true);
                                 }
@@ -180,6 +345,7 @@ export component InvestigationPanel inherits Rectangle {
                         }
                     }
 
+                    if Investigation.offline-status != "": OfflineEvidence { }
                     if Investigation.result-verdict != "": VerticalLayout {
                         spacing: Tokens.space-3;
                         accessible-role: groupbox;
@@ -483,7 +649,7 @@ export component InvestigationPanel inherits Rectangle {
                 Button {
                     text: "Open…";
                     accessible-label: "Open Investigation";
-                    accessible-description: "Open an investigation or a saved CLI result.";
+                    accessible-description: "Open an investigation, an offline report or a saved CLI result.";
                     enabled: !Investigation.busy;
                     clicked => {
                         Investigation.open();
@@ -500,13 +666,13 @@ export component InvestigationPanel inherits Rectangle {
                     }
                 }
 
-                Button {
+                report-button := Button {
                     text: "Report…";
                     accessible-label: "Export Investigation Report";
-                    accessible-description: "Write a text report with file names only and no media";
+                    accessible-description: "Preview a text or HTML report and choose whether to include a crop";
                     enabled: !Investigation.busy;
                     clicked => {
-                        Investigation.export-report();
+                        Investigation.preview-report(true);
                     }
                 }
 
