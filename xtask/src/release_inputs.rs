@@ -27,6 +27,8 @@ const FILES: &[&str] = &[
     "native/ffmpeg/versions.env",
     "native/vmaf/README.md",
     "native/vmaf/build.sh",
+    "native/vmaf/msvc/prepare.py",
+    "native/vmaf/msvc/pthread.h",
     "native/vmaf/versions.env",
     "packaging/icons/splot-studio.png",
     "packaging/macos/AppIcon.icns",

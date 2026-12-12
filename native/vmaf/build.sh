@@ -207,6 +207,8 @@ macos-arm64)
     ;;
 windows-x86_64)
     # Build both /MT (for packaged +crt-static builds) and /MD (for dev cargo test).
+    python "$here/msvc/prepare.py" "$vmaf_src/libvmaf"
+    common_meson+=('-Dc_args=-experimental:c11atomics -D_USE_MATH_DEFINES -FIintrin.h')
     export CC=cl
     export CXX=cl
     mt_args=(-Db_vscrt=mt)

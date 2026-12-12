@@ -100,7 +100,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: native/vmaf/out/${{ matrix.name }}
-          key: vmaf-${{ matrix.name }}-${{ matrix.runner }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh', '.github/scripts/build-vmaf.cmd') }}
+          key: vmaf-${{ matrix.name }}-${{ matrix.runner }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh', 'native/vmaf/msvc/*', '.github/scripts/build-vmaf.cmd') }}
 
       - name: Build static libvmaf from source (Linux, macOS)
         if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'

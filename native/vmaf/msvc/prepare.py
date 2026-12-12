@@ -1,0 +1,49 @@
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+# SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
+
+"""Adapt the verified libvmaf 3.2.1 scratch tree to the MSVC C11 runtime."""
+
+from pathlib import Path
+import shutil
+import sys
+
+
+def replace(file, old, new, count=1):
+    path = src / file
+    text = path.read_text(encoding="utf-8")
+    if text.count(old) != count:
+        raise ValueError(f"Check the pinned MSVC adaptation for {file}. Expected {count} matches for {old!r}.")
+    path.write_text(text.replace(old, new), encoding="utf-8", newline="\n")
+
+
+src = Path(sys.argv[1]) / "src"
+shutil.copyfile(Path(__file__).with_name("pthread.h"), src / "pthread.h")
+replace("thread_pool.c", "static void *vmaf_thread_pool_runner", "static int vmaf_thread_pool_runner")
+replace("thread_pool.c", "    return NULL;\n}", "    return 0;\n}")
+replace("thread_pool.c", """        pthread_t thread;
+        pthread_create(&thread, NULL, vmaf_thread_pool_runner, &p->workers[i]);
+        pthread_detach(thread);""", """        thrd_t thread;
+        if (thrd_create(&thread, vmaf_thread_pool_runner, &p->workers[i]) != thrd_success) {
+            p->n_threads = i;
+            vmaf_thread_pool_destroy(p);
+            *pool = NULL;
+            return -EAGAIN;
+        }
+        thrd_detach(thread);""")
+replace("log.c", "#include <unistd.h>", "#include <io.h>")
+replace("feature/mkdirp.c", "#include <unistd.h>", "#include <direct.h>")
+for file in ("feature/mkdirp.c", "feature/mkdirp.h"):
+    replace(file, "mode_t", "int")
+
+# Keep the ISA flags local to the same runtime-dispatched objects.
+replace("meson.build", "['-mavx', '-mavx2', '-mfma']", "['/arch:AVX2']")
+replace("meson.build", "['-mavx512f', '-mavx512dq', '-mavx512bw', '-mavx512cd', '-mavx512vl']",
+        "['/arch:AVX512']")
+replace("feature/x86/adm_avx2.c", "(__m256i)(_mm256_cmp_ps", "_mm256_castps_si256(_mm256_cmp_ps", 6)
+for file in ("feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
+    for axis in "hvd":
+        for vector in (f"r2_{axis}", f"{axis}_r2"):
+            replace(file, f"{vector}[0] + {vector}[1]",
+                    f"{vector}.m128i_i64[0] + {vector}.m128i_i64[1]", 2)
+for file in ("feature/integer_adm.c", "feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
+    replace(file, "__builtin_clz(temp)", "__lzcnt(temp)")
