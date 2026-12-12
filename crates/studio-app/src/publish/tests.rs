@@ -247,9 +247,9 @@ fn stage_and_wait(dir: &Path) -> TestResult {
     let writer = writer(dir)?;
     let staging = writer.staging();
     let mut new = Stage::create(&dir.join("report.txt"), Some(&staging))?;
-    new.write(b"new report")?;
+    new.write(b"new report", File::sync_all)?;
     let mut over = Stage::create(&dir.join("existing.txt"), Some(&staging))?;
-    over.write(b"replacement")?;
+    over.write(b"replacement", File::sync_all)?;
     println!("{READY}");
     io::stdout().flush()?;
     loop {
@@ -365,5 +365,24 @@ fn startup_leaves_a_recorded_path_alone_unless_it_is_the_temporary_file() -> Tes
         })
         .collect();
     assert_eq!(kept_paths, kept);
+    Ok(())
+}
+
+#[test]
+fn failed_write_or_final_sync_never_publishes_a_report() -> TestResult {
+    let scratch = Scratch::new("report-write-failure");
+    let destination = scratch.path("report.html");
+    {
+        let mut stage = Stage::create(&destination, None)?;
+        stage.file = Some(File::open(&stage.partial)?);
+        assert!(stage.write(b"report", File::sync_all).is_err());
+    }
+    assert!(scratch.entries().is_empty());
+    let result = publish_with(&destination, None, b"report", |file| {
+        assert_eq!(file.metadata()?.len(), 6);
+        Err(io::Error::other("sync failed"))
+    });
+    assert_eq!(result.map_err(|e| e.to_string()), Err("sync failed".into()));
+    assert!(scratch.entries().is_empty());
     Ok(())
 }

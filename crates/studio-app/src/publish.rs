@@ -54,8 +54,17 @@ impl Saved {
 /// [`io::ErrorKind::AlreadyExists`] when something is at `path`, or the
 /// error of any other step. The temporary file is removed in all cases.
 pub(crate) fn new_file(path: &Path, bytes: &[u8], staging: Option<&Staging>) -> io::Result<Saved> {
+    publish_with(path, staging, bytes, File::sync_all)
+}
+
+fn publish_with(
+    path: &Path,
+    staging: Option<&Staging>,
+    bytes: &[u8],
+    sync: impl FnOnce(&File) -> io::Result<()>,
+) -> io::Result<Saved> {
     let mut stage = Stage::create(path, staging)?;
-    stage.write(bytes)?;
+    stage.write(bytes, sync)?;
     let unrecorded = stage.unrecorded.take();
     stage.publish()?;
     Ok(Saved { unrecorded })
@@ -147,13 +156,17 @@ impl<'a> Stage<'a> {
     ///
     /// # Errors
     /// Any write or sync error.
-    fn write(&mut self, bytes: &[u8]) -> io::Result<()> {
+    fn write(
+        &mut self,
+        bytes: &[u8],
+        sync: impl FnOnce(&File) -> io::Result<()>,
+    ) -> io::Result<()> {
         let file = self
             .file
             .as_mut()
             .ok_or_else(|| io::Error::other("The temporary file is closed."))?;
         file.write_all(bytes)?;
-        file.sync_all()
+        sync(file)
     }
 
     /// Publishes the written file at its destination.
