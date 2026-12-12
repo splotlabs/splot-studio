@@ -161,7 +161,8 @@ impl Report {
         preview: &Preview,
         codec: Option<&str>,
     ) -> Result<Self, FileError> {
-        if record.notes.chars().count() > MAX_NOTES {
+        let notes = redact_notes(&record.notes);
+        if record.notes.chars().count() > MAX_NOTES || notes.chars().count() > MAX_NOTES {
             return Err(FileError::Limit("too many note characters"));
         }
         let _ = writeln!(
@@ -226,7 +227,7 @@ impl Report {
         }
         Ok(Self {
             text: redact(&text, false),
-            notes: redact_notes(&record.notes),
+            notes,
             locator,
         })
     }
