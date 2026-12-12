@@ -361,13 +361,7 @@ pub(super) fn redact(text: &str, free_text: bool) -> String {
     let mut result = String::new();
     for line in text.split_inclusive('\n') {
         let path = line.char_indices().find(|&(i, c)| {
-            c == '\\'
-                || (c == '/'
-                    && !(line[..i].ends_with('<')
-                        && line[i + 1..]
-                            .split_once('>')
-                            .is_some_and(|(tag, _)| tag.chars().all(char::is_alphanumeric)))
-                    && (free_text || !line[..i].ends_with(char::is_alphanumeric)))
+            c == '\\' || (c == '/' && (free_text || !line[..i].ends_with(char::is_alphanumeric)))
         });
         if let Some((i, _)) = path {
             let start = if free_text {
@@ -480,6 +474,7 @@ mod tests {
             "file:///secret",
             "../secret",
             "read secret/clip.ivf",
+            "read </secret>",
         ] {
             assert!(!redact_notes(note).contains("secret"));
         }

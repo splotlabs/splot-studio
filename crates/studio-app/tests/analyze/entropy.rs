@@ -174,7 +174,7 @@ fn evidence_report(
         !s.preview().view().viewer.sample_copy.is_empty()
     });
     let sample = rig.session.preview().view().viewer.sample_copy;
-    let note = "<script>alert(1)</script> /private/My Videos/clip.ivf";
+    let note = "<script>alert(1) </script>\n/private/My Videos/clip.ivf";
     rig.session
         .investigation_input(Note::Notes(note.into()), Instant::now());
     let report = rig.session.offline_report()?;
@@ -182,7 +182,7 @@ fn evidence_report(
     report.save(&path, None)?;
     let html = fs::read_to_string(&path)?;
     for expected in [
-        "&lt;script&gt;alert(1)&lt;/script&gt; [path]",
+        "&lt;script&gt;alert(1) [path]",
         "PSNR: infinite, the samples are identical.",
         "Native 10-bit sample.",
         "obu-header/global-xlayer-required",
@@ -216,7 +216,7 @@ fn evidence_report(
     );
     assert!(imported.for_source(None, codec.as_deref()).is_err());
     assert!(imported.for_source(digest, Some("another codec")).is_err());
-    assert_eq!(imported.notes, "<script>alert(1)</script> [path]");
+    assert_eq!(imported.notes, "<script>alert(1) [path]\n[path]");
     rig.session.preview_input(preview::Input::ReadSample {
         x: Some(64),
         y: Some(0),
