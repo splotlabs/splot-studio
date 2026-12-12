@@ -137,7 +137,8 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$work/src" "$here/out" "$stage/lib" "$stage/include" "$stage/models" "$stage/licenses/vmaf"
-tar -xzf "$downloads/vmaf-${VMAF_VERSION}.tar.gz" -C "$work/src"
+# GNU tar treats the colon in a Windows drive path as a remote host separator.
+tar -xzf - -C "$work/src" < "$downloads/vmaf-${VMAF_VERSION}.tar.gz"
 vmaf_src=$work/src/vmaf-$VMAF_VERSION
 [[ -f $vmaf_src/libvmaf/meson.build ]] ||
     die "the archive did not unpack to vmaf-$VMAF_VERSION"
