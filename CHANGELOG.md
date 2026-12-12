@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(compare)* match AV2 headers through verified output identities ([#412](https://github.com/splotlabs/splot-studio/pull/412))
 - *(investigation)* preview and reopen offline reports with optional crops ([#408](https://github.com/splotlabs/splot-studio/pull/408))
 - *(investigation)* render offline reports with verified evidence locators ([#407](https://github.com/splotlabs/splot-studio/pull/407))
 - *(compare)* play synchronized outputs and inspect paused samples ([#403](https://github.com/splotlabs/splot-studio/pull/403))

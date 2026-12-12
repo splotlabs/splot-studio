@@ -20,6 +20,7 @@ mod batch;
 pub(crate) mod blocks;
 pub(crate) mod compare;
 pub mod document;
+mod headers;
 mod identity;
 mod layers;
 mod metrics;
@@ -138,6 +139,7 @@ enum Request {
     Inspect(Query),
     Batch(batch::Request),
     Compare(DescribeInput),
+    Headers(Box<studio_domain::compare::headers::HeaderQuery>),
     Metrics(metrics::Request),
     Trace(Box<TraceAssociation>),
     TraceRead(TraceQuery),
@@ -434,6 +436,7 @@ enum Pending {
     BatchValidation(u64),
     Metrics(u64),
     CompareScan(u64),
+    Headers(u64),
     Validation { document: u64, validation: u64 },
     Identity { document: u64, scan: u64 },
     Layers { document: u64, inspection: u64 },
@@ -739,6 +742,7 @@ fn cancellation_target(command: &Command) -> Option<Pending> {
         Command::AnalysisCancelBlocks { document, blocks } => Pending::Blocks { document, blocks },
         Command::BatchCancel { validation } => Pending::BatchValidation(validation),
         Command::CompareMeasureCancel { measurement } => Pending::Metrics(measurement),
+        Command::CompareHeadersCancel { comparison } => Pending::Headers(comparison),
         Command::CompareScanCancel { scan } => Pending::CompareScan(scan),
         _ => return None,
     })
@@ -844,7 +848,7 @@ fn route<W: Write>(shared: &Shared<W>, requests: &SyncSender<Queued>, id: u64, c
         Command::TraceRead { query } => {
             queue_trace(shared, requests, id, Request::TraceRead(query));
         }
-        command => queue_query(shared, requests, id, &command),
+        command => queue_query(shared, requests, id, command),
     }
 }
 
@@ -883,17 +887,56 @@ fn analysis_hello() -> Event {
     }
 }
 
+fn queue_comparison<W: Write>(
+    shared: &Shared<W>,
+    requests: &SyncSender<Queued>,
+    id: u64,
+    request: Request,
+    operation: Option<Pending>,
+) {
+    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
+    let queued = (id, 0, request);
+    if let Some(operation) = operation {
+        let mut ledger = shared.ledger();
+        if ledger.contains(operation) {
+            drop(ledger);
+            shared.send(
+                id,
+                refusal(
+                    ErrorCode::WrongState,
+                    "This comparison operation is already pending.",
+                ),
+            );
+        } else if requests.try_send(queued).is_ok() {
+            ledger.queue(operation);
+        } else {
+            drop(ledger);
+            shared.send(id, busy());
+        }
+    } else if requests.try_send(queued).is_err() {
+        shared.send(id, busy());
+    }
+}
+
 fn queue_query<W: Write>(
     shared: &Shared<W>,
     requests: &SyncSender<Queued>,
     id: u64,
-    command: &Command,
+    command: Command,
 ) {
-    if let Some(request) = batch::Request::from_command(command) {
+    if let Command::CompareHeaders { query } = command {
+        queue_comparison(
+            shared,
+            requests,
+            id,
+            Request::Headers(query),
+            Some(Pending::Headers(id)),
+        );
+    } else if let Some(request) = batch::Request::from_command(&command) {
         batch::queue(shared, requests, id, request);
-    } else if let Some(request) = metrics::Request::from_command(command) {
+    } else if let Some(request) = metrics::Request::from_command(&command) {
         metrics::queue(shared, requests, id, request);
-    } else if let Some((document, request)) = queued_request(command) {
+    } else if let Some((document, request)) = queued_request(&command) {
         if requests.try_send((id, document, request)).is_err() {
             busy(shared, id, document);
         }
@@ -1212,6 +1255,10 @@ impl<W: Write + Send> Scheduler<'_, '_, W> {
         let answer = match request {
             Request::Batch(request) => {
                 self.batch.work(shared, id, request);
+                return;
+            }
+            Request::Headers(query) => {
+                self.compare_headers(id, &query);
                 return;
             }
             Request::Metrics(request) => {
