@@ -17,7 +17,8 @@ def replace(file, old, new, count=1):
 
 
 src = Path(sys.argv[1]) / "src"
-shutil.copyfile(Path(__file__).with_name("pthread.h"), src / "pthread.h")
+for header in ("pthread.h", "model_path.h"):
+    shutil.copyfile(Path(__file__).with_name(header), src / header)
 replace("thread_pool.c", "static void *vmaf_thread_pool_runner", "static int vmaf_thread_pool_runner")
 replace("thread_pool.c", "    return NULL;\n}", "    return 0;\n}")
 replace("thread_pool.c", """        pthread_t thread;
@@ -68,6 +69,8 @@ replace("predict.c", "percentile(scores, model_collection->cnt, 97.5);",
         "percentile(scores, model_collection->cnt, 97.5);\n    free(scores);")
 
 reader = "read_json_model.c"
+replace(reader, '#include "svm.h"', '#include "svm.h"\n#include "model_path.h"')
+replace(reader, 'fopen(path, "r")', "open_model_utf8(path)", 2)
 replace(reader, "const size_t generated_key_sz = 4 + 1;", "enum { generated_key_sz = 4 + 1 };")
 replace(reader, "char cfg_name[cfg_name_sz];", """char *cfg_name = malloc(cfg_name_sz);
     if (!cfg_name) { free((char*)name); return -ENOMEM; }""")
