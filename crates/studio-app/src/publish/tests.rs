@@ -377,12 +377,12 @@ fn failed_write_or_final_sync_never_publishes_a_report() -> TestResult {
         stage.file = Some(File::open(&stage.partial)?);
         assert!(stage.write(b"report", File::sync_all).is_err());
     }
-    assert!(scratch.entries().is_empty());
+    assert_eq!(scratch.entries(), Vec::<String>::new());
     let result = publish_with(&destination, None, b"report", |file| {
         assert_eq!(file.metadata()?.len(), 6);
         Err(io::Error::other("sync failed"))
     });
     assert_eq!(result.map_err(|e| e.to_string()), Err("sync failed".into()));
-    assert!(scratch.entries().is_empty());
+    assert_eq!(scratch.entries(), Vec::<String>::new());
     Ok(())
 }
