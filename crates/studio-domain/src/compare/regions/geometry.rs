@@ -3,7 +3,8 @@
 
 use super::{RegionError, RegionKind, RegionRequest};
 use crate::blocks::{
-    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRecord, BlockRect, BlockTree,
+    BlockCoverage, BlockData, BlockEvidence, BlockPrediction, BlockRecord, BlockRect,
+    BlockReference, BlockTree, IntraPredictor,
 };
 use crate::preview::SamplePlane;
 
@@ -51,6 +52,71 @@ pub enum Facts {
     Transform,
 }
 
+fn intra(a: &IntraPredictor, b: &IntraPredictor, plane: SamplePlane) -> Relation {
+    use IntraPredictor::ChromaFromLuma;
+    let (
+        ChromaFromLuma {
+            mode: left,
+            alpha: alpha_a,
+        },
+        ChromaFromLuma {
+            mode: right,
+            alpha: alpha_b,
+        },
+    ) = (a, b)
+    else {
+        return relation(a, b);
+    };
+    if plane == SamplePlane::Y {
+        return Relation::Unknown;
+    }
+    if left != right {
+        return Relation::Changed;
+    }
+    let component = usize::from(plane == SamplePlane::V);
+    match (alpha_a, alpha_b) {
+        (Some(first), Some(second)) => relation(first[component], second[component]),
+        (None, None) if left != "Explicit" => Relation::Same,
+        _ => Relation::Unknown,
+    }
+}
+
+fn references(a: [Option<BlockReference>; 2], b: [Option<BlockReference>; 2]) -> Relation {
+    use BlockReference::Frame;
+    use Relation::{Changed, Same, Unknown};
+    let mut result = Same;
+    for (index, (left, right)) in a.into_iter().zip(b).enumerate() {
+        match (left, right) {
+            (
+                Some(Frame {
+                    list_index: list_a,
+                    slot: slot_a,
+                    scaled: scaled_a,
+                }),
+                Some(Frame {
+                    list_index: list_b,
+                    slot: slot_b,
+                    scaled: scaled_b,
+                }),
+            ) => {
+                if (list_a, slot_a) != (list_b, slot_b)
+                    || matches!((scaled_a,scaled_b),(Some(u),Some(v)) if u != v)
+                {
+                    return Changed;
+                }
+                if scaled_a.is_none() || scaled_b.is_none() {
+                    result = Unknown;
+                }
+            }
+            (Some(BlockReference::Tip), Some(BlockReference::Tip)) => {}
+            (None, None) if index == 1 => {}
+            (None, _) | (_, None) if index == 0 => result = Unknown,
+            _ => return Changed,
+        }
+    }
+    result
+}
+
 fn prediction(
     a: Option<&BlockPrediction>,
     b: Option<&BlockPrediction>,
@@ -77,7 +143,7 @@ fn prediction(
             };
             (
                 match pair {
-                    (Some(x), Some(y)) => relation(x, y),
+                    (Some(x), Some(y)) => intra(x, y, plane),
                     _ => Unknown,
                 },
                 Unknown,
@@ -94,14 +160,7 @@ fn prediction(
                 references: rb,
                 ..
             }),
-        ) => {
-            let references = if ra[0].is_none() || rb[0].is_none() {
-                Unknown
-            } else {
-                relation(ra, rb)
-            };
-            (relation(x, y), references)
-        }
+        ) => (relation(x, y), references(*ra, *rb)),
         (Some(BlockPrediction::IntraBlockCopy), Some(BlockPrediction::IntraBlockCopy)) => {
             (Same, Unknown)
         }
@@ -340,4 +399,51 @@ pub(super) fn map(
         }
     }
     Ok(regions)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn explicit_chroma_modes_compare_only_the_selected_component() {
+        let cfl = |alpha| IntraPredictor::ChromaFromLuma {
+            mode: "Explicit".into(),
+            alpha,
+        };
+        let left = cfl(Some([2, 3]));
+        let right = cfl(Some([2, 4]));
+        assert_eq!(intra(&left, &right, SamplePlane::U), Relation::Same);
+        assert_eq!(intra(&left, &right, SamplePlane::V), Relation::Changed);
+        assert_eq!(intra(&left, &cfl(None), SamplePlane::U), Relation::Unknown);
+    }
+
+    #[test]
+    fn known_reference_changes_take_priority_over_unknown_scaling() {
+        let frame = |slot, scaled| {
+            Some(BlockReference::Frame {
+                list_index: 0,
+                slot,
+                scaled,
+            })
+        };
+        let known = frame(0, Some(false));
+        let unknown = frame(0, None);
+        assert_eq!(
+            references([known, None], [unknown, None]),
+            Relation::Unknown
+        );
+        assert_eq!(
+            references([unknown, None], [unknown, None]),
+            Relation::Unknown
+        );
+        assert_eq!(
+            references([known, known], [unknown, frame(1, None)]),
+            Relation::Changed
+        );
+        assert_eq!(
+            references([known, None], [frame(0, Some(true)), None]),
+            Relation::Changed
+        );
+    }
 }

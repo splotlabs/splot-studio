@@ -452,3 +452,39 @@ fn matching_reconstruction_does_not_hide_a_different_split() -> TestResult {
     );
     Ok(())
 }
+
+#[test]
+fn current_failures_retain_the_document_and_reason() -> TestResult {
+    use studio_domain::analysis::AnalysisFailure;
+    let mut pair = Pair::open(TILE, TILE, 0, 0)?;
+    let request = pair.request(rect(64, 0, 1, 1), SamplePlane::Y, RegionKind::Blocks)?;
+    let (ids, mut events) = pair.read(request.commands())?;
+    for (document, code, expected) in [
+        (
+            2,
+            AnalysisFailure::LimitReached,
+            RegionError::Capture(2, AnalysisFailure::LimitReached),
+        ),
+        (
+            2,
+            AnalysisFailure::SourceChanged,
+            RegionError::Capture(2, AnalysisFailure::SourceChanged),
+        ),
+        (2, AnalysisFailure::Cancelled, RegionError::Cancelled),
+        (1, AnalysisFailure::LimitReached, RegionError::Stale),
+    ] {
+        events[1].body = Event::AnalysisFailed {
+            document,
+            code,
+            message: String::new(),
+            file: None,
+        };
+        assert_eq!(
+            request
+                .compare(&pair.report.sources, ids, events.clone(), || false)
+                .err(),
+            Some(expected)
+        );
+    }
+    Ok(())
+}

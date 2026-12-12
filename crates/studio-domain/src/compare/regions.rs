@@ -13,6 +13,7 @@ use super::headers::{
     HEADER_SCHEMA, HeaderEvidence, HeaderMatch, HeaderReport, HeaderRole, HeaderSource,
 };
 use super::{ComparisonSession, Compatibility, Position, Reference};
+use crate::analysis::AnalysisFailure;
 use crate::blocks::{
     BlockCoverage, BlockEvidence, BlockEvidenceKind, BlockFrame, BlockQuery, BlockRect,
     MAX_BLOCK_BYTES, MAX_BLOCK_RECORDS,
@@ -37,6 +38,9 @@ pub enum RegionError {
     /// The reply belongs to another request or cannot prove its scope.
     #[error("Discard the block results. Check both sources and repeat the capture.")]
     Stale,
+    /// The current inspection failed. Retain the document ID and the worker reason.
+    #[error("The block capture failed for document {0} ({1:?}).")]
+    Capture(u64, AnalysisFailure),
     /// The caller stopped the operation.
     #[error("The block comparison stopped.")]
     Cancelled,
@@ -185,13 +189,24 @@ impl RegionRequest {
             return Err(RegionError::Stale);
         }
         let read = |i: usize, event: Envelope<Event>| {
-            let Event::AnalysisBlocksReady { document, evidence } = event.body else {
+            if event.protocol_version != PROTOCOL_VERSION || ids[i] != event.request_id {
                 return Err(RegionError::Stale);
+            }
+            let evidence = match event.body {
+                Event::AnalysisBlocksReady { document, evidence }
+                    if document == live[i].document =>
+                {
+                    evidence
+                }
+                Event::AnalysisFailed { document, code, .. } if document == live[i].document => {
+                    return Err(match code {
+                        AnalysisFailure::Cancelled => RegionError::Cancelled,
+                        _ => RegionError::Capture(document, code),
+                    });
+                }
+                _ => return Err(RegionError::Stale),
             };
-            if event.protocol_version != PROTOCOL_VERSION
-                || ids[i] != event.request_id
-                || document != live[i].document
-                || !evidence.matches(self.queries[i])
+            if !evidence.matches(self.queries[i])
                 || evidence.replayed_through > live[i].digest.bytes
                 || evidence.frame.is_some_and(|f| f != self.frames[i])
             {
