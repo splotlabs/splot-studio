@@ -7,6 +7,45 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-12
+
+### Added
+
+- *(investigation)* preview and reopen offline reports with optional crops ([#408](https://github.com/splotlabs/splot-studio/pull/408))
+- *(investigation)* render offline reports with verified evidence locators ([#407](https://github.com/splotlabs/splot-studio/pull/407))
+- *(compare)* play synchronized outputs and inspect paused samples ([#403](https://github.com/splotlabs/splot-studio/pull/403))
+- *(compare)* schedule paired playback with one clock and bounded backpressure ([#293](https://github.com/splotlabs/splot-studio/pull/293)) ([#402](https://github.com/splotlabs/splot-studio/pull/402))
+- *(vmaf)* ship Compare/Experiment UI, CLI baselines, and offline packaging ([#292](https://github.com/splotlabs/splot-studio/pull/292)) ([#401](https://github.com/splotlabs/splot-studio/pull/401))
+- *(metrics)* run bounded VMAF jobs through the native metric pipeline ([#291](https://github.com/splotlabs/splot-studio/pull/291)) ([#400](https://github.com/splotlabs/splot-studio/pull/400))
+- *(ui)* consolidate Slint controls and add dev-only component gallery ([#372](https://github.com/splotlabs/splot-studio/pull/372)) ([#393](https://github.com/splotlabs/splot-studio/pull/393))
+- *(ui)* define DESIGN.md contract and reference exemplars ([#371](https://github.com/splotlabs/splot-studio/pull/371)) ([#392](https://github.com/splotlabs/splot-studio/pull/392))
+- *(compare)* open a first difference in Analyze and save its evidence ([#361](https://github.com/splotlabs/splot-studio/pull/361))
+- *(compare)* find the first differing native sample ([#357](https://github.com/splotlabs/splot-studio/pull/357))
+- *(compare)* import explicit YUV and Y4M references ([#355](https://github.com/splotlabs/splot-studio/pull/355))
+- *(compare)* select and compare structural quality metrics ([#366](https://github.com/splotlabs/splot-studio/pull/366))
+- *(compare)* measure native-plane Gaussian SSIM ([#362](https://github.com/splotlabs/splot-studio/pull/362))
+- *(compare)* measure native-plane five-scale MS-SSIM ([#363](https://github.com/splotlabs/splot-studio/pull/363))
+
+### Fixed
+
+- *(vmaf)* build and qualify native Windows packages with MSVC ([#406](https://github.com/splotlabs/splot-studio/pull/406))
+- *(analysis)* drop the block of a jump pick when its output is left ([#395](https://github.com/splotlabs/splot-studio/pull/395)) ([#396](https://github.com/splotlabs/splot-studio/pull/396))
+- *(compare)* key changed files by the canonical path ([#387](https://github.com/splotlabs/splot-studio/pull/387)) ([#390](https://github.com/splotlabs/splot-studio/pull/390))
+- *(test)* import the job values that every platform uses ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#388](https://github.com/splotlabs/splot-studio/pull/388))
+- close the deferred evidence and handoff items ([#386](https://github.com/splotlabs/splot-studio/pull/386))
+- *(compare)* keep one record of changed files for all evidence ([#385](https://github.com/splotlabs/splot-studio/pull/385))
+
+### Other
+
+- *(analyze)* respect Windows source locks when relinking reports ([#409](https://github.com/splotlabs/splot-studio/pull/409))
+- *(deps)* update Splot to v0.4.0 and refresh locked crates ([#397](https://github.com/splotlabs/splot-studio/pull/397))
+- *(app)* add missing snapshot scenarios for DS01 baseline ([#370](https://github.com/splotlabs/splot-studio/pull/370)) ([#391](https://github.com/splotlabs/splot-studio/pull/391))
+- *(app)* expect a refused write to a held stream on Windows ([#383](https://github.com/splotlabs/splot-studio/pull/383)) ([#389](https://github.com/splotlabs/splot-studio/pull/389))
+- *(deps)* update Slint to 1.19.1 ([#381](https://github.com/splotlabs/splot-studio/pull/381))
+- Open saved CLI results in Studio and publish CI evidence ([#360](https://github.com/splotlabs/splot-studio/pull/360))
+- *(metrics)* qualify C04.1 VMAF runtime/model contract and reference vector ([#290](https://github.com/splotlabs/splot-studio/pull/290)) ([#399](https://github.com/splotlabs/splot-studio/pull/399))
+- Add native measure, compare and regression commands ([#358](https://github.com/splotlabs/splot-studio/pull/358))
+
 ## [0.2.0](https://github.com/splotlabs/splot-studio/compare/v0.1.0...v0.2.0) - 2026-12-03
 
 ### Added
