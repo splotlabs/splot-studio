@@ -1012,10 +1012,7 @@ fn a_byte_only_finding_keeps_both_offsets(rig: &mut Rig, scratch: &Scratch) {
 }
 
 fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
-    use studio_app::investigation::{
-        offline::{Checked, Visit},
-        read_open,
-    };
+    use studio_app::investigation::{offline::Visit, read_open};
     let file = scratch.0.join("finding.html");
     let report = rig
         .session
@@ -1029,24 +1026,38 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
         .analysis()
         .shown()
         .unwrap_or_else(|| unreachable!());
-    let digest = doc.digest().cloned().unwrap_or_else(|| unreachable!());
     let source = doc.path().to_owned();
     let moved = scratch.0.join("relocated.obu");
-    fs::copy(&source, &moved).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.analysis_input(Input::Close);
+    fs::write(&moved, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Open(vec![moved.clone()]));
+    rig.idle("the earlier bytes at the new path");
+    let document = |rig: &Rig| {
+        rig.session
+            .analysis()
+            .shown()
+            .map(studio_app::analysis::Document::id)
+    };
+    let stale = document(rig);
     let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session
         .investigation_file_opened(opened, Instant::now());
-    let check = || {
-        Checked::read(moved.clone(), digest.clone(), &|| false)
+    let check = |rig: &Rig, action, selected| {
+        rig.session
+            .prepare_report_visit(action, selected)
             .unwrap_or_else(|e| unreachable!("{e}"))
+            .run(&|| false)
     };
-    assert!(Checked::read(scratch.0.join("absent.obu"), digest.clone(), &|| false).is_err());
-    rig.session
-        .visit_report(Visit::Relink, check(), Instant::now());
+    assert!(check(rig, Visit::Relink, Some(scratch.0.join("absent.obu"))).is_err());
+    assert!(check(rig, Visit::Relink, Some(moved.clone())).is_err());
+    fs::copy(&source, &moved).unwrap_or_else(|e| unreachable!("{e}"));
+    let checked =
+        check(rig, Visit::Relink, Some(moved.clone())).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
     rig.idle("the relocated source");
-    rig.session
-        .visit_report(Visit::Finding, check(), Instant::now());
+    assert_ne!(document(rig), stale);
+    let checked = check(rig, Visit::Finding, None).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
     assert!(
         rig.session
             .investigation()
@@ -1055,8 +1066,13 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
     );
     rig.global().invoke_validate_stream();
     rig.idle("fresh findings");
-    rig.session
-        .visit_report(Visit::Finding, check(), Instant::now());
+    let validated = document(rig);
+    let checked = check(rig, Visit::Relink, Some(moved)).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
+    rig.idle("reuse the validated source");
+    assert_eq!(document(rig), validated);
+    let checked = check(rig, Visit::Finding, None).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.visit_report(checked, Instant::now());
     rig.idle("the matching report finding");
     assert!(rig.global().get_evidence_note().contains("File byte 1"));
     assert!(
@@ -1068,7 +1084,7 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
     );
     assert_eq!(rig.selected(), Some((0, Position::Row(0))));
     fs::write(&source, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(Checked::read(source, digest, &|| false).is_err());
+    assert!(check(rig, Visit::Relink, Some(source)).is_err());
 }
 
 /// An offset of 16 hex digits, the most a `u64` has, is drawn whole in the

@@ -160,6 +160,8 @@ pub(crate) const DETAILS_TABS: i32 = entropy::TAB;
 pub enum Input {
     /// Files picked for analysis.
     Open(Vec<PathBuf>),
+    /// Reuse an open file only when it matches the verified report source.
+    OpenVerified(PathBuf, studio_domain::analysis::SourceDigest),
     /// A converted file, handed over from Encode.
     OpenResult(ResultOf),
     /// Show the document at this index of [`Analysis::documents`].
@@ -647,6 +649,7 @@ impl Analysis {
                     self.open(path, Origin::File, &mut out);
                 }
             }
+            Input::OpenVerified(path, digest) => self.open_verified(path, &digest, &mut out),
             Input::OpenResult(result) => {
                 let path = result.output.clone();
                 self.open(path, Origin::Result(result), &mut out);
@@ -865,6 +868,7 @@ impl Analysis {
                 self.timeline_input(at, &input, out);
             }
             Input::Open(_)
+            | Input::OpenVerified(..)
             | Input::OpenResult(_)
             | Input::Show(_)
             | Input::Close
@@ -1077,6 +1081,33 @@ impl Analysis {
         })
     }
 
+    fn open_verified(
+        &mut self,
+        path: PathBuf,
+        digest: &studio_domain::analysis::SourceDigest,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(at) = self
+            .document_of(&path)
+            .or_else(|| self.documents.iter().position(|doc| doc.path == path))
+        else {
+            self.open(path, Origin::File, out);
+            return;
+        };
+        // Relink can replace the bytes at a path already in Analyze. Keep the
+        // tab, but never carry the previous file's view, job or pending reads.
+        if self.documents[at].digest() != Some(digest) {
+            self.clear_frame_evidence(at, out);
+            let old = std::mem::replace(
+                &mut self.documents[at],
+                Document::new(path, Origin::File, None),
+            );
+            self.release_document(&old, out);
+            self.read(at, out);
+        }
+        self.show_document(at, out);
+    }
+
     /// Opens `path`, or shows it when it is already open or opening, also
     /// from another origin: one file has one document. A file opened as a
     /// file takes the converted result of `origin`.
@@ -1165,6 +1196,17 @@ impl Analysis {
         }
         self.clear_frame_evidence(self.shown, out);
         let doc = self.documents.remove(self.shown);
+        self.release_document(&doc, out);
+        self.shown = self.shown.min(self.documents.len().saturating_sub(1));
+        self.notice = None;
+        if self.documents.is_empty() {
+            self.workbench.task = AnalyzeTask::Inspect;
+            self.workbench.inspect_detail = InspectDetail::Summary;
+            self.workbench.focus_viewer = false;
+        }
+    }
+
+    fn release_document(&mut self, doc: &Document, out: &mut Vec<Effect>) {
         // Its answers have nobody to go to now.
         self.pending.retain(|_, (document, _)| *document != doc.id);
         if doc.phase == Phase::Opening {
@@ -1177,13 +1219,6 @@ impl Analysis {
         // queue, so the slot is free before any later open.
         if doc.in_engine() {
             self.release(doc.id, doc.evidence.running, out);
-        }
-        self.shown = self.shown.min(self.documents.len().saturating_sub(1));
-        self.notice = None;
-        if self.documents.is_empty() {
-            self.workbench.task = AnalyzeTask::Inspect;
-            self.workbench.inspect_detail = InspectDetail::Summary;
-            self.workbench.focus_viewer = false;
         }
     }
 

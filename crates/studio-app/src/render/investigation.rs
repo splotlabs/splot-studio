@@ -183,6 +183,8 @@ fn render_offline(global: &Investigation<'_>, session: &Session) {
     if global.get_preview_text() != text {
         global.set_preview_text(text.into());
     }
+    global.set_html_fits(preview.is_some_and(|r| r.html_fits));
+    global.set_crop_fits(preview.is_some_and(|r| r.crop_fits));
     let crop = preview.and_then(|report| report.crop.as_ref());
     let caption = crop.map_or("", |crop| crop.caption.as_str());
     if global.get_crop_caption() != caption {

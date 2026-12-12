@@ -217,7 +217,7 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
     let panel = window.global::<Investigation>();
 
     let dir = Scratch::new("edited-open");
-    let native = dir.path("investigation.json");
+    let native = dir.path("investigation.html");
     investigation::save(&native, *snapshot(), None)?;
     let report = dir.path("report.json");
     fs::write(

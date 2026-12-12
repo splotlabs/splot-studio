@@ -20,10 +20,10 @@ use studio_domain::analysis::SourceDigest;
 
 use super::{Controller, current, with};
 use crate::experiment::Experiment;
-use crate::investigation::offline::{Checked, Report, Visit};
+use crate::investigation::offline::{Check, Checked, Format, Report, Visit};
 use crate::investigation::{self, FILE_NAME, FileError, OpenFile, Record, RelinkError, Snapshot};
 use crate::journal::Staging;
-use crate::publish::{Saved, new_file};
+use crate::publish::Saved;
 use crate::session::{Outcome, Session};
 use crate::ui::{AppWindow, Investigation};
 
@@ -34,12 +34,6 @@ enum Task {
     Relink(usize),
     Report(Format),
     Evidence(Visit),
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Format {
-    Text,
-    Html { crop: bool },
 }
 
 impl Task {
@@ -59,7 +53,7 @@ enum Job {
     Open(PathBuf, Arc<AtomicBool>),
     Relink(usize, PathBuf, SourceDigest, Arc<AtomicBool>),
     Report(PathBuf, Box<Report>, Format, Option<Staging>),
-    Check(PathBuf, SourceDigest, Arc<AtomicBool>),
+    Check(Check, Arc<AtomicBool>),
 }
 
 #[derive(Debug)]
@@ -96,17 +90,11 @@ fn work(job: Job) -> Done {
             index,
             investigation::verify_source(&path, &digest, &|| cancelled.load(Ordering::Relaxed)),
         ),
-        Job::Check(path, digest, cancelled) => Done::Checked(Checked::read(path, digest, &|| {
-            cancelled.load(Ordering::Relaxed)
-        })),
+        Job::Check(check, cancelled) => {
+            Done::Checked(check.run(&|| cancelled.load(Ordering::Relaxed)))
+        }
         Job::Report(path, report, format, staging) => {
-            let published = match format {
-                Format::Text => new_file(&path, report.text().as_bytes(), staging.as_ref())
-                    .map_err(FileError::from),
-                Format::Html { crop: false } => report.save(&path, staging.as_ref()),
-                Format::Html { crop: true } => report.save_with_crop(&path, staging.as_ref()),
-            };
-            Done::Reported(published.map_err(text))
+            Done::Reported(format.save(&report, &path, staging.as_ref()).map_err(text))
         }
     }
 }
@@ -270,19 +258,21 @@ impl Controller {
             move || with(&ctl, |ctl| ctl.choose_investigation_file(task))
         };
         global.on_save(choose(Task::Save));
-        global.on_export_report(choose(Task::Report(Format::Text)));
-        global.on_export_offline({
-            let ctl = Rc::downgrade(self);
-            move |crop| {
-                with(&ctl, |ctl| {
-                    ctl.choose_investigation_file(Task::Report(Format::Html { crop }));
+        let export = Rc::downgrade(self);
+        let check = Rc::downgrade(self);
+        crate::bind_report_files(
+            window,
+            move |format| {
+                with(&export, |ctl| {
+                    ctl.choose_investigation_file(Task::Report(format));
                 });
-            }
-        });
-        global.on_relink_report(choose(Task::Evidence(Visit::Relink)));
-        global.on_report_element(choose(Task::Evidence(Visit::Element)));
-        global.on_report_finding(choose(Task::Evidence(Visit::Finding)));
-        global.on_report_sample(choose(Task::Evidence(Visit::Sample)));
+            },
+            move |action| {
+                with(&check, |ctl| {
+                    ctl.choose_investigation_file(Task::Evidence(action));
+                });
+            },
+        );
         global.on_relink_result({
             let ctl = Rc::downgrade(self);
             move |index| {
@@ -362,19 +352,7 @@ impl Controller {
         if let Task::Evidence(action) = task
             && action != Visit::Relink
         {
-            let source = {
-                let session = self.session.borrow();
-                session
-                    .report_document()
-                    .map(|(at, _)| session.analysis().documents()[at].path().to_owned())
-            };
-            match source {
-                Ok(path) => self.run_investigation_file(task, path),
-                Err(why) => {
-                    self.investigation_task.borrow_mut().cancel();
-                    self.say(why.into(), true);
-                }
-            }
+            self.check_report(action, None);
             return;
         }
         window.global::<Investigation>().set_busy(true);
@@ -430,10 +408,22 @@ impl Controller {
         }
     }
 
+    fn check_report(self: &Rc<Self>, action: Visit, selected: Option<PathBuf>) {
+        let check = self.session.borrow().prepare_report_visit(action, selected);
+        match check {
+            Ok(check) => {
+                self.start_file_job(Task::Evidence(action), Job::Check(check, Arc::default()));
+            }
+            Err(why) => {
+                self.investigation_task.borrow_mut().cancel();
+                self.say(why.into(), true);
+            }
+        }
+    }
+
     /// Takes the values to write on this thread and does the file work on another.
     fn run_investigation_file(self: &Rc<Self>, task: Task, path: PathBuf) {
         let session = self.session.borrow();
-        let record = session.investigation().record().clone();
         let job = match task {
             Task::Save => Job::Save(
                 path,
@@ -450,20 +440,10 @@ impl Controller {
                 };
                 Job::Relink(index, path, reference, Arc::default())
             }
-            Task::Evidence(_) => {
-                let Some(source) = session
-                    .investigation()
-                    .offline
-                    .as_ref()
-                    .and_then(|r| r.source())
-                    .cloned()
-                else {
-                    drop(session);
-                    self.investigation_task.borrow_mut().cancel();
-                    self.say("The report has no source to check.".into(), true);
-                    return;
-                };
-                Job::Check(path, source, Arc::default())
+            Task::Evidence(action) => {
+                drop(session);
+                self.check_report(action, Some(path));
+                return;
             }
             Task::Report(format) => {
                 let export = self.investigation_task.borrow_mut().export.take();
@@ -477,8 +457,13 @@ impl Controller {
             }
         };
         drop(session);
+        self.start_file_job(task, job);
+    }
+
+    fn start_file_job(self: &Rc<Self>, task: Task, job: Job) {
+        let record = self.session.borrow().investigation().record().clone();
         let cancelled = match &job {
-            Job::Open(_, flag) | Job::Relink(_, _, _, flag) | Job::Check(_, _, flag) => {
+            Job::Open(_, flag) | Job::Relink(_, _, _, flag) | Job::Check(_, flag) => {
                 Some(flag.clone())
             }
             Job::Save(..) | Job::Report(..) => None,
@@ -552,9 +537,7 @@ impl Controller {
                 Done::Relinked(index, result) => session.investigation_relinked(index, result),
                 Done::Checked(Err(error)) => session.investigation_said(error.to_string(), true),
                 Done::Checked(Ok(checked)) => {
-                    if let Task::Evidence(action) = started.task {
-                        return session.visit_report(action, checked, Instant::now());
-                    }
+                    return session.visit_report(checked, Instant::now());
                 }
                 Done::Reported(Ok(saved)) => {
                     session.investigation_said(saved.say("Studio saved the report."), false);

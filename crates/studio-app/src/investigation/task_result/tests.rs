@@ -94,6 +94,9 @@ fn task_payload_checks_native_coverage_counts_build_identity_and_paths() -> Test
     let path = scratch.path("report.json");
     fs::write(&path, serde_json::to_vec(&report())?)?;
     assert!(matches!(read_open(&path)?, OpenFile::Result(_)));
+    let renamed = scratch.path("result.html");
+    fs::copy(&path, &renamed)?;
+    assert!(matches!(read_open(&renamed)?, OpenFile::Result(_)));
 
     for (pointer, value) in [
         ("/schema", 9.into()),

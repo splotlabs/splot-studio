@@ -69,6 +69,8 @@ export global Investigation {
     in property <string> preview-text;
     in property <string> crop-caption;
     in property <image> crop-picture;
+    in property <bool> html-fits;
+    in property <bool> crop-fits;
     in property <string> offline-status;
     in property <string> offline-notes;
     in property <bool> can-relink-report;
@@ -113,11 +115,15 @@ component ReportPreview inherits VerticalLayout {
 
     crop := CheckBox {
         text: "Include the rendered crop in this HTML file";
-        enabled: Investigation.crop-caption != "";
+        enabled: Investigation.crop-fits;
         accessible-description: Investigation.crop-caption;
     }
 
-    if Investigation.crop-caption == "": Caption {
+    if !Investigation.html-fits || (Investigation.crop-caption != "" && !Investigation.crop-fits): Caption {
+        text: !Investigation.html-fits ? "The HTML file exceeds 1 MiB. Save the text or shorten the report." : "The crop would exceed the 1 MiB limit. Save without the crop.";
+        accessible-live-region: polite;
+    }
+    if Investigation.html-fits && Investigation.crop-caption == "": Caption {
         text: "To include a crop, pause a picture in Analyze and read a sample.";
     }
 
@@ -156,7 +162,7 @@ component ReportPreview inherits VerticalLayout {
         }
         Button {
             text: "Save HTML…";
-            enabled: !Investigation.busy;
+            enabled: !Investigation.busy && Investigation.html-fits && (!crop.checked || Investigation.crop-fits);
             clicked => { Investigation.export-offline(crop.checked); }
         }
     }

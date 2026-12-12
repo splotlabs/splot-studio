@@ -17,6 +17,7 @@ use studio_app::analysis::BlockOverlayInput;
 use studio_app::compare::pictures::Input as ComparePictureInput;
 use studio_app::compare::{Input as CompareInput, OperationKind, Status};
 use studio_app::engine::Delivery;
+use studio_app::investigation::offline::{Format, Visit};
 use studio_app::jobs::{State, Work};
 use studio_app::preview::{Dirty, FilmstripInput, Input as PreviewInput};
 use studio_app::session::Route;
@@ -489,12 +490,9 @@ fn navigate(rig: &mut Rig, inputs: &Cell<Option<Action>>, vector: &Vector) {
     selected_sample(rig, vector);
 }
 
-/// c06-evidence-report. Only the native file chooser is replaced.
+/// c06-evidence-report. Run the same file actions synchronously with a chosen destination.
 fn report_round_trip(rig: &mut Rig, vector: &Vector) {
-    use studio_app::investigation::{
-        offline::{Checked, Visit},
-        read_open,
-    };
+    use studio_app::investigation::read_open;
 
     let doc = rig
         .session
@@ -502,14 +500,18 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
         .shown()
         .unwrap_or_else(|| unreachable!());
     let source = doc.path().to_owned();
-    let digest = doc.digest().cloned().unwrap_or_else(|| unreachable!());
     let plain = source.with_file_name("plain.html");
     let illustrated = source.with_file_name("crop.html");
     rig.window.invoke_show_investigation();
     let approval = Rc::new(Cell::new(None));
     let choice = approval.clone();
-    rig.global()
-        .on_export_offline(move |crop| choice.set(Some(crop)));
+    let visit = Rc::new(Cell::new(None));
+    let requested = visit.clone();
+    studio_app::bind_report_files(
+        &rig.window,
+        move |format| choice.set(Some(format)),
+        move |action| requested.set(Some(action)),
+    );
     let preview = |rig: &mut Rig| {
         activate(rig, "Export Investigation Report");
         rig.settle("the report preview", ANSWER_TIMEOUT, |s| {
@@ -522,20 +524,23 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
         )));
     };
     preview(rig);
-    approve_crop(rig, vector, &approval, &illustrated);
     rig.press(Key::Escape);
     rig.settle("the cancelled preview", ANSWER_TIMEOUT, |s| {
         s.investigation().report_preview().is_none()
     });
     preview(rig);
+    approve_crop(rig, vector, &approval, &illustrated);
+    rig.render();
+    preview(rig);
     activate(rig, "Save HTML…");
-    assert_eq!(approval.take(), Some(false));
+    let format = approval.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(format, Format::Html { crop: false });
     let report = rig
         .session
-        .investigation()
-        .report_preview()
+        .take_report_preview()
         .unwrap_or_else(|| unreachable!());
-    ok(report.save(&plain, None));
+    ok(format.save(&report, &plain, None));
+    rig.render();
     let html = ok(fs::read_to_string(&plain));
     assert!(!html.contains("<svg") && !html.contains("<img") && !html.contains("RGB8 crop"));
     assert!(!html.contains(source.to_string_lossy().as_ref()));
@@ -554,14 +559,16 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
         .investigation_file_opened(ok(read_open(&illustrated)), Instant::now());
     rig.render();
     assert!(rig.global().get_has_report_sample());
-    let visit = Rc::new(Cell::new(false));
-    let requested = visit.clone();
-    rig.global().on_report_sample(move || requested.set(true));
     activate(rig, "Sample");
-    assert!(visit.get());
-    let checked = ok(Checked::read(source, digest, &|| false));
-    rig.session
-        .visit_report(Visit::Sample, checked, Instant::now());
+    let action = visit.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(action, Visit::Sample);
+    assert!(
+        ok(rig.session.prepare_report_visit(action, None))
+            .run(&|| true)
+            .is_err()
+    );
+    let checked = ok(ok(rig.session.prepare_report_visit(action, None)).run(&|| false));
+    rig.session.visit_report(checked, Instant::now());
     rig.settle(
         "the native sample from the offline report",
         ANSWER_TIMEOUT,
@@ -574,7 +581,12 @@ fn report_round_trip(rig: &mut Rig, vector: &Vector) {
     rig.press(Key::Escape);
 }
 
-fn approve_crop(rig: &Rig, vector: &Vector, approval: &Cell<Option<bool>>, illustrated: &Path) {
+fn approve_crop(
+    rig: &mut Rig,
+    vector: &Vector,
+    approval: &Cell<Option<Format>>,
+    illustrated: &Path,
+) {
     let include = "Include the rendered crop in this HTML file";
     let checkbox = accessible_button(rig, include);
     WindowInner::from_pub(rig.window.window()).set_focus_item(
@@ -598,13 +610,13 @@ fn approve_crop(rig: &Rig, vector: &Vector, approval: &Cell<Option<bool>>, illus
     };
     rig.snapshot_at(scheme, scale, slint::LogicalSize::new(960.0, 680.0), name);
     activate(rig, "Save HTML…");
-    assert_eq!(approval.take(), Some(true));
+    let format = approval.take().unwrap_or_else(|| unreachable!());
+    assert_eq!(format, Format::Html { crop: true });
     let report = rig
         .session
-        .investigation()
-        .report_preview()
+        .take_report_preview()
         .unwrap_or_else(|| unreachable!());
-    ok(report.save_with_crop(illustrated, None));
+    ok(format.save(&report, illustrated, None));
     let html = ok(fs::read_to_string(illustrated));
     assert_eq!(html.matches("<rect ").count(), 1024);
     assert_eq!(html.matches("fill=\"#").count(), 1024);
@@ -636,7 +648,7 @@ fn approve_crop(rig: &Rig, vector: &Vector, approval: &Cell<Option<bool>>, illus
         assert!(rect.starts_with(&format!("{:02x}{:02x}{:02x}", pixel[0], pixel[1], pixel[2])));
     }
     assert!(html.contains(label.as_str()));
-    assert!(report.save_with_crop(illustrated, None).is_err());
+    assert!(format.save(&report, illustrated, None).is_err());
     assert_eq!(ok(fs::read_to_string(illustrated)), html);
 }
 

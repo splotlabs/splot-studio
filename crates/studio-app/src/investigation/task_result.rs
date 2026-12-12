@@ -61,8 +61,8 @@ struct TaskFile<T> {
     notes: Option<String>,
 }
 
-/// Open an investigation or a CLI result. For a CLI result, only the artifact
-/// selected by the user is read.
+/// Open an investigation, an offline HTML report or a CLI result.
+/// Reading a report opens only the selected artifact. It never follows links.
 ///
 /// # Errors
 /// Returns an error if the file is unreadable, malformed or unsupported.
@@ -75,11 +75,7 @@ pub(crate) fn read_open_with_cancel(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<OpenFile, FileError> {
     let bytes = read_open_bytes(path, cancelled)?;
-    if super::offline::is_report(&bytes)
-        || path
-            .extension()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
-    {
+    if super::offline::is_report(&bytes) {
         let opened = super::offline::parse(&bytes)?;
         check_cancelled(cancelled)?;
         return Ok(OpenFile::Offline(Box::new(opened)));

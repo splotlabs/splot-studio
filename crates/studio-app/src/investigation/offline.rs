@@ -170,6 +170,8 @@ struct Footer {
 #[derive(Debug)]
 pub struct Report {
     pub(crate) crop: Option<crop::Crop>,
+    pub(crate) html_fits: bool,
+    pub(crate) crop_fits: bool,
     text: String,
     notes: String,
     locator: Option<Locator>,
@@ -251,12 +253,44 @@ impl Report {
             .as_ref()
             .and_then(|l| l.sample)
             .and_then(|s| crop::Crop::capture(preview, s));
-        Ok(Self {
+        let mut report = Self {
             crop,
             text,
             notes,
             locator,
-        })
+            html_fits: false,
+            crop_fits: false,
+        };
+        report.check_size()?;
+        Ok(report)
+    }
+
+    // The checksum always has 64 ASCII characters. Count the escaped body
+    // without building a second copy of the report on the window thread.
+    fn check_size(&mut self) -> Result<(), FileError> {
+        let escaped: usize = self
+            .text
+            .bytes()
+            .map(|b| match b {
+                b'&' => 5,
+                b'<' | b'>' => 4,
+                _ => 1,
+            })
+            .sum();
+        let size = HEADER.len()
+            + escaped
+            + "</pre>".len()
+            + FOOTER.len()
+            + self.footer("0".repeat(64))?.len()
+            + END.len();
+        self.html_fits = size as u64 <= MAX_FILE_BYTES;
+        self.crop_fits = self.html_fits
+            && self.crop.as_ref().is_some_and(|crop| {
+                let mut figure = String::new();
+                crop.append(&mut figure);
+                (size + figure.len()) as u64 <= MAX_FILE_BYTES
+            });
+        Ok(())
     }
 
     /// All visible text before HTML escaping.
@@ -307,24 +341,26 @@ impl Report {
                 .ok_or(FileError::Limit("no current picture crop"))?
                 .append(&mut html);
         }
-        let footer = Footer {
-            schema: SCHEMA,
-            notes: self.notes.clone(),
-            locator: self.locator.clone(),
-            checksum: checksum(&html, &self.notes, self.locator.as_ref())?,
-        };
+        let checksum = checksum(&html, &self.notes, self.locator.as_ref())?;
         html.push_str(FOOTER);
-        html.push_str(
-            &serde_json::to_string(&footer)?
-                .replace('&', "\\u0026")
-                .replace('<', "\\u003c")
-                .replace('>', "\\u003e"),
-        );
+        html.push_str(&self.footer(checksum)?);
         html.push_str(END);
         if html.len() as u64 > MAX_FILE_BYTES {
             return Err(FileError::Size);
         }
         Ok(new_file(path, html.as_bytes(), staging)?)
+    }
+    fn footer(&self, checksum: String) -> Result<String, FileError> {
+        let footer = Footer {
+            schema: SCHEMA,
+            notes: self.notes.clone(),
+            locator: self.locator.clone(),
+            checksum,
+        };
+        Ok(serde_json::to_string(&footer)?
+            .replace('&', "\\u0026")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e"))
     }
 }
 
@@ -426,6 +462,37 @@ pub(super) fn redact(text: &str, free_text: bool) -> String {
     result
 }
 
+/// The format and consent of one report export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// A text file without a picture.
+    Text,
+    /// An offline report with an optional rendered crop.
+    Html {
+        /// Include only the reviewed crop.
+        crop: bool,
+    },
+}
+
+impl Format {
+    /// Publish the snapshot on the file task thread.
+    ///
+    /// # Errors
+    /// Returns an error when the destination or report is invalid or publication fails.
+    pub fn save(
+        self,
+        report: &Report,
+        path: &Path,
+        staging: Option<&crate::journal::Staging>,
+    ) -> Result<Saved, FileError> {
+        match self {
+            Self::Text => Ok(new_file(path, report.text().as_bytes(), staging)?),
+            Self::Html { crop: false } => report.save(path, staging),
+            Self::Html { crop: true } => report.save_with_crop(path, staging),
+        }
+    }
+}
+
 /// A user request to visit a report selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Visit {
@@ -439,25 +506,32 @@ pub enum Visit {
     Sample,
 }
 
-/// A local source that matched the requested digest during this file task.
+/// A navigation request with a local path and the expected source identity.
 #[derive(Debug)]
-pub struct Checked {
+pub struct Check {
+    pub(crate) action: Visit,
     pub(crate) path: std::path::PathBuf,
     pub(crate) source: SourceDigest,
 }
 
-impl Checked {
+/// A request whose local file matched the expected SHA-256.
+#[derive(Debug)]
+pub struct Checked(Check);
+
+impl Check {
     /// Check the entire file on a worker thread.
     ///
     /// # Errors
     /// Returns the reason the source is unavailable or different.
-    pub fn read(
-        path: std::path::PathBuf,
-        source: SourceDigest,
-        cancel: &dyn Fn() -> bool,
-    ) -> Result<Self, super::RelinkError> {
-        super::verify_source(&path, &source, cancel)?;
-        Ok(Self { path, source })
+    pub fn run(self, cancel: &dyn Fn() -> bool) -> Result<Checked, super::RelinkError> {
+        super::verify_source(&self.path, &self.source, cancel)?;
+        Ok(Checked(self))
+    }
+}
+
+impl Checked {
+    pub(crate) fn request(self) -> Check {
+        self.0
     }
 }
 
@@ -480,6 +554,8 @@ mod tests {
         };
         let report = Report {
             crop: None,
+            html_fits: true,
+            crop_fits: false,
             text: "<img src='https://invalid'> & </pre>".into(),
             notes: "my </template> note".into(),
             locator: Some(Locator {
@@ -522,6 +598,34 @@ mod tests {
         let huge = dir.path("huge.html");
         fs::File::create(&huge)?.set_len(MAX_FILE_BYTES + 1)?;
         assert!(matches!(load(&huge), Err(FileError::Size)));
+        Ok(())
+    }
+
+    #[test]
+    fn preview_counts_escaping_the_footer_and_the_approved_figure() -> TestResult {
+        let mut report = Report::capture(
+            "&".repeat(210_000),
+            &Record::default(),
+            &Analysis::new(),
+            &Preview::new(),
+            None,
+        )?;
+        assert!(!report.html_fits);
+        report.text = "&".repeat(200_000);
+        report.crop = Some(crop::Crop {
+            rgb: vec![0; 32 * 32 * 3],
+            width: 32,
+            height: 32,
+            caption: "RGB8".into(),
+        });
+        report.check_size()?;
+        assert!(report.html_fits && !report.crop_fits);
+        let dir = Scratch::new("c06-size");
+        report.save(&dir.path("plain.html"), None)?;
+        assert!(matches!(
+            report.save_with_crop(&dir.path("crop.html"), None),
+            Err(FileError::Size)
+        ));
         Ok(())
     }
 

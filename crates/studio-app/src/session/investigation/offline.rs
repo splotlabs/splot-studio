@@ -6,10 +6,11 @@
 use std::time::Instant;
 
 use super::{Intent, Outcome, Session, Workspace, analysis};
-use crate::investigation::offline::{Checked, Locator, Report, Visit};
+use crate::investigation::offline::{Check, Checked, Locator, Report, Visit};
 
 impl Session {
-    pub(crate) fn take_report_preview(&mut self) -> Option<Box<Report>> {
+    /// Transfer the reviewed snapshot to the file picker. Cancellation drops it.
+    pub fn take_report_preview(&mut self) -> Option<Box<Report>> {
         self.investigation.preview.take()
     }
 
@@ -36,23 +37,62 @@ impl Session {
         Ok((index, locator))
     }
 
-    /// Called only after the file task verifies the whole local file.
-    pub fn visit_report(&mut self, action: Visit, checked: Checked, now: Instant) -> Outcome {
+    /// Prepare a whole-file check. Only Relink accepts a path from the picker.
+    ///
+    /// # Errors
+    /// Explains why the source or selection is unavailable.
+    pub fn prepare_report_visit(
+        &self,
+        action: Visit,
+        selected: Option<std::path::PathBuf>,
+    ) -> Result<Check, &'static str> {
+        let report = self
+            .investigation
+            .offline
+            .as_deref()
+            .ok_or("Open an offline report.")?;
+        let locator = report.for_source(report.source(), self.codec_revision())?;
+        let path = if action == Visit::Relink {
+            selected.ok_or("Choose a local stream.")?
+        } else {
+            let (at, _) = self.report_document()?;
+            self.analysis.documents()[at].path().to_owned()
+        };
+        Ok(Check {
+            action,
+            path,
+            source: locator.source.clone(),
+        })
+    }
+
+    /// Apply the user request only after the file task verifies the whole local file.
+    pub fn visit_report(&mut self, checked: Checked, now: Instant) -> Outcome {
+        let Check {
+            action,
+            path,
+            source,
+        } = checked.request();
         if self.shut_down {
             return Outcome::nothing();
         }
         let Some(report) = self.investigation.offline.as_deref() else {
             return Outcome::nothing();
         };
-        if let Err(why) = report.for_source(Some(&checked.source), self.codec_revision()) {
+        if let Err(why) = report.for_source(Some(&source), self.codec_revision()) {
             self.investigation.say(why, true);
             return Outcome::nothing();
         }
-        let path = checked.path;
         if action == Visit::Relink {
             let mut outcome = self.dispatch(Intent::WorkspaceRequested(Workspace::Analyze), now);
-            outcome.merge(self.analysis_input(analysis::Input::Open(vec![path])));
-            self.investigation.say("Studio checked the source. Wait for Analyze to read it. For a finding, run Validate.", false);
+            outcome.merge(self.analysis_input(analysis::Input::OpenVerified(path, source.clone())));
+            if self.analysis.shown().and_then(analysis::Document::digest) == Some(&source) {
+                self.investigation
+                    .say("The open stream matches the report.", false);
+            } else if let Some(why) = self.analysis.notice() {
+                self.investigation.say(why.to_owned(), true);
+            } else {
+                self.investigation.say("Studio checked the source. Wait for Analyze to read it. For a finding, run Validate.", false);
+            }
             return outcome;
         }
         let result = self.select_report(action, &path, now);
