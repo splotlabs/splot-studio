@@ -1146,6 +1146,19 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
     };
     assert!(check_report(rig, Visit::Relink, Some(scratch.0.join("absent.obu"))).is_err());
     assert!(check_report(rig, Visit::Relink, Some(moved.clone())).is_err());
+    // Analyze denies writes to an open source on Windows. Keep the stale
+    // document open and relink to a separate copy there.
+    let moved = if cfg!(windows) {
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let write = fs::write(&moved, [0x02, 0x88, 0x05]);
+        assert!(
+            matches!(&write, Err(e) if e.raw_os_error() == Some(ERROR_SHARING_VIOLATION)),
+            "{write:?}"
+        );
+        scratch.0.join("verified.obu")
+    } else {
+        moved
+    };
     fs::copy(&source, &moved).unwrap_or_else(|e| unreachable!("{e}"));
     let action = choose(rig, "Relink…", Visit::Relink);
     let checked =
