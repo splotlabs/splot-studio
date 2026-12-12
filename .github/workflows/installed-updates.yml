@@ -111,6 +111,13 @@ jobs:
         shell: cmd
         run: call .github\scripts\build-vmaf.cmd
 
+      - name: Cache the public Windows installer for the upgrade test
+        if: runner.os == 'Windows'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ${{ runner.temp }}/studio-v0.2.0
+          key: studio-windows-public-v0.2.0-afc327784e650e5e
+
       - name: Test native installed updates
         shell: bash
         run: |

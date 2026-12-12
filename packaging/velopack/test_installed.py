@@ -906,8 +906,12 @@ def test_windows_public_upgrade(scratch, source, feed, channel, suffix):
     digest = "afc327784e650e5e43846c77b2b31cc34b27b05bcc0fd78c91e049aa45db668e"
     install = Installation(scratch, scratch, channel, suffix, expand_pkg=False)
     url = f"https://github.com{RELEASES}/download/v{version}/{install.artifact.name}"
-    run("curl.exe", "--fail", "--location", "--proto", "=https", "--retry", "3",
-        "--output", install.artifact, url)
+    cached = Path(os.environ["RUNNER_TEMP"]) / f"studio-v{version}" / install.artifact.name
+    if not cached.is_file() or sha(cached) != digest:
+        cached.parent.mkdir(parents=True, exist_ok=True)
+        run("curl.exe", "--fail", "--location", "--proto", "=https", "--retry", "3",
+            "--output", cached, url)
+    shutil.copyfile(cached, install.artifact)
     if sha(install.artifact) != digest:
         raise ValueError(f"Check the public v{version} Windows installer digest.")
     update = feed.scratch / VERSIONS[1] / "artifacts"
