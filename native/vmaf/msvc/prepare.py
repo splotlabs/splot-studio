@@ -50,3 +50,19 @@ for file in ("feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
                     f"{vector}.m128i_i64[0] + {vector}.m128i_i64[1]", 2)
 for file in ("feature/integer_adm.c", "feature/x86/adm_avx2.c", "feature/x86/adm_avx512.c"):
     replace(file, "__builtin_clz(temp)", "__lzcnt(temp)")
+
+# MSVC has no variable-length arrays. Keep the upstream lengths and release
+# both buffers on every exit from the model collection functions.
+for file in ("libvmaf.c", "predict.c"):
+    replace(file, "char name[name_sz];", "char *name = malloc(name_sz);\n    if (!name) return -ENOMEM;")
+    tail = "index_low, index_high);\n\n    return err;" if file == "libvmaf.c" else "index);\n    return err;"
+    replace(file, tail, tail.replace("return err;", "free(name);\n    return err;"))
+replace("predict.c", "double scores[model_collection->cnt];",
+        """if (!model_collection->cnt) return -EINVAL;
+    double *scores = calloc(model_collection->cnt, sizeof(*scores));
+    if (!scores) return -ENOMEM;""")
+for call in ("false, flags);", "&score, true, false, 0);"):
+    replace("predict.c", call + "\n        if (err) return err;",
+            call + "\n        if (err) { free(scores); return err; }")
+replace("predict.c", "percentile(scores, model_collection->cnt, 97.5);",
+        "percentile(scores, model_collection->cnt, 97.5);\n    free(scores);")

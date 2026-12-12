@@ -12,7 +12,7 @@
     "native/ffmpeg/versions.env": "a76fb6bfd02c4116ee4c12b06899f7f0162d15cfe8e78dca87ab5745ce0d4bc7",
     "native/vmaf/README.md": "e46c57933c840bde02bac12dbb2d3cf1433c27c7a4bce4a1b182806695e7f058",
     "native/vmaf/build.sh": "afaab4239031445ce8789f7606c3f5c899d450790460389e4a751fe51d61a975",
-    "native/vmaf/msvc/prepare.py": "4ef1270e5bc14c96bc171e0f5ea6739f55d0d4099fb269e9f17eb34a95b2e053",
+    "native/vmaf/msvc/prepare.py": "a5855a78ac5510f7eb6675f9af40fcaa58744beb74384a1d7845fc43bb5764b9",
     "native/vmaf/msvc/pthread.h": "c549ec414901f7261299eda1b048fb9accec27fc47d5132725d6c0a7df641be1",
     "native/vmaf/versions.env": "04205e1c712569e3a81dae3d42486a365e729b3397cdddc55cbd03ce3b722598",
     "packaging/icons/splot-studio.png": "f18ebfd26b0b892f90863cf10630541877ac1ed230e1c03d99e53664e4d05033",
