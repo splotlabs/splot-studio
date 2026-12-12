@@ -183,9 +183,18 @@ impl Rig {
         );
     }
 
+    fn next_pair(&mut self, row: u64, check_delay: bool) -> bool {
+        self.on_pair(row, check_delay, || {})
+    }
+
     // Consume one event at a time. Never let a later row or EOF satisfy a
     // mode change, or a paused still request supply the seek target.
-    fn next_pair(&mut self, row: u64, check_delay: bool) -> bool {
+    pub(super) fn on_pair(
+        &mut self,
+        row: u64,
+        check_delay: bool,
+        before_draw: impl FnOnce(),
+    ) -> bool {
         self.inputs();
         let generation = self.session.compare_pictures().requests();
         let previous = pictures::view(self.session.compare_pictures()).presented;
@@ -210,6 +219,7 @@ impl Rig {
                 assert_eq!(view.presented, Some((generation, paired(row))));
                 assert_eq!(self.session.compare_position(), Some(paired(row)));
                 assert_eq!(view.message, "");
+                before_draw();
                 self.render_all();
                 assert!(self.area().get_playing());
                 assert_eq!(self.area().get_state(), StageState::Picture);

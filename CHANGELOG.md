@@ -37,6 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Other
 
+- *(compare)* interrupt the preview worker on the first playback pair ([#411](https://github.com/splotlabs/splot-studio/pull/411))
 - *(analyze)* isolate report relink documents from earlier fixtures ([#410](https://github.com/splotlabs/splot-studio/pull/410))
 - *(analyze)* respect Windows source locks when relinking reports ([#409](https://github.com/splotlabs/splot-studio/pull/409))
 - *(deps)* update Splot to v0.4.0 and refresh locked crates ([#397](https://github.com/splotlabs/splot-studio/pull/397))

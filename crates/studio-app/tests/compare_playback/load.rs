@@ -23,15 +23,25 @@ fn preview_pids() -> Vec<u32> {
 }
 
 #[cfg(unix)]
-pub(super) fn kill_preview() {
+pub(super) fn kill_during_playback(rig: &mut Rig) {
+    // The ten-frame clip can reach EOF while we draw the window and run
+    // ps. Find the worker before Play and interrupt it on its first pair.
     let pids = preview_pids();
     let [pid] = pids.as_slice() else {
         unreachable!("expected one live preview worker: {pids:?}")
     };
-    let status = std::process::Command::new("kill")
-        .args(["-KILL", &pid.to_string()])
-        .status();
-    assert!(status.is_ok_and(|s| s.success()), "failed to kill {pid}");
+    rig.inspect_pairs.store(true, Ordering::Relaxed);
+    rig.picture_inputs
+        .borrow_mut()
+        .push(PictureInput::PlayPause);
+    assert!(rig.session.comparing_pictures());
+    rig.on_pair(0, false, || {
+        let status = std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status();
+        assert!(status.is_ok_and(|s| s.success()), "failed to kill {pid}");
+    });
+    rig.inspect_pairs.store(false, Ordering::Relaxed);
 }
 
 #[cfg(unix)]
