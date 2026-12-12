@@ -48,6 +48,15 @@ windows-x86_64)
     MINGW* | MSYS* | CYGWIN*) ;;
     *) die "$target is built in Bash from a Visual Studio x64 Native Tools environment" ;;
     esac
+    # Git Bash and MSYS2 can put GNU link before the tools from vcvars64.bat.
+    [[ -n ${VCToolsInstallDir:-} ]] || die "Start Bash from the Visual Studio x64 Native Tools prompt."
+    msvc=$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64
+    export PATH="$msvc:$PATH"
+    for tool in cl.exe link.exe; do
+        resolved=$(command -v "$tool") || die "Cannot find $tool in $msvc."
+        echo "MSVC $tool = $(cygpath -w "$resolved")"
+        [[ $resolved -ef $msvc/$tool ]] || die "Expected $msvc/$tool. Found $resolved."
+    done
     ;;
 macos-arm64)
     [[ $# -eq 1 ]] || usage
