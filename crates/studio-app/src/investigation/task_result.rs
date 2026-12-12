@@ -164,7 +164,7 @@ fn decode<T: serde::de::DeserializeOwned>(
     Ok(imported)
 }
 
-fn valid_revision(text: &str) -> bool {
+pub(super) fn valid_revision(text: &str) -> bool {
     text.len() == 40
         && text
             .bytes()
@@ -754,7 +754,7 @@ fn valid_findings(
     got.into_iter().zip(counts).all(|(got, count)| got <= count)
 }
 
-fn show_finding(finding: &Finding) -> (String, String) {
+pub(super) fn show_finding(finding: &Finding) -> (String, String) {
     use std::fmt::Write as _;
     let heading = format!(
         "{:?} · {}",

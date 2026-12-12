@@ -37,6 +37,7 @@ use studio_domain::trace::TraceRequest;
 use crate::analysis::{Analysis, SavedBlock};
 
 mod file;
+pub mod offline;
 mod report;
 mod task_result;
 #[cfg(test)]

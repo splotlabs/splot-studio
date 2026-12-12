@@ -326,6 +326,22 @@ impl Session {
         )
     }
 
+    /// Freeze the current report and the selection of the shown Analyze document.
+    ///
+    /// # Errors
+    /// Returns an error if the evidence exceeds the portable format limits.
+    pub fn offline_report(
+        &self,
+    ) -> Result<crate::investigation::offline::Report, crate::investigation::FileError> {
+        crate::investigation::offline::Report::capture(
+            self.investigation_report(),
+            self.investigation.record(),
+            &self.analysis,
+            &self.preview,
+            self.codec_revision(),
+        )
+    }
+
     /// The saved result uses the current engine build and codec revision.
     #[must_use]
     pub fn investigation_build_matches(&self) -> bool {

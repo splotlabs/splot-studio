@@ -86,7 +86,13 @@ pub(super) fn inspect(rig: &mut Rig, scratch: &Scratch, clipboard: &RefCell<Stri
 fn partial_capture(rig: &mut Rig, scratch: &Scratch) {
     use studio_domain::blocks::MAX_ENTROPY_EVENTS;
 
-    overlays::open(rig, scratch, "lossless entropy.ivf", LOSSLESS);
+    rig.session.block_overlay_input(BlockOverlayInput::Mode(0));
+    super::a_byte_only_finding_keeps_both_offsets(rig, scratch);
+    rig.session.investigation_input(
+        studio_app::investigation::Input::Add,
+        std::time::Instant::now(),
+    );
+    overlays::append(rig, scratch, "lossless entropy.ivf", LOSSLESS);
     rig.session.block_overlay_input(BlockOverlayInput::Mode(1));
     rig.idle("the lossless coding block map");
     rig.session.block_overlay_input(BlockOverlayInput::Pick {
@@ -129,6 +135,105 @@ fn partial_capture(rig: &mut Rig, scratch: &Scratch) {
         .take_while(|line| !line.is_empty())
         .count();
     assert_eq!(symbols, limit);
+    evidence_report(rig, scratch, limit).unwrap_or_else(|error| unreachable!("{error}"));
+}
+
+/// c06-evidence-report. Keep the selected partial capture while measuring
+/// two copies of the lossless fixture and reading one native Y sample.
+fn evidence_report(
+    rig: &mut Rig,
+    scratch: &Scratch,
+    limit: usize,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::{fs, time::Instant};
+    use studio_app::{
+        compare,
+        investigation::{Input as Note, offline},
+        metrics, preview,
+    };
+    use studio_domain::compare::Side;
+
+    for (side, name) in [(Side::A, "identity-a.ivf"), (Side::B, "identity-b.ivf")] {
+        let path = scratch.0.join(name);
+        fs::write(&path, LOSSLESS)?;
+        rig.session
+            .compare_input(compare::Input::Pick(side), Instant::now());
+        rig.session
+            .compare_picked_for(rig.session.compare_dialog_generation(), Some(path));
+    }
+    rig.settle("the identity comparison", |s| {
+        matches!(s.compare().status(), compare::Status::Ready(_))
+    });
+    rig.session.metrics_input(metrics::Input::Measure);
+    rig.settle("lossless identity scores", |s| s.metrics().can_export());
+    rig.session.preview_input(preview::Input::ReadSample {
+        x: Some(0),
+        y: Some(0),
+    });
+    rig.settle("the native sample", |s| {
+        !s.preview().view().viewer.sample_copy.is_empty()
+    });
+    let sample = rig.session.preview().view().viewer.sample_copy;
+    let note = "<script>alert(1) </script>\n/private/My Videos/clip.ivf";
+    rig.session
+        .investigation_input(Note::Notes(note.into()), Instant::now());
+    let report = rig.session.offline_report()?;
+    let path = scratch.0.join("c06-evidence-report.html");
+    report.save(&path, None)?;
+    let html = fs::read_to_string(&path)?;
+    for expected in [
+        "&lt;script&gt;alert(1) [path]",
+        "PSNR: infinite, the samples are identical.",
+        "Native 10-bit sample.",
+        "obu-header/global-xlayer-required",
+        "File byte 1. Stream byte 1.",
+        "1. delimiter layer 5.obu, byte",
+        &format!("Y (0, 0) = {sample}"),
+        &format!("Partial capture. A limit stopped capture after {limit} symbols."),
+        "Tile payload bytes",
+        "Estimated bits",
+        "default-src 'none'",
+    ] {
+        assert!(html.contains(expected), "Missing {expected} in {html}");
+    }
+    for forbidden in ["<script", "<img", "/private", "My Videos", "href=", "src="] {
+        assert!(!html.contains(forbidden));
+    }
+    assert!(report.save(&path, None).is_err());
+    assert_eq!(fs::read_to_string(&path)?, html);
+    let imported = offline::load(&path)?;
+    let codec = rig.session.investigation_snapshot().codec_revision;
+    let digest = rig
+        .session
+        .analysis()
+        .shown()
+        .and_then(studio_app::analysis::Document::digest);
+    let doc = rig.session.analysis().shown().ok_or("missing source")?;
+    let sample = imported.verified_sample(doc, rig.session.preview(), codec.as_deref());
+    assert_eq!(
+        sample.map(|s| (s.output, s.point.x, s.point.y)),
+        Some((0, 0, 0))
+    );
+    assert!(imported.for_source(None, codec.as_deref()).is_err());
+    assert!(imported.for_source(digest, Some("another codec")).is_err());
+    assert_eq!(imported.notes, "<script>alert(1) [path]\n[path]");
+    rig.session.preview_input(preview::Input::ReadSample {
+        x: Some(64),
+        y: Some(0),
+    });
+    let doc = rig.session.analysis().shown().ok_or("missing source")?;
+    assert!(
+        imported
+            .verified_sample(doc, rig.session.preview(), codec.as_deref())
+            .is_none()
+    );
+    rig.session
+        .investigation_input(Note::Remove(0), Instant::now());
+    rig.session
+        .investigation_input(Note::Notes(String::new()), Instant::now());
+    rig.session
+        .compare_input(compare::Input::Close, Instant::now());
+    Ok(())
 }
 
 /// Read Next Symbols continues a partial capture after its last symbol. Every
