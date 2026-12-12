@@ -1110,6 +1110,14 @@ impl Analysis {
             self.notice = Some("Wait for the current source check.".into());
             return;
         }
+        // A progressive read may still own a pending Compare selection.
+        // Leave that read in control until its final digest is available.
+        if matches!(doc.phase, Phase::Opening | Phase::Cancelling) {
+            self.notice = Some(
+                "Wait for Analyze to finish the current read. Then check the report again.".into(),
+            );
+            return;
+        }
         // Even identical bytes can belong to a replacement file. A fresh
         // engine byte request checks the held handle and change stamp twice.
         if doc.digest().is_some_and(|d| d.bytes > 0) {

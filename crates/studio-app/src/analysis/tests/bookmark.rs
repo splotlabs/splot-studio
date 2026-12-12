@@ -635,6 +635,25 @@ fn a_compared_output_of_another_file_waits_for_its_read() {
 }
 
 #[test]
+fn report_relink_during_an_open_keeps_the_pending_compared_output() {
+    let (mut analysis, engine) = opened(40);
+    let path = PathBuf::from("/media/other.obu");
+    let opening = analysis.open_output(&path, Origin::File, compared(summary(40).fingerprint));
+    let id = doc(&analysis).id();
+    assert_eq!(doc(&analysis).phase(), &Phase::Opening);
+    let relink = analysis.input(Input::OpenVerified(path, digest("ab", 360)));
+    assert_eq!(relink, []);
+    assert_eq!(doc(&analysis).id(), id);
+    assert!(
+        analysis
+            .notice()
+            .is_some_and(|text| text.contains("Wait for Analyze"))
+    );
+    let next = engine.answer(&mut analysis, opening);
+    assert_eq!(scans(&next), 1);
+}
+
+#[test]
 fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
     use studio_domain::timeline::{
         TimelineClock, TimelineFileBytes, TimelinePage, TimelineSelection, TimelineView,
