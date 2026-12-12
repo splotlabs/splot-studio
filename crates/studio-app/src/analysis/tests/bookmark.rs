@@ -82,6 +82,67 @@ fn open_with(analysis: &mut Analysis, summary: DocumentSummary) {
 }
 
 #[test]
+fn an_older_locate_failure_keeps_the_pending_relink_and_restore() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    let old = doc(&analysis).id();
+    let path = doc(&analysis).path().to_owned();
+    let view = doc(&analysis).restore();
+    assert!(view.as_ref().is_some_and(|v| v.selected == Some(151)));
+    let locate = analysis
+        .input(Input::SelectAtCursor)
+        .into_iter()
+        .find(|e| matches!(e.command, Command::AnalysisLocate { .. }))
+        .unwrap_or_else(|| unreachable!());
+    let check = analysis
+        .input(Input::OpenVerified(path, expected))
+        .into_iter()
+        .find(|e| {
+            matches!(
+                e.command,
+                Command::AnalysisBytes {
+                    offset: 0,
+                    len: 1,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| unreachable!());
+    let failure = |document, code| Event::AnalysisFailed {
+        document,
+        code,
+        file: None,
+        message: "file replaced".into(),
+    };
+    let _ = analysis.event(
+        locate.request_id,
+        failure(old, AnalysisFailure::SourceChanged),
+    );
+    assert!(analysis.needs_engine());
+    let events = analysis.event(
+        check.request_id,
+        failure(old, AnalysisFailure::UnknownDocument),
+    );
+    let open = events
+        .into_iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+        .unwrap_or_else(|| unreachable!());
+    let new = doc(&analysis).id();
+    assert_ne!(old, new);
+    let _ = analysis.event(open.request_id, failure(new, AnalysisFailure::Cancelled));
+    assert!(matches!(
+        doc(&analysis).phase(),
+        Phase::Failed {
+            by: ReadEnd::Cancel,
+            ..
+        }
+    ));
+    assert_eq!(doc(&analysis).restore(), view);
+    assert!(!analysis.needs_engine());
+}
+
+#[test]
 fn a_file_at_another_time_or_place_is_the_same_file_only_by_its_digest() {
     // The same content with another modification time: the view applies.
     let mut analysis = restored(moved());

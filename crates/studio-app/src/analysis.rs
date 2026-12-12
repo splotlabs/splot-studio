@@ -540,7 +540,12 @@ impl Analysis {
     /// or is open there.
     #[must_use]
     pub fn needs_engine(&self) -> bool {
-        self.cache_clear.is_some() || self.documents.iter().any(Document::in_engine)
+        self.cache_clear.is_some()
+            || self.documents.iter().any(Document::in_engine)
+            || self
+                .pending
+                .values()
+                .any(|(_, asked)| *asked == Asked::VerifySource)
     }
 
     /// The inspect process was let go while no document needed it: what
@@ -1130,7 +1135,13 @@ impl Analysis {
         out: &mut Vec<Effect>,
     ) {
         self.clear_frame_evidence(at, out);
-        let fresh = Document::new(self.documents[at].path.clone(), Origin::File, None);
+        // The engine has released its old validation. Keep the matching view
+        // through a failed or cancelled read, but never reuse a validation id.
+        let doc = &self.documents[at];
+        let restore = doc
+            .restore()
+            .filter(|view| view.digest.as_ref() == Some(&digest));
+        let fresh = Document::new(doc.path.clone(), Origin::File, restore);
         let old = std::mem::replace(&mut self.documents[at], fresh);
         self.release_document(&old, out);
         self.read(at, out);
@@ -1142,6 +1153,10 @@ impl Analysis {
         let Some(expected) = doc.relinking.take() else {
             return;
         };
+        if !doc.in_engine() {
+            self.read_relinked(at, expected, out);
+            return;
+        }
         match event {
             Event::AnalysisBytes { bytes, .. } if bytes.len() == 1 => {
                 if doc.digest() != Some(&expected) {
@@ -1505,6 +1520,7 @@ impl Analysis {
     /// a restored view waits.
     fn changed(&mut self, at: usize, found: SourceFingerprint) {
         let doc = &mut self.documents[at];
+        doc.relinking = None;
         if !doc.in_engine() {
             return;
         }
@@ -1823,6 +1839,7 @@ impl Analysis {
     /// says about it is trusted, and its engine slot is given back.
     fn broken(&mut self, at: usize, what: &str, out: &mut Vec<Effect>) {
         let doc = &mut self.documents[at];
+        doc.relinking = None;
         doc.fail(
             format!("The engine sent {what}. Reopen the file to read it again."),
             ReadEnd::Failure,
@@ -1860,6 +1877,7 @@ impl Analysis {
             self.dirty = true;
         }
         for doc in &mut self.documents {
+            doc.relinking = None;
             if doc.in_engine() {
                 doc.fail(message.to_owned(), by);
                 self.dirty = true;

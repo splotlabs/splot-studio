@@ -497,7 +497,8 @@ impl Document {
     /// The read ended without facts: keeps the view for the next read.
     pub(super) fn fail(&mut self, message: String, by: ReadEnd) {
         self.pending_batch = None;
-        self.relinking = None;
+        // A late failure can precede the reply to a pending relink check.
+        // Only that check or termination of the read can end the relink.
         self.stages = super::stages::Stages::default();
         self.blocks = super::blocks::Blocks::default();
         self.references = super::references::References::default();
