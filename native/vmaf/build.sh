@@ -59,6 +59,12 @@ windows-x86_64)
         echo "MSVC $tool = $(cygpath -w "$resolved")"
         [[ $resolved -ef $msvc/$tool ]] || die "Expected $msvc/$tool. Found $resolved."
     done
+    if [[ -n ${NASM_DIR:-} ]]; then
+        nasm=$(command -v nasm.exe) || die "Cannot find nasm.exe in $NASM_DIR."
+        [[ $nasm -ef $(cygpath -u "$NASM_DIR")/nasm.exe ]] || die "Expected NASM in $NASM_DIR. Found $nasm."
+        echo "NASM $(cygpath -w "$nasm")"
+        "$nasm" -v
+    fi
     ;;
 macos-arm64)
     [[ $# -eq 1 ]] || usage

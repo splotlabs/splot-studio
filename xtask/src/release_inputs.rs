@@ -19,6 +19,7 @@ mod splot_source;
 
 // Include the inputs that build or supply the managed package and update feed.
 const FILES: &[&str] = &[
+    ".github/scripts/build-vmaf.cmd",
     "LICENSE.md",
     "THIRD-PARTY-NOTICES.md",
     "global.json",
