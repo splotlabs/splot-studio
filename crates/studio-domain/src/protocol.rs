@@ -58,7 +58,7 @@ use crate::validation::{
 };
 
 /// The protocol version this build speaks. Bump on any incompatible change.
-pub const PROTOCOL_VERSION: u32 = 49;
+pub const PROTOCOL_VERSION: u32 = 50;
 
 /// The largest accepted message body. Control messages are small.
 pub const MAX_MESSAGE_BYTES: u32 = 64 * 1024;
@@ -700,6 +700,16 @@ pub enum Command {
         /// The file and the selected track or layers.
         input: DescribeInput,
     },
+    /// Inspect process only. Match one output across verified AV2 identity scans.
+    CompareHeaders {
+        /// The streams, alignment policy and field page.
+        query: Box<crate::compare::headers::HeaderQuery>,
+    },
+    /// Stop a pending header comparison.
+    CompareHeadersCancel {
+        /// The request ID of [`Command::CompareHeaders`].
+        comparison: u64,
+    },
     /// Inspect process only. Scans native sample values in mapping order.
     CompareScan {
         /// The resolved comparison and its expected mapping.
@@ -1244,6 +1254,18 @@ pub enum Event {
     BatchForgotten {
         /// The request ID of the report the worker removed.
         validation: u64,
+    },
+    /// The terminal result of [`Command::CompareHeaders`].
+    HeadersCompared {
+        /// The matched observations or the reason no match was possible.
+        report: Box<crate::compare::headers::HeaderReport>,
+    },
+    /// A [`Command::CompareHeaders`] failed or stopped.
+    HeaderComparisonFailed {
+        /// Reason for refusal.
+        code: AnalysisFailure,
+        /// Explanation for the user.
+        message: String,
     },
     /// Answers [`Command::CompareDescribe`].
     CompareDescribed {

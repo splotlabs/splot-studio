@@ -198,3 +198,39 @@ plane. Output 1 has the lowest score. The combined score weights Y, U
 and V in the ratio 4:1:1. The stream score averages the three output
 scores with equal weight. Both metrics refuse the `tiny` fixture
 because its chroma planes are 8 × 8.
+
+## C07 header differences
+
+The `c07-header-diff` recipe uses the two lossless baseline streams in
+[the C01 fixture notes](../../../../tests/fixtures/c01-reference-layout/AV2.md).
+Those notes give the synthetic source formula, AVM revision, licence, encoder
+settings, input and output hashes and reference samples. Each stream has four
+64 × 48 4:2:0 outputs. There is no random input.
+
+Run `cargo test --locked -p studio-engine --test inspect headers::`. The test
+writes the following IVF files in a private test directory.
+
+1. For B, change the packet timestamps to 1, 2, 3 and 4. Keep the 1/24 s tick.
+2. For A, insert a copy of the original first packet at tick 0 before the four
+   packets of B. Set the IVF count to 5. Keep all AV2 payloads intact.
+
+| Depth | A SHA-256 | B SHA-256 |
+| --- | --- | --- |
+| 8 | `94049fce644279a576773b2ada3c96945dc82bed850ba96ab9a12b332c01b73d` | `60e792977c2139f6a282342a32af9ea6cc30f48d6c9c07e23e90e2881190e29d` |
+| 10 | `5cf3f9eadc2e2b794fa57e4300f7a5b4d7bbe24f717e7d0e23ebf8db871d4a9e` | `c0d22dfef830b856b54090fcfe5f1832480a920415828ded9ce35e28fe05b079` |
+
+At tick 1, A output 1 and B output 0 use the same picture and sequence
+syntax. The sequence starts at file byte 47 in B. In A it starts at byte
+265 at 8 bits and byte 488 at 10 bits. The extra packet contains 218 or
+441 bytes. The five bits of `obu_type` start one bit after that header
+starts. A output 0 has no timestamp match. An explicit offset of +1
+leaves A output 4 unmatched.
+
+The bridge fixture above has no unique timestamp match. With a zero
+output offset, its second output uses coded frame 2 at file byte 90.
+Coded frame 1 at byte 85 has no display output.
+
+The unit tests in `inspect::headers` also use synthetic observation pairs.
+They change one signaled mode and the provenance of a zero flag, reverse
+loop order and test opaque, repeated and missing observations. These
+observations test the comparison rules. They make no decoding claim.

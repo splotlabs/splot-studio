@@ -6,6 +6,8 @@
 use std::io;
 
 use studio_domain::analysis::IvfHeaderFact;
+use studio_domain::compare::{Clock, ClockBuilder, ClockFault};
+use studio_domain::job::Rational;
 use studio_domain::timeline::{
     ByteDistribution, MAX_TIMELINE_BUCKETS, TimelineBucket, TimelineClock, TimelineEntry,
     TimelineFileBytes, TimelinePage, TimelineQuantizer, TimelineSelection, TimelineTarget,
@@ -39,6 +41,7 @@ pub(super) struct TimelineIndex {
     last_pts: Option<u64>,
     decreasing: bool,
     ambiguous: bool,
+    comparison_clock: Option<Clock>,
 }
 
 impl TimelineIndex {
@@ -53,6 +56,7 @@ impl TimelineIndex {
             last_pts: None,
             decreasing: false,
             ambiguous: false,
+            comparison_clock: None,
         })
     }
 
@@ -445,6 +449,50 @@ impl State {
 }
 
 impl IdentityIndex {
+    // Build the same compact clock as Compare, once per complete index.
+    pub(in crate::inspect) fn comparison_clock(
+        &self,
+        header: Option<IvfHeaderFact>,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Clock, Refusal> {
+        let Some(header) = header else {
+            return Ok(Clock::Absent);
+        };
+        let mut state = self.state();
+        if !state.complete() || state.changed {
+            return Err(invalid(
+                "Complete the identity scan before comparing headers.",
+            ));
+        }
+        let timeline = &mut state.timeline;
+        if let Some(clock) = &timeline.comparison_clock {
+            return Ok(clock.clone());
+        }
+        let mut builder = ClockBuilder::new(Rational {
+            num: header.timebase_numerator,
+            den: header.timebase_denominator,
+        });
+        if timeline.ambiguous {
+            builder.fail(ClockFault::SharedPacket);
+        }
+        let rows = &mut timeline.output.rows;
+        for start in (0..rows.count).step_by(1024) {
+            if cancelled() {
+                return Err(super::super::headers::cancelled());
+            }
+            rows.read_window(start, (start + 1024).min(rows.count), |_, record| {
+                if record[5] & IVF_PTS == 0 {
+                    builder.fail(ClockFault::Invalid);
+                }
+                builder.push(record[2]);
+            })
+            .map_err(|error| storage(&error))?;
+        }
+        let clock = builder.finish();
+        timeline.comparison_clock = Some(clock.clone());
+        Ok(clock)
+    }
+
     pub(in crate::inspect) fn timeline(
         &self,
         header: Option<IvfHeaderFact>,
