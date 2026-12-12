@@ -710,6 +710,10 @@ pub fn bind_compare_pictures(
             }
         }
     });
+    global.on_play_pause({
+        let send = send.clone();
+        move || send(Input::PlayPause)
+    });
     global.on_resized({
         let send = send.clone();
         move |width, height, gap| {
