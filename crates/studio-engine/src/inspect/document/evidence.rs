@@ -113,6 +113,18 @@ impl Document {
                 "Use a request ID greater than the last syntax request ID.",
             ));
         }
+        let trace = self.observe_syntax(element)?;
+        let total = trace.events.len() as u64;
+        self.evidence.trace = Some((request, element, trace.events));
+        Ok((trace.summary, total))
+    }
+
+    // Comparison must leave the current inspector's trace and page IDs intact.
+    pub(in crate::inspect) fn observe_syntax(
+        &mut self,
+        element: u64,
+    ) -> Result<studio_domain::syntax::SyntaxEvidence, Refusal> {
+        self.check()?;
         let index = usize::try_from(element).unwrap_or(usize::MAX);
         let entry = self.index.item(index)?;
         let Some(Element::Obu { obu }) = entry.as_ref().map(Item::element) else {
@@ -133,9 +145,7 @@ impl Document {
         self.check()?;
         let trace = syntax::observe(&obu, &read?);
         self.check()?;
-        let total = trace.events.len() as u64;
-        self.evidence.trace = Some((request, element, trace.events));
-        Ok((trace.summary, total))
+        Ok(trace)
     }
 
     pub(in crate::inspect) fn syntax_page(
@@ -254,7 +264,10 @@ impl Document {
         }
     }
 
-    fn identity_index(&self, request: u64) -> Result<&IdentityIndex, Refusal> {
+    pub(in crate::inspect) fn identity_index(
+        &self,
+        request: u64,
+    ) -> Result<&IdentityIndex, Refusal> {
         self.check()?;
         match &self.evidence.identity {
             Some((id, index)) if *id == request => Ok(index),
@@ -272,6 +285,13 @@ impl Document {
             self.drop_identity(request);
             return Err(error);
         }
+        self.identity_summary(request)
+    }
+
+    pub(in crate::inspect) fn identity_summary(
+        &self,
+        request: u64,
+    ) -> Result<IdentitySummary, Refusal> {
         let mut summary = self.identity_index(request)?.summary();
         self.verify_identity(&mut summary)?;
         Ok(summary)
@@ -492,6 +512,15 @@ pub(in crate::inspect) fn page<T: Clone + Serialize>(
     first: u64,
     count: u32,
 ) -> Result<EvidencePage<T>, Refusal> {
+    page_with_budget(entries, first, count, PAGE_BUDGET)
+}
+
+pub(in crate::inspect) fn page_with_budget<T: Clone + Serialize>(
+    entries: &[T],
+    first: u64,
+    count: u32,
+    budget: usize,
+) -> Result<EvidencePage<T>, Refusal> {
     let total = entries.len() as u64;
     if count == 0 || count > MAX_PAGE_ELEMENTS {
         return Err(invalid(format!(
@@ -507,7 +536,7 @@ pub(in crate::inspect) fn page<T: Clone + Serialize>(
             ))
         })?;
     let mut items = Vec::new();
-    let mut remaining = PAGE_BUDGET;
+    let mut remaining = budget;
     for item in entries[index..].iter().take(count as usize) {
         let encoded = serde_json::to_vec(item).map_err(|error| {
             Refusal::new(

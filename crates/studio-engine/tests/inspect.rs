@@ -13,6 +13,8 @@ mod cli;
 mod common;
 #[path = "inspect/compare.rs"]
 mod compare;
+#[path = "inspect/headers.rs"]
+mod headers;
 #[path = "inspect/layers.rs"]
 mod layers;
 #[path = "inspect/metrics.rs"]

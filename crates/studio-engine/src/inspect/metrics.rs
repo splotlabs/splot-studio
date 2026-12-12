@@ -95,33 +95,18 @@ pub(super) fn queue<W: Write>(
     id: u64,
     request: Request,
 ) {
-    let busy = || refusal(ErrorCode::Busy, "The inspect request queue is full.");
     let operation = match &request {
         Request::Measure(..) => Some(Pending::Metrics(id)),
         Request::Scan(_) => Some(Pending::CompareScan(id)),
         Request::Export { .. } => None,
     };
-    let queued = (id, 0, super::Request::Metrics(request));
-    if let Some(operation) = operation {
-        let mut ledger = shared.ledger();
-        if ledger.contains(operation) {
-            drop(ledger);
-            shared.send(
-                id,
-                refusal(
-                    ErrorCode::WrongState,
-                    "This comparison operation is already pending.",
-                ),
-            );
-        } else if requests.try_send(queued).is_ok() {
-            ledger.queue(operation);
-        } else {
-            drop(ledger);
-            shared.send(id, busy());
-        }
-    } else if requests.try_send(queued).is_err() {
-        shared.send(id, busy());
-    }
+    super::queue_comparison(
+        shared,
+        requests,
+        id,
+        super::Request::Metrics(request),
+        operation,
+    );
 }
 
 /// The newest measurement. An older one is dropped before the next starts,

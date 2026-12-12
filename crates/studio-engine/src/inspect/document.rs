@@ -364,6 +364,11 @@ impl Document {
         read
     }
 
+    pub(super) fn verified_path(&self) -> Result<WirePath, Refusal> {
+        self.check()?;
+        Ok(WirePath::from_path(&self.path))
+    }
+
     /// Whether the path still names the opened file, unchanged.
     fn check(&self) -> Result<(), Refusal> {
         check_file(

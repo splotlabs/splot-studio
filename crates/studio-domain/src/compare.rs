@@ -31,6 +31,7 @@ use std::fmt;
 mod align;
 pub mod baseline;
 mod config;
+pub mod headers;
 pub mod metrics;
 mod pictures;
 pub mod playback;
