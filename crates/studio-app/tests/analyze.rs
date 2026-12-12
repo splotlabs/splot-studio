@@ -1116,7 +1116,11 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
         .unwrap_or_else(|| unreachable!());
     let source = doc.path().to_owned();
     let moved = scratch.0.join("relocated.obu");
-    rig.session.analysis_input(Input::Close);
+    // The stale document, verified copy and changed original can each
+    // need a slot. Close the fixtures from the preceding cases.
+    while rig.session.analysis().shown().is_some() {
+        rig.session.analysis_input(Input::Close);
+    }
     fs::write(&moved, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
     rig.session.analysis_input(Input::Open(vec![moved.clone()]));
     rig.idle("the earlier bytes at the new path");
@@ -1201,7 +1205,7 @@ fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(rig.selected(), Some((0, Position::Row(0))));
     #[cfg(unix)]
     check_replaced_handle(rig, &source);
-    check_changed_before_open(rig, source);
+    check_changed_before_open(rig, &source);
 }
 
 fn check_report(
@@ -1215,13 +1219,20 @@ fn check_report(
         .run(&|| false)
 }
 
-fn check_changed_before_open(rig: &mut Rig, source: PathBuf) {
+fn check_changed_before_open(rig: &mut Rig, source: &std::path::Path) {
     use studio_app::investigation::offline::Visit;
-    let checked = check_report(rig, Visit::Relink, Some(source.clone()))
+    let checked = check_report(rig, Visit::Relink, Some(source.to_owned()))
         .unwrap_or_else(|e| unreachable!("{e}"));
-    fs::write(&source, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
-    assert!(check_report(rig, Visit::Relink, Some(source)).is_err());
+    fs::write(source, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(check_report(rig, Visit::Relink, Some(source.to_owned())).is_err());
     rig.session.visit_report(checked, Instant::now());
+    let analysis = rig.session.analysis();
+    assert_eq!(
+        analysis.shown().map(studio_app::analysis::Document::path),
+        Some(source),
+        "{:?}",
+        analysis.notice()
+    );
     rig.settle(
         "source replaced between verification and Analyze open",
         |session| {
