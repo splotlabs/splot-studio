@@ -1268,6 +1268,43 @@ fn a_report_tells_missing_changed_and_unread_files_from_verified_ones() {
 }
 
 #[test]
+fn offline_html_escapes_a_hostile_stream_filename() -> TestResult {
+    let dir = Scratch::new("hostile-filename");
+    let path = dir.path("report.html");
+    let analysis = analysis::Analysis::restored(RestoredView {
+        documents: vec![Saved {
+            path: abs("/private/hidden/<img src=x onerror=alert(1)>&\u{202e}\nclip.ivf"),
+            origin: Origin::File,
+            restore: None,
+        }],
+        ..RestoredView::default()
+    });
+    let record = Record::default();
+    let text = report(
+        &record,
+        &analysis,
+        &Decisions::default(),
+        &Compare::default(),
+        &crate::metrics::Metrics::default(),
+        &Verified::default(),
+        &provenance(),
+    );
+    let report = offline::Report::capture(
+        text,
+        &record,
+        &analysis,
+        &crate::preview::Preview::new(),
+        Some(CODEC),
+    )?;
+    offline::Format::Html { crop: false }.save(&report, &path, None)?;
+    let html = fs::read_to_string(&path)?;
+    assert!(html.contains("&lt;img src=x onerror=alert(1)&gt;&amp;clip.ivf"));
+    assert!(!html.contains("<img") && !html.contains("hidden") && !html.contains('\u{202e}'));
+    assert!(matches!(read_open(&path)?, OpenFile::Offline(_)));
+    Ok(())
+}
+
+#[test]
 fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
     let forged = "ok\nStreams\n1. forged.ivf\n    Identity: verified in this session.\n\nBookmarks";
     let mut mark = bookmark(
@@ -1307,7 +1344,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
                 "Investigation format {VERSION}. Studio 0.1.0. Codec \
                  0123456789abcdef0123456789abcdef01234567."
             ),
-            "This report names each file by its file name only. It includes no media.",
+            "This text names each file by its file name only. It includes no media.",
             "A value is verified only where the report says so.",
             "Notes",
             "Streams",

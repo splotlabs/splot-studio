@@ -768,6 +768,10 @@ pub fn bind_investigation(
             }
         }
     };
+    global.on_preview_report({
+        let send = send.clone();
+        move |open| send(Input::PreviewReport(open))
+    });
     global.on_go(at(Input::Go));
     global.on_remove(at(Input::Remove));
     global.on_edit_notes({
@@ -787,6 +791,29 @@ pub fn bind_investigation(
         move |forward| send(Input::StepResult(forward))
     });
     global.on_add_bookmark(move || send(Input::Add));
+}
+
+/// Route a report choice to the export or source-check file task.
+pub fn bind_report_files(
+    window: &AppWindow,
+    export: impl Fn(investigation::offline::Format) + Clone + 'static,
+    check: impl Fn(investigation::offline::Visit) + Clone + 'static,
+) {
+    use investigation::offline::{Format, Visit};
+    let global = window.global::<ui::Investigation>();
+    global.on_export_report({
+        let export = export.clone();
+        move || export(Format::Text)
+    });
+    global.on_export_offline(move |crop| export(Format::Html { crop }));
+    let visit = |action| {
+        let check = check.clone();
+        move || check(action)
+    };
+    global.on_relink_report(visit(Visit::Relink));
+    global.on_report_element(visit(Visit::Element));
+    global.on_report_finding(visit(Visit::Finding));
+    global.on_report_sample(visit(Visit::Sample));
 }
 
 /// Wires the decision trace callbacks to `send`, as the app does.

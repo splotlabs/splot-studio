@@ -59,6 +59,24 @@ impl Document {
 }
 
 impl Analysis {
+    /// Reveal the exact emission index after checking its full finding hash.
+    pub(crate) fn go_to_finding(&mut self, index: usize) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if let Some(at) = self.open_index() {
+            self.dirty = true;
+            self.cancel_pending_selection(at);
+            self.apply_evidence_tab(at, 2, true, &mut out);
+            let evidence = &mut self.documents[at].evidence;
+            evidence.finding_query.clear();
+            evidence.rule_query.clear();
+            evidence.layer = 0;
+            evidence.severity = 0;
+            evidence.first = index / super::evidence::VIEW_ROWS * super::evidence::VIEW_ROWS;
+            self.pick_evidence(at, index, &mut out);
+        }
+        out
+    }
+
     /// Goes to the place a bookmark names in the shown document: selects
     /// the element at `offset`. With a complete timeline it selects output
     /// picture `output` instead, which selects the element too. Without one
@@ -78,13 +96,13 @@ impl Analysis {
         let indexed = doc
             .timeline
             .has_verified_index(doc.layer_decode_selection());
+        self.cancel_pending_selection(at);
         match output {
             Some(index) if indexed => {
                 let target = TimelineTarget::Output { index };
                 self.timeline_input(at, &Input::TimelineSelect(target), &mut out);
             }
             _ => {
-                self.cancel_timeline_location(at);
                 self.select_byte_at(at, offset, &mut out);
                 if let Some(index) = output {
                     self.documents[at].notice = Some(format!(

@@ -228,16 +228,29 @@ impl Session {
         };
         let selection = input.selection;
         let digest = facts.digest.clone();
-        let mut target = OutputTarget::new(output, selection, facts.fingerprint, digest.clone());
+        let target = OutputTarget::new(output, selection, facts.fingerprint, digest);
         let origin = self
             .state
             .publisher(input)
             .and_then(|item| self.state.analyzable_item(item))
             .map_or(Origin::File, Origin::Result);
+        self.analyze_output(&path, origin, target, sample, now)
+    }
+
+    /// Compare and offline navigation both request a fresh native sample.
+    pub(super) fn analyze_output(
+        &mut self,
+        path: &std::path::Path,
+        origin: Origin,
+        mut target: OutputTarget,
+        sample: Option<(SamplePoint, GrainPolicy)>,
+        now: Instant,
+    ) -> Outcome {
+        let (output, selection, digest) = (target.output, target.selection, target.digest.clone());
         if let Some((point, grain)) = sample {
             target.set_sample_view(grain, super::difference::plane_surface(point.plane));
         }
-        let effects = self.analysis.open_output(&path, origin, target);
+        let effects = self.analysis.open_output(path, origin, target);
         if let Some((point, grain)) = sample
             && let Some(digest) = digest
             && let Some(doc) = self.analysis.shown().filter(|doc| doc.path() == path)

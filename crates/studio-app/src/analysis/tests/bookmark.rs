@@ -82,6 +82,67 @@ fn open_with(analysis: &mut Analysis, summary: DocumentSummary) {
 }
 
 #[test]
+fn an_older_locate_failure_keeps_the_pending_relink_and_restore() {
+    let mut analysis = restored(moved());
+    let expected = digest("ab", 1800);
+    open_with(&mut analysis, read(200, expected.clone()));
+    let old = doc(&analysis).id();
+    let path = doc(&analysis).path().to_owned();
+    let view = doc(&analysis).restore();
+    assert!(view.as_ref().is_some_and(|v| v.selected == Some(151)));
+    let locate = analysis
+        .input(Input::SelectAtCursor)
+        .into_iter()
+        .find(|e| matches!(e.command, Command::AnalysisLocate { .. }))
+        .unwrap_or_else(|| unreachable!());
+    let check = analysis
+        .input(Input::OpenVerified(path, expected))
+        .into_iter()
+        .find(|e| {
+            matches!(
+                e.command,
+                Command::AnalysisBytes {
+                    offset: 0,
+                    len: 1,
+                    ..
+                }
+            )
+        })
+        .unwrap_or_else(|| unreachable!());
+    let failure = |document, code| Event::AnalysisFailed {
+        document,
+        code,
+        file: None,
+        message: "file replaced".into(),
+    };
+    let _ = analysis.event(
+        locate.request_id,
+        failure(old, AnalysisFailure::SourceChanged),
+    );
+    assert!(analysis.needs_engine());
+    let events = analysis.event(
+        check.request_id,
+        failure(old, AnalysisFailure::UnknownDocument),
+    );
+    let open = events
+        .into_iter()
+        .find(|e| matches!(e.command, Command::AnalysisOpenProgressive { .. }))
+        .unwrap_or_else(|| unreachable!());
+    let new = doc(&analysis).id();
+    assert_ne!(old, new);
+    let _ = analysis.event(open.request_id, failure(new, AnalysisFailure::Cancelled));
+    assert!(matches!(
+        doc(&analysis).phase(),
+        Phase::Failed {
+            by: ReadEnd::Cancel,
+            ..
+        }
+    ));
+    assert_eq!(doc(&analysis).restore(), view);
+    assert!(!analysis.needs_engine());
+}
+
+#[test]
 fn a_file_at_another_time_or_place_is_the_same_file_only_by_its_digest() {
     // The same content with another modification time: the view applies.
     let mut analysis = restored(moved());
@@ -571,6 +632,54 @@ fn a_compared_output_of_another_file_waits_for_its_read() {
         started += scans(&effects);
     }
     assert_eq!(started, 1);
+}
+
+#[test]
+fn report_relink_during_an_open_keeps_the_pending_compared_output() {
+    let (mut analysis, engine) = opened(40);
+    let path = PathBuf::from("/media/other.obu");
+    let opening = analysis.open_output(&path, Origin::File, compared(summary(40).fingerprint));
+    let id = doc(&analysis).id();
+    assert_eq!(doc(&analysis).phase(), &Phase::Opening);
+    let relink = analysis.input(Input::OpenVerified(path, digest("ab", 360)));
+    assert_eq!(relink, []);
+    assert_eq!(doc(&analysis).id(), id);
+    assert!(
+        analysis
+            .notice()
+            .is_some_and(|text| text.contains("Wait for Analyze"))
+    );
+    let next = engine.answer(&mut analysis, opening);
+    assert_eq!(scans(&next), 1);
+}
+
+#[test]
+fn report_element_wins_over_a_late_compare_timeline() {
+    let (mut analysis, engine) = opened(40);
+    let build = analysis.open_output(
+        Path::new("/media/clip.obu"),
+        Origin::File,
+        compared(summary(40).fingerprint),
+    );
+    let [scan] = build.as_slice() else {
+        unreachable!("Expected the index build, got {build:?}");
+    };
+    let locate = analysis.go_to_place(90, None);
+    engine.settle(&mut analysis, locate);
+    assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
+    let mut finished = timeline_finished();
+    if let Event::AnalysisIdentityScanned { summary, .. } = &mut finished {
+        summary.outputs = 4;
+        summary.matches_structure = true;
+    }
+    let effects = analysis.event(scan.request_id, finished);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e.command, Command::AnalysisTimelineLocate { .. }))
+    );
+    engine.settle(&mut analysis, effects);
+    assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
 }
 
 #[test]
