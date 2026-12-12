@@ -64,6 +64,7 @@ impl Analysis {
         let mut out = Vec::new();
         if let Some(at) = self.open_index() {
             self.dirty = true;
+            self.cancel_pending_selection(at);
             self.apply_evidence_tab(at, 2, true, &mut out);
             let evidence = &mut self.documents[at].evidence;
             evidence.finding_query.clear();
@@ -95,13 +96,13 @@ impl Analysis {
         let indexed = doc
             .timeline
             .has_verified_index(doc.layer_decode_selection());
+        self.cancel_pending_selection(at);
         match output {
             Some(index) if indexed => {
                 let target = TimelineTarget::Output { index };
                 self.timeline_input(at, &Input::TimelineSelect(target), &mut out);
             }
             _ => {
-                self.cancel_timeline_location(at);
                 self.select_byte_at(at, offset, &mut out);
                 if let Some(index) = output {
                     self.documents[at].notice = Some(format!(

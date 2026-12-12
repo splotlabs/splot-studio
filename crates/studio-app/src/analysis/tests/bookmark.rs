@@ -654,6 +654,35 @@ fn report_relink_during_an_open_keeps_the_pending_compared_output() {
 }
 
 #[test]
+fn report_element_wins_over_a_late_compare_timeline() {
+    let (mut analysis, engine) = opened(40);
+    let build = analysis.open_output(
+        Path::new("/media/clip.obu"),
+        Origin::File,
+        compared(summary(40).fingerprint),
+    );
+    let [scan] = build.as_slice() else {
+        unreachable!("Expected the index build, got {build:?}");
+    };
+    let locate = analysis.go_to_place(90, None);
+    engine.settle(&mut analysis, locate);
+    assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
+    let mut finished = timeline_finished();
+    if let Event::AnalysisIdentityScanned { summary, .. } = &mut finished {
+        summary.outputs = 4;
+        summary.matches_structure = true;
+    }
+    let effects = analysis.event(scan.request_id, finished);
+    assert!(
+        !effects
+            .iter()
+            .any(|e| matches!(e.command, Command::AnalysisTimelineLocate { .. }))
+    );
+    engine.settle(&mut analysis, effects);
+    assert_eq!(selected(&analysis).map(|s| s.0), Some(10));
+}
+
+#[test]
 fn explicit_timeline_navigation_takes_priority_over_a_late_compared_output() {
     use studio_domain::timeline::{
         TimelineClock, TimelineFileBytes, TimelinePage, TimelineSelection, TimelineView,
