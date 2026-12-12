@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- *(investigation)* render offline reports with verified evidence locators ([#407](https://github.com/splotlabs/splot-studio/pull/407))
 - *(compare)* play synchronized outputs and inspect paused samples ([#403](https://github.com/splotlabs/splot-studio/pull/403))
 - *(compare)* schedule paired playback with one clock and bounded backpressure ([#293](https://github.com/splotlabs/splot-studio/pull/293)) ([#402](https://github.com/splotlabs/splot-studio/pull/402))
 - *(vmaf)* ship Compare/Experiment UI, CLI baselines, and offline packaging ([#292](https://github.com/splotlabs/splot-studio/pull/292)) ([#401](https://github.com/splotlabs/splot-studio/pull/401))

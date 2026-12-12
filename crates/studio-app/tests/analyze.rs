@@ -491,6 +491,16 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
         rx,
         inputs,
     };
+    rig.session.start_hello(
+        studio_domain::protocol::BuildIdentity {
+            name: "studio-app-analyze-test".into(),
+            version: "0".into(),
+        },
+        Instant::now(),
+    );
+    rig.settle("the engine identity", |s| {
+        s.state().capabilities().is_some()
+    });
     rig.session.dispatch(
         Intent::WorkspaceRequested(Workspace::Analyze),
         Instant::now(),
@@ -979,6 +989,12 @@ fn a_byte_only_finding_keeps_both_offsets(rig: &mut Rig, scratch: &Scratch) {
     assert_eq!(rig.global().get_evidence_rows().row_count(), 1);
     rig.global().invoke_evidence_pick(0);
     rig.idle("the byte-only location");
+    let report = rig
+        .session
+        .offline_report()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(report.text().contains("obu-header/global-xlayer-required"));
+    assert!(report.text().contains("File byte 1. Stream byte 1."));
     assert_eq!(rig.selected(), Some((0, Position::Row(0))));
     let location = rig.global().get_evidence_note();
     assert!(

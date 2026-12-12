@@ -339,7 +339,7 @@ fn regular_file_required() -> FileError {
     FileError::File(io::Error::other("Select a regular file."))
 }
 
-fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
+pub(super) fn read_bounded(path: &Path, max: u64) -> Result<Vec<u8>, FileError> {
     let file = open_regular(path)?;
     if file.metadata()?.len() > max {
         return Err(FileError::Size);
