@@ -7,10 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-10
+## [0.3.0](https://github.com/splotlabs/splot-studio/compare/v0.2.0...v0.3.0) - 2026-12-12
 
 ### Added
 
+- *(compare)* play synchronized outputs and inspect paused samples ([#403](https://github.com/splotlabs/splot-studio/pull/403))
 - *(compare)* schedule paired playback with one clock and bounded backpressure ([#293](https://github.com/splotlabs/splot-studio/pull/293)) ([#402](https://github.com/splotlabs/splot-studio/pull/402))
 - *(vmaf)* ship Compare/Experiment UI, CLI baselines, and offline packaging ([#292](https://github.com/splotlabs/splot-studio/pull/292)) ([#401](https://github.com/splotlabs/splot-studio/pull/401))
 - *(metrics)* run bounded VMAF jobs through the native metric pipeline ([#291](https://github.com/splotlabs/splot-studio/pull/291)) ([#400](https://github.com/splotlabs/splot-studio/pull/400))
