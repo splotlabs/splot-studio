@@ -33,6 +33,8 @@ mod tests;
 /// What the investigation file picker opened.
 #[derive(Debug)]
 pub enum OpenFile {
+    /// A read-only offline report.
+    Offline(Box<super::offline::Opened>),
     /// An investigation document.
     Investigation(Box<Loaded>),
     /// Read-only CLI evidence.
@@ -73,6 +75,15 @@ pub(crate) fn read_open_with_cancel(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<OpenFile, FileError> {
     let bytes = read_open_bytes(path, cancelled)?;
+    if super::offline::is_report(&bytes)
+        || path
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+    {
+        let opened = super::offline::parse(&bytes)?;
+        check_cancelled(cancelled)?;
+        return Ok(OpenFile::Offline(Box::new(opened)));
+    }
     let header = read_header(&bytes, cancelled)?;
     let Some(schema) = header.schema else {
         let path = std::path::absolute(path)?;

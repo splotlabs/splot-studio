@@ -374,7 +374,7 @@ fn read_open_contents(
     if bytes.len() as u64 <= MAX_FILE_BYTES {
         return Ok(bytes);
     }
-    if has_native_prefix(&bytes) {
+    if super::offline::is_report(&bytes) || has_native_prefix(&bytes) {
         return Err(FileError::Size);
     }
     let max = MAX_TASK_REPORT_BYTES as u64;

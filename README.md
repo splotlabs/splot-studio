@@ -85,7 +85,15 @@ Playback skips do not change native measurements or indicate decoder throughput.
 ## Experiment. And keep notes.
 
 - **Experiment** (`Ctrl+E`) — run a bounded matrix of up to 4 rate factors × 3 speed presets (up to 12 trials) on one verified source. Choose PSNR, SSIM or MS-SSIM before you queue the trials. Studio checks free space, encodes one trial at a time, and plots size against quality for complete, comparable results.
-- **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state into a lightweight reference file that never embeds media, or export a standalone text report.
+- **Investigation** — bookmark exact stream elements (verified by file SHA-256, byte offset, frame and block), keep notes, and save your open documents, timeline and comparison state in a reference file. The file contains no media.
+
+### Share evidence offline
+
+1. Select **Investigation → Report**. Check file names, hashes, notes and evidence in the preview. Studio omits media paths. In notes, a slash or backslash can hide the rest of the line. Check for other private text.
+2. Select **Save Text** or **Save HTML**. Both omit pictures by default. To include one picture region, pause a picture in Analyze and read a sample before you open Report. Select the crop for this HTML export only. The crop shows up to 32 × 32 rendered RGB8 pixels. The report lists the native value, display policy and crop hash separately.
+3. To return to evidence, select **Investigation → Open** and choose the HTML file. Select **Relink** to choose a local stream if necessary. For a finding, run **Validate** in Analyze. Select **Element**, **Finding** or **Sample** in Investigation. Studio checks the source length, SHA-256 and codec revision before navigation. It reads samples again. Report notes stay separate from your notes.
+
+Only the selected Analyze stream can supply navigation links. A checksum detects accidental changes. It cannot prove who made the report. Open untrusted reports in Studio. Studio does not display HTML or fetch media from a report.
 
 ## Automate. From the terminal.
 

@@ -467,7 +467,7 @@ pub fn report(
         )
     );
     text.push_str(
-        "This report names each file by its file name only. It includes no media.\n\
+        "This text names each file by its file name only. It includes no media.\n\
          A value is verified only where the report says so.\n\nNotes\n",
     );
     let notes = redact_notes(&clean(&record.notes, MAX_NOTES, true));

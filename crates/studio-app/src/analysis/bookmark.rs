@@ -59,6 +59,23 @@ impl Document {
 }
 
 impl Analysis {
+    /// Reveal the exact emission index after checking its full finding hash.
+    pub(crate) fn go_to_finding(&mut self, index: usize) -> Vec<Effect> {
+        let mut out = Vec::new();
+        if let Some(at) = self.open_index() {
+            self.dirty = true;
+            self.apply_evidence_tab(at, 2, true, &mut out);
+            let evidence = &mut self.documents[at].evidence;
+            evidence.finding_query.clear();
+            evidence.rule_query.clear();
+            evidence.layer = 0;
+            evidence.severity = 0;
+            evidence.first = index / super::evidence::VIEW_ROWS * super::evidence::VIEW_ROWS;
+            self.pick_evidence(at, index, &mut out);
+        }
+        out
+    }
+
     /// Goes to the place a bookmark names in the shown document: selects
     /// the element at `offset`. With a complete timeline it selects output
     /// picture `output` instead, which selects the element too. Without one

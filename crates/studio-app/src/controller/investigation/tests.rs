@@ -140,7 +140,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     // While Open reads, the buttons do not wait. Save and Report say why
     // they cannot start. A new Open leaves the long one.
     assert!(!tasks.busy());
-    for task in [Task::Save, Task::Report] {
+    for task in [Task::Save, Task::Report(Format::Text)] {
         let refused = tasks.choose(task);
         assert!(
             refused
@@ -183,7 +183,7 @@ fn a_file_task_runs_off_the_window_thread_and_a_new_open_cancels_the_earlier_one
     );
     assert!(tasks.finish(save).is_some());
     // A closed dialog starts nothing.
-    tasks.choose(Task::Report)?;
+    tasks.choose(Task::Report(Format::Text))?;
     tasks.cancel();
     assert!(tasks.start(record(), None).is_none());
     assert!(!tasks.busy());
@@ -265,6 +265,35 @@ fn edits_during_open_block_native_replacement_and_allow_cli_evidence() -> TestRe
     assert!(!panel.get_status_problem());
     assert_eq!(panel.get_result_verdict(), "Analyze · Unsupported");
     assert_eq!(panel.get_result_notes(), "Report notes.");
+
+    panel.invoke_preview_report(true);
+    {
+        let mut tasks = ctl.investigation_task.borrow_mut();
+        tasks.choose(Task::Report(Format::Html { crop: true }))?;
+        tasks.export = ctl.session.borrow_mut().take_report_preview();
+        assert!(tasks.export.is_some());
+        tasks.cancel();
+        assert!(tasks.export.is_none() && !tasks.busy());
+    }
+    let html = dir.path("report.html");
+    let export = |path| -> Result<Done, FileError> {
+        let report = ctl.session.borrow().offline_report()?;
+        Ok(work(Job::Report(
+            path,
+            Box::new(report),
+            Format::Html { crop: false },
+            None,
+        )))
+    };
+    assert!(matches!(export(html.clone())?, Done::Reported(Ok(_))));
+    assert!(matches!(export(html.clone())?, Done::Reported(Err(_))));
+    assert!(matches!(
+        export(dir.path("absent/report.html"))?,
+        Done::Reported(Err(_))
+    ));
+    complete_after_edit(html, "Keep this local edit.")?;
+    assert_eq!(panel.get_offline_notes(), "Keep this CLI edit.");
+    assert_eq!(panel.get_result_verdict(), "");
     Ok(())
 }
 

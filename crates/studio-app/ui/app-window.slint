@@ -331,6 +331,7 @@ export component AppWindow inherits Window {
     }
 
     public function show-investigation() {
+        if Investigation.preview-text != "" { Investigation.preview-report(false); }
         investigation-popup.show();
     }
 

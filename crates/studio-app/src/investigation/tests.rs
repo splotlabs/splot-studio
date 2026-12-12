@@ -1307,7 +1307,7 @@ fn text_of_a_person_or_a_file_cannot_make_a_report_heading() {
                 "Investigation format {VERSION}. Studio 0.1.0. Codec \
                  0123456789abcdef0123456789abcdef01234567."
             ),
-            "This report names each file by its file name only. It includes no media.",
+            "This text names each file by its file name only. It includes no media.",
             "A value is verified only where the report says so.",
             "Notes",
             "Streams",

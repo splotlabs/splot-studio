@@ -768,6 +768,10 @@ pub fn bind_investigation(
             }
         }
     };
+    global.on_preview_report({
+        let send = send.clone();
+        move |open| send(Input::PreviewReport(open))
+    });
     global.on_go(at(Input::Go));
     global.on_remove(at(Input::Remove));
     global.on_edit_notes({

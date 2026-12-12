@@ -265,6 +265,8 @@ pub fn trace_of(decisions: &crate::decisions::Decisions, target: &Target) -> boo
 /// Something the user did to the investigation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
+    /// Start a new offline preview or discard the current one.
+    PreviewReport(bool),
     /// The notes, as edited.
     Notes(String),
     /// Bookmark the selection in Analyze or the verified mismatch in Compare.
@@ -289,6 +291,8 @@ pub struct Investigation {
     /// Counts the successful opens of investigations and CLI results.
     generation: i32,
     result: Option<Box<Imported>>,
+    pub(crate) offline: Option<Box<offline::Opened>>,
+    pub(crate) preview: Option<Box<offline::Report>>,
 }
 
 impl Investigation {
@@ -313,9 +317,25 @@ impl Investigation {
     }
 
     pub(crate) fn import(&mut self, result: Box<Imported>) {
+        self.offline = None;
+        self.preview = None;
         self.result = Some(result);
         self.generation = self.generation.wrapping_add(1);
         self.status = None;
+    }
+
+    pub(crate) fn import_offline(&mut self, opened: Box<offline::Opened>) {
+        self.result = None;
+        self.preview = None;
+        self.offline = Some(opened);
+        self.generation = self.generation.wrapping_add(1);
+        self.status = None;
+    }
+
+    /// The exact snapshot on display, until export or cancellation.
+    #[must_use]
+    pub fn report_preview(&self) -> Option<&offline::Report> {
+        self.preview.as_deref()
     }
 
     /// The notes and bookmarks.
@@ -400,6 +420,8 @@ impl Investigation {
     /// An investigation file was opened: its record replaces this one.
     pub(crate) fn opened(&mut self, record: Record, status: String) {
         self.record = record;
+        self.offline = None;
+        self.preview = None;
         self.result = None;
         self.generation = self.generation.wrapping_add(1);
         self.unsaved = false;

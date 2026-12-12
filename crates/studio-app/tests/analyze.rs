@@ -808,6 +808,7 @@ fn ivf_and_annex_b_documents_in_the_running_window() {
     linked_validation_evidence(&mut rig, &scratch, &clipboard);
     a_large_findings_view_pages_retained_rows(&mut rig, &scratch);
     a_byte_only_finding_keeps_both_offsets(&mut rig, &scratch);
+    reopen_finding(&mut rig, &scratch);
     layers::inspect(&mut rig, &scratch);
     reference_table_follows_the_native_bridge(&mut rig, &scratch);
 
@@ -1008,6 +1009,66 @@ fn a_byte_only_finding_keeps_both_offsets(rig: &mut Rig, scratch: &Scratch) {
     let bytes = rig.global().get_byte_lines();
     let byte = bytes.row_data(0).and_then(|line| line.cells.row_data(1));
     assert!(byte.is_some_and(|cell| cell.cursor && !cell.evidence));
+}
+
+fn reopen_finding(rig: &mut Rig, scratch: &Scratch) {
+    use studio_app::investigation::{
+        offline::{Checked, Visit},
+        read_open,
+    };
+    let file = scratch.0.join("finding.html");
+    let report = rig
+        .session
+        .offline_report()
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    report
+        .save(&file, None)
+        .unwrap_or_else(|e| unreachable!("{e}"));
+    let doc = rig
+        .session
+        .analysis()
+        .shown()
+        .unwrap_or_else(|| unreachable!());
+    let digest = doc.digest().cloned().unwrap_or_else(|| unreachable!());
+    let source = doc.path().to_owned();
+    let moved = scratch.0.join("relocated.obu");
+    fs::copy(&source, &moved).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session.analysis_input(Input::Close);
+    let opened = read_open(&file).unwrap_or_else(|e| unreachable!("{e}"));
+    rig.session
+        .investigation_file_opened(opened, Instant::now());
+    let check = || {
+        Checked::read(moved.clone(), digest.clone(), &|| false)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+    };
+    assert!(Checked::read(scratch.0.join("absent.obu"), digest.clone(), &|| false).is_err());
+    rig.session
+        .visit_report(Visit::Relink, check(), Instant::now());
+    rig.idle("the relocated source");
+    rig.session
+        .visit_report(Visit::Finding, check(), Instant::now());
+    assert!(
+        rig.session
+            .investigation()
+            .status()
+            .is_some_and(|(s, problem)| problem && s.contains("Validate"))
+    );
+    rig.global().invoke_validate_stream();
+    rig.idle("fresh findings");
+    rig.session
+        .visit_report(Visit::Finding, check(), Instant::now());
+    rig.idle("the matching report finding");
+    assert!(rig.global().get_evidence_note().contains("File byte 1"));
+    assert!(
+        rig.global()
+            .get_byte_lines()
+            .row_data(0)
+            .and_then(|line| line.cells.row_data(1))
+            .is_some_and(|cell| cell.cursor && !cell.evidence)
+    );
+    assert_eq!(rig.selected(), Some((0, Position::Row(0))));
+    fs::write(&source, [0x02, 0x88, 0x04]).unwrap_or_else(|e| unreachable!("{e}"));
+    assert!(Checked::read(source, digest, &|| false).is_err());
 }
 
 /// An offset of 16 hex digits, the most a `u64` has, is drawn whole in the

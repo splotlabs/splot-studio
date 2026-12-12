@@ -201,6 +201,12 @@ fn evidence_report(
     }
     assert!(report.save(&path, None).is_err());
     assert_eq!(fs::read_to_string(&path)?, html);
+    let illustrated = scratch.0.join("c06-evidence-report-crop.html");
+    report.save_with_crop(&illustrated, None)?;
+    let crop = fs::read_to_string(&illustrated)?;
+    assert!(crop.contains("Rendered RGB8 crop") && crop.contains("32 × 32 px at (0, 0)"));
+    assert!(crop.contains("Native 10-bit sample.") && crop.contains("Partial capture."));
+    assert!(!crop.contains("<script") && !crop.contains("/private"));
     let imported = offline::load(&path)?;
     let codec = rig.session.investigation_snapshot().codec_revision;
     let digest = rig

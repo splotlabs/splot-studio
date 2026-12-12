@@ -19,6 +19,8 @@ use crate::analysis::Analysis;
 use crate::preview::Preview;
 use crate::publish::{Saved, new_file};
 
+mod crop;
+
 const SCHEMA: u32 = 1;
 const HEADER: &str = r#"<!doctype html>
 <html lang="en"><meta charset="utf-8">
@@ -165,7 +167,9 @@ struct Footer {
 }
 
 /// An immutable snapshot for preview and publication.
+#[derive(Debug)]
 pub struct Report {
+    pub(crate) crop: Option<crop::Crop>,
     text: String,
     notes: String,
     locator: Option<Locator>,
@@ -243,7 +247,12 @@ impl Report {
         if text.len() as u64 > MAX_FILE_BYTES {
             return Err(FileError::Size);
         }
+        let crop = locator
+            .as_ref()
+            .and_then(|l| l.sample)
+            .and_then(|s| crop::Crop::capture(preview, s));
         Ok(Self {
+            crop,
             text,
             notes,
             locator,
@@ -265,18 +274,39 @@ impl Report {
         path: &Path,
         staging: Option<&crate::journal::Staging>,
     ) -> Result<Saved, FileError> {
+        self.publish(path, staging, false)
+    }
+
+    /// Save the report with the specific crop that the user approved.
+    ///
+    /// # Errors
+    /// Fails if no crop is available or the file cannot be published.
+    pub fn save_with_crop(
+        &self,
+        path: &Path,
+        staging: Option<&crate::journal::Staging>,
+    ) -> Result<Saved, FileError> {
+        self.publish(path, staging, true)
+    }
+
+    fn publish(
+        &self,
+        path: &Path,
+        staging: Option<&crate::journal::Staging>,
+        include_crop: bool,
+    ) -> Result<Saved, FileError> {
         if !file::plain_local(path) {
             return Err(FileError::Limit("an invalid report destination"));
         }
         let mut html = String::from(HEADER);
-        html.push_str(
-            &self
-                .text
-                .replace('&', "&amp;")
-                .replace('<', "&lt;")
-                .replace('>', "&gt;"),
-        );
+        html.push_str(&escape(&self.text));
         html.push_str("</pre>");
+        if include_crop {
+            self.crop
+                .as_ref()
+                .ok_or(FileError::Limit("no current picture crop"))?
+                .append(&mut html);
+        }
         let footer = Footer {
             schema: SCHEMA,
             notes: self.notes.clone(),
@@ -307,7 +337,20 @@ pub fn load(path: &Path) -> Result<Opened, FileError> {
     parse(&bytes)
 }
 
-fn parse(bytes: &[u8]) -> Result<Opened, FileError> {
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+pub(super) fn is_report(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"<!doctype html>")
+}
+
+pub(super) fn parse(bytes: &[u8]) -> Result<Opened, FileError> {
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(FileError::Size);
+    }
     let invalid = || FileError::Limit("an invalid offline report");
     let (body, json) = std::str::from_utf8(bytes)
         .ok()
@@ -383,6 +426,41 @@ pub(super) fn redact(text: &str, free_text: bool) -> String {
     result
 }
 
+/// A user request to visit a report selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Visit {
+    /// Open the source in Analyze.
+    Relink,
+    /// Select an element by file offset.
+    Element,
+    /// Select a finding from a local validation.
+    Finding,
+    /// Request a new read of a native sample.
+    Sample,
+}
+
+/// A local source that matched the requested digest during this file task.
+#[derive(Debug)]
+pub struct Checked {
+    pub(crate) path: std::path::PathBuf,
+    pub(crate) source: SourceDigest,
+}
+
+impl Checked {
+    /// Check the entire file on a worker thread.
+    ///
+    /// # Errors
+    /// Returns the reason the source is unavailable or different.
+    pub fn read(
+        path: std::path::PathBuf,
+        source: SourceDigest,
+        cancel: &dyn Fn() -> bool,
+    ) -> Result<Self, super::RelinkError> {
+        super::verify_source(&path, &source, cancel)?;
+        Ok(Self { path, source })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -401,6 +479,7 @@ mod tests {
             bytes: 3,
         };
         let report = Report {
+            crop: None,
             text: "<img src='https://invalid'> & </pre>".into(),
             notes: "my </template> note".into(),
             locator: Some(Locator {

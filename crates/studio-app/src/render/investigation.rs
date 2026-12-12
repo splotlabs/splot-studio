@@ -23,6 +23,7 @@ pub fn render_investigation(window: &AppWindow, session: &Session) {
     let record = investigation.record();
     let global = window.global::<Investigation>();
     render_result(&global, session);
+    render_offline(&global, session);
     global.set_label(
         match record.bookmarks.len() {
             0 => "Investigation".to_owned(),
@@ -173,4 +174,47 @@ fn clear_record(global: &Investigation<'_>) {
     global.set_result_record("".into());
     global.set_result_detail("".into());
     global.set_result_position("".into());
+}
+
+fn render_offline(global: &Investigation<'_>, session: &Session) {
+    let investigation = session.investigation();
+    let preview = investigation.report_preview();
+    let text = preview.map_or("", crate::investigation::offline::Report::text);
+    if global.get_preview_text() != text {
+        global.set_preview_text(text.into());
+    }
+    let crop = preview.and_then(|report| report.crop.as_ref());
+    let caption = crop.map_or("", |crop| crop.caption.as_str());
+    if global.get_crop_caption() != caption {
+        global.set_crop_caption(caption.into());
+        global.set_crop_picture(crop.map_or_else(slint::Image::default, |crop| {
+            slint::Image::from_rgb8(
+                slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
+                    &crop.rgb,
+                    crop.width,
+                    crop.height,
+                ),
+            )
+        }));
+    }
+    let opened = investigation.offline.as_deref();
+    let target = session.report_document();
+    let status = opened.map_or_else(String::new, |report| {
+        let identity = report.source().map_or_else(String::new, |d| {
+            format!("{} bytes · SHA-256 {}. ", d.bytes, d.sha256)
+        });
+        let state = target.as_ref().map_or_else(
+            |why| *why,
+            |_| "An open stream matches. Studio checks the file again before each selection.",
+        );
+        format!("{identity}{state}")
+    });
+    global.set_offline_status(status.into());
+    global.set_offline_notes(opened.map_or("", |r| r.notes.as_str()).into());
+    global.set_can_relink_report(
+        opened.is_some_and(|r| r.for_source(r.source(), session.codec_revision()).is_ok()),
+    );
+    global.set_has_report_finding(target.is_ok_and(|(_, l)| l.finding.is_some()));
+    global.set_has_report_element(target.is_ok_and(|(_, l)| l.offset.is_some()));
+    global.set_has_report_sample(target.is_ok_and(|(_, l)| l.sample.is_some()));
 }

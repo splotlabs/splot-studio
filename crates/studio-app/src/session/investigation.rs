@@ -8,6 +8,8 @@
 
 use std::time::Instant;
 
+mod offline;
+
 use studio_domain::compare::scan::ScanOutcome;
 
 use super::{Intent, Outcome, Session, analysis, int};
@@ -34,7 +36,7 @@ impl Session {
 
     /// The Splot revision of the engine, when it has answered. All roles
     /// of one engine executable have the same revision.
-    fn codec_revision(&self) -> Option<&str> {
+    pub(crate) fn codec_revision(&self) -> Option<&str> {
         self.state
             .capabilities()?
             .options
@@ -66,6 +68,16 @@ impl Session {
             return outcome;
         }
         match input {
+            Input::PreviewReport(open) => {
+                self.investigation.preview = None;
+                if open {
+                    match self.offline_report() {
+                        Ok(report) => self.investigation.preview = Some(Box::new(report)),
+                        Err(error) => self.investigation.say(error.to_string(), true),
+                    }
+                }
+                return outcome;
+            }
             Input::Notes(text) => self.investigation.set_notes(&text),
             Input::Note(index, text) => self.investigation.set_note(index, &text),
             Input::Remove(index) => self.investigation.remove(index),
@@ -360,6 +372,10 @@ impl Session {
             return Outcome::nothing();
         }
         match opened {
+            OpenFile::Offline(opened) => {
+                self.investigation.import_offline(opened);
+                Outcome::nothing()
+            }
             OpenFile::Investigation(loaded) => self.investigation_opened(*loaded, now),
             OpenFile::Result(imported) => {
                 self.investigation.import(imported);
