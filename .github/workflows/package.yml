@@ -205,6 +205,13 @@ jobs:
           SPLOT_STUDIO_UPDATE_KEYS: ${{ inputs.update-keys }}
         run: cargo xtask package
 
+      - name: Require VMAF in the Windows package
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          jq -e '.vmaf.available == true and (.vmaf.models | length == 4)' \
+            "target/package/splot-studio-${{ steps.contract.outputs.version }}-unsigned-test-windows-x86_64/BUILD.json"
+
       - name: Smoke test the unpacked package
         run: cargo xtask smoke
 
