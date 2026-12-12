@@ -208,14 +208,25 @@ fn evidence_report(
         .analysis()
         .shown()
         .and_then(studio_app::analysis::Document::digest);
-    let locator = imported.verified(digest, codec.as_deref())?;
+    let doc = rig.session.analysis().shown().ok_or("missing source")?;
+    let sample = imported.verified_sample(doc, rig.session.preview(), codec.as_deref());
     assert_eq!(
-        locator.sample.map(|s| (s.output, s.point.x, s.point.y)),
+        sample.map(|s| (s.output, s.point.x, s.point.y)),
         Some((0, 0, 0))
     );
-    assert!(imported.verified(None, codec.as_deref()).is_err());
-    assert!(imported.verified(digest, Some("another codec")).is_err());
+    assert!(imported.for_source(None, codec.as_deref()).is_err());
+    assert!(imported.for_source(digest, Some("another codec")).is_err());
     assert_eq!(imported.notes, "<script>alert(1)</script> [path]");
+    rig.session.preview_input(preview::Input::ReadSample {
+        x: Some(64),
+        y: Some(0),
+    });
+    let doc = rig.session.analysis().shown().ok_or("missing source")?;
+    assert!(
+        imported
+            .verified_sample(doc, rig.session.preview(), codec.as_deref())
+            .is_none()
+    );
     rig.session
         .investigation_input(Note::Remove(0), Instant::now());
     rig.session

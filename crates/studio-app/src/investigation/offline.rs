@@ -41,7 +41,7 @@ pub struct Locator {
     /// Native emission index and hash of the complete finding.
     pub finding: Option<(usize, String)>,
     /// Location of a completed native read.
-    pub sample: Option<SampleLocation>,
+    pub(crate) sample: Option<SampleLocation>,
 }
 
 /// Coordinates for a fresh read of a visible plane.
@@ -101,11 +101,11 @@ impl Opened {
         self.locator.as_ref().map(|locator| &locator.source)
     }
 
-    /// Return the selection only for a complete matching read and codec.
+    /// Match the source identity only. All positions are requests for fresh reads.
     ///
     /// # Errors
     /// Explains why the selection is unavailable. The notes remain readable.
-    pub fn verified(
+    pub fn for_source(
         &self,
         source: Option<&SourceDigest>,
         codec: Option<&str>,
@@ -128,6 +128,24 @@ impl Opened {
             );
         }
         Ok(locator)
+    }
+
+    /// Return coordinates only after the viewer reads this exact sample.
+    /// The inspector checks the output and plane bounds before it reads.
+    #[must_use]
+    pub fn verified_sample(
+        &self,
+        doc: &crate::analysis::Document,
+        preview: &Preview,
+        codec: Option<&str>,
+    ) -> Option<SampleLocation> {
+        let request = self.for_source(doc.digest(), codec).ok()?.sample?;
+        let (output, point, grain, _, _) = preview.report_sample(doc)?;
+        (request.output == output
+            && request.point == point
+            && request.grain == grain
+            && request.selection == doc.layer_decode_selection())
+        .then_some(request)
     }
 }
 
@@ -352,7 +370,14 @@ fn redact(text: &str, free_text: bool) -> String {
                     && (free_text || !line[..i].ends_with(char::is_alphanumeric)))
         });
         if let Some((i, _)) = path {
-            result.push_str(&line[..i]);
+            let start = if free_text {
+                line[..i].rfind(char::is_whitespace).map_or(0, |space| {
+                    space + line[space..].chars().next().map_or(0, char::len_utf8)
+                })
+            } else {
+                i
+            };
+            result.push_str(&line[..start]);
             result.push_str("[path]");
             if line.ends_with('\n') {
                 result.push('\n');
@@ -403,13 +428,13 @@ mod tests {
         changed.sha256 = sha256(b"xyz");
         assert!(
             load(&path)?
-                .verified(Some(&changed), Some(&"a".repeat(40)))
+                .for_source(Some(&changed), Some(&"a".repeat(40)))
                 .is_err()
         );
         let newer = parse(html.replace("\"schema\":1", "\"schema\":2").as_bytes())?;
         assert_eq!(newer.notes, report.notes);
         assert!(newer.source().is_none());
-        assert!(newer.verified(None, None).is_err());
+        assert!(newer.for_source(None, None).is_err());
         for malformed in [
             html.replace("\"offset\":1", "\"offset\":3"),
             html.replace("\"offset\":1", "\"offset\":1,\"path\":\"../media\""),
@@ -435,6 +460,7 @@ mod tests {
             "x=/secret folder/a",
             "file:///secret",
             "../secret",
+            "read secret/clip.ivf",
         ] {
             assert!(!redact_notes(note).contains("secret"));
         }

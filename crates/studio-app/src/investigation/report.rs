@@ -485,7 +485,7 @@ pub fn report(
             let _ = writeln!(
                 text,
                 "    Finding {index}. {heading}\n    {}",
-                detail.replace('\n', "\n    ")
+                super::offline::redact_notes(&detail).replace('\n', "\n    ")
             );
         }
     }
