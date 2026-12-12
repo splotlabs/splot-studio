@@ -10,6 +10,7 @@ on:
       - "rust-toolchain.toml"
       - ".cargo/config.toml"
       - "native/vmaf/**"
+      - ".github/scripts/build-vmaf.cmd"
       - "xtask/**"
       - ".github/workflows/pr-package-checks.yml"
 
@@ -21,6 +22,18 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  windows-vmaf:
+    name: Windows libvmaf build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build both MSVC runtime variants without a cache
+        shell: cmd
+        run: call .github\scripts\build-vmaf.cmd
+
   smoke:
     name: Linux package smoke test
     runs-on: ubuntu-24.04

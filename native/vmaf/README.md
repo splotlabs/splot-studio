@@ -6,7 +6,7 @@
 
 - **Linux (`linux-x86_64`):** `gcc`, `g++` (with static `libstdc++.a`), `nasm`, `meson`, `ninja-build`, `curl`, `tar`.
 - **macOS (`macos-arm64`):** Xcode command-line tools, `meson`, `ninja`, `curl`, `tar`.
-- **Windows (`windows-x86_64`):** Visual Studio x64 Native Tools (`cl.exe`), `meson`, `ninja`, `nasm`, and Git Bash or MSYS2 Bash. Open `x64 Native Tools Command Prompt for VS` (or call `VsDevCmd.bat -arch=amd64 -host_arch=amd64`) and start Bash from that shell so `cl.exe` stays on `PATH`.
+- **Windows (`windows-x86_64`)** — Use Visual Studio x64 Native Tools with C11 threads and atomics, Python 3.10 or later, Meson, Ninja, NASM, and Git Bash or MSYS2 Bash. Start Bash from the x64 Native Tools prompt. The builder checks that `cl.exe` and `link.exe` come from the selected x64 toolset.
 
 ```sh
 native/vmaf/build.sh linux-x86_64     # on Linux x86_64
@@ -15,6 +15,7 @@ native/vmaf/build.sh macos-arm64      # on macOS arm64
 ```
 
 The script downloads the Netflix VMAF archive pinned in `versions.env` and checks its SHA-256.
+On Windows, `msvc/prepare.py` adapts only the extracted copy. It maps the POSIX calls to the MSVC runtime and uses MSVC vector syntax. The AVX2 and AVX-512 flags apply only to their respective objects. When you change the source pin, check the adaptations against the new source.
 It checks every pinned model SHA-256, compiles static `libvmaf` in a private staging folder, and atomically publishes `out/<target>/`:
 
 - `lib/`: `libvmaf.a` on Linux and macOS, or `vmaf-mt.lib` (`/MT` for packaged `+crt-static` builds) and `vmaf-md.lib` (`/MD` for development builds) on Windows.

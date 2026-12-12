@@ -48,6 +48,23 @@ windows-x86_64)
     MINGW* | MSYS* | CYGWIN*) ;;
     *) die "$target is built in Bash from a Visual Studio x64 Native Tools environment" ;;
     esac
+    # Exercise a drive letter and a space on each native build.
+    downloads=$(cygpath -m "$here/work/source archives")
+    # Git Bash and MSYS2 can put GNU link before the tools from vcvars64.bat.
+    [[ -n ${VCToolsInstallDir:-} ]] || die "Start Bash from the Visual Studio x64 Native Tools prompt."
+    msvc=$(cygpath -u "$VCToolsInstallDir")/bin/Hostx64/x64
+    export PATH="$msvc:$PATH"
+    for tool in cl.exe link.exe; do
+        resolved=$(command -v "$tool") || die "Cannot find $tool in $msvc."
+        echo "MSVC $tool = $(cygpath -w "$resolved")"
+        [[ $resolved -ef $msvc/$tool ]] || die "Expected $msvc/$tool. Found $resolved."
+    done
+    if [[ -n ${NASM_DIR:-} ]]; then
+        nasm=$(command -v nasm.exe) || die "Cannot find nasm.exe in $NASM_DIR."
+        [[ $nasm -ef $(cygpath -u "$NASM_DIR")/nasm.exe ]] || die "Expected NASM in $NASM_DIR. Found $nasm."
+        echo "NASM $(cygpath -w "$nasm")"
+        "$nasm" -v
+    fi
     ;;
 macos-arm64)
     [[ $# -eq 1 ]] || usage
@@ -137,7 +154,9 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$work/src" "$here/out" "$stage/lib" "$stage/include" "$stage/models" "$stage/licenses/vmaf"
-tar -xzf "$downloads/vmaf-${VMAF_VERSION}.tar.gz" -C "$work/src"
+echo "Extracting $downloads/vmaf-${VMAF_VERSION}.tar.gz"
+# GNU tar treats the colon in a Windows drive path as a remote host separator.
+tar -xzf - -C "$work/src" < "$downloads/vmaf-${VMAF_VERSION}.tar.gz"
 vmaf_src=$work/src/vmaf-$VMAF_VERSION
 [[ -f $vmaf_src/libvmaf/meson.build ]] ||
     die "the archive did not unpack to vmaf-$VMAF_VERSION"
@@ -194,6 +213,8 @@ macos-arm64)
     ;;
 windows-x86_64)
     # Build both /MT (for packaged +crt-static builds) and /MD (for dev cargo test).
+    python "$here/msvc/prepare.py" "$vmaf_src/libvmaf"
+    common_meson+=('-Dc_args=-experimental:c11atomics -D_USE_MATH_DEFINES')
     export CC=cl
     export CXX=cl
     mt_args=(-Db_vscrt=mt)
