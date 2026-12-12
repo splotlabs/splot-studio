@@ -99,6 +99,9 @@ pub struct PicturesView {
     pub wipe: f32,
     /// The index of the selected row.
     pub row: u64,
+    /// The generation and mapped outputs of the visible pixels. The selected row
+    /// can change before its pictures arrive.
+    pub presented: Option<(u64, Position)>,
     /// The number of rows.
     pub rows: u64,
     /// Whether continuous paired playback can start from the current state.
@@ -211,44 +214,42 @@ fn skipped_phrase(dropped: u64) -> String {
 impl Pictures {
     fn playback_status_line(&self) -> (bool, String, bool) {
         let (_, dropped) = self.playback_counts();
-        let assumed = self.clock_source().and_then(PairClockSource::assumed_rate);
+        let clock = self.clock_source();
+        let timing = match clock {
+            Some(PairClockSource::SideClock {
+                side,
+                fallback_rate: Some(rate),
+            }) => format!(
+                " Side {side} sets the timing. Only rows without {side} use an assumed {}.",
+                format_rate(rate)
+            ),
+            Some(PairClockSource::AssumedRate { rate }) => format!(
+                " Studio uses an assumed {} because stream timing is unavailable.",
+                format_rate(rate)
+            ),
+            _ => String::new(),
+        };
         if self.is_playing() {
+            let skipped = skipped_phrase(dropped);
             if let Some(PairPlaybackState::Buffering { waiting_for }) = self.playback_state() {
                 let side = match waiting_for {
                     WaitingSide::SideA => "side A",
                     WaitingSide::SideB => "side B",
                     WaitingSide::Both => "both sides",
                 };
-                let timing = assumed.map_or_else(String::new, |rate| {
-                    format!(" (assumed {})", format_rate(rate))
-                });
-                let skipped = skipped_phrase(dropped);
-                return (true, format!("Buffering {side}{timing}.{skipped}"), true);
+                return (true, format!("Buffering {side}.{timing}{skipped}"), true);
             }
-            let base = match assumed {
-                Some(rate) => format!(
-                    "Playing paired outputs at assumed {} (stream timing unavailable).",
-                    format_rate(rate)
-                ),
-                None => "Playing paired outputs.".to_owned(),
-            };
-            let skipped = skipped_phrase(dropped);
-            return (false, format!("{base}{skipped}"), false);
+            return (
+                false,
+                format!("Playing paired outputs.{timing}{skipped}"),
+                false,
+            );
         }
         if let Some(note) = self.playback_note() {
             return (false, note.to_owned(), true);
         }
-        if self.can_play()
-            && let Some(rate) = assumed
-        {
-            return (
-                false,
-                format!(
-                    "Playback uses {} because stream timing is unavailable.",
-                    format_rate(rate)
-                ),
-                false,
-            );
+        if self.can_play() {
+            return (false, timing.trim_start().to_owned(), false);
         }
         (false, String::new(), false)
     }
@@ -584,6 +585,10 @@ pub fn view(pictures: &Pictures) -> PicturesView {
         view.message = message;
     } else if usable {
         view.stage = Stage::Picture;
+        view.presented = pictures
+            .shown
+            .as_ref()
+            .map(|shown| (shown.pictures.generation, shown.key.position));
         if !current {
             view.message = waiting();
         }

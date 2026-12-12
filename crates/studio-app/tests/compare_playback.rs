@@ -22,15 +22,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 use slint::language::ColorScheme;
 use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
 use slint::platform::{Key, Platform, WindowAdapter, WindowEvent};
-use slint::private_unstable_api::re_exports::{
-    AccessibleStringProperty, ItemRc, WindowInner, vtable,
-};
+use slint::private_unstable_api::re_exports::{ItemRc, WindowInner, vtable};
 use slint::{ComponentHandle, PhysicalSize, PlatformError, Rgb8Pixel, SharedString};
 use studio_app::compare::pictures::{self, Input as PictureInput};
 use studio_app::compare::{Input as CompareInput, Status};
@@ -44,7 +43,12 @@ use studio_app::{AppWindow, CompareArrangement, ComparePictures, Opening, Palett
 use studio_domain::compare::{
     AlignmentBasis, MAX_PAIR_BYTES, PairPlaybackState, Position, Side, WaitingSide,
 };
-use studio_domain::protocol::{BuildIdentity, Envelope, Event};
+use studio_domain::protocol::{BuildIdentity, Event};
+
+#[path = "compare_playback/controls.rs"]
+mod controls;
+#[path = "compare_playback/load.rs"]
+mod load;
 
 const JOB_TIMEOUT: Duration = Duration::from_secs(600);
 const ANSWER_TIMEOUT: Duration = Duration::from_secs(60);
@@ -81,11 +85,17 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Self {
-        let dir =
-            std::env::temp_dir().join(format!("studio-app-c05-playback-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_else(|e| unreachable!("{e}"))
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "studio-app-c05-playback-{}-{nonce}",
+            std::process::id()
+        ));
+        fs::create_dir(&dir).unwrap_or_else(|e| unreachable!("{e}"));
         for sub in ["media", "data"] {
-            fs::create_dir_all(dir.join(sub)).unwrap_or_else(|e| unreachable!("{e}"));
+            fs::create_dir(dir.join(sub)).unwrap_or_else(|e| unreachable!("{e}"));
         }
         Self(dir)
     }
@@ -165,8 +175,8 @@ struct Rig {
     platform: Rc<MinimalSoftwareWindow>,
     window: AppWindow,
     session: Session,
-    rx: Receiver<(Route, Delivery)>,
-    compare_spawn: u64,
+    rx: Receiver<(Route, Delivery, Option<mpsc::Sender<()>>)>,
+    inspect_pairs: Arc<AtomicBool>,
     compare_inputs: Rc<RefCell<Vec<CompareInput>>>,
     picture_inputs: Rc<RefCell<Vec<PictureInput>>>,
     picks: VecDeque<PathBuf>,
@@ -175,8 +185,19 @@ struct Rig {
 impl Rig {
     fn open(platform: &Rc<MinimalSoftwareWindow>, window: &AppWindow, scratch: &Scratch) -> Self {
         let (tx, rx) = mpsc::channel();
+        // While inspecting individual pairs, let the UI consume the single
+        // overwrite slot before the reader proceeds. Load tests run ungated.
+        let inspect_pairs = Arc::new(AtomicBool::new(false));
+        let inspect = inspect_pairs.clone();
         let post = Arc::new(move |route, delivery| {
-            let _ = tx.send((route, delivery));
+            if inspect.load(Ordering::Relaxed) && matches!(delivery, Delivery::Pairs(_)) {
+                let (ack, consumed) = mpsc::channel();
+                if tx.send((route, delivery, Some(ack))).is_ok() {
+                    let _ = consumed.recv_timeout(PLAY_TIMEOUT);
+                }
+            } else {
+                let _ = tx.send((route, delivery, None));
+            }
         });
         let (startup, journal_path) = scratch.startup();
         let writer =
@@ -197,7 +218,7 @@ impl Rig {
             window: window.clone_strong(),
             session,
             rx,
-            compare_spawn: 0,
+            inspect_pairs,
             compare_inputs,
             picture_inputs,
             picks: VecDeque::new(),
@@ -222,18 +243,17 @@ impl Rig {
         self.frame();
     }
 
-    fn frame(&self) -> (Vec<Rgb8Pixel>, usize) {
+    fn frame(&self) {
         let native = self.window.window();
         native.request_redraw();
         let (w, h) = (native.size().width as usize, native.size().height as usize);
         let mut pixels = vec![Rgb8Pixel::default(); w * h];
-        self.platform.draw_if_needed(|renderer| {
+        assert!(self.platform.draw_if_needed(|renderer| {
             renderer.render(&mut pixels, w);
-        });
-        (pixels, w)
+        }));
     }
 
-    fn pump_once(&mut self) {
+    fn inputs(&mut self) {
         let compare_inputs: Vec<CompareInput> =
             self.compare_inputs.borrow_mut().drain(..).collect();
         for input in compare_inputs {
@@ -253,12 +273,17 @@ impl Rig {
         for input in pic_inputs {
             self.session.compare_pictures_input(input);
         }
-        while let Ok((route, delivery)) = self.rx.try_recv() {
-            if let Route::ComparePictures(spawn) = route {
-                self.compare_spawn = spawn;
-            }
+    }
+
+    fn drain(&mut self) {
+        while let Ok((route, delivery, _ack)) = self.rx.try_recv() {
             self.session.deliver(route, delivery, Instant::now());
         }
+    }
+
+    fn pump_once(&mut self) {
+        self.inputs();
+        self.drain();
         self.render_all();
     }
 
@@ -280,10 +305,7 @@ impl Rig {
                 pictures::view(self.session.compare_pictures()).message,
                 pictures::view(self.session.compare_pictures()).playback_status,
             );
-            if let Ok((route, delivery)) = self.rx.recv_timeout(Duration::from_millis(15)) {
-                if let Route::ComparePictures(spawn) = route {
-                    self.compare_spawn = spawn;
-                }
+            if let Ok((route, delivery, _ack)) = self.rx.recv_timeout(Duration::from_millis(15)) {
                 self.session.deliver(route, delivery, Instant::now());
             }
         }
@@ -386,7 +408,6 @@ impl Rig {
         let window = self.window.window();
         window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
         window.dispatch_event(WindowEvent::KeyReleased { text });
-        self.frame();
     }
 
     fn resize_and_render(&mut self, width: u32, height: u32, scale: f32, scheme: ColorScheme) {
@@ -405,64 +426,6 @@ impl Rig {
     }
 }
 
-/// Walks keyboard focus with Tab to locate an accessible control with `want_label`
-/// and returns its accessible description.
-fn find_accessible_by_tab(rig: &Rig, want_label: &str) -> Option<String> {
-    let window = WindowInner::from_pub(rig.window.window());
-    (0..120).find_map(|_| {
-        rig.press(Key::Tab);
-        let focus = window.focus_item.borrow().upgrade()?;
-        let tree = vtable::VRc::borrow_pin(focus.item_tree());
-        let nodes = tree.as_ref().get_item_tree();
-        let nodes = nodes.as_slice();
-        let mut parents = std::iter::successors(Some(focus.index()), |&index| {
-            (index != 0).then(|| nodes[index as usize].parent_index())
-        });
-        parents.find_map(|index| {
-            let at = ItemRc::new(focus.item_tree().clone(), index);
-            at.accessible_string_property(AccessibleStringProperty::Label)
-                .is_some_and(|label| label == want_label)
-                .then(|| at.accessible_string_property(AccessibleStringProperty::Description))
-                .flatten()
-                .map(|text| text.to_string())
-        })
-    })
-}
-
-/// Finds child `splot-studio-engine <role>` PIDs owned by this test process.
-#[cfg(unix)]
-fn engine_children(role: &str) -> Vec<u32> {
-    let me = std::process::id();
-    let Ok(output) = std::process::Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid=,args="])
-        .output()
-    else {
-        return Vec::new();
-    };
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let pid: u32 = words.next()?.parse().ok()?;
-            let parent: u32 = words.next()?.parse().ok()?;
-            let exe = words.next()?;
-            let arg1 = words.next()?;
-            (parent == me && exe.contains(ENGINE_NAME) && arg1 == role).then_some(pid)
-        })
-        .collect()
-}
-
-/// Reads current process RSS in KiB via `ps` on Unix.
-#[cfg(unix)]
-fn process_rss_kib() -> Option<u64> {
-    let pid = std::process::id().to_string();
-    let output = std::process::Command::new("ps")
-        .args(["-o", "rss=", "-p", &pid])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&output.stdout).trim().parse().ok()
-}
-
 fn parse_sample_values(lines: &[String]) -> (Option<i32>, Option<i32>, Option<i32>) {
     let num = |prefix: &str| {
         lines.iter().find_map(|line| {
@@ -476,7 +439,7 @@ fn parse_sample_values(lines: &[String]) -> (Option<i32>, Option<i32>, Option<i3
 #[test]
 #[allow(clippy::too_many_lines)]
 fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
-    let platform = MinimalSoftwareWindow::new(RepaintBufferType::ReusedBuffer);
+    let platform = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     platform.set_size(PhysicalSize::new(DEFAULT_SIZE.0, DEFAULT_SIZE.1));
     slint::platform::set_platform(Box::new(Headless {
         window: platform.clone(),
@@ -514,83 +477,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
         assert!(rig.area().get_can_play(), "{label}: Play must be enabled");
         assert!(!rig.area().get_playing(), "{label}: must start paused");
 
-        // Accessibility: verify Play button is reachable by keyboard Tab navigation.
-        let play_desc = find_accessible_by_tab(&rig, "Play")
-            .unwrap_or_else(|| unreachable!("{label}: Play button must be reachable via Tab"));
-        assert!(
-            play_desc.contains("Play or pause paired outputs"),
-            "{label}: {play_desc}"
-        );
-
-        // Start playback via the compiled Slint Play/Pause callback.
-        rig.area().invoke_play_pause();
-        rig.settle("playback started", PLAY_TIMEOUT, |s| {
-            s.compare_pictures().is_playing()
-        });
-        assert!(rig.area().get_playing(), "{label}");
-        let pause_desc = find_accessible_by_tab(&rig, "Pause")
-            .unwrap_or_else(|| unreachable!("{label}: Pause button must be reachable via Tab"));
-        assert!(
-            pause_desc.contains("Play or pause paired outputs"),
-            "{label}: {pause_desc}"
-        );
-
-        // Switch live to Wipe, adjust wipe position, and verify continuous aligned playback.
-        rig.picture_inputs.borrow_mut().extend([
-            rig.mode_input("Wipe"),
-            PictureInput::Wipe(350),
-            PictureInput::Wipe(650),
-        ]);
-        rig.settle("wipe playback advances", PLAY_TIMEOUT, |s| {
-            s.compare_position().is_some_and(|p| p.a >= Some(2))
-        });
-        assert_eq!(rig.area().get_arrangement(), CompareArrangement::Wipe);
-        if let Some(pos) = rig.session.compare_position() {
-            assert_eq!(pos.a, pos.b, "{label}: Wipe pair drifted");
-        }
-        assert!(rig.session.compare_pictures().picture_bytes() <= MAX_PAIR_BYTES as usize);
-
-        // Switch live to Side by Side, then Difference (native Y plane), keeping aligned pairs.
-        rig.picture_inputs
-            .borrow_mut()
-            .push(rig.mode_input("Side by Side"));
-        rig.settle("side-by-side playback", PLAY_TIMEOUT, |s| {
-            let v = pictures::view(s.compare_pictures());
-            v.arrangement == pictures::Arrangement::Two && v.stage == pictures::Stage::Picture
-        });
-        rig.picture_inputs
-            .borrow_mut()
-            .push(rig.mode_input("Difference"));
-        rig.settle("difference playback", PLAY_TIMEOUT, |s| {
-            let v = pictures::view(s.compare_pictures());
-            v.difference && v.stage == pictures::Stage::Picture
-        });
-
-        // Rapid seeks while playing: jump 1 -> 8 -> 3 -> 5, wait for output 5, then pause.
-        if !rig.session.compare_pictures().is_playing() {
-            rig.picture_inputs
-                .borrow_mut()
-                .push(PictureInput::PlayPause);
-            rig.pump_once();
-        }
-        rig.picture_inputs.borrow_mut().extend([
-            PictureInput::Seek(1),
-            PictureInput::Seek(8),
-            PictureInput::Seek(3),
-            PictureInput::Seek(5),
-        ]);
-        rig.settle("seeked to output 5", PLAY_TIMEOUT, |s| {
-            s.compare_position()
-                == Some(Position {
-                    a: Some(5),
-                    b: Some(5),
-                })
-                && pictures::view(s.compare_pictures()).stage == pictures::Stage::Picture
-        });
-        rig.picture_inputs.borrow_mut().push(PictureInput::Pause);
-        rig.settle("paused at output 5", PLAY_TIMEOUT, |s| {
-            !s.compare_pictures().is_playing()
-        });
+        rig.check_live_transport();
         assert_eq!(rig.area().get_row(), 5, "{label}");
 
         // Read exact native sample at moving marker (5 * 4 = 20, y = 8) on paused output 5.
@@ -602,6 +489,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
         });
         let lines = pictures::view(rig.session.compare_pictures()).sample_lines;
         let (a_val, b_val, diff_val) = parse_sample_values(&lines);
+        assert_eq!(markers[5], if label == "8bit" { 210 } else { 840 });
         assert_eq!(
             a_val,
             Some(i32::from(markers[5])),
@@ -631,92 +519,7 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
         });
     }
 
-    // 3. Delayed side B buffering visibility in compiled Slint (verifying HUD + live region).
-    rig.picture_inputs
-        .borrow_mut()
-        .extend([PictureInput::Seek(0), PictureInput::PlayPause]);
-    rig.settle("playing for buffering check", PLAY_TIMEOUT, |s| {
-        s.compare_pictures().is_playing()
-    });
-    let active_gen = rig.session.compare_pictures().requests();
-    // Deliver a live Buffering(SideB) status on the active preview route
-    // and assert the real Slint HUD badge and polite live status render visibly.
-    rig.session.deliver(
-        Route::ComparePictures(rig.compare_spawn),
-        Delivery::Event(Envelope::new(
-            active_gen,
-            Event::ComparePlaybackStatus {
-                generation: active_gen,
-                row: 3,
-                state: PairPlaybackState::Buffering {
-                    waiting_for: WaitingSide::SideB,
-                },
-                displayed: 3,
-                dropped: 1,
-            },
-        )),
-        Instant::now(),
-    );
-    rig.render_all();
-    assert!(
-        rig.area().get_buffering(),
-        "buffering indicator must be visible in Slint"
-    );
-    assert!(rig.area().get_playback_problem());
-    assert!(
-        rig.area()
-            .get_playback_status()
-            .as_str()
-            .contains("Buffering side B")
-    );
-    rig.picture_inputs.borrow_mut().push(PictureInput::Pause);
-    rig.settle("paused after buffering check", PLAY_TIMEOUT, |s| {
-        !s.compare_pictures().is_playing()
-    });
-    assert!(!rig.area().get_buffering());
-
-    // Keyboard shortcut check in Wipe mode: Space and P both emit PlayPause on PictureArea.
-    rig.picture_inputs.borrow_mut().push(rig.mode_input("Wipe"));
-    rig.settle("wipe mode ready for keyboard check", ANSWER_TIMEOUT, |s| {
-        pictures::view(s.compare_pictures()).arrangement == pictures::Arrangement::Wipe
-            && pictures::view(s.compare_pictures()).stage == pictures::Stage::Picture
-    });
-    let focused_picture = (0..120).any(|_| {
-        rig.press(Key::Tab);
-        let window = WindowInner::from_pub(rig.window.window());
-        let Some(focus) = window.focus_item.borrow().upgrade() else {
-            return false;
-        };
-        let tree = vtable::VRc::borrow_pin(focus.item_tree());
-        let nodes = tree.as_ref().get_item_tree();
-        let nodes = nodes.as_slice();
-        std::iter::successors(Some(focus.index()), |&index| {
-            (index != 0).then(|| nodes[index as usize].parent_index())
-        })
-        .any(|index| {
-            ItemRc::new(focus.item_tree().clone(), index)
-                .accessible_string_property(AccessibleStringProperty::Description)
-                .is_some_and(|d| d.as_str().contains("Press Space or P to play or pause."))
-        })
-    });
-    assert!(focused_picture, "PictureArea must be reachable via Tab");
-    rig.picture_inputs.borrow_mut().clear();
-    rig.press(" ");
-    assert_eq!(
-        rig.picture_inputs
-            .borrow_mut()
-            .drain(..)
-            .collect::<Vec<_>>(),
-        vec![PictureInput::PlayPause]
-    );
-    rig.press("p");
-    assert_eq!(
-        rig.picture_inputs
-            .borrow_mut()
-            .drain(..)
-            .collect::<Vec<_>>(),
-        vec![PictureInput::PlayPause]
-    );
+    rig.check_shortcuts();
 
     // 4. Unequal tails (10 vs 8 outputs): Side by Side plays unmatched rows 8..9
     // with Side B absent; Difference stops cleanly at row 7 with UnmatchedTail.
@@ -780,37 +583,47 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
     rig.settle("multi-op playing", PLAY_TIMEOUT, |s| {
         s.compare_pictures().is_playing()
     });
+    let Status::Ready(previous) = rig.session.compare().status() else {
+        unreachable!("no initial operating point");
+    };
+    let old = previous
+        .identity()
+        .unwrap_or_else(|| unreachable!("missing pair identity"));
+    let selection = previous.b.operating_points[0];
+    assert_ne!(previous.setup.b.selection, selection);
+    let old_generation = rig.session.compare_pictures().requests();
     // Switch operating point on side B mid-playback: must stop playback and re-read cleanly.
     rig.compare_inputs
         .borrow_mut()
         .push(CompareInput::OperatingPoint(Side::B, 1));
     rig.settle("operating point switched", ANSWER_TIMEOUT, |s| {
-        matches!(s.compare().status(), Status::Ready(_))
-            && !s.compare_pictures().is_playing()
-            && pictures::view(s.compare_pictures()).stage == pictures::Stage::Picture
-            && pictures::view(s.compare_pictures()).message.is_empty()
+        let Status::Ready(current) = s.compare().status() else {
+            return false;
+        };
+        let view = pictures::view(s.compare_pictures());
+        !s.comparing()
+            && !view.playing
+            && current.setup.b.selection == selection
+            && current.identity().is_some_and(|id| id != old)
+            && view.presented.is_some_and(|(generation, position)| {
+                generation > old_generation && Some(position) == s.compare_position()
+            })
+            && view.message.is_empty()
     });
     assert!(!rig.area().get_playing());
 
     // 6. Worker death mid-playback (Unix): kill preview worker, verify actionable
     // notice and clean restart when pressing Play again.
+    rig.open_compare_with_source(item_8);
     #[cfg(unix)]
     {
-        rig.open_compare_with_source(0);
         rig.picture_inputs
             .borrow_mut()
             .push(PictureInput::PlayPause);
         rig.settle("playing before kill", PLAY_TIMEOUT, |s| {
             s.compare_pictures().is_playing() && s.comparing_pictures()
         });
-        let pids = engine_children("preview");
-        assert!(!pids.is_empty(), "expected running preview worker to kill");
-        for pid in &pids {
-            let status = std::process::Command::new("kill")
-                .args(["-KILL", &pid.to_string()])
-                .status();
-            assert!(status.is_ok_and(|s| s.success()), "failed to kill {pid}");
-        }
+        load::kill_preview();
         rig.settle("worker death handled", ANSWER_TIMEOUT, |s| {
             !s.compare_pictures().is_playing()
                 && s.compare_pictures()
@@ -875,104 +688,36 @@ fn c05_paired_clock_continuous_compare_transport_and_load_qualification() {
         rig.resize_and_render(w, h, scale, scheme);
         assert_eq!(rig.area().get_state(), StageState::Picture);
         assert!(rig.area().get_can_play());
+        rig.check_transport_bounds();
     }
     rig.resize_and_render(DEFAULT_SIZE.0, DEFAULT_SIZE.1, 1.0, ColorScheme::Dark);
 
-    // 9. Concurrent-encode load qualification: start a real 24-frame AV2 encode
-    // while interacting with Compare playback and record real host measurements.
-    let load_y4m = scratch.media("c05-load-encode.y4m");
-    let _ = write_c05_paired_clock_y4m(&load_y4m, 24, false);
-    let load_item = rig.session.state().items().len();
-    rig.dispatch(Intent::FilesOpened(vec![load_y4m]));
-    rig.settle("load source probed", ANSWER_TIMEOUT, |s| {
-        s.state().items().len() > load_item
-            && s.state()
-                .items()
-                .iter()
-                .all(|i| i.state() != ItemState::Probing)
-    });
-    rig.dispatch(Intent::ConvertRequested);
-    rig.pump_once();
-
-    let mut latencies_us: Vec<u128> = Vec::new();
-    let mut peak_pair_bytes = 0_usize;
-    let ops = [
-        PictureInput::Seek(0),
-        PictureInput::PlayPause,
-        rig.mode_input("Wipe"),
-        PictureInput::Wipe(250),
-        PictureInput::Wipe(500),
-        PictureInput::Wipe(750),
-        PictureInput::Seek(4),
-        rig.mode_input("Side by Side"),
-        PictureInput::Zoom(1),
-        PictureInput::Pan(8, 4),
-        PictureInput::Zoom(0),
-        rig.mode_input("Difference"),
-        PictureInput::Seek(5),
-        PictureInput::Pause,
-        PictureInput::Sample(Some(20), Some(8)),
-        PictureInput::ClearSample,
-        rig.mode_input("A or B"),
-        PictureInput::Show(Side::A),
-        PictureInput::Show(Side::B),
-        PictureInput::PlayPause,
-        PictureInput::Pause,
-    ];
-    for op in ops {
-        let t0 = Instant::now();
-        rig.session.compare_pictures_input(op);
-        rig.pump_once();
-        latencies_us.push(t0.elapsed().as_micros());
-        peak_pair_bytes = peak_pair_bytes.max(rig.session.compare_pictures().picture_bytes());
-    }
-    assert!(peak_pair_bytes <= MAX_PAIR_BYTES as usize);
-    latencies_us.sort_unstable();
-    let p50_us = latencies_us[latencies_us.len() / 2];
-    let p95_us = latencies_us[(latencies_us.len() * 95) / 100];
-    let max_us = *latencies_us.last().unwrap_or(&0);
-
-    // Wait for concurrent encode to finish cleanly, then verify idle release.
-    rig.settle("concurrent encode finished", JOB_TIMEOUT, |s| {
-        !s.state().running() && s.state().items()[load_item].state() == ItemState::Completed
-    });
-    rig.picture_inputs
-        .borrow_mut()
-        .push(PictureInput::Visible(false));
-    rig.pump_once();
-    assert!(!rig.session.comparing_pictures());
-    assert_eq!(rig.session.compare_pictures().picture_bytes(), 0);
-    #[cfg(unix)]
-    {
-        let rss_kib = process_rss_kib().unwrap_or(0);
-        let idle_preview_workers = engine_children("preview").len();
-        assert_eq!(
-            idle_preview_workers, 0,
-            "preview worker leaked while hidden"
-        );
-        let to_ms = |us: u128| {
-            let capped = u32::try_from(us).unwrap_or(u32::MAX);
-            f64::from(capped) / 1000.0
-        };
-        eprintln!(
-            "c05-qualification: os={} arch={} renderer=slint-software interactions={} \
-             latency_p50_ms={:.2} latency_p95_ms={:.2} latency_max_ms={:.2} \
-             peak_pair_bytes={} max_pair_bytes={} rss_kib={} idle_preview_workers={}",
-            std::env::consts::OS,
-            std::env::consts::ARCH,
-            latencies_us.len(),
-            to_ms(p50_us),
-            to_ms(p95_us),
-            to_ms(max_us),
-            peak_pair_bytes,
-            MAX_PAIR_BYTES,
-            rss_kib,
-            idle_preview_workers,
-        );
-    }
+    load::qualify(&mut rig, &scratch);
     assert!(matches!(
         rig.session.compare().status(),
         Status::Ready(session) if session.setup.basis == AlignmentBasis::Provenance
     ));
+
+    // Close during playback. Reopen the persisted queue in a new window.
+    rig.picture_inputs
+        .borrow_mut()
+        .extend([PictureInput::Visible(true), PictureInput::PlayPause]);
+    rig.settle("active on close", PLAY_TIMEOUT, |s| {
+        s.compare_pictures().is_playing() && s.comparing_pictures()
+    });
+    window.window().dispatch_event(WindowEvent::CloseRequested);
+    assert!(!window.window().is_visible());
     assert!(rig.session.shutdown().is_ok());
+    drop(rig);
+    drop(window);
+    #[cfg(unix)]
+    load::wait_for_exit();
+    let window = studio_app::new_window().unwrap_or_else(|e| unreachable!("{e}"));
+    window.show().unwrap_or_else(|e| unreachable!("{e}"));
+    let mut rig = Rig::open(&platform, &window, &scratch);
+    rig.open_compare_with_source(item_8);
+    assert!(!rig.area().get_playing());
+    assert!(rig.area().get_can_play());
+    assert!(rig.session.shutdown().is_ok());
+    window.hide().unwrap_or_else(|e| unreachable!("{e}"));
 }

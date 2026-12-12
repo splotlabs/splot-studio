@@ -1999,3 +1999,41 @@ fn playback_view_exposes_controls_assumed_rate_buffering_and_stop_reason() {
         stopped.playback_status
     );
 }
+
+#[test]
+fn buffering_and_skips_belong_to_one_playback_generation() {
+    use studio_domain::compare::WaitingSide;
+    let mut session = alike(0);
+    session.a.clock = Clock::constant(studio_domain::job::Rational { num: 25, den: 1 });
+    let (mut pictures, effects) = shown(&session);
+    show(&mut pictures, &effects);
+    let status = view(&pictures).playback_status;
+    assert!(
+        status.contains("Only rows without A use an assumed 30 fps"),
+        "{status}"
+    );
+    let _ = pictures.input(mode(Mode::Wipe, &pictures));
+    let (generation, _) = asked_play(&pictures.input(Input::PlayPause));
+    let waiting = PairPlaybackState::Buffering {
+        waiting_for: WaitingSide::SideB,
+    };
+    pictures.playback_status(generation, 1, waiting, 1, 2);
+    assert_eq!(pictures.input(Input::Wipe(600)), []);
+    let status = view(&pictures).playback_status;
+    assert!(
+        status.contains("Buffering side B")
+            && status.contains("Only rows without A")
+            && status.contains("2 late pairs"),
+        "{status}"
+    );
+    let (next, _) = asked_play(&pictures.input(Input::Seek(2)));
+    assert!(next > generation);
+    pictures.playback_status(generation, 1, waiting, 1, 2);
+    assert_eq!(pictures.playback_state(), Some(PairPlaybackState::Playing));
+    assert_eq!(pictures.playback_counts(), (0, 0));
+    let status = view(&pictures).playback_status;
+    assert!(
+        status.starts_with("Playing paired outputs.") && !status.contains("skipped"),
+        "{status}"
+    );
+}

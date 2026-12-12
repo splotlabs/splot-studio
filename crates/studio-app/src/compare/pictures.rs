@@ -975,6 +975,8 @@ impl Pictures {
         ));
         self.inflight = None;
         self.unsend_sample();
+        self.playback_state = Some(PairPlaybackState::Playing);
+        self.playback_counts = (0, 0);
         self.play_inflight = Some(PlayInflight {
             generation,
             key: play_key,
@@ -1573,8 +1575,6 @@ impl Pictures {
                     self.play_restart = true;
                     self.failed = None;
                     self.playback_note = None;
-                    self.playback_state = Some(PairPlaybackState::Playing);
-                    self.playback_counts = (0, 0);
                     self.dirty = true;
                 }
             }

@@ -240,9 +240,12 @@ component PictureArea inherits PressFocus {
             ComparePictures.focus-viewer = false;
             return accept;
         }
-        if (event.text == "p" || event.text == "P") && (ComparePictures.can-play || ComparePictures.playing) {
-            root.keyboard-used();
-            ComparePictures.play-pause();
+        if (event.text == "p" || event.text == "P" || (event.text == " " && !ComparePictures.single))
+            && (ComparePictures.can-play || ComparePictures.playing) {
+            if !event.repeat {
+                root.keyboard-used();
+                ComparePictures.play-pause();
+            }
             return accept;
         }
         if (event.text == "o" || event.text == "O") && (ComparePictures.single || root.key-held) {
@@ -253,17 +256,10 @@ component PictureArea inherits PressFocus {
             }
             return accept;
         }
-        if event.text == " " {
-            if ComparePictures.single {
-                root.keyboard-used();
-                ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
-                return accept;
-            }
-            if ComparePictures.can-play || ComparePictures.playing {
-                root.keyboard-used();
-                ComparePictures.play-pause();
-                return accept;
-            }
+        if event.text == " " && ComparePictures.single {
+            root.keyboard-used();
+            ComparePictures.show-side(ComparePictures.showing-b ? 0 : 1);
+            return accept;
         }
         if root.wiping && (event.text == "[" || event.text == "]") {
             root.keyboard-used();
@@ -435,7 +431,7 @@ component PictureArea inherits PressFocus {
             limit: parent.width - 2 * Tokens.space-2;
             x: parent.width - self.width - Tokens.space-2;
             y: parent.height - self.height - Tokens.space-2;
-            text: ComparePictures.message != "" ? ComparePictures.message : ComparePictures.playback-status;
+            text: ComparePictures.buffering ? ComparePictures.playback-status : ComparePictures.message;
         }
     }
 
