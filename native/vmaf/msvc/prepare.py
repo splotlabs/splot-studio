@@ -66,3 +66,24 @@ for call in ("false, flags);", "&score, true, false, 0);"):
             call + "\n        if (err) { free(scores); return err; }")
 replace("predict.c", "percentile(scores, model_collection->cnt, 97.5);",
         "percentile(scores, model_collection->cnt, 97.5);\n    free(scores);")
+
+reader = "read_json_model.c"
+replace(reader, "const size_t generated_key_sz = 4 + 1;", "enum { generated_key_sz = 4 + 1 };")
+replace(reader, "char cfg_name[cfg_name_sz];", """char *cfg_name = malloc(cfg_name_sz);
+    if (!cfg_name) { free((char*)name); return -ENOMEM; }""")
+replace(reader, """if (json_next(s) != JSON_STRING)
+            return -EINVAL;
+
+        const char *key = json_get_string(s, NULL);
+        snprintf(generated_key""", """if (json_next(s) != JSON_STRING) { err = -EINVAL; break; }
+
+        const char *key = json_get_string(s, NULL);
+        snprintf(generated_key""")
+for call, indent in (("vmaf_read_json_model(&m, &c, s);", 12),
+                     ("vmaf_model_collection_append(model_collection, m);", 16)):
+    prefix = call + "\n" + " " * indent
+    replace(reader, prefix + "if (err) return err;", prefix + "if (err) break;")
+replace(reader, 'sprintf((char*)c.name, "%s_%04d", name, ++i);',
+        'if (snprintf(cfg_name, cfg_name_sz, "%s_%04u", name, ++i) >= cfg_name_sz) { err = -EINVAL; break; }')
+replace(reader, "    free((char*)name);\n    if (!(*model_collection))",
+        "    free(cfg_name);\n    free((char*)name);\n    if (!(*model_collection))")
