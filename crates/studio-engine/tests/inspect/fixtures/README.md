@@ -202,7 +202,7 @@ because its chroma planes are 8 × 8.
 ## C07 header differences
 
 The `c07-header-diff` recipe uses the two lossless baseline streams in
-[the C01 fixture notes](../../../../tests/fixtures/c01-reference-layout/AV2.md).
+[the C01 fixture notes](../../../../../tests/fixtures/c01-reference-layout/AV2.md).
 Those notes give the synthetic source formula, AVM revision, licence, encoder
 settings, input and output hashes and reference samples. Each stream has four
 64 × 48 4:2:0 outputs. There is no random input.
@@ -223,7 +223,10 @@ At tick 1, A output 1 and B output 0 use the same picture and sequence
 syntax. The sequence starts at file byte 47 in B. In A it starts at byte
 265 at 8 bits and byte 488 at 10 bits. The extra packet contains 218 or
 441 bytes. The five bits of `obu_type` start one bit after that header
-starts. A output 0 has no timestamp match. An explicit offset of +1
+starts. The key frame OBU header byte `10` (hexadecimal) follows the
+two-byte length prefix `ac 01` at 8 bits or `8c 03` at 10 bits. It is at
+byte 78 or 77 in B and byte 296 or 518 in A.
+A output 0 has no timestamp match. An explicit offset of +1
 leaves A output 4 unmatched.
 
 The bridge fixture above has no unique timestamp match. With a zero

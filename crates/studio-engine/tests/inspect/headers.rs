@@ -109,7 +109,7 @@ fn reset_pair(dir: &Path, depth: u8) -> Result<(PathBuf, PathBuf), Box<dyn Error
 
 #[test]
 fn reset_matches_the_active_sequence_by_output_time_at_both_depths() -> TestResult {
-    for (depth, shift) in [(8, 218), (10, 441)] {
+    for (depth, shift, key) in [(8, 218, 78), (10, 441, 77)] {
         let dir = tempfile::tempdir()?;
         let (a, b) = reset_pair(dir.path(), depth)?;
         let mut engine = Inspect::spawn()?;
@@ -152,8 +152,17 @@ fn reset_matches_the_active_sequence_by_output_time_at_both_depths() -> TestResu
         q.output = 0;
         q.role = HeaderRole::Coded;
         let coded = compare(&mut engine, &q)?;
-        assert_eq!(coded.a.ok_or("Missing A")?.entry.coded_ordinal, 1);
-        assert_eq!(coded.b.ok_or("Missing B")?.entry.coded_ordinal, 0);
+        let a = coded.a.ok_or("Missing A")?;
+        let b = coded.b.ok_or("Missing B")?;
+        assert_eq!((a.entry.coded_ordinal, b.entry.coded_ordinal), (1, 0));
+        assert_eq!(
+            (a.entry.coded_offset, b.entry.coded_offset),
+            (key + shift, key)
+        );
+        assert_eq!(
+            (a.obu.header.offset, b.obu.header.offset),
+            (key + shift, key)
+        );
         assert!(matches!(
             engine.ask(Command::AnalysisSyntaxPage {
                 document: 1,
