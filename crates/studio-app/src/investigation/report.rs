@@ -23,6 +23,7 @@ use studio_domain::compare::{AlignmentBasis, ComparisonSession};
 use studio_domain::preview::GrainPolicy;
 use studio_domain::validation::ValidationCompletion;
 
+use super::offline::{redact, redact_notes};
 use super::{
     Bookmark, MAX_LABEL, MAX_NOTES, Record, Target, VERSION, clean, document_of, mismatch_location,
     trace_of,
@@ -58,7 +59,7 @@ pub struct Verified<'a> {
 fn name(path: &Path) -> String {
     path.file_name().map_or_else(
         || "(no file name)".to_owned(),
-        |name| clean(&name.to_string_lossy(), MAX_LABEL, false),
+        |name| redact_notes(&clean(&name.to_string_lossy(), MAX_LABEL, false)),
     )
 }
 
@@ -268,7 +269,7 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics, changed: 
     // The exact values of a side are its digest and its path.
     for side in [&mut view.a, &mut view.b] {
         side.exact.retain(|value| value.starts_with("SHA-256 "));
-        side.name = clean(&side.name, MAX_LABEL, false);
+        side.name = redact_notes(&clean(&side.name, MAX_LABEL, false));
     }
     match compare.status() {
         Status::Empty(_) => {
@@ -277,7 +278,11 @@ fn comparison(text: &mut String, compare: &Compare, metrics: &Metrics, changed: 
         Status::Ready(session) if !changed => {
             let _ = writeln!(text, "    Read and verified in this session.");
             for line in compare_text::summary(&view).lines() {
-                let _ = writeln!(text, "    {}", clean(line, MAX_NOTES, false));
+                let _ = writeln!(
+                    text,
+                    "    {}",
+                    redact(&clean(line, MAX_NOTES, false), false)
+                );
             }
             measurement(text, session, metrics);
         }
@@ -384,8 +389,8 @@ fn bookmark(
 ) {
     let (name, element) = bookmark.target.labels();
     let (name, element) = (
-        clean(name, MAX_LABEL, false),
-        clean(element.unwrap_or_default(), MAX_LABEL, false),
+        redact_notes(&clean(name, MAX_LABEL, false)),
+        redact_notes(&clean(element.unwrap_or_default(), MAX_LABEL, false)),
     );
     let evidence = match &bookmark.target {
         Target::Stream {
@@ -434,7 +439,7 @@ fn bookmark(
         }
     };
     let _ = writeln!(text, "    Evidence: {evidence}");
-    let note = super::offline::redact_notes(&clean(&bookmark.note, MAX_NOTES, false));
+    let note = redact_notes(&clean(&bookmark.note, MAX_NOTES, false));
     if !note.is_empty() {
         let _ = writeln!(text, "    Note: {note}");
     }
@@ -465,7 +470,7 @@ pub fn report(
         "This report names each file by its file name only. It includes no media.\n\
          A value is verified only where the report says so.\n\nNotes\n",
     );
-    let notes = super::offline::redact_notes(&clean(&record.notes, MAX_NOTES, true));
+    let notes = redact_notes(&clean(&record.notes, MAX_NOTES, true));
     if notes.trim().is_empty() {
         text.push_str("    (none)\n");
     }
@@ -485,7 +490,7 @@ pub fn report(
             let _ = writeln!(
                 text,
                 "    Finding {index}. {heading}\n    {}",
-                super::offline::redact_notes(&detail).replace('\n', "\n    ")
+                redact_notes(&detail).replace('\n', "\n    ")
             );
         }
     }

@@ -244,7 +244,7 @@ impl Report {
             return Err(FileError::Size);
         }
         Ok(Self {
-            text: redact(&text, false),
+            text,
             notes,
             locator,
         })
@@ -357,7 +357,7 @@ pub(super) fn redact_notes(text: &str) -> String {
     redact(text, true)
 }
 
-fn redact(text: &str, free_text: bool) -> String {
+pub(super) fn redact(text: &str, free_text: bool) -> String {
     let mut result = String::new();
     for line in text.split_inclusive('\n') {
         let path = line.char_indices().find(|&(i, c)| {
@@ -449,6 +449,25 @@ mod tests {
         let huge = dir.path("huge.html");
         fs::File::create(&huge)?.set_len(MAX_FILE_BYTES + 1)?;
         assert!(matches!(load(&huge), Err(FileError::Size)));
+        Ok(())
+    }
+
+    #[test]
+    fn trusted_policy_urls_remain_inert_text() -> TestResult {
+        let dir = Scratch::new("policy-references");
+        let text = "    Method: https://doi.org/10.1109/TIP.2003.819861\n    Reference: https://github.com/utlive/ssim/".to_owned();
+        let report = Report::capture(
+            text.clone(),
+            &Record::default(),
+            &Analysis::new(),
+            &Preview::new(),
+            None,
+        )?;
+        let path = dir.path("method.html");
+        report.save(&path, None)?;
+        let html = fs::read_to_string(path)?;
+        assert!(html.contains(&text));
+        assert!(!html.contains("href="));
         Ok(())
     }
 
