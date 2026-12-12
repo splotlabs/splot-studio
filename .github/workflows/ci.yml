@@ -89,12 +89,11 @@ jobs:
       # Chocolatey puts launcher shims in its bin directory; killing a shim
       # may not kill the real ffmpeg, so the package's own bin directory goes
       # first on PATH.
-      - name: Install FFmpeg and VMAF build tools (Windows)
+      - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          choco install ffmpeg nasm ninja -y --no-progress
-          python -m pip install --quiet meson
+          choco install ffmpeg -y --no-progress
           $exe = Get-ChildItem (Join-Path $env:ChocolateyInstall "lib\ffmpeg") -Recurse -Filter ffmpeg.exe | Select-Object -First 1
           if (-not $exe) { throw "ffmpeg.exe not found under the Chocolatey package" }
           if (-not (Test-Path (Join-Path $exe.DirectoryName 'ffprobe.exe'))) { throw "ffprobe.exe is not beside $($exe.FullName)" }
@@ -107,7 +106,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: native/vmaf/out/${{ matrix.name }}
-          key: vmaf-${{ matrix.name }}-${{ runner.os }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh') }}
+          key: vmaf-${{ matrix.name }}-${{ runner.os }}-${{ hashFiles('native/vmaf/versions.env', 'native/vmaf/build.sh', 'native/vmaf/msvc/*', '.github/scripts/build-vmaf.cmd') }}
 
       - name: Build static libvmaf from source (Linux, macOS)
         if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os != 'Windows'
@@ -116,13 +115,7 @@ jobs:
       - name: Build static libvmaf from source (Windows)
         if: steps.vmaf-cache.outputs.cache-hit != 'true' && runner.os == 'Windows'
         shell: cmd
-        run: |
-          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSINSTALL=%%i"
-          if not defined VSINSTALL exit /b 1
-          call "%VSINSTALL%\VC\Auxiliary\Build\vcvars64.bat"
-          if errorlevel 1 exit /b 1
-          set "PATH=%PATH%;C:\Program Files\Git\usr\bin"
-          "C:\Program Files\Git\bin\bash.exe" -c "native/vmaf/build.sh ${{ matrix.name }}"
+        run: call .github\scripts\build-vmaf.cmd
 
       # actions/cache v6.1.0
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
