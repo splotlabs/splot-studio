@@ -35,6 +35,9 @@ replace("feature/mkdirp.c", "#include <unistd.h>", "#include <direct.h>")
 for file in ("feature/mkdirp.c", "feature/mkdirp.h"):
     replace(file, "mode_t", "int")
 
+# GNU C treats void pointer offsets as bytes. MSVC requires the element type.
+replace("feature/integer_vif.c", "; data += ", "; data = (uint8_t *)data + ", 16)
+
 # Keep the ISA flags local to the same runtime-dispatched objects.
 replace("meson.build", "['-mavx', '-mavx2', '-mfma']", "['/arch:AVX2']")
 replace("meson.build", "['-mavx512f', '-mavx512dq', '-mavx512bw', '-mavx512cd', '-mavx512vl']",
