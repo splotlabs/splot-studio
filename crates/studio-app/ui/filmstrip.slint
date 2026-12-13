@@ -40,10 +40,11 @@ export global FilmstripUi {
 }
 
 export component FilmstripBar inherits VerticalLayout {
+    in property <bool> compact: false;
     alignment: start;
-    spacing: Tokens.space-1;
+    spacing: root.compact ? 2px : Tokens.space-1;
 
-    property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / 102px)));
+    property <int> cells-fit: max(3, min(18, floor(max(1px, strip.width - 8px) / (root.compact ? 88px : 102px))));
 
     changed cells-fit => {
         FilmstripUi.set-viewport(FilmstripUi.first-visible, root.cells-fit);
@@ -101,7 +102,7 @@ export component FilmstripBar inherits VerticalLayout {
 
     strip := KeyboardFocus {
         horizontal-stretch: 1;
-        height: 78px;
+        height: root.compact ? 44px : 78px;
         accessible-role: list;
         accessible-label: "Frame thumbnail filmstrip";
         accessible-description: "Left and Right step frames. Home and End jump to the first and last output. Scroll wheel browses thumbnails without changing selection.";
@@ -163,8 +164,8 @@ export component FilmstripBar inherits VerticalLayout {
             alignment: start;
 
             for item in FilmstripUi.items: Rectangle {
-                width: 98px;
-                height: 74px;
+                width: root.compact ? 84px : 98px;
+                height: root.compact ? 40px : 74px;
                 border-radius: Tokens.radius-small;
                 background: item.committed ? Tokens.row-selected
                     : cell-touch.has-hover ? Tokens.row-hover
@@ -189,7 +190,7 @@ export component FilmstripBar inherits VerticalLayout {
                     spacing: 2px;
 
                     Rectangle {
-                        height: 52px;
+                        height: root.compact ? 22px : 52px;
                         border-radius: 3px;
                         background: Tokens.stage;
                         clip: true;

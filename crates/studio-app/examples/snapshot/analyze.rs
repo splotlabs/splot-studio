@@ -14,8 +14,11 @@
 //! the first shown, for the Jobs list), and two documents restored from a last session:
 //! `analyze-changed` (the file was replaced since) and `analyze-missing`
 //! (nothing is at its path any more). `analyze-playback` decodes an AV2 file
-//! from `STUDIO_PLAYBACK_FIXTURE` with the real preview engine. `analyze-sample`
-//! shows a decoded Y plane at 4× and an exact sample value.
+//! from `STUDIO_PLAYBACK_FIXTURE` (or the built-in 8-bit preview fixture when
+//! unset) with the real preview engine; `analyze-compact` renders that live
+//! picture workflow at `460×540` (and with `long` exercises a long invalid
+//! byte-offset notice). `analyze-sample` shows a decoded Y plane at 4× and an
+//! exact sample value.
 //! `analyze-export-setup` shows the export dialog for a real decoded frame.
 //! `analyze-layers` shows the layer inspector on an AV2 content-interpretation fixture.
 //! `analyze-blocks-8bit` and `analyze-blocks-10bit` inspect the first coded frame.
@@ -123,6 +126,7 @@ impl Scenario {
         &mut self,
         window: &studio_app::AppWindow,
         name: &str,
+        long: bool,
     ) -> Result<(), Box<dyn std::error::Error>> {
         if name == "analyze-coding-tools" {
             studio_app::bind_analysis(window, |_| {});
@@ -137,6 +141,7 @@ impl Scenario {
             || matches!(
                 name,
                 "analyze-playback"
+                    | "analyze-compact"
                     | "analyze-sample"
                     | "analyze-export-setup"
                     | "analyze-focus-viewer"
@@ -149,6 +154,9 @@ impl Scenario {
                 u32::try_from(window.get_stage_px_height()).unwrap_or(1),
             );
             self.playback(stage, name == "analyze-sample")?;
+            if long && matches!(name, "analyze-playback" | "analyze-compact") {
+                self.input(Input::GoTo(format!("0x{}", "F".repeat(200))));
+            }
             if let Some(mode) = mode {
                 self.session
                     .block_overlay_input(BlockOverlayInput::Mode(mode));
@@ -215,9 +223,16 @@ impl Scenario {
     }
 
     fn playback(&mut self, stage: PictureBox, inspect_sample: bool) -> Result<(), String> {
-        let path = std::env::var_os("STUDIO_PLAYBACK_FIXTURE")
-            .map(PathBuf::from)
-            .ok_or("Set STUDIO_PLAYBACK_FIXTURE to an AV2 file.")?;
+        let path = if let Some(path) = std::env::var_os("STUDIO_PLAYBACK_FIXTURE") {
+            PathBuf::from(path)
+        } else {
+            self.file(
+                "playback-fixture.ivf",
+                include_bytes!(
+                    "../../../studio-engine/tests/preview/fixtures/syn-luma-palette2-row-mono-16x16-q0.ivf"
+                ),
+            )?
+        };
         let path = path.canonicalize().map_err(|e| e.to_string())?;
         self.session.preview_input(preview::Input::Resized {
             stage,
@@ -397,6 +412,7 @@ pub fn scenario(name: &str) -> Result<Option<Scenario>, String> {
     match name {
         "analyze-empty"
         | "analyze-playback"
+        | "analyze-compact"
         | "analyze-sample"
         | "analyze-export-setup"
         | "analyze-focus-viewer"

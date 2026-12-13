@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -60,7 +60,7 @@ component SymbolTable inherits PressFocus {
     accessible-label: "Captured entropy symbols";
     accessible-description: "Use the arrow keys to select a symbol. Use Page Up or Page Down to change pages.";
     key-pressed(event) => {
-        if event.modifiers.control && (event.text == "c" || event.text == "C") && EntropyView.copied-symbol != "" {
+        if (event.modifiers.control || event.modifiers.meta) && (event.text == "c" || event.text == "C") && EntropyView.copied-symbol != "" {
             root.copy(EntropyView.copied-symbol);
             return accept;
         }
@@ -180,13 +180,14 @@ export component EntropyPane inherits ScrollView {
                 clicked => { EntropyView.stop(); }
             }
             if EntropyView.copied-capture == "": Rectangle { horizontal-stretch: 1; }
-            if EntropyView.copied-capture != "": LineEdit {
+            if EntropyView.copied-capture != "": TextField {
+                compact: true;
                 horizontal-stretch: 1;
                 min-width: 96px;
                 text <=> EntropyView.query;
-                placeholder-text: "Search symbols";
-                accessible-label: "Search captured symbols";
-                accessible-description: "Search by syntax name, ordinal or decoded value.";
+                placeholder: "Search symbols";
+                label: "Search captured symbols";
+                description: "Search by syntax name, ordinal or decoded value.";
                 edited(value) => { EntropyView.search(value); }
             }
             if EntropyView.copied-capture != "": ComboBox {

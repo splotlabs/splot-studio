@@ -4,7 +4,7 @@
 // Picture-first Inspect subview panes: ViewerPane, InspectInspectorPane,
 // and NavigationDock.
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { ActionButton, Caption, InspectorTabs, MicroText, PanelCard, TextField } from "controls.slint";
 import { Playback, PlaybackPanel, StageState, ToggleChip } from "stage.slint";
@@ -46,14 +46,14 @@ export component ViewerPane inherits PanelCard {
         }
 
         VerticalLayout {
-            padding: Tokens.space-1 + 2px;
-            spacing: Tokens.space-1 + 2px;
+            padding: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
+            spacing: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
 
             // Viewer toolbar + stage grouped under playback-open so focus restoration
             // can reach both `focus-btn` and `panel` directly.
             if root.playback-open: VerticalLayout {
                 vertical-stretch: 1;
-                spacing: Tokens.space-1 + 2px;
+                spacing: root.very-narrow-toolbar ? 4px : Tokens.space-1 + 2px;
 
                 property <bool> focus-viewer-active: Analysis.focus-viewer;
 
@@ -87,7 +87,8 @@ export component ViewerPane inherits PanelCard {
                     spacing: Tokens.space-1;
 
                     ComboBox {
-                        min-width: root.very-narrow-toolbar ? 78px : 92px;
+                        height: Tokens.compact-control-height;
+                        min-width: root.very-narrow-toolbar ? 76px : 92px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                         model: Playback.chroma ? ["RGB", "Y luma", "U chroma", "V chroma"] : ["RGB", "Y luma"];
@@ -97,14 +98,15 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     BlockOverlayMenu {
-                        min-width: root.very-narrow-toolbar ? 112px : 118px;
+                        height: Tokens.compact-control-height;
+                        min-width: root.very-narrow-toolbar ? 108px : 118px;
                         preferred-width: self.min-width;
                         max-width: self.min-width;
                     }
 
-                    if !root.very-narrow-toolbar: InspectorTabs {
+                    InspectorTabs {
                         horizontal-stretch: 0;
-                        min-width: 96px;
+                        min-width: root.very-narrow-toolbar ? 88px : 96px;
                         options: ["Select", "Pan"];
                         label: "Viewer tool";
                         selected: Playback.tool;
@@ -191,15 +193,6 @@ export component ViewerPane inherits PanelCard {
                     alignment: start;
                     spacing: Tokens.space-1;
 
-                    if root.very-narrow-toolbar: InspectorTabs {
-                        horizontal-stretch: 0;
-                        min-width: 92px;
-                        options: ["Select", "Pan"];
-                        label: "Viewer tool";
-                        selected: Playback.tool;
-                        chosen(index) => { Playback.choose-tool(index); }
-                    }
-
                     if root.very-narrow-toolbar: ActionButton {
                         compact: true;
                         focus-on-tab-navigation: false;
@@ -210,9 +203,10 @@ export component ViewerPane inherits PanelCard {
                     }
 
                     if root.very-narrow-toolbar: ComboBox {
-                        min-width: 68px;
-                        preferred-width: 68px;
-                        max-width: 68px;
+                        height: Tokens.compact-control-height;
+                        min-width: 64px;
+                        preferred-width: 64px;
+                        max-width: 64px;
                         model: ["Fit", "1:1", "2×", "4×", "8×", "16×"];
                         current-index <=> Playback.zoom;
                         accessible-label: "Picture zoom";
@@ -236,37 +230,6 @@ export component ViewerPane inherits PanelCard {
                         description: "Fit the full picture inside the viewer.";
                         clicked => { Playback.choose-zoom(0); }
                     }
-
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        focus-on-tab-navigation: false;
-                        active: Playback.zoom == 1;
-                        text: "1:1";
-                        description: "One decoded sample per physical display pixel.";
-                        clicked => { Playback.choose-zoom(1); }
-                    }
-
-                    if !root.very-narrow-toolbar: ActionButton {
-                        compact: true;
-                        text: "Zoom Sel";
-                        description: "Zoom and center the selected block or sample.";
-                        enabled: BlockOverlay.has-selected || Playback.has-sample-selection;
-                        clicked => { Playback.zoom-selection(); }
-                    }
-
-                    if !root.very-narrow-toolbar: ToggleChip {
-                        text: "Grain";
-                        label: "Apply film grain";
-                        description: "Apply grain when the stream signals it. Clear this option to read samples before grain.";
-                        checked: Playback.grain;
-                        toggled => { Playback.toggle-grain(!Playback.grain); }
-                    }
-                }
-
-                if root.very-narrow-toolbar: HorizontalLayout {
-                    vertical-stretch: 0;
-                    alignment: start;
-                    spacing: Tokens.space-1;
 
                     ActionButton {
                         compact: true;
@@ -359,8 +322,14 @@ export component ViewerPane inherits PanelCard {
 // overlay details, parent partition, geometry) plus 1-click drill-downs for
 // Layers, References, Blocks, Stages, and Entropy, and inline ByteView when opened.
 export component InspectInspectorPane inherits VerticalLayout {
+    in property <bool> restore-follow-pending: false;
+    in property <int> restore-follow-kind: 0;
+    in property <int> restore-follow-index: -1;
+    in property <string> restore-follow-scope: "";
+    in property <bool> restore-follow-ring: false;
     callback copy(string);
-    callback focus-history-back();
+    callback focus-history-back(int, int, string, bool);
+    callback consume-follow-restore();
 
     public function focus-bytes() {
         inspect-bytes.focus-bytes();
@@ -599,12 +568,13 @@ export component InspectInspectorPane inherits VerticalLayout {
                     HorizontalLayout {
                         spacing: Tokens.space-1;
 
-                        LineEdit {
+                        TextField {
+                            compact: true;
                             horizontal-stretch: 1;
                             min-width: 88px;
-                            placeholder-text: "Go to output…";
-                            accessible-label: "Go to output number";
-                            accessible-description: "Enter a positive output number.";
+                            placeholder: "Go to output…";
+                            label: "Go to output number";
+                            description: "Enter a positive output number.";
                             enabled: Playback.navigable;
                             accepted(text) => {
                                 Playback.seek-output(text);
@@ -646,8 +616,14 @@ export component InspectInspectorPane inherits VerticalLayout {
                         }
 
                         BlockOverlayPanel {
+                            current-scope: Playback.output-unit + "|" + Playback.output-coded;
+                            restore-pending: root.restore-follow-pending && root.restore-follow-kind == 2;
+                            restore-index: root.restore-follow-index;
+                            restore-scope: root.restore-follow-scope;
+                            restore-ring: root.restore-follow-ring;
                             copy(text) => { root.copy(text); }
-                            followed => { root.focus-history-back(); }
+                            followed(idx, scope, from-key) => { root.focus-history-back(2, idx, scope, from-key); }
+                            consume-restore => { root.consume-follow-restore(); }
                         }
                     }
 
@@ -747,6 +723,12 @@ export component InspectInspectorPane inherits VerticalLayout {
             if Analysis.inspect-detail == 4: ReferencePane {
                 vertical-stretch: 1;
                 preferred-height: 96px;
+                restore-pending: root.restore-follow-pending && root.restore-follow-kind == 1;
+                restore-index: root.restore-follow-index;
+                restore-scope: root.restore-follow-scope;
+                restore-ring: root.restore-follow-ring;
+                followed(idx, scope, from-key) => { root.focus-history-back(1, idx, scope, from-key); }
+                consume-restore => { root.consume-follow-restore(); }
             }
             if Analysis.inspect-detail == 5: BlockPane {
                 vertical-stretch: 1;
@@ -823,7 +805,8 @@ export component InspectInspectorPane inherits VerticalLayout {
 // synchronized compact bit-distribution graph.
 export component NavigationDock inherits PanelCard {
     in property <bool> active: true;
-    property <int> narrow-tab: 0;
+    in property <bool> compact-dock: false;
+    in-out property <int> narrow-tab: 0;
     property <bool> split-mode: root.width >= 960px && FilmstripUi.available && TimelineUi.available;
 
     background: Tokens.raised;
@@ -871,6 +854,7 @@ export component NavigationDock inherits PanelCard {
             spacing: Tokens.space-2;
 
             if FilmstripUi.available && (root.split-mode || root.narrow-tab == 0 || !TimelineUi.available): FilmstripBar {
+                compact: root.compact-dock;
                 horizontal-stretch: 1.5;
                 vertical-stretch: 1;
             }
@@ -931,7 +915,7 @@ export component NavigationDock inherits PanelCard {
 
                 if TimelineUi.built && TimelineUi.bars.length > 0: TimelineGraph {
                     vertical-stretch: 1;
-                    min-height: 64px;
+                    min-height: root.compact-dock ? 42px : 64px;
                 }
 
                 if !TimelineUi.built: HorizontalLayout {

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 // SPDX-FileCopyrightText: 2026 Bartosz Tomczyk <bartekplus@gmail.com>
 
-import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
-import { ActionButton, Caption, Label, MicroText, PanelCard } from "controls.slint";
+import { ComboBox, ScrollView } from "std-widgets.slint";
+import { ActionButton, Caption, Label, MicroText, PanelCard, TextField } from "controls.slint";
 import { FocusRing, PressFocus } from "focus.slint";
 import { Tokens } from "tokens.slint";
 
@@ -300,11 +300,12 @@ export component TimelinePane inherits VerticalLayout {
                             : ["Coded index", "Output index"];
                         accessible-label: "Go to timeline target";
                     }
-                    target := LineEdit {
+                    target := TextField {
+                        compact: true;
                         width: 118px;
-                        placeholder-text: kind.current-index == 2 ? "Sec or frac" : "Index from 0";
-                        accessible-label: kind.current-index == 2 ? "Time in seconds" : "Frame index";
-                        accessible-description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                        placeholder: kind.current-index == 2 ? "Sec or frac" : "Index from 0";
+                        label: kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                        description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
                         accepted(text) => { TimelineUi.go-to(kind.current-index, text); }
                     }
                     ActionButton {
@@ -380,13 +381,14 @@ export component TimelinePane inherits VerticalLayout {
                                 : ["Coded index", "Output index"];
                             accessible-label: "Go to timeline target";
                         }
-                        compact-target := LineEdit {
+                        compact-target := TextField {
+                            compact: true;
                             horizontal-stretch: 1;
                             min-width: 84px;
                             max-width: 180px;
-                            placeholder-text: compact-kind.current-index == 2 ? "Sec or frac" : "Index from 0";
-                            accessible-label: compact-kind.current-index == 2 ? "Time in seconds" : "Frame index";
-                            accessible-description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
+                            placeholder: compact-kind.current-index == 2 ? "Sec or frac" : "Index from 0";
+                            label: compact-kind.current-index == 2 ? "Time in seconds" : "Frame index";
+                            description: "Indices start at zero. Enter time as seconds or a fraction in seconds.";
                             accepted(text) => { TimelineUi.go-to(compact-kind.current-index, text); }
                         }
                         ActionButton {
