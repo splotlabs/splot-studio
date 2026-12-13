@@ -1982,13 +1982,14 @@ impl Analysis {
         let from_query = doc.timeline.statistics.following;
         doc.remember_selection();
         if from_query {
-            let offset = doc.selected_coded_offset();
+            let block = self.overlay.selected.filter(|block| {
+                block.document == doc.id
+                    && block.policy == doc.layer_decode_selection()
+                    && Some(block.frame.coded_offset) == doc.selected_coded_offset()
+            });
             let place = &mut doc.history[doc.at];
             place.statistics = Some(statistics::History::Inspect(self.workbench.inspect_detail));
-            place.block = self
-                .overlay
-                .selected
-                .filter(|block| Some(block.frame.coded_offset) == offset);
+            place.block = block;
         }
         if let Position::Row(position) = position {
             self.reveal(at, position);
